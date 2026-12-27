@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::{
     calc_result::CalcResult, constants::LAST_COLUMN, expressions::types::CellReferenceIndex,
-    lookup_indexes::Vector, model::Model, settled_lines::SettledLines,
+    final_lines::FinalLines, lookup_indexes::Vector, model::Model,
 };
 
 // Shorter ranges are read each time: reading this many cells costs about 0.2 ms, and a column
@@ -111,7 +111,7 @@ pub(crate) struct RangeTotals {
     kept: HashMap<Anchor, Kept>,
     oldest: VecDeque<Anchor>,
     last_rows: HashMap<u32, i32>,
-    settled_lines: SettledLines,
+    final_lines: FinalLines,
     // Tells a reading that a spill wrote cells while it ran.
     forgotten: u64,
     #[cfg(test)]
@@ -126,7 +126,7 @@ impl RangeTotals {
             kept: HashMap::new(),
             oldest: VecDeque::new(),
             last_rows: HashMap::new(),
-            settled_lines: SettledLines::default(),
+            final_lines: FinalLines::default(),
             forgotten: 0,
             #[cfg(test)]
             row_walks: 0,
@@ -148,7 +148,7 @@ impl RangeTotals {
         self.kept = HashMap::new();
         self.oldest = VecDeque::new();
         self.last_rows = HashMap::new();
-        self.settled_lines = SettledLines::default();
+        self.final_lines = FinalLines::default();
         self.forgotten += 1;
     }
 
@@ -170,19 +170,19 @@ impl RangeTotals {
         self.forgotten
     }
 
-    pub(crate) fn settled_lines(&self) -> &SettledLines {
-        &self.settled_lines
+    pub(crate) fn final_lines(&self) -> &FinalLines {
+        &self.final_lines
     }
 
     #[cfg(test)]
     pub(crate) fn note_walk(&mut self) {
-        self.settled_lines.note_walk();
+        self.final_lines.note_walk();
     }
 
     /// Notes that no cell of `vector` changes while this evaluation runs, unless a spill does it.
-    pub(crate) fn keep_settled(&mut self, vector: Vector) {
+    pub(crate) fn keep_final(&mut self, vector: Vector) {
         if self.active {
-            self.settled_lines.keep(vector);
+            self.final_lines.keep(vector);
         }
     }
 

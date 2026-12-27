@@ -747,15 +747,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   exact match patch above. Tests: `src/test/lookup_and_reference/test_neighbour_lookups.rs`.
 - VLOOKUP, HLOOKUP, LOOKUP, MATCH, XLOOKUP and XMATCH read only the cells they compare instead of
   copying the row or column first, and an exact match compares the stored values without copying them
-  (`src/functions/searched_line.rs`, `src/settled_lines.rs`, `src/functions/binary_search.rs`, which
+  (`src/functions/searched_line.rs`, `src/final_lines.rs`, `src/functions/binary_search.rs`, which
   now takes an order by position). A binary search compares the same positions as before, blank cells
-  after the data included. It does so only over a row or column that is settled: every formula and
-  spill in it is evaluated, which one walk finds and `RangeTotals` keeps while the evaluation runs.
+  after the data included. It does so only over a row or column that holds final values: every formula
+  and spill in it is evaluated, which one walk finds and `RangeTotals` keeps while the evaluation runs.
   One that is not is read whole first, as before, so circles and the order of evaluation stay the
   same. The same goes for several lookup values in VLOOKUP, HLOOKUP, LOOKUP and XLOOKUP while the
   formulas that may spill are being ordered, since the results read between two searches may spill.
   Needs the lookup index, range totals, spill order and incremental recalculation patches. Tests:
-  `src/test/test_lookup_probes.rs`, `src/test/test_binary_search.rs`, `src/settled_lines.rs`.
+  `src/test/test_lookup_probes.rs`, `src/test/test_binary_search.rs`, `src/final_lines.rs`.
 - VLOOKUP, HLOOKUP, LOOKUP and MATCH (match types 1 and -1) search sorted values passing over
   blanks, errors and values of another type than the one searched, as Excel does; a blank
   searched counts as 0 (#1089). Upstream compared a blank as 0, "" or FALSE, so a range longer than

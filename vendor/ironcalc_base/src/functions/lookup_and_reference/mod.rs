@@ -91,7 +91,6 @@ impl LookupTable {
         }
     }
 
-    /// The cells of `searched_line`, `None` for an array.
     pub(crate) fn vector(&self, lines: Lines) -> Option<Vector> {
         match (self, lines) {
             (LookupTable::Range { left, .. }, Lines::Rows) => {
@@ -163,7 +162,6 @@ pub(crate) enum Lines {
     Columns,
 }
 
-/// How VLOOKUP, HLOOKUP or LOOKUP searches its table.
 struct TableSearch {
     lines: Lines,
     is_sorted: bool,
@@ -172,7 +170,6 @@ struct TableSearch {
     line: Option<SearchedLine>,
 }
 
-/// What a lookup that returns cells evaluates between its searches for `values`.
 fn between_searches(values: &[&CalcResult]) -> BetweenSearches {
     if values.iter().any(|value| value.is_range_or_array()) {
         BetweenSearches::Results

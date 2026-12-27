@@ -36,7 +36,6 @@ enum Along {
     Columns,
 }
 
-/// A whole row or column of a sheet.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Line {
     sheet: u32,
@@ -101,7 +100,6 @@ impl Vector {
         }
     }
 
-    /// How far from its start a cell is, `None` for one that is not in it.
     pub(crate) fn offset_of(&self, (sheet, row, column): CellKey) -> Option<i32> {
         let (is_in_line, offset) = match self.along {
             Along::Rows => (column == self.column, row - self.row),
@@ -117,7 +115,6 @@ impl Vector {
         ((self.row, self.column), (last.row, last.column))
     }
 
-    /// How many of its cells are not below `last_row`.
     pub(crate) fn length_to_row(&self, last_row: i32) -> i32 {
         match self.along {
             Along::Rows => (last_row - self.row + 1).clamp(0, self.length.max(0)),
@@ -139,7 +136,6 @@ impl Vector {
         (line, first, first + self.length - 1)
     }
 
-    /// The cells from the place `first` to the place `last` of the line it is part of.
     pub(crate) fn between(&self, first: i32, last: i32) -> Vector {
         let (_, start, _) = self.place();
         Vector::new(self.at(first - start), last - first + 1, self.along)

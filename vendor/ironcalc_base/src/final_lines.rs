@@ -14,19 +14,17 @@ use crate::{
 // is 20 bytes and its map at most doubles it, so this is about 170 KB.
 const MAX_LINES: usize = 4096;
 
-/// The cells of rows and columns known to hold their final value while an evaluation runs: reading
-/// one evaluates nothing and gives the same whenever it is read, so a lookup may read only those it
-/// compares.
+// Reading one of these cells evaluates nothing and gives the same whenever it is read while the
+// evaluation runs, so a lookup may read only those it compares.
 #[derive(Default)]
-pub(crate) struct SettledLines {
+pub(crate) struct FinalLines {
     // The first and last places of one stretch of each.
     kept: HashMap<Line, (i32, i32)>,
     #[cfg(test)]
     walks: u32,
 }
 
-impl SettledLines {
-    // The part of `vector` that is not known, `None` when all of it is.
+impl FinalLines {
     fn unknown(&self, vector: Vector) -> Option<Vector> {
         let (line, first, last) = vector.place();
         let Some(&(from, to)) = self.kept.get(&line) else {
@@ -64,27 +62,26 @@ impl SettledLines {
 }
 
 impl Model<'_> {
-    /// Whether every cell of `vector` holds its final value.
-    pub(crate) fn is_settled(&mut self, vector: Vector) -> bool {
+    pub(crate) fn holds_final_values(&mut self, vector: Vector) -> bool {
         if !self.range_totals.is_enabled() || vector.length() < 1 {
             return false;
         }
-        let Some(unknown) = self.range_totals.settled_lines().unknown(vector) else {
+        let Some(unknown) = self.range_totals.final_lines().unknown(vector) else {
             return true;
         };
-        let is_settled = if self.lists_what_is_pending(unknown.length()) {
+        let is_final = if self.lists_what_is_pending(unknown.length()) {
             self.cells.iter().all(|(key, state)| {
                 matches!(state, CellState::Evaluated) || unknown.offset_of(*key).is_none()
             })
         } else {
             #[cfg(test)]
             self.range_totals.note_walk();
-            self.holds_only_settled(unknown)
+            self.has_only_final_cells(unknown)
         };
-        if is_settled {
-            self.range_totals.keep_settled(vector);
+        if is_final {
+            self.range_totals.keep_final(vector);
         }
-        is_settled
+        is_final
     }
 
     // Between full evaluations `cells` has every formula left to evaluate, and no array is one of
@@ -93,7 +90,7 @@ impl Model<'_> {
         self.settled && self.range_totals.is_active() && self.cells.len() as i64 <= i64::from(cells)
     }
 
-    fn holds_only_settled(&self, vector: Vector) -> bool {
+    fn has_only_final_cells(&self, vector: Vector) -> bool {
         let Some(worksheet) = self.workbook.worksheets.get(vector.sheet() as usize) else {
             return false;
         };
@@ -105,10 +102,10 @@ impl Model<'_> {
         worksheet
             .sheet_data
             .iter_between(first, last)
-            .all(|(row, column, cell)| self.is_cell_settled((vector.sheet(), row, column), cell))
+            .all(|(row, column, cell)| self.is_cell_final((vector.sheet(), row, column), cell))
     }
 
-    fn is_cell_settled(&self, key: CellKey, cell: &Cell) -> bool {
+    fn is_cell_final(&self, key: CellKey, cell: &Cell) -> bool {
         // Reading a cell of an array evaluates its anchor.
         if let Some((row, column)) = cell.spill_anchor() {
             let (sheet, _, _) = key;
@@ -119,20 +116,20 @@ impl Model<'_> {
                 .and_then(|worksheet| worksheet.sheet_data.get(row, column));
             return anchor.is_none_or(|anchor| {
                 anchor.spill_anchor().is_none()
-                    && self.is_formula_settled((sheet, row, column), anchor)
+                    && self.is_formula_final((sheet, row, column), anchor)
             });
         }
-        self.is_formula_settled(key, cell)
+        self.is_formula_final(key, cell)
     }
 
-    fn is_formula_settled(&self, key: CellKey, cell: &Cell) -> bool {
+    fn is_formula_final(&self, key: CellKey, cell: &Cell) -> bool {
         !cell.has_formula()
             || cell.is_cached_value()
             || matches!(self.cell_state(key, cell), Some(CellState::Evaluated))
     }
 
-    /// The value of a cell that [`Model::is_settled`] told of, as evaluating it would give it.
-    pub(crate) fn settled_value(&self, reference: CellReferenceIndex) -> CalcResult {
+    // Only for a cell of a vector that holds final values, where evaluating it gives the same.
+    pub(crate) fn final_value(&self, reference: CellReferenceIndex) -> CalcResult {
         #[cfg(test)]
         crate::test::util::note_cell_read();
         self.workbook
@@ -144,7 +141,7 @@ impl Model<'_> {
             })
     }
 
-    /// The values of the cells there are in `vector`, which is settled, with their offsets.
+    /// The values of the cells there are in `vector`, which holds final values, with their offsets.
     pub(crate) fn values_in(
         &self,
         vector: Vector,
@@ -162,9 +159,8 @@ impl Model<'_> {
             })
     }
 
-    /// The offset of the first or last cell of `vector`, which is settled, that passes `matches`.
-    /// The values are compared where they are stored.
-    pub(crate) fn settled_position(
+    // Only for a vector that holds final values.
+    pub(crate) fn final_position(
         &self,
         vector: Vector,
         from: SearchFrom,
@@ -208,7 +204,7 @@ mod tests {
 
     use std::mem::size_of;
 
-    use super::{Line, SettledLines, MAX_LINES};
+    use super::{FinalLines, Line, MAX_LINES};
     use crate::expressions::types::CellReferenceIndex;
     use crate::lookup_indexes::Vector;
     use crate::model::CellState;
@@ -229,7 +225,7 @@ mod tests {
 
     #[test]
     fn only_the_cells_not_known_are_looked_at() {
-        let mut lines = SettledLines::default();
+        let mut lines = FinalLines::default();
         assert_eq!(lines.unknown(rows(5, 9)), Some(rows(5, 9)));
         lines.keep(rows(5, 9));
         assert_eq!(lines.unknown(rows(5, 9)), None);
@@ -254,7 +250,7 @@ mod tests {
 
     #[test]
     fn stretches_that_touch_are_joined_and_of_two_apart_the_longer_stays() {
-        let mut lines = SettledLines::default();
+        let mut lines = FinalLines::default();
         lines.keep(rows(5, 9));
         lines.keep(rows(10, 12));
         lines.keep(rows(3, 4));
@@ -268,7 +264,7 @@ mod tests {
 
     #[test]
     fn no_more_lines_are_kept_than_fit_their_memory() {
-        let mut lines = SettledLines::default();
+        let mut lines = FinalLines::default();
         let most = MAX_LINES as i32;
         for column in 1..=most {
             lines.keep(in_column(column, 1, 2));
@@ -284,32 +280,32 @@ mod tests {
     }
 
     #[test]
-    fn a_vector_is_settled_once_its_formulas_and_spills_are_evaluated() {
+    fn a_vector_is_final_once_its_formulas_and_spills_are_evaluated() {
         let mut model = new_empty_model();
         model._set("A1", "1");
         model._set("A2", "=1+1");
         model._set("A9", "=SEQUENCE(3)");
         model.evaluate();
-        assert!(model.is_settled(rows(1, 20)));
+        assert!(model.holds_final_values(rows(1, 20)));
 
         // As when a full evaluation starts.
         model.settled = false;
         model.range_totals.start();
-        assert!(model.is_settled(rows(3, 8)));
-        assert!(!model.is_settled(rows(1, 2)));
-        assert!(!model.is_settled(rows(10, 10)));
+        assert!(model.holds_final_values(rows(3, 8)));
+        assert!(!model.holds_final_values(rows(1, 2)));
+        assert!(!model.holds_final_values(rows(10, 10)));
         model.cells.insert((0, 2, 1), CellState::Evaluating);
-        assert!(!model.is_settled(rows(1, 2)));
+        assert!(!model.holds_final_values(rows(1, 2)));
         model.cells.insert((0, 2, 1), CellState::Evaluated);
-        assert!(model.is_settled(rows(1, 8)));
+        assert!(model.holds_final_values(rows(1, 8)));
         model.cells.insert((0, 9, 1), CellState::Evaluated);
-        assert!(model.is_settled(rows(1, 1_048_576)));
+        assert!(model.holds_final_values(rows(1, 1_048_576)));
 
         // Known until a spill writes cells.
         model.cells.clear();
-        assert!(model.is_settled(rows(1, 1_048_576)));
+        assert!(model.holds_final_values(rows(1, 1_048_576)));
         model.range_totals.forget();
-        assert!(!model.is_settled(rows(1, 1_048_576)));
+        assert!(!model.holds_final_values(rows(1, 1_048_576)));
     }
 
     #[test]
@@ -322,14 +318,14 @@ mod tests {
         model.range_totals.start();
         model.cells.insert((0, 7, 1), CellState::Pending);
         model.cells.insert((0, 7, 2), CellState::Pending);
-        assert!(!model.is_settled(rows(1, 50)));
-        assert!(model.is_settled(rows(8, 50)));
+        assert!(!model.holds_final_values(rows(1, 50)));
+        assert!(model.holds_final_values(rows(8, 50)));
         model.cells.insert((0, 7, 1), CellState::Evaluated);
-        assert!(model.is_settled(rows(1, 50)));
-        assert_eq!(model.range_totals.settled_lines().walks, 0);
+        assert!(model.holds_final_values(rows(1, 50)));
+        assert_eq!(model.range_totals.final_lines().walks, 0);
         model.range_totals.forget();
         // Fewer cells than are pending are read themselves.
-        assert!(model.is_settled(rows(7, 7)));
-        assert_eq!(model.range_totals.settled_lines().walks, 1);
+        assert!(model.holds_final_values(rows(7, 7)));
+        assert_eq!(model.range_totals.final_lines().walks, 1);
     }
 }

@@ -19,7 +19,6 @@ pub(crate) enum BetweenSearches {
     Results,
 }
 
-/// The row or column that a call of a lookup function searches, blank where it has no cell.
 pub(crate) struct SearchedLine {
     source: Source,
     // Kept from the first sorted search that needs them.
@@ -87,7 +86,7 @@ impl SearchedLine {
 
     pub(crate) fn value(&self, model: &Model, index: usize) -> Cow<'_, CalcResult> {
         match &self.source {
-            Source::Cells(vector) => Cow::Owned(model.settled_value(vector.at(index as i32))),
+            Source::Cells(vector) => Cow::Owned(model.final_value(vector.at(index as i32))),
             Source::Values { read, .. } => match read.get(index) {
                 Some(value) => Cow::Borrowed(value),
                 None => Cow::Owned(CalcResult::EmptyCell),
@@ -135,7 +134,6 @@ impl SearchedLine {
         positions
     }
 
-    /// The first or last value that passes `matches`.
     pub(crate) fn position(
         &self,
         model: &Model,
@@ -143,7 +141,7 @@ impl SearchedLine {
         matches: &dyn Fn(ValueRef<'_>) -> bool,
     ) -> Option<usize> {
         let (read, length) = match &self.source {
-            Source::Cells(vector) => return model.settled_position(*vector, from, matches),
+            Source::Cells(vector) => return model.final_position(*vector, from, matches),
             Source::Values { read, length } => (read, *length),
         };
         let ends_in_match = read.len() < length && matches(ValueRef::Blank);
@@ -221,12 +219,10 @@ impl SearchedLine {
 }
 
 impl Model<'_> {
-    /// The cells of `vector` for the searches of one call.
-    ///
     /// Reading a cell evaluates it when it is pending, and finds a circle when it is being
     /// evaluated. A search that read only the cells it compares would do so in another order, or
     /// not at all, which changes the value of a circle: a vector with such cells is read whole
-    /// first. That settles it for the next searches, unless a circle or a spill was met.
+    /// first. Its cells are final for the next searches, unless a circle or a spill was met.
     pub(crate) fn searched_line(
         &mut self,
         vector: Vector,
@@ -235,7 +231,7 @@ impl Model<'_> {
         // A spill that a result brings while the spills are being put in order must not reach the
         // searches after it, as it does not reach the values already read.
         let may_change = between == BetweenSearches::Results && self.spill_reads.is_running();
-        if !may_change && self.is_settled(vector) {
+        if !may_change && self.holds_final_values(vector) {
             // Every cell counts for the limit on the work of a name, so what is refused does not
             // depend on how the cells are searched.
             self.count_cells_read(vector.length() as usize);
@@ -253,7 +249,7 @@ impl Model<'_> {
         let length = vector.length().max(0) as usize;
         self.count_cells_read(length - read.len());
         if length > 0 && before == (self.range_totals.times_forgotten(), self.circular_hits) {
-            self.range_totals.keep_settled(vector);
+            self.range_totals.keep_final(vector);
         }
         SearchedLine::reading(Source::Values { read, length })
     }

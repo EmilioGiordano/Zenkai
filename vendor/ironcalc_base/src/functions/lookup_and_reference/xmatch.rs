@@ -36,7 +36,6 @@ enum MatchMode {
     Regex = 3,
 }
 
-// The row or column XMATCH searches.
 struct Searched {
     // `None` for an array.
     vector: Option<Vector>,
