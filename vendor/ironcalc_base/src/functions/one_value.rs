@@ -43,6 +43,8 @@ pub(crate) enum OneValue {
     CellsOfAreas,
 }
 
+const FIELD_OF_A_DATABASE: OneValue = OneValue::ComputedAt(&[1]);
+
 impl OneValue {
     pub(crate) fn reads_one_value(self, kind: &Function, index: usize) -> bool {
         match self {
@@ -199,7 +201,7 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
 
         Function::Text | Function::Weekday => OneValue::EveryAfterFirst,
 
-        Function::Forecast | Function::ForecastLinear => OneValue::At(&[0]),
+        Function::Cell | Function::Forecast | Function::ForecastLinear => OneValue::At(&[0]),
         Function::Irr
         | Function::PercentileCompat
         | Function::PercentileExc
@@ -316,6 +318,18 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
             OneValue::ComputedAt(&[0, 1, 2])
         }
         Function::Xirr => OneValue::ComputedAt(&[2]),
+        Function::Daverage
+        | Function::Dcount
+        | Function::Dcounta
+        | Function::Dget
+        | Function::Dmax
+        | Function::Dmin
+        | Function::Dproduct
+        | Function::Dstdev
+        | Function::Dstdevp
+        | Function::Dsum
+        | Function::Dvar
+        | Function::Dvarp => FIELD_OF_A_DATABASE,
 
         Function::Averageif
         | Function::Averageifs
@@ -809,6 +823,10 @@ impl Model<'_> {
         let mut reread = RereadSize::default();
         let mut ranges = Vec::new();
         for &index in &fixed {
+            // CELL asks about the reference itself, which its value would no longer name.
+            if *kind == Function::Cell {
+                break;
+            }
             let value = self.evaluate_node_in_context(&args[index], cell);
             if let CalcResult::Range { left, right } = value {
                 ranges.push(FixedRange { index, left, right });
@@ -1105,6 +1123,10 @@ impl Model<'_> {
     // that read these ranges skip, except XNPV and XIRR: they cut whole columns and rows only.
     // SERIESSUM tells the power of a coefficient by its place, so its rows keep their width.
     fn cut_at_used_area(&self, kind: &Function, ranges: &mut [FixedRange]) {
+        // A blank row of criteria lets every row through, so it is not past the end.
+        if one_value_rule(kind) == Some(FIELD_OF_A_DATABASE) {
+            return;
+        }
         let is_strict = matches!(kind, Function::Xnpv | Function::Xirr);
         let Some(last) = ranges.first().map(|range| range.right) else {
             return;
