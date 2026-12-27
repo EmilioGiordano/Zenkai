@@ -63,7 +63,8 @@ fn longest_line(text: &str) -> usize {
 
 fn cell_height(view: &CellView, width: f32, default_height: f32) -> f32 {
     let rotated = rotated_height(view.style.rotation, &view.text).unwrap_or(default_height);
-    let lines = if view.style.wrap && view.kind == ValueKind::Text {
+    let wraps = view.style.wrap && view.style.rotation != Rotation::Stacked;
+    let lines = if wraps && view.kind == ValueKind::Text {
         wrapped_lines(&view.text, width)
     } else {
         1.0
@@ -640,6 +641,16 @@ mod tests {
         );
         assert_eq!(rotated_height(Rotation::Off, "abc"), None);
         assert_eq!(rotated_height(Rotation::Kept(200), "abc"), None);
+    }
+
+    #[test]
+    fn a_stacked_cell_that_wraps_takes_the_height_of_its_longest_line() {
+        let mut book = book_with(&[("A1", "ab\ncd\nef\ngh"), ("B1", "x")]);
+        turned(&mut book, "A1", Rotation::Stacked);
+        wrapped(&mut book, "A1");
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 0)]).unwrap();
+        let wanted = rotated_height(Rotation::Stacked, "ab").unwrap();
+        assert_eq!(heights(&book), [(0, wanted)]);
     }
 
     #[test]
