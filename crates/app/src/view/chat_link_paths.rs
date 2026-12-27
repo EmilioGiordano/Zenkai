@@ -42,10 +42,10 @@ fn a_web_link_of_the_agent_asks_first(cx: &mut TestAppContext) {
     let url = "https://example.com/report";
     let mut app = click_a_link_of_the_agent(cx, url);
     assert_eq!(app.opened_url(), None);
-    app.answer_prompt(&t!("button.cancel"));
+    app.answer_prompt(t!("button.cancel"));
     assert_eq!(app.opened_url(), None);
     app.click_center("chat-answer");
-    app.answer_prompt(&t!("markdown.link.open_browser"));
+    app.answer_prompt(t!("markdown.link.open_browser"));
     assert_eq!(app.opened_url().as_deref(), Some(url));
 }
 
