@@ -147,6 +147,15 @@ enum Lines {
     Columns,
 }
 
+// Unlike XLOOKUP and XMATCH, which find a blank cell, the older lookups look for 0.
+fn blank_as_zero(lookup_value: &CalcResult) -> &CalcResult {
+    static ZERO: CalcResult = CalcResult::Number(0.0);
+    match lookup_value {
+        CalcResult::EmptyCell | CalcResult::EmptyArg => &ZERO,
+        value => value,
+    }
+}
+
 /// Finds the 0-based index of `lookup_value` within `search_vector`.
 /// When `is_sorted` is true a binary search is used (assuming ascending order)
 /// returning the largest value smaller than or equal to the target; otherwise a
@@ -165,8 +174,6 @@ fn lookup_index(
     } else {
         let result_matches = match lookup_value {
             CalcResult::String(s) => wildcard_matcher(s),
-            // Unlike XLOOKUP, VLOOKUP and HLOOKUP do not find a blank cell for a blank value.
-            CalcResult::EmptyCell => return None,
             _ => exact_matcher(lookup_value),
         };
         search_vector.iter().position(result_matches)
@@ -542,8 +549,8 @@ impl<'a> Model<'a> {
         let match_range = self.evaluate_node_in_context(&args[1], cell);
         let mut vector = None;
         self.per_criteria(vec![target, match_type], cell, |model, values, _| {
-            let found =
-                model.match_position(&values[0], &values[1], &match_range, &mut vector, cell);
+            let target = blank_as_zero(&values[0]);
+            let found = model.match_position(target, &values[1], &match_range, &mut vector, cell);
             match found {
                 Ok(Some(position)) => CalcResult::Number(position as f64 + 1.0),
                 Ok(None) => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
@@ -563,13 +570,6 @@ impl<'a> Model<'a> {
     ) -> Result<Option<usize>, CalcResult> {
         if target.is_error() {
             return Err(target.clone());
-        }
-        if matches!(target, CalcResult::EmptyCell) {
-            return Err(CalcResult::new_error(
-                Error::NA,
-                cell,
-                "Cannot match empty cell".to_string(),
-            ));
         }
         let match_type = self.cast_to_number(match_type.clone(), cell)? as i32;
         if let (0, CalcResult::Range { left, right }) = (match_type, match_range) {
@@ -705,7 +705,14 @@ impl<'a> Model<'a> {
             if index < 1 || index > last {
                 return CalcResult::new_error(Error::REF, cell, "Invalid reference".to_string());
             }
-            match table.find(model, &values[0], is_sorted, lines, &mut vector, cell) {
+            match table.find(
+                model,
+                blank_as_zero(&values[0]),
+                is_sorted,
+                lines,
+                &mut vector,
+                cell,
+            ) {
                 Some(found) => match lines {
                     Lines::Rows => table.get(model, found as i32, index - 1, cell),
                     Lines::Columns => table.get(model, index - 1, found as i32, cell),
@@ -769,7 +776,8 @@ impl<'a> Model<'a> {
                 if targets[0].is_error() {
                     return targets[0].clone();
                 }
-                let Some(position) = lookup_index(&targets[0], &lookup_vector, true) else {
+                let Some(position) = lookup_index(blank_as_zero(&targets[0]), &lookup_vector, true)
+                else {
                     return not_found();
                 };
                 if result_vector.is_none() {
@@ -810,7 +818,14 @@ impl<'a> Model<'a> {
             if targets[0].is_error() {
                 return targets[0].clone();
             }
-            match table.find(model, &targets[0], true, lines, &mut vector, cell) {
+            match table.find(
+                model,
+                blank_as_zero(&targets[0]),
+                true,
+                lines,
+                &mut vector,
+                cell,
+            ) {
                 Some(found) => match lines {
                     Lines::Rows => table.get(model, found as i32, table.columns() - 1, cell),
                     Lines::Columns => table.get(model, table.rows() - 1, found as i32, cell),
