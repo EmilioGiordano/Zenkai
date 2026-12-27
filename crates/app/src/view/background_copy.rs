@@ -30,7 +30,7 @@ impl Workspace {
         let Some(started) = self.copy_stamp() else {
             return;
         };
-        self.running_copy.start(started.document);
+        self.running_copy.start(started.document, cut);
         let cancel = self.running_copy.cancel();
         self.start_long_job(LongJob::Calculating, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -66,10 +66,24 @@ impl Workspace {
     // user is told that nothing was copied.
     pub(super) fn cancel_copy_of(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
         if self.running_copy.reads(id) {
+            let reason = if self.running_copy.is_cut() {
+                t!("notice.cut_cancelled")
+            } else {
+                t!("notice.copy_cancelled")
+            };
             self.running_copy.supersede();
-            self.waiting_paste = None;
-            self.notify(Severity::Warning, t!("notice.copy_cancelled"), cx);
+            self.notify_copy_failed(&reason, cx);
         }
+    }
+
+    // One notice for the copy and for the paste that waited for it.
+    fn notify_copy_failed(&mut self, reason: &str, cx: &mut Context<Self>) {
+        let text = if self.waiting_paste.take().is_some() {
+            format!("{reason} {}", t!("notice.nothing_pasted"))
+        } else {
+            reason.to_string()
+        };
+        self.notify(Severity::Warning, text, cx);
     }
 
     // Its workbook is closed or off screen, so only its text is left, as after a copy that
