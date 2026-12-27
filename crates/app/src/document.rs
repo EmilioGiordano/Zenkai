@@ -447,6 +447,12 @@ impl Document {
         self.queue(edit);
     }
 
+    // As if the user had paused, which is what an autosave waits for.
+    #[cfg(test)]
+    pub fn pause_editing_in_test(&mut self) {
+        self.last_edited = None;
+    }
+
     fn queue(&mut self, edit: Edit) {
         self.edit_count += 1;
         self.last_edited = Some(Instant::now());

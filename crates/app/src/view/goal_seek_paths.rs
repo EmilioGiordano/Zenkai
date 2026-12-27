@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui_kit::{ClipboardItem, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
@@ -6,11 +7,13 @@ use zenkai_types::{CellPos, SheetId};
 
 use super::goal_seek::Session;
 use super::harness::Harness;
+use super::move_copy_paths::block_editing;
 use super::{Overwrite, SAVE_AGAIN_POLL};
 use crate::actions;
 use crate::csv_options::CsvBinding;
 use crate::document::{ChangedFile, FileJob};
 use crate::pending_save::{AfterJob, JobEnd};
+use crate::recovery;
 use crate::whole_history;
 use zenkai_i18n::t;
 
@@ -404,4 +407,50 @@ fn saving_a_csv_over_the_preview_is_refused(cx: &mut TestAppContext) {
     });
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "2,6\n");
     assert_save_refused(&mut app, "csv");
+}
+
+fn autosave_after_a_pause(app: &mut Harness<'_>, recovery_directory: &Path) -> PathBuf {
+    let copy = app.update_in(|workspace, window, cx| {
+        workspace.recovery_dir = Some(recovery_directory.to_path_buf());
+        let id = workspace.documents.active_id().unwrap();
+        workspace
+            .documents
+            .get_mut(id)
+            .unwrap()
+            .pause_editing_in_test();
+        workspace.autosave(id, Duration::ZERO, window, cx);
+        recovery::document_file(recovery_directory, id)
+    });
+    app.settle();
+    copy
+}
+
+#[gpui_kit::test]
+fn an_autosave_writes_no_copy_of_the_preview(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(cx, tripled());
+    solve_b1_to_twelve(&mut app);
+    let copy = autosave_after_a_pause(&mut app, directory.path());
+    assert!(!copy.exists(), "the solution is not the user's yet");
+    app.dispatch(actions::KeepGoalSeek);
+    autosave_after_a_pause(&mut app, directory.path());
+    let stored: f64 = stored_a1(&copy).parse().unwrap();
+    assert!((stored - 4.0).abs() < 1e-6, "the copy holds {stored}");
+}
+
+// The solution gives way to the search, or what the search found could not be written.
+#[gpui_kit::test]
+fn a_solution_found_while_numbers_are_searched_is_not_shown_and_says_so(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, tripled());
+    app.select("B1");
+    app.dispatch(actions::GoalSeek);
+    type_into_entry(&mut app, "12", "A1");
+    block_editing(&mut app);
+    app.dispatch(actions::ApplyGoalSeek);
+    assert!(is_idle(&mut app));
+    assert_eq!(app.input("A1"), "2");
+    assert!(
+        app.notice_texts()
+            .contains(&t!("goal.not_shown").to_string())
+    );
 }
