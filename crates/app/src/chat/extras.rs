@@ -68,6 +68,11 @@ impl ChatPanel {
         .detach();
     }
 
+    #[cfg(test)]
+    pub(crate) fn writes_history(&self) -> bool {
+        !self.history_saves.is_closed()
+    }
+
     pub(super) fn remember_conversation(&mut self, first_message: &str, cx: &mut Context<Self>) {
         if self.title.is_some() {
             return;
