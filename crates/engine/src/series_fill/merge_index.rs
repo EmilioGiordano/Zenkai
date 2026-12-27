@@ -1,15 +1,47 @@
-use zenkai_types::{Range, RowIdx};
+use zenkai_types::{ColIdx, Range, RowIdx};
 
 struct Entry {
     merge: Range,
     order: usize,
 }
 
-// Merges sorted by first row, with the last row any merge of a subtree reaches stored at the
-// subtree's middle entry, so a run only visits the merges near its rows.
+// What the merges of a subtree reach between them.
+#[derive(Clone, Copy)]
+struct Reach {
+    last_row: RowIdx,
+    first_col: ColIdx,
+    last_col: ColIdx,
+}
+
+impl Reach {
+    fn of(merge: &Range) -> Reach {
+        Reach {
+            last_row: merge.end.row,
+            first_col: merge.start.col,
+            last_col: merge.end.col,
+        }
+    }
+
+    fn with(self, other: Reach) -> Reach {
+        Reach {
+            last_row: self.last_row.max(other.last_row),
+            first_col: self.first_col.min(other.first_col),
+            last_col: self.last_col.max(other.last_col),
+        }
+    }
+
+    fn misses(&self, run: &Range) -> bool {
+        self.last_row < run.start.row
+            || self.last_col < run.start.col
+            || self.first_col > run.end.col
+    }
+}
+
+// Merges sorted by first row and column, with the reach of a subtree stored at its middle entry,
+// so a run only visits the merges near its rows and columns.
 pub(super) struct MergeIndex {
     entries: Vec<Entry>,
-    reach: Vec<RowIdx>,
+    reach: Vec<Reach>,
 }
 
 impl MergeIndex {
@@ -19,10 +51,13 @@ impl MergeIndex {
             .enumerate()
             .map(|(order, merge)| Entry { merge, order })
             .collect();
-        entries.sort_by_key(|entry| entry.merge.start.row);
-        let mut reach: Vec<RowIdx> = entries.iter().map(|entry| entry.merge.end.row).collect();
+        entries.sort_by_key(|entry| (entry.merge.start.row, entry.merge.start.col));
+        let mut reach: Vec<Reach> = entries
+            .iter()
+            .map(|entry| Reach::of(&entry.merge))
+            .collect();
         if !entries.is_empty() {
-            reach_of(&entries, &mut reach, 0, entries.len());
+            reach_of(&mut reach, 0, entries.len());
         }
         MergeIndex { entries, reach }
     }
@@ -39,7 +74,7 @@ impl MergeIndex {
             return;
         }
         let middle = from + (to - from) / 2;
-        if self.reach[middle] < run.start.row {
+        if self.reach[middle].misses(&run) {
             return;
         }
         self.search(from, middle, run, best);
@@ -54,23 +89,25 @@ impl MergeIndex {
     }
 }
 
-fn reach_of(entries: &[Entry], reach: &mut [RowIdx], from: usize, to: usize) -> RowIdx {
+fn reach_of(reach: &mut [Reach], from: usize, to: usize) -> Reach {
     let middle = from + (to - from) / 2;
-    let mut top = entries[middle].merge.end.row;
+    let mut all = reach[middle];
     if from < middle {
-        top = top.max(reach_of(entries, reach, from, middle));
+        all = all.with(reach_of(reach, from, middle));
     }
     if middle + 1 < to {
-        top = top.max(reach_of(entries, reach, middle + 1, to));
+        all = all.with(reach_of(reach, middle + 1, to));
     }
-    reach[middle] = top;
-    top
+    reach[middle] = all;
+    all
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use proptest::prelude::*;
-    use zenkai_types::{CellPos, ColIdx};
+    use zenkai_types::{CellPos, MAX_COLS, MAX_ROWS};
 
     use super::*;
 
@@ -105,5 +142,22 @@ mod tests {
                 prop_assert_eq!(index.first_intersecting(run), scanned);
             }
         }
+    }
+
+    #[test]
+    fn merges_beside_the_run_are_not_visited_one_by_one() {
+        let filled = MAX_COLS / 2;
+        let merges = (0..MAX_COLS)
+            .filter(|col| *col != filled)
+            .map(|col| range(0, col, MAX_ROWS - 1, col))
+            .collect();
+        let started = Instant::now();
+        let index = MergeIndex::new(merges);
+        for row in 0..200_000 {
+            let run = range(row, filled, row, filled);
+            assert_eq!(index.first_intersecting(run), None);
+        }
+        // One by one they are three thousand million.
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

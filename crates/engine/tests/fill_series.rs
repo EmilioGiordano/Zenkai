@@ -571,3 +571,41 @@ fn a_cancel_during_the_check_of_the_runs_writes_nothing() {
     assert_eq!(inputs(&book, "A2:A3"), ["", ""]);
     assert_eq!(book.undo_depth(), depth);
 }
+
+// The one filled cell is walked without a look at the flag, and the one run is past what is
+// checked between two.
+#[test]
+fn a_cancel_during_the_check_of_an_autofill_writes_nothing() {
+    let mut book = merge_at_the_end_of_a_4000_cell_series();
+    let request = down("A1:A5000", SeriesType::AutoFill, 1.0, None);
+    assert_eq!(
+        refusal(&mut book, request),
+        SeriesRefusal::Merged(range("A4001:B4002"))
+    );
+    let depth = book.undo_depth();
+    let cancelled = book.fill_series(SHEET, request, &AtomicBool::new(true), &AtomicU64::new(0));
+    assert!(matches!(cancelled, Err(EngineError::Cancelled)));
+    assert_eq!(inputs(&book, "A2:A3"), ["", ""]);
+    assert_eq!(book.undo_depth(), depth);
+}
+
+#[test]
+fn only_a_merge_the_series_runs_into_refuses_it() {
+    let mut book = opened(|sheet| {
+        let format = rust_xlsxwriter::Format::new();
+        sheet.write_number(0, 1, 1.0).unwrap();
+        sheet.write_number(0, 2, 1.0).unwrap();
+        for (top, left, bottom, right) in [(0, 0, 20, 0), (0, 3, 20, 4), (11, 1, 12, 2)] {
+            sheet
+                .merge_range(top, left, bottom, right, "", &format)
+                .unwrap();
+        }
+    });
+    let request = |a1| down(a1, SeriesType::Linear, 1.0, None);
+    assert_eq!(
+        refusal(&mut book, request("B1:C12")),
+        SeriesRefusal::Merged(range("B12:C13"))
+    );
+    assert_eq!(fill(&mut book, request("B1:C11")).unwrap().cells(), 20);
+    assert_eq!(numbers(&book, "C11"), [Some(11.0)]);
+}
