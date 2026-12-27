@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -23,7 +23,7 @@ use crate::carried_moves::{Counts, Restored};
 use crate::circular_errors::{CircularErrors, load_calculation};
 use crate::error::EngineError;
 use crate::external_links::NamedLinks;
-use crate::file::{Unsupported, create_temp, remove_temp};
+use crate::file::{Unsupported, create_temp, remove_temp, replace_with};
 use crate::fingerprint::{BookPrint, SheetPrint, book_print, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::preflight::run_with_engine_stack;
@@ -946,11 +946,7 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
     }
     // A write by another program between the last check and the rename goes unnoticed: the
     // check and the rename cannot be one atomic step.
-    let renamed = tracing::info_span!("save_rename").in_scope(|| fs::rename(&temp, &path));
-    if let Err(source) = renamed {
-        remove_temp(&temp);
-        return Err(EngineError::Write { path, source });
-    }
+    tracing::info_span!("save_rename").in_scope(|| replace_with(&temp, &path))?;
     if let Some(mut contents) = adoption {
         if let Some(base) = &held {
             contents.keep_zooms_of(&base.contents, &refused.zooms);

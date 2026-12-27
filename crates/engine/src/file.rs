@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::error::EngineError;
 use crate::preflight;
 use crate::saved::{FileOnDisk, KnownFile, Stamp};
+use crate::stale_temps::remove_stale_temps;
 use crate::workbook::Workbook;
 use crate::xlsx_read::{self, XlsxReader};
 
@@ -251,13 +252,18 @@ pub fn write_atomic(
         remove_temp(&temp);
         return Err(error);
     }
-    if let Err(source) = fs::rename(&temp, path) {
-        remove_temp(&temp);
+    replace_with(&temp, path)
+}
+
+pub(crate) fn replace_with(temp: &Path, path: &Path) -> Result<(), EngineError> {
+    if let Err(source) = fs::rename(temp, path) {
+        remove_temp(temp);
         return Err(EngineError::Write {
             path: path.to_path_buf(),
             source,
         });
     }
+    remove_stale_temps(path);
     Ok(())
 }
 
@@ -297,7 +303,7 @@ thread_local! {
 
 // A killed save leaves its temp file behind. Every attempt takes a fresh name and
 // `create_new` still refuses a file we did not create, so a leftover is skipped, never
-// reused or deleted.
+// reused. `remove_stale_temps` removes it once it is old.
 pub(crate) fn create_temp(path: &Path) -> Result<(fs::File, PathBuf), EngineError> {
     #[cfg(not(test))]
     return create_temp_counting(path, &TEMP_COUNTER);
