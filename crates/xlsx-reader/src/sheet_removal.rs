@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 
+use ironcalc::base::types::SheetState;
+
 use crate::base::{
     BasePackage, CONTENT_TYPES_PART, MAIN_NAMESPACE, WORKBOOK_PART, WORKBOOK_RELS_PART, main_child,
 };
@@ -12,7 +14,8 @@ use crate::external_links::OFFICE_RELATIONSHIPS;
 use crate::links::{MAX_RELATIONSHIPS_BYTES, resolve};
 use crate::shared_strings::SHARED_STRINGS_PART;
 use crate::sheet_list::{
-    attribute_edit, by_place, check_names_follow, check_workbook_follows, edited, parsed,
+    SheetStates, attribute_edit, by_place, check_names_follow, check_workbook_follows, edited,
+    parsed,
 };
 use crate::splice::{
     RowFormulas, SheetRenames, cannot_splice, is_cannot_splice, names_renamed_sheet,
@@ -197,8 +200,13 @@ fn opened_after(place_now: &[Option<usize>], left: &[bool]) -> Vec<usize> {
     opened.into_iter().map(first).collect()
 }
 
-// The workbook part without the sheets of `ids`, and the relationships that led to them.
-fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, HashSet<String>)> {
+// The workbook part without the sheets of `ids`, and the relationships that led to them. `states`
+// are the sheets hidden or shown since, which the part does not tell yet.
+fn without_listed(
+    text: &str,
+    ids: &HashSet<u32>,
+    states: &SheetStates,
+) -> io::Result<(String, HashSet<String>)> {
     let document = parsed(text)?;
     let sheets = main_child(&document, "sheets")
         .map_err(cannot_splice)?
@@ -225,7 +233,15 @@ fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, HashSet
         if !ids.contains(&id) {
             kept_by.insert(relationship.to_string());
             place_now.push(Some(left.len()));
-            left.push(matches!(sheet.attribute("state"), None | Some("visible")));
+            // One hidden since still counts: `SheetStates::written_in` then opens the window on the
+            // sheet selected now.
+            let shown = |(changed, state): &(u32, SheetState)| {
+                *changed == id && *state == SheetState::Visible
+            };
+            left.push(
+                matches!(sheet.attribute("state"), None | Some("visible"))
+                    || states.changed.iter().any(shown),
+            );
             continue;
         }
         place_now.push(None);
@@ -314,6 +330,7 @@ impl BasePackage {
     pub fn without_sheets(
         &mut self,
         removed: &[RemovedSheet],
+        states: &SheetStates,
         worksheets: &HashSet<&str>,
         written_whole: &HashSet<&str>,
         rewritten: &HashMap<String, Vec<u8>>,
@@ -329,7 +346,7 @@ impl BasePackage {
         let (workbook_name, workbook) = self
             .text_of(WORKBOOK_PART, rewritten)
             .map_err(io::Error::other)?;
-        let (workbook, led_by) = without_listed(&workbook, &ids)?;
+        let (workbook, led_by) = without_listed(&workbook, &ids, states)?;
         let (relationships_name, lists) = self
             .text_of(WORKBOOK_RELS_PART, rewritten)
             .map_err(io::Error::other)?;
@@ -536,6 +553,10 @@ mod tests {
         r#"<sheet name="Three" sheetId="3" r:id="c"/>"#,
     ];
 
+    fn unchanged() -> SheetStates {
+        SheetStates::default()
+    }
+
     #[test]
     fn what_tells_a_sheet_by_its_place_follows() {
         let names = |of_two: &str, place: usize| {
@@ -549,7 +570,7 @@ mod tests {
             &THREE.concat(),
             &names(of_two, 2),
         );
-        let (after, led_by) = without_listed(&before, &HashSet::from([7])).unwrap();
+        let (after, led_by) = without_listed(&before, &HashSet::from([7]), &unchanged()).unwrap();
         let expected = workbook(
             r#"<workbookView firstSheet="1" activeTab="1"/><workbookView activeTab="1"/><workbookView activeTab="0"/>"#,
             &[THREE[0], THREE[2]].concat(),
@@ -570,7 +591,8 @@ mod tests {
         ] {
             let view = |active: usize| format!(r#"<workbookView activeTab="{active}"/>"#);
             let before = workbook(&view(active), &sheets.concat(), "");
-            let (after, _) = without_listed(&before, &HashSet::from([deleted])).unwrap();
+            let (after, _) =
+                without_listed(&before, &HashSet::from([deleted]), &unchanged()).unwrap();
             assert!(
                 after.contains(&view(expected)),
                 "{active} {deleted}: {after}"
@@ -582,7 +604,7 @@ mod tests {
     fn the_last_name_takes_the_list_with_it() {
         let names = r#"<definedNames><definedName name="M" localSheetId="0">2</definedName></definedNames>"#;
         let before = workbook("", &THREE.concat(), names);
-        let (after, _) = without_listed(&before, &HashSet::from([1])).unwrap();
+        let (after, _) = without_listed(&before, &HashSet::from([1]), &unchanged()).unwrap();
         assert_eq!(after, workbook("", &[THREE[1], THREE[2]].concat(), ""));
     }
 
@@ -603,7 +625,8 @@ mod tests {
             (THREE.concat().replace(r#""b""#, r#""a""#), "", vec![7]),
         ] {
             let text = workbook("", &sheets, more);
-            let error = without_listed(&text, &ids.into_iter().collect()).unwrap_err();
+            let error =
+                without_listed(&text, &ids.into_iter().collect(), &unchanged()).unwrap_err();
             assert!(is_cannot_splice(&error), "{error}");
         }
     }
@@ -737,6 +760,7 @@ mod tests {
         let worksheets = HashSet::from(["xl/worksheets/sheet1.xml"]);
         BasePackage::open(&path).unwrap().without_sheets(
             &[removed],
+            &unchanged(),
             &worksheets,
             &HashSet::new(),
             rewritten,

@@ -510,7 +510,15 @@ struct DeletedSheet {
     from: usize,
     held: Option<SheetSettings>,
     zoom: Option<SheetZoom>,
-    source: Option<u32>,
+    source: Option<CopySource>,
+}
+
+// The sheet a copy was made from, which had `sheet_id` when `deletion` was the last one: a new
+// sheet can take the id of a deleted one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CopySource {
+    pub(crate) sheet_id: u32,
+    deletion: u64,
 }
 
 // The settings carried for every sheet, by IronCalc's sheet id so they follow a sheet
@@ -522,7 +530,7 @@ pub struct Carried {
     // The zoom of the sheets shown at another one than their settings hold.
     zooms: HashMap<u32, SheetZoom>,
     // The sheet each copy was made from.
-    copy_sources: HashMap<u32, u32>,
+    copy_sources: HashMap<u32, CopySource>,
     deleted: Vec<DeletedSheet>,
     undeleted: Vec<DeletedSheet>,
     deletions: u64,
@@ -647,7 +655,7 @@ impl Carried {
             .map_or_else(SheetZoom::default, |settings| zoom_of(&settings.view))
     }
 
-    pub(crate) fn copy_sources(&self) -> &HashMap<u32, u32> {
+    pub(crate) fn copy_sources(&self) -> &HashMap<u32, CopySource> {
         &self.copy_sources
     }
 
@@ -1128,6 +1136,10 @@ impl Carried {
             Some(copy) => self.sheets.insert(id, copy),
             None => self.sheets.remove(&id),
         };
+        let source = CopySource {
+            sheet_id: source,
+            deletion: self.deletion(),
+        };
         self.deleted.push(DeletedSheet {
             id,
             deletion: None,
@@ -1243,6 +1255,18 @@ impl Carried {
             .iter()
             .any(|sheet| sheet.id == id && sheet.deletion > Some(deletion))
             || self.dropped_deletions.get(&id) > Some(&deletion)
+    }
+
+    // Whether a copy was made from the sheet a file held under that id when `deletion` was the
+    // last one, and not from a later sheet that took the id.
+    pub(crate) fn copied_from_file(&self, source: &CopySource, deletion: u64) -> bool {
+        let between = |at: u64| deletion < at && at <= source.deletion;
+        let in_history = self
+            .deleted
+            .iter()
+            .any(|sheet| sheet.id == source.sheet_id && sheet.deletion.is_some_and(between));
+        let dropped = self.dropped_deletions.get(&source.sheet_id).copied();
+        !in_history && !dropped.is_some_and(between)
     }
 
     // The ids of the sheets deleted after `deletion` was the last one. Nothing once that one was
