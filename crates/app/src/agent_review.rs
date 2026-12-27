@@ -441,14 +441,12 @@ impl Review {
             .collect()
     }
 
-    // The change of `cell`, with those of the other cells of the array formula that was there:
-    // they can only come back together.
+    // The change of `cell`, with those that can only stay or come back with it: the other cells of
+    // the array formula that was there, and a formula with the cells it spills over.
     pub fn change_at(&self, cell: CellRef) -> Option<Batch> {
-        let (batch, chosen) = self.find(cell)?;
-        let array = shared_array(chosen);
-        let is_chosen = |change: &&Arc<CellChange>| {
-            change.cell == cell || (array.is_some() && shared_array(change) == array)
-        };
+        let (batch, _) = self.find(cell)?;
+        let together = cells_together(batch.cells(), cell);
+        let is_chosen = |change: &&Arc<CellChange>| together.contains(&change.cell);
         let cells = batch.cells().iter().filter(is_chosen).cloned().collect();
         Some(Batch {
             agent: batch.agent.clone(),
@@ -629,6 +627,39 @@ fn still_written(workbook: &Workbook, change: &CellChange) -> bool {
 fn shared_array(change: &CellChange) -> Option<(SheetId, CellPos)> {
     let start = change.before.shared_array(change.cell.pos)?;
     Some((change.cell.sheet, start))
+}
+
+fn cells_together(changes: &[Arc<CellChange>], chosen: CellRef) -> HashSet<CellRef> {
+    let mut groups: HashMap<CellRef, Vec<CellRef>> = HashMap::new();
+    let mut groups_of: HashMap<CellRef, Vec<CellRef>> = HashMap::new();
+    let written: HashSet<CellRef> = changes.iter().map(|change| change.cell).collect();
+    for change in changes {
+        let array = shared_array(change).map(|(sheet, pos)| CellRef { sheet, pos });
+        // The formula of the user may spill where the agent only cleared the cells.
+        let formula = change
+            .after
+            .spill()
+            .map(|(pos, _)| CellRef { pos, ..change.cell })
+            .filter(|formula| written.contains(formula));
+        for start in array.into_iter().chain(formula) {
+            for cell in [start, change.cell] {
+                groups.entry(start).or_default().push(cell);
+                groups_of.entry(cell).or_default().push(start);
+            }
+        }
+    }
+    let mut together = HashSet::from([chosen]);
+    let mut pending = vec![chosen];
+    while let Some(cell) = pending.pop() {
+        for start in groups_of.remove(&cell).unwrap_or_default() {
+            for other in groups.remove(&start).unwrap_or_default() {
+                if together.insert(other) {
+                    pending.push(other);
+                }
+            }
+        }
+    }
+    together
 }
 
 fn is_whole_array(changes: &[&Arc<CellChange>]) -> bool {
@@ -1192,6 +1223,73 @@ mod tests {
             reject_unchanged(&mut workbook, &[change]).unwrap();
         }
         assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["7", "8", "9"]);
+    }
+
+    #[test]
+    fn a_formula_and_the_cells_it_spills_over_are_kept_or_rejected_together() {
+        let written_over = || {
+            let mut workbook = Workbook::new_empty().unwrap();
+            let rows = ["7", "8", "9", "10"].map(|text| vec![text.to_string()]);
+            workbook.set_inputs(SHEET, cell("A1").pos, &rows).unwrap();
+            let written: &[&[&str]] = &[&["=SEQUENCE(3)"], &[""], &[""], &["x"]];
+            let review = review_of(write_over(&mut workbook, "A1", written));
+            (workbook, review)
+        };
+        for chosen in ["A1", "A2", "A3"] {
+            let (mut workbook, mut review) = written_over();
+            review.keep(cell(chosen));
+            assert_eq!(review.marks(SHEET), HashSet::from([cell("A4").pos]));
+            reject_all(&review, &mut workbook).unwrap();
+            assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+            assert_eq!(workbook.input(SHEET, cell("A4").pos), "10");
+
+            let (mut workbook, review) = written_over();
+            let changes = review.change_at(cell(chosen)).unwrap();
+            changes.reject(&mut workbook).unwrap();
+            assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["7", "8", "9"]);
+            assert_eq!(workbook.input(SHEET, cell("A4").pos), "x");
+        }
+    }
+
+    #[test]
+    fn cells_cleared_for_the_formula_of_the_user_come_back_one_by_one() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        let rows = ["=SEQUENCE(3)", "8", "9"].map(|text| vec![text.to_string()]);
+        workbook.set_inputs(SHEET, cell("A1").pos, &rows).unwrap();
+        let review = review_of(write_over(&mut workbook, "A2", &[&[""], &[""]]));
+        assert_eq!(shown(&workbook, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+        let changes = review.change_at(cell("A2")).unwrap();
+        assert_eq!(changes.cells().len(), 1);
+        changes.reject(&mut workbook).unwrap();
+        assert_eq!(workbook.input(SHEET, cell("A2").pos), "8");
+    }
+
+    // The formula of the agent spills over the first cell of an array it also wrote over.
+    #[test]
+    fn an_array_under_a_spill_comes_back_whole_with_the_formula() {
+        let (_, review) = array_written_over();
+        let mut changes: Vec<CellChange> = review
+            .current()
+            .unwrap()
+            .cells()
+            .iter()
+            .map(|change| change.as_ref().clone())
+            .collect();
+        let mut spilling = Workbook::new_empty().unwrap();
+        let written = write_over(&mut spilling, "A1", &[&["=SEQUENCE(2)"]]);
+        for (at, after) in [
+            ("A1", &written[0].after),
+            ("A2", &spilling.cell_entry(SHEET, cell("A2").pos)),
+        ] {
+            let change = changes.iter_mut().find(|change| change.cell == cell(at));
+            change.unwrap().after = after.clone();
+        }
+        let review = review_of(changes);
+        for chosen in ["A1", "A2", "A3"] {
+            let together = review.change_at(cell(chosen)).unwrap();
+            let cells: Vec<CellRef> = together.cells().iter().map(|c| c.cell).collect();
+            assert_eq!(cells, ["A1", "A2", "A3"].map(cell), "{chosen}");
+        }
     }
 
     #[test]

@@ -21,8 +21,9 @@ use super::{Severity, Workspace};
 use crate::actions::{
     ApplyFillSeries, ApplyGoalSeek, ApplyPasteSpecial, ApplyRemoveDuplicates, CloseGoalSeek,
     ConfirmFillSeries, Copy, Cut, DeleteRows, DeleteSheet, DuplicateSheet, FillDown, FillSeries,
-    GoalSeek, InsertColumns, InsertRows, MoveSheetRight, NewSheet, Paste, PasteSpecial, Redo,
-    RejectAllAgentChanges, RemoveDuplicates, RenameSheet, SortDescending, TextToColumnsFinish,
+    GoalSeek, InsertColumns, InsertRows, KeepAgentChange, MoveSheetRight, NewSheet, Paste,
+    PasteSpecial, Redo, RejectAgentChange, RejectAllAgentChanges, RemoveDuplicates, RenameSheet,
+    SortDescending, TextToColumnsFinish,
 };
 use crate::agent_review::Review;
 
@@ -514,6 +515,35 @@ fn a_reject_while_a_cell_is_edited_keeps_the_review_and_says_why(cx: &mut TestAp
     assert_eq!(app.input("C1"), "draft");
     app.click_center("review-reject-all");
     assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+}
+
+#[gpui_kit::test]
+fn keeping_a_formula_keeps_what_it_spills_when_the_rest_is_rejected(cx: &mut TestAppContext) {
+    let (mut app, mut calls) = opened(cx, one_two_three(), 1);
+    let written = ["=SEQUENCE(3,1,5)", "", "", "x"];
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &written);
+    assert_eq!(marked(&mut app), ["A1", "A2", "A3", "A4"]);
+    app.select("A1");
+    app.dispatch(KeepAgentChange);
+    assert_eq!(marked(&mut app), ["A4"]);
+    app.dispatch(RejectAllAgentChanges);
+    let shown = ["A1", "A2", "A3", "A4"]
+        .map(|a1| app.with_workbook(|book, _| book.cell(SHEET, at(a1)).text));
+    assert_eq!(shown, ["5", "6", "7", ""]);
+    assert!(marked(&mut app).is_empty());
+}
+
+#[gpui_kit::test]
+fn rejecting_a_cell_under_a_spill_rejects_its_formula(cx: &mut TestAppContext) {
+    let (mut app, mut calls) = opened(cx, one_two_three(), 1);
+    let written = ["=SEQUENCE(3,1,5)", "", ""];
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &written);
+    app.select("A2");
+    app.dispatch(RejectAgentChange);
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+    assert!(marked(&mut app).is_empty());
+    app.undo();
+    assert_eq!(app.input("A1"), "=SEQUENCE(3,1,5)");
 }
 
 #[gpui_kit::test]

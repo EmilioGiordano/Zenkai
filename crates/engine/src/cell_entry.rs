@@ -162,7 +162,7 @@ impl CellEntry {
     }
 
     // The cell with the formula that spills over it, and that formula.
-    pub(crate) fn spill(&self) -> Option<(CellPos, &Arc<str>)> {
+    pub fn spill(&self) -> Option<(CellPos, &Arc<str>)> {
         match &self.content {
             EntryContent::Spilled(spill) => Some((spill.anchor, &spill.formula)),
             _ => None,
