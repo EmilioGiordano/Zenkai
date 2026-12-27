@@ -41,6 +41,8 @@ pub enum Token {
 }
 
 mod blocks;
+#[cfg(test)]
+mod fuzz;
 mod inline;
 
 use blocks::{Fence, next_fence, scan_line};

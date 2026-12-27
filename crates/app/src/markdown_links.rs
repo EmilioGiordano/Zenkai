@@ -151,6 +151,12 @@ pub fn classify_link(url: &str, folder: Option<&Path>) -> LinkTarget {
     let Some(path) = local_path(url) else {
         return LinkTarget::Anchor;
     };
+    // `C:a.xlsx` would be looked for in the current folder of the app, not of the document.
+    let drive_without_root =
+        matches!(path.components().next(), Some(Component::Prefix(_))) && !path.has_root();
+    if drive_without_root || is_network_style(&path.to_string_lossy()) {
+        return LinkTarget::Refused;
+    }
     let full = if path.is_absolute() || path.has_root() {
         path
     } else if let Some(folder) = folder {
@@ -200,6 +206,28 @@ mod tests {
                 LinkTarget::Refused,
                 "{refused}"
             );
+        }
+    }
+
+    #[test]
+    fn a_drive_or_a_share_written_with_escapes_is_refused() {
+        for url in ["%43%3Aa.xlsx", "%2F%2Fhost/share/a.xlsx", "/%2Fa.xlsx"] {
+            assert_eq!(
+                classify_link(url, Some(folder())),
+                LinkTarget::Refused,
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_system_path_written_with_escapes_is_refused() {
+        for url in [
+            "/%3F%3F/UNC/host/share/a.md",
+            "%5C%3F%3F%5CUNC%5Chost%5Cshare%5Ca.xlsx",
+        ] {
+            assert_eq!(classify_link(url, None), LinkTarget::Refused, "{url}");
         }
     }
 
