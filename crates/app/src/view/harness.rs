@@ -112,9 +112,13 @@ impl<'a> Harness<'a> {
     }
 
     pub(super) fn dispatch_unsettled(&mut self, action: impl Action) {
+        self.dispatch_boxed_unsettled(Box::new(action));
+    }
+
+    pub(super) fn dispatch_boxed_unsettled(&mut self, action: Box<dyn Action>) {
         self.cx
             .update_window(self.window, |_, window, cx| {
-                window.dispatch_action(Box::new(action), cx)
+                window.dispatch_action(action, cx)
             })
             .expect("the test window is open");
     }
@@ -246,8 +250,12 @@ impl<'a> Harness<'a> {
             .drawn_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is not drawn"))
             .center();
+        self.click_at(center);
+    }
+
+    pub(super) fn click_at(&mut self, position: Point<Pixels>) {
         VisualTestContext::from_window(self.window, self.cx)
-            .simulate_click(center, Modifiers::default());
+            .simulate_click(position, Modifiers::default());
         self.settle();
     }
 

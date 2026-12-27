@@ -24,7 +24,7 @@ impl Workspace {
             return;
         }
         if self.enter_typed_text(window, cx) {
-            self.edit(window, cx, move |wb| wb.hide_sheet(sheet));
+            self.edit_on(sheet, window, cx, move |wb, sheet| wb.hide_sheet(sheet));
         }
     }
 
