@@ -191,7 +191,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use gpui_kit::TestAppContext;
-    use zenkai_engine::{Engine, Workbook};
+    use zenkai_engine::{Blanks, Engine, Orientation, PasteContent, Workbook};
     use zenkai_types::{CellPos, CellStyle, Range, SheetId, StyleChange};
 
     use super::{Finished, Written, finished};
@@ -269,6 +269,39 @@ mod tests {
         assert_eq!(shown(&mut app), before);
         app.dispatch(actions::Redo);
         assert_eq!(shown(&mut app), after);
+    }
+
+    #[test]
+    fn a_cancel_while_one_formula_is_written_over_many_rows_takes_it_back_whole() {
+        const SHEET: SheetId = SheetId(0);
+        let range = |a1: &str| Range::parse_a1(a1).unwrap();
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SHEET, range("B1").start, "=A1*2").unwrap();
+        whole_history::fill(&mut book);
+        let depth = book.undo_depth();
+        let copied = book.copy(SHEET, range("B1")).unwrap();
+        let settled = book
+            .paste_special(
+                SHEET,
+                range("D1:D500"),
+                &copied,
+                PasteContent::Formulas,
+                Orientation::AsCopied,
+                Blanks::Paste,
+            )
+            .unwrap();
+        assert_eq!(book.input(SHEET, range("D500").start), "=C500*2");
+        let done = Written::Done {
+            text_left: 0,
+            wrote: true,
+            settled,
+        };
+        let ended = finished(&mut book, SHEET, depth, Ok(done), true);
+        assert!(matches!(ended, Ok(Finished::Cancelled)));
+        for cell in ["D1", "D500"] {
+            assert_eq!(book.input(SHEET, range(cell).start), "", "{cell}");
+        }
+        whole_history::assert_whole(&mut book);
     }
 
     #[test]
