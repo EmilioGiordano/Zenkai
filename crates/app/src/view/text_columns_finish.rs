@@ -51,9 +51,15 @@ impl Workspace {
             Session::Open(wizard) => field_text(&wizard.destination_text, cx),
             Session::Idle => return,
         };
+        let found = document
+            .workbook()
+            .map(|workbook| workbook.text_to_columns_destination(sheet, typed.trim()));
         let destination = {
-            let workbook = document::read_shared(&shared);
-            match workbook.text_to_columns_destination(sheet, typed.trim()) {
+            let Some(found) = found else {
+                self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+                return;
+            };
+            match found {
                 Ok(destination) => destination,
                 Err(SplitRefusal::OtherSheet) => {
                     let error = match sheet_name {
