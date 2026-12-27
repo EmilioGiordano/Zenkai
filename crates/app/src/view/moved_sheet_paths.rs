@@ -1,6 +1,6 @@
 use gpui_kit::{Action, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, Range, SheetId, StyleChange};
+use zenkai_types::{CellPos, Range, SheetId, ShownValues, StyleChange};
 
 use super::harness::Harness;
 use crate::actions;
@@ -181,15 +181,29 @@ fn a_rotation_whose_sheet_is_deleted_ends_and_turns_no_other(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn a_filter_whose_sheet_is_deleted_ends(cx: &mut TestAppContext) {
-    let mut app = Harness::open(cx, two_sheets());
-    let other = content(&mut app, SECOND);
+fn a_filter_whose_sheet_is_deleted_ends_and_filters_no_other(cx: &mut TestAppContext) {
+    let mut book = two_sheets();
+    for sheet in [FIRST, SECOND] {
+        let list = Range::parse_a1("A1:B3").unwrap();
+        book.toggle_auto_filter(sheet, list).unwrap();
+    }
+    let mut app = Harness::open(cx, book);
+    let filter = |app: &mut Harness<'_>, sheet| {
+        app.with_workbook(|book, _| format!("{:?}", book.auto_filter(sheet)))
+    };
+    let (other, unfiltered) = (content(&mut app, SECOND), filter(&mut app, SECOND));
     delete_first(&mut app);
     app.update_in(|workspace, window, cx| {
-        workspace.apply_filter(FIRST, at("A1").col, Outcome::Clear, window, cx);
+        let shown = Outcome::Set(ShownValues {
+            values: vec!["2".to_string()],
+            blanks: false,
+        });
+        workspace.apply_filter(FIRST, at("A1").col, shown, window, cx);
         assert!(workspace.filter_job.is_some());
     });
     app.settle();
     assert_eq!(content(&mut app, FIRST), other);
+    assert_eq!(filter(&mut app, FIRST), unfiltered);
     assert!(app.update(|workspace, _| workspace.filter_job.is_none()));
+    assert!(app.notice_texts().contains(&gone_notice()));
 }
