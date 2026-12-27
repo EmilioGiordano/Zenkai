@@ -540,11 +540,11 @@ pub(crate) mod tests {
         for (original, dated) in [
             (
                 "n;f\n1,5;25/10/2026 10:30\na;8/10/2026 10:30\n",
-                [46_320.4375, 46_303.4375],
+                [46_320.437_5, 46_303.437_5],
             ),
             (
                 "n,f\n1.5,10/25/2026 10:30\na,8/10/2026 10:30:00\n",
-                [46_320.4375, 46_244.4375],
+                [46_320.437_5, 46_244.437_5],
             ),
         ] {
             assert_unchanged("moments.csv", original.as_bytes());
@@ -575,7 +575,7 @@ pub(crate) mod tests {
         let path = dir.path().join("moments.csv");
         std::fs::write(&path, original).unwrap();
         let load = csv_io::load_csv(&path, Some(options)).unwrap();
-        assert_eq!(value_at(&load.workbook, at(1, 1)), Some(46_303.4375));
+        assert_eq!(value_at(&load.workbook, at(1, 1)), Some(46_303.437_5));
         assert_eq!(value_at(&load.workbook, at(2, 1)), None);
     }
 
