@@ -1,3 +1,4 @@
+use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::calc_result::Range;
 use crate::cast::{calc_result_to_array_node, NumberOrArray};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
@@ -853,9 +854,9 @@ impl<'a> Model<'a> {
         }
     }
 
-    // `@ROW(A:A)` needs only the first number, not a million of them. None when `node` is
-    // neither ROW nor COLUMN.
-    pub(crate) fn first_row_or_column(
+    // `@ROW(A:A)` needs only the first number, not a million of them, and `@FORMULATEXT(A:A)`
+    // the first formula. None when `node` is none of ROW, COLUMN and FORMULATEXT.
+    pub(crate) fn first_of_reference(
         &mut self,
         node: &Node,
         cell: CellReferenceIndex,
@@ -866,6 +867,12 @@ impl<'a> Model<'a> {
         let first: fn(&Range) -> i32 = match kind {
             Function::Row => |range| range.left.row.min(range.right.row),
             Function::Column => |range| range.left.column.min(range.right.column),
+            Function::Formulatext if args.len() == 1 => {
+                return Some(match self.formulatext_reference(&args[0], cell) {
+                    Ok(range) => self.formula_text(range.left, cell),
+                    Err(error) => error,
+                });
+            }
             _ => return None,
         };
         Some(match self.numbered_reference(args, cell) {
@@ -1324,38 +1331,99 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        if let CalcResult::Range { left, right } = self.evaluate_reference_operand(&args[0], cell)
-        {
-            if left.sheet != right.sheet {
-                return CalcResult::Error {
-                    error: Error::ERROR,
-                    origin: cell,
-                    message: "3D ranges not supported".to_string(),
-                };
+        let Range { left, right } = match self.formulatext_reference(&args[0], cell) {
+            Ok(range) => range,
+            Err(error) => return error,
+        };
+        if left == right {
+            return self.formula_text(left, cell);
+        }
+        let too_large = || {
+            CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                format!("Range larger than {MAX_TEXT_ARRAY_BYTES} bytes as an array"),
+            )
+        };
+        let (rows, columns) = (left.row..=right.row, left.column..=right.column);
+        let mut bytes = rows
+            .clone()
+            .count()
+            .saturating_mul(columns.clone().count())
+            .saturating_mul(BYTES_PER_ELEMENT);
+        if bytes > MAX_TEXT_ARRAY_BYTES {
+            return too_large();
+        }
+        let mut formulas = Vec::new();
+        for row in rows {
+            let mut line = Vec::new();
+            for column in columns.clone() {
+                line.push(
+                    match self.get_english_cell_formula(left.sheet, row, column) {
+                        Ok(Some(formula)) => {
+                            bytes += formula.len();
+                            if bytes > MAX_TEXT_ARRAY_BYTES {
+                                return too_large();
+                            }
+                            ArrayNode::String(formula)
+                        }
+                        _ => ArrayNode::Error(Error::NA),
+                    },
+                );
             }
-            if left.row != right.row || left.column != right.column {
-                // FIXME: Implicit intersection or dynamic arrays
-                return CalcResult::Error {
-                    error: Error::NIMPL,
-                    origin: cell,
-                    message: "argument must be a reference to a single cell".to_string(),
-                };
-            }
-            if let Ok(Some(f)) = self.get_english_cell_formula(left.sheet, left.row, left.column) {
-                CalcResult::String(f)
-            } else {
-                CalcResult::Error {
-                    error: Error::NA,
-                    origin: cell,
-                    message: "Reference does not have a formula".to_string(),
-                }
-            }
-        } else {
-            CalcResult::Error {
-                error: Error::ERROR,
-                origin: cell,
-                message: "Argument must be a reference".to_string(),
-            }
+            formulas.push(line);
+        }
+        CalcResult::Array(formulas)
+    }
+
+    fn formulatext_reference(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> Result<Range, CalcResult> {
+        let (node, is_intersected) = match node.without_parentheses() {
+            Node::ImplicitIntersection { child, .. } => (child.as_ref(), true),
+            node => (node, false),
+        };
+        let CalcResult::Range { left, right } = self.evaluate_reference_operand(node, cell) else {
+            return Err(CalcResult::new_error(
+                Error::ERROR,
+                cell,
+                "Argument must be a reference".to_string(),
+            ));
+        };
+        if left.sheet != right.sheet {
+            return Err(CalcResult::new_error(
+                Error::ERROR,
+                cell,
+                "3D ranges not supported".to_string(),
+            ));
+        }
+        let range = Range { left, right };
+        if !is_intersected {
+            return Ok(range);
+        }
+        match implicit_intersection(&cell, &range) {
+            Some(reference) => Ok(Range {
+                left: reference,
+                right: reference,
+            }),
+            None => Err(CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                format!("Error with Implicit Intersection in cell {cell:?}"),
+            )),
+        }
+    }
+
+    fn formula_text(&self, reference: CellReferenceIndex, cell: CellReferenceIndex) -> CalcResult {
+        match self.get_english_cell_formula(reference.sheet, reference.row, reference.column) {
+            Ok(Some(formula)) => CalcResult::String(formula),
+            _ => CalcResult::new_error(
+                Error::NA,
+                cell,
+                "Reference does not have a formula".to_string(),
+            ),
         }
     }
 }

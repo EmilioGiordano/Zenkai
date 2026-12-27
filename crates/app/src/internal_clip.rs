@@ -184,14 +184,27 @@ impl InternalClip {
         }
     }
 
+    // The rows and columns a paste takes up. Whole lines that leave hidden cells out are no longer
+    // as long as the sheet: they end where their values do.
+    pub fn pasted_extent(&self) -> (u32, u16) {
+        let (mut rows, mut cols) = (self.shape.row_count(), self.shape.col_count());
+        if self.range.rows() == MAX_ROWS && rows < MAX_ROWS {
+            rows = self.cells.row_count();
+        }
+        if self.range.cols() == MAX_COLS && cols < MAX_COLS {
+            cols = self.cells.col_count();
+        }
+        (rows, cols)
+    }
+
     // Blocks past the sheet edge would clamp onto the same cells. A single block keeps
     // the engine's own handling of the edge. Whole lines are as long as the sheet, as Excel
-    // pastes them only from row 1 or column A.
+    // pastes them only from row 1 or column A; without their hidden cells they paste anywhere.
     pub fn runs_past_the_edge_at(&self, origin: CellPos) -> bool {
+        let (rows, cols) = self.pasted_extent();
         let whole_lines_off_the_edge = is_whole_line(self.range)
-            && (origin.row.get() + self.shape.row_count() > MAX_ROWS
-                || u32::from(origin.col.get()) + u32::from(self.shape.col_count())
-                    > u32::from(MAX_COLS));
+            && (origin.row.get() + rows > MAX_ROWS
+                || u32::from(origin.col.get()) + u32::from(cols) > u32::from(MAX_COLS));
         whole_lines_off_the_edge
             || self.blocks.len() > 1
                 && self.blocks.iter().any(|block| {
@@ -418,5 +431,32 @@ mod tests {
             cell("D1").row,
             ColIdx::clamped(i64::from(MAX_COLS) - 1)
         )));
+    }
+
+    #[test]
+    fn whole_columns_without_their_hidden_rows_reach_as_far_as_their_values() {
+        let mut book = ten_rows_with_formulas();
+        let columns = "A1:B1048576";
+        let whole = copied(copy_visible(&mut book, columns, &[], false));
+        assert!(!whole.runs_past_the_edge_at(cell("D1")));
+        assert!(whole.runs_past_the_edge_at(cell("D2")));
+        for hidden in [vec![2, 3, 4], vec![7, 8, 9]] {
+            let clip = copied(copy_visible(&mut book, columns, &hidden, false));
+            assert!(!clip.runs_past_the_edge_at(cell("D9")), "{hidden:?}");
+            assert!(!clip.runs_past_the_edge_at(cell("D1048570")), "{hidden:?}");
+            assert!(clip.runs_past_the_edge_at(cell("D1048571")), "{hidden:?}");
+            assert!(clip.runs_past_the_edge_at(cell("XFD1")), "{hidden:?}");
+        }
+    }
+
+    #[test]
+    fn whole_rows_without_their_hidden_columns_reach_as_far_as_their_values() {
+        let mut book = ten_rows_with_formulas();
+        let rows = range("A1:XFD2");
+        let shape = CopyShape::of(rows, CopyScope::VisibleOnly, &layout_hiding(&[], &[0]));
+        let clip = copied(InternalClip::copy(&mut book, SHEET, rows, shape, false).unwrap());
+        assert!(!clip.runs_past_the_edge_at(cell("C20")));
+        assert!(!clip.runs_past_the_edge_at(cell("XFD20")));
+        assert!(clip.runs_past_the_edge_at(cell("C1048576")));
     }
 }
