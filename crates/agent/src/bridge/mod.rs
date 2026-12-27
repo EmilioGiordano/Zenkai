@@ -102,6 +102,7 @@ async fn serve_connection(
     endpoint: ToolEndpoint,
     folder: Option<WorkingFolder>,
     chat_agent: Option<String>,
+    places: Arc<Semaphore>,
 ) {
     let (receive, send) = stream.split();
     let mut reader = BufReader::new(LineLimited::new(receive));
@@ -116,6 +117,11 @@ async fn serve_connection(
         tracing::warn!("refused an MCP client without the session token");
         return;
     }
+    // Taken after the token, so a program without it cannot keep the real clients out.
+    let Ok(_place) = places.try_acquire() else {
+        tracing::warn!(MAX_CLIENTS, "turned away an MCP client past the limit");
+        return;
+    };
     let server = ZenkaiServer {
         endpoint,
         folder,
@@ -221,21 +227,14 @@ fn run(
                 _ = &mut stopped => break,
                 accepted = listener.accept() => match accepted {
                     Ok(stream) => {
-                        let Ok(place) = Arc::clone(&places).try_acquire_owned() else {
-                            tracing::warn!(MAX_CLIENTS, "turned away an MCP client past the limit");
-                            continue;
-                        };
-                        let served = serve_connection(
+                        tokio::spawn(serve_connection(
                             stream,
                             token.clone(),
                             endpoint.clone(),
                             folder.clone(),
                             chat_agent.clone(),
-                        );
-                        tokio::spawn(async move {
-                            served.await;
-                            drop(place);
-                        });
+                            Arc::clone(&places),
+                        ));
                     }
                     Err(error) => tracing::warn!(%error, "MCP bridge could not accept a client"),
                 },
@@ -345,13 +344,13 @@ mod tests {
     fn a_client_past_the_limit_is_turned_away_until_another_leaves() {
         with_a_bridge(|address| async move {
             let mut clients = Vec::new();
-            for _ in 0..32 {
+            for _ in 0..MAX_CLIENTS {
                 clients.push(connected(&address).await);
             }
             let mut extra = connected(&address).await;
             assert!(is_closed_within(&mut extra, Duration::from_secs(3)).await);
             let instant = Duration::from_millis(200);
-            assert!(!is_closed_within(&mut clients[31], instant).await);
+            assert!(!is_closed_within(&mut clients[MAX_CLIENTS - 1], instant).await);
 
             clients.pop();
             let mut let_in = false;
@@ -361,6 +360,7 @@ mod tests {
                     let_in = true;
                     break;
                 }
+                tokio::time::sleep(instant).await;
             }
             assert!(let_in);
         });
