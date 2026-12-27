@@ -1,5 +1,5 @@
 mod columns;
-mod controls;
+pub(crate) mod controls;
 mod details;
 mod edges;
 mod fit;
