@@ -206,12 +206,12 @@ mod tests {
         const SHEET: SheetId = SheetId(0);
         let range = |a1: &str| Range::parse_a1(a1).unwrap();
         let mut book = Workbook::new_empty().unwrap();
-        for (cell, text) in [("A1", "4"), ("A6000", "9"), ("B1", "=$A1*2"), ("D2", "old")] {
+        for (cell, text) in [("A1", "4"), ("A6000", "9"), ("B1", "=$A1*2"), ("D1", "old")] {
             book.set_input(SHEET, range(cell).start, text).unwrap();
         }
         book.apply_style(SHEET, range("B1"), StyleChange::Bold(true))
             .unwrap();
-        book.apply_style(SHEET, range("D2"), StyleChange::Italic(true))
+        book.apply_style(SHEET, range("D1:D1048576"), StyleChange::Italic(true))
             .unwrap();
         let mut app = Harness::open(cx, book);
         let history = |app: &mut Harness<'_>| {
