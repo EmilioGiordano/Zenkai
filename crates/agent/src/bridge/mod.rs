@@ -3,12 +3,14 @@ mod line_limit;
 mod server;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use interprocess::local_socket::tokio::prelude::*;
 use interprocess::local_socket::{GenericNamespaced, ListenerOptions};
 use rmcp::ServiceExt;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::sync::Semaphore;
 
 pub use catalog::{CallError, parse_call, tools};
 pub use line_limit::MAX_LINE_BYTES;
@@ -23,6 +25,8 @@ pub const TOKEN_VARIABLE: &str = "ZENKAI_MCP_TOKEN";
 pub const ENDPOINT_FILE: &str = "mcp-endpoint.txt";
 const TOKEN_BYTES: usize = 32;
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(5);
+const SESSION_START_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CLIENTS: usize = 32;
 // Only the owner of the pipe (the user running Zenkai) may open it.
 #[cfg(windows)]
 const OWNER_ONLY: &str = "D:P(A;;GA;;;OW)";
@@ -98,6 +102,7 @@ async fn serve_connection(
     endpoint: ToolEndpoint,
     folder: Option<WorkingFolder>,
     chat_agent: Option<String>,
+    places: Arc<Semaphore>,
 ) {
     let (receive, send) = stream.split();
     let mut reader = BufReader::new(LineLimited::new(receive));
@@ -112,14 +117,22 @@ async fn serve_connection(
         tracing::warn!("refused an MCP client without the session token");
         return;
     }
-    match (ZenkaiServer {
+    // Taken after the token, so a program without it cannot keep the real clients out.
+    let Ok(_place) = places.try_acquire() else {
+        tracing::warn!(MAX_CLIENTS, "turned away an MCP client past the limit");
+        return;
+    };
+    let server = ZenkaiServer {
         endpoint,
         folder,
         chat_agent,
-    })
-    .serve((reader, send))
-    .await
-    {
+    };
+    let started = tokio::time::timeout(SESSION_START_TIMEOUT, server.serve((reader, send)));
+    let Ok(session) = started.await else {
+        tracing::warn!("let go an MCP client that did not start its session");
+        return;
+    };
+    match session {
         Ok(service) => {
             if let Err(error) = service.waiting().await {
                 tracing::debug!(%error, "MCP client session ended with an error");
@@ -208,6 +221,7 @@ fn run(
         if ready.send(Ok(())).is_err() {
             return;
         }
+        let places = Arc::new(Semaphore::new(MAX_CLIENTS));
         loop {
             tokio::select! {
                 _ = &mut stopped => break,
@@ -219,6 +233,7 @@ fn run(
                             endpoint.clone(),
                             folder.clone(),
                             chat_agent.clone(),
+                            Arc::clone(&places),
                         ));
                     }
                     Err(error) => tracing::warn!(%error, "MCP bridge could not accept a client"),
@@ -267,6 +282,8 @@ impl Drop for Bridge {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::AsyncWriteExt;
+
     use super::*;
 
     #[test]
@@ -295,5 +312,65 @@ mod tests {
         assert_ne!(first.pipe, second.pipe);
         assert_ne!(first.token, second.token);
         assert_eq!(first.token.len(), TOKEN_BYTES * 2);
+    }
+
+    async fn connected(address: &BridgeAddress) -> LocalSocketStream {
+        let name = address.pipe.as_str().to_ns_name::<GenericNamespaced>();
+        let mut stream = LocalSocketStream::connect(name.unwrap()).await.unwrap();
+        let token = format!("{}\n", address.token);
+        // A client that is turned away can be gone before it reads this.
+        if let Err(error) = stream.write_all(token.as_bytes()).await {
+            tracing::debug!(%error, "the bridge closed the pipe first");
+        }
+        stream
+    }
+
+    async fn is_closed_within(stream: &mut LocalSocketStream, wait: Duration) -> bool {
+        let read = tokio::time::timeout(wait, stream.read_u8()).await;
+        matches!(read, Ok(Err(_)))
+    }
+
+    fn with_a_bridge<F: Future<Output = ()>>(check: impl FnOnce(BridgeAddress) -> F) {
+        let (endpoint, _calls) = crate::tools::channel();
+        let bridge = Bridge::start(endpoint, None, None, None).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(check(bridge.address().clone()));
+    }
+
+    #[test]
+    fn a_client_past_the_limit_is_turned_away_until_another_leaves() {
+        with_a_bridge(|address| async move {
+            let mut clients = Vec::new();
+            for _ in 0..MAX_CLIENTS {
+                clients.push(connected(&address).await);
+            }
+            let mut extra = connected(&address).await;
+            assert!(is_closed_within(&mut extra, Duration::from_secs(3)).await);
+            let instant = Duration::from_millis(200);
+            assert!(!is_closed_within(&mut clients[MAX_CLIENTS - 1], instant).await);
+
+            clients.pop();
+            let mut let_in = false;
+            for _ in 0..10 {
+                let mut next = connected(&address).await;
+                if !is_closed_within(&mut next, instant).await {
+                    let_in = true;
+                    break;
+                }
+                tokio::time::sleep(instant).await;
+            }
+            assert!(let_in);
+        });
+    }
+
+    #[test]
+    fn a_client_that_never_starts_its_session_is_let_go() {
+        with_a_bridge(|address| async move {
+            let mut silent = connected(&address).await;
+            assert!(is_closed_within(&mut silent, Duration::from_secs(20)).await);
+        });
     }
 }

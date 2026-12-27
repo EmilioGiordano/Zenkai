@@ -57,15 +57,22 @@ impl WorkingFolder {
         Ok(InsidePath { path, relative })
     }
 
-    // Creates the missing folders of `inside` and checks again, so a folder swapped for a
-    // junction between the first check and the creation is still caught.
+    // Checks before each folder it creates, so nothing is created behind one swapped for a
+    // junction since the first check.
     pub fn create_parents(&self, inside: &InsidePath) -> Result<(), PathError> {
         let shown = inside.relative.display().to_string();
-        if let Some(parent) = inside.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| PathError::Unreadable {
-                path: shown.clone(),
-                message: error.to_string(),
-            })?;
+        let mut folder = self.shown.clone();
+        for name in inside.relative.parent().into_iter().flatten() {
+            folder.push(name);
+            self.check_inside(&folder, &shown)?;
+            if let Err(error) = std::fs::create_dir(&folder)
+                && !folder.is_dir()
+            {
+                return Err(PathError::Unreadable {
+                    path: shown,
+                    message: error.to_string(),
+                });
+            }
         }
         self.check_inside(&inside.path, &shown)
     }
@@ -281,6 +288,11 @@ mod tests {
             .is_ok_and(|output| output.status.success())
     }
 
+    #[cfg(unix)]
+    fn junction(link: &Path, target: &Path) -> bool {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+
     #[test]
     #[cfg(windows)]
     fn a_junction_that_points_outside_is_an_escape() {
@@ -329,10 +341,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
-    fn a_folder_replaced_by_a_junction_after_the_check_is_caught_on_creation() {
+    fn nothing_is_created_through_a_junction_that_points_outside() {
         let (temp, folder) = folder();
-        let inside = folder.resolve("later/x.xlsx").unwrap();
+        let inside = folder.resolve("later/new/deeper/x.xlsx").unwrap();
         let outside = temp.path().join("outside");
         std::fs::create_dir(&outside).unwrap();
         assert!(junction(&folder.path().join("later"), &outside));
@@ -340,6 +351,7 @@ mod tests {
             folder.create_parents(&inside),
             Err(PathError::Escapes(_))
         ));
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 
     #[test]
