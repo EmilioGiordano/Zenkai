@@ -33,6 +33,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#105](https://github.com/EmilioGiordano/Zenkai/issues/105))
 - A save cut short by a crash no longer leaves its temporary file beside the workbook for ever: the next save of the same file removes it once it is a day old.
   ([#208](https://github.com/EmilioGiordano/Zenkai/issues/208))
+- Bold, italic, underline and strikethrough that a file writes as off are no longer shown as on.
+  ([#550](https://github.com/EmilioGiordano/Zenkai/issues/550))
+- A date with a time in a csv, such as 8/10/2026 10:30, opens as a date with its time, and 26:15 as a duration, instead of text.
+  ([#811](https://github.com/EmilioGiordano/Zenkai/issues/811))
+- Hiding or deleting a sheet of a workbook with two windows, or with a chart sheet selected along with others, no longer leaves the wrong tabs selected when Excel opens the file.
+  ([#880](https://github.com/EmilioGiordano/Zenkai/issues/880))
 
 ### Editing
 
@@ -52,11 +58,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#985](https://github.com/EmilioGiordano/Zenkai/issues/985))
 - Paste Special with Formulas, or with Skip blanks, of one cell with a formula over many rows stores the formula once instead of writing every cell, so it takes less time and memory, as the plain paste already did.
   ([#757](https://github.com/EmilioGiordano/Zenkai/issues/757))
+- Cells that are cut take their conditional formatting with them, also to another sheet, and its formulas read what they read in Excel.
+  ([#721](https://github.com/EmilioGiordano/Zenkai/issues/721))
+- A text that cannot be entered, such as one over part of an array formula, stays in the editor instead of being lost.
+  ([#981](https://github.com/EmilioGiordano/Zenkai/issues/981))
+- The toolbar shows clearly which button has the keyboard focus in every theme, the two color buttons included, and the grey text of Ayu Light is easier to read.
+  ([#356](https://github.com/EmilioGiordano/Zenkai/issues/356))
+- Filling a series is faster on a sheet with a great many tall merged areas and hidden rows.
+  ([#527](https://github.com/EmilioGiordano/Zenkai/issues/527))
 
 ### Formulas
 
 - LEFTB, RIGHTB, MIDB, FORMULATEXT, MUNIT, INFO, CELL and the field of DSUM and the other database functions answer every value of a range or a list.
   ([#743](https://github.com/EmilioGiordano/Zenkai/issues/743))
+- AND, OR, XOR, NPV, SUMPRODUCT, ROWS and COLUMNS read an OFFSET or INDIRECT with several positions as Excel does, also through IF, CHOOSE and IFERROR.
+  ([#742](https://github.com/EmilioGiordano/Zenkai/issues/742))
+- Fraction formats such as `# ?/?` and `# ?/8` show the fraction Excel shows. Before, 0.375 showed `/` and 44731 showed `447 3/1`.
+  ([#765](https://github.com/EmilioGiordano/Zenkai/issues/765))
+
+### Agents
+
+- Keeping or rejecting an agent's formula also keeps or rejects the cells it fills, so the old values no longer turn it into `#SPILL!`.
+  ([#800](https://github.com/EmilioGiordano/Zenkai/issues/800))
+- The connection for agents takes at most 32 clients and lets go the silent ones, folders are checked before an agent's workbook creates them, and only the exact names of known agents get their usual name.
+  ([#88](https://github.com/EmilioGiordano/Zenkai/issues/88))
+
+### Undo and redo
+
+- Redo no longer stops with "Cannot fill the formula again" and part of the step done when an array formula such as SEQUENCE has taken back cells the step wrote a formula in, as could happen after Ctrl+Enter over several areas.
+  ([#983](https://github.com/EmilioGiordano/Zenkai/issues/983))
 
 ### Rows, columns and sheets
 
