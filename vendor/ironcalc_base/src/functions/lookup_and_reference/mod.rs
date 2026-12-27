@@ -169,7 +169,9 @@ fn lookup_index(
             CalcResult::EmptyCell => return None,
             _ => exact_matcher(lookup_value),
         };
-        search_vector.iter().position(result_matches)
+        search_vector
+            .iter()
+            .position(|value| result_matches(value.into()))
     }
 }
 
@@ -607,13 +609,12 @@ impl<'a> Model<'a> {
             }
             0 => {
                 // We apply linear search
-                let result_matches: Box<dyn Fn(&CalcResult) -> bool> =
-                    if let CalcResult::String(s) = target {
-                        wildcard_matcher(s)
-                    } else {
-                        exact_matcher(target)
-                    };
-                values.iter().position(result_matches)
+                let result_matches = if let CalcResult::String(s) = target {
+                    wildcard_matcher(s)
+                } else {
+                    exact_matcher(target)
+                };
+                values.iter().position(|value| result_matches(value.into()))
             }
             _ => match binary_search_on_array(target, values) {
                 -2 => None,

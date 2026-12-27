@@ -345,24 +345,53 @@ pub(crate) fn result_matches_regex(calc_result: &CalcResult, reg: &regex::Regex)
     }
 }
 
+/// What the test of an exact lookup reads of a value, borrowed from its cell or from a list.
+#[derive(Clone, Copy)]
+pub(crate) enum ValueRef<'v> {
+    Number(f64),
+    Text(&'v str),
+    Boolean(bool),
+    Blank,
+    /// An error, or anything else that equals no value.
+    Other,
+}
+
+impl<'v> From<&'v CalcResult> for ValueRef<'v> {
+    fn from(value: &'v CalcResult) -> ValueRef<'v> {
+        match value {
+            CalcResult::Number(number) => ValueRef::Number(*number),
+            CalcResult::String(text) => ValueRef::Text(text),
+            CalcResult::Boolean(boolean) => ValueRef::Boolean(*boolean),
+            CalcResult::EmptyCell => ValueRef::Blank,
+            _ => ValueRef::Other,
+        }
+    }
+}
+
+/// The test an exact lookup applies to each value.
+pub(crate) type ValueTest = Box<dyn Fn(ValueRef<'_>) -> bool>;
+
 /// Returns the test an exact match with wildcards applies to each value: text cells only,
 /// case insensitive, with `*`, `?` and `~` as in Excel.
-pub(crate) fn wildcard_matcher(pattern: &str) -> Box<dyn Fn(&CalcResult) -> bool> {
+pub(crate) fn wildcard_matcher(pattern: &str) -> ValueTest {
     let pattern = pattern.to_lowercase();
     if !has_wildcards(&pattern) {
         // Without wildcards the anchored regex only tests the lowercase texts for equality.
         return text_matcher(pattern);
     }
     match from_wildcard_to_regex(&pattern, true) {
-        Ok(reg) => Box::new(move |x| result_matches_regex(x, &reg)),
-        Err(_) => Box::new(|_| false),
+        Ok(reg) => Box::new(move |x: ValueRef<'_>| match x {
+            ValueRef::Text(s) => reg.is_match(&s.to_lowercase()),
+            _ => false,
+        }),
+        Err(_) => Box::new(|_: ValueRef<'_>| false),
     }
 }
 
 // Matches the texts whose lowercase is `target`, as `LookupKey::text` keys them.
-fn text_matcher(target: String) -> Box<dyn Fn(&CalcResult) -> bool> {
-    Box::new(move |x| match x {
-        CalcResult::String(s) => cmp_lowercase(s, &target) == Ordering::Equal,
+fn text_matcher(target: String) -> ValueTest {
+    Box::new(move |x: ValueRef<'_>| match x {
+        ValueRef::Text(s) => cmp_lowercase(s, &target) == Ordering::Equal,
         _ => false,
     })
 }
@@ -407,21 +436,23 @@ impl LookupKey {
 
 /// Returns the test an exact lookup applies to each value: equal `LookupKey`s, and a blank
 /// for a blank lookup value. `*`, `?` and `~` are plain characters; see `wildcard_matcher`.
-pub(crate) fn exact_matcher(lookup_value: &CalcResult) -> Box<dyn Fn(&CalcResult) -> bool> {
+pub(crate) fn exact_matcher(lookup_value: &CalcResult) -> ValueTest {
     match lookup_value {
         CalcResult::String(text) => text_matcher(text.to_lowercase()),
         CalcResult::Number(number) if number.is_finite() => {
             let number = *number;
-            Box::new(move |x| matches!(x, CalcResult::Number(other) if *other == number))
+            Box::new(move |x: ValueRef<'_>| matches!(x, ValueRef::Number(other) if other == number))
         }
         CalcResult::Boolean(boolean) => {
             let boolean = *boolean;
-            Box::new(move |x| matches!(x, CalcResult::Boolean(other) if *other == boolean))
+            Box::new(
+                move |x: ValueRef<'_>| matches!(x, ValueRef::Boolean(other) if other == boolean),
+            )
         }
         // Excel's XLOOKUP finds the first blank cell for a blank lookup value, never a 0, ""
         // or FALSE; MATCH, VLOOKUP and HLOOKUP refuse a blank lookup value before searching.
-        CalcResult::EmptyCell => Box::new(|x| matches!(x, CalcResult::EmptyCell)),
-        _ => Box::new(|_| false),
+        CalcResult::EmptyCell => Box::new(|x: ValueRef<'_>| matches!(x, ValueRef::Blank)),
+        _ => Box::new(|_: ValueRef<'_>| false),
     }
 }
 
@@ -1045,13 +1076,13 @@ break",
             for text in texts {
                 let value = CalcResult::String(text.to_string());
                 assert_eq!(
-                    matcher(&value),
+                    matcher((&value).into()),
                     result_matches_regex(&value, &regex),
                     "{pattern} against {text}"
                 );
             }
             for value in &others {
-                assert!(!matcher(value));
+                assert!(!matcher(value.into()));
             }
         }
     }
@@ -1059,11 +1090,13 @@ break",
     #[test]
     fn text_with_wildcards_still_uses_them() {
         let text = |s: &str| CalcResult::String(s.to_string());
-        assert!(wildcard_matcher("p*8")(&text("P0098")));
-        assert!(wildcard_matcher("p?098")(&text("P0098")));
-        assert!(!wildcard_matcher("p~*")(&text("P0098")));
-        assert!(wildcard_matcher("p~*")(&text("P*")));
-        assert!(wildcard_matcher("a~b")(&text("ab")));
+        let is_match =
+            |pattern: &str, value: CalcResult| wildcard_matcher(pattern)((&value).into());
+        assert!(is_match("p*8", text("P0098")));
+        assert!(is_match("p?098", text("P0098")));
+        assert!(!is_match("p~*", text("P0098")));
+        assert!(is_match("p~*", text("P*")));
+        assert!(is_match("a~b", text("ab")));
     }
 
     #[test]
@@ -1101,7 +1134,7 @@ break",
             let key = LookupKey::of(lookup);
             for value in values.iter().chain([&CalcResult::EmptyCell]) {
                 assert_eq!(
-                    matcher(value),
+                    matcher(value.into()),
                     key.is_some() && LookupKey::of(value) == key,
                     "{} against {}",
                     describe(lookup),
@@ -1157,24 +1190,23 @@ break",
     fn an_exact_match_compares_exact_numbers_and_folds_case() {
         let number = |value: f64| CalcResult::Number(value);
         let text = |value: &str| CalcResult::String(value.to_string());
-        assert!(exact_matcher(&number(0.3))(&number(0.3)));
-        assert!(!exact_matcher(&number(0.1 + 0.2))(&number(0.3)));
-        assert!(!exact_matcher(&number(1234567890.123451))(&number(
-            1234567890.12345
-        )));
-        assert!(exact_matcher(&number(-0.0))(&number(0.0)));
-        assert!(!exact_matcher(&number(1e-17))(&number(0.0)));
-        assert!(exact_matcher(&text("STRASSE"))(&text("strasse")));
-        assert!(!exact_matcher(&text("ss"))(&text("ß")));
-        assert!(!exact_matcher(&text("0"))(&number(0.0)));
-        assert!(!exact_matcher(&CalcResult::Boolean(false))(
-            &CalcResult::EmptyCell
+        let is_equal =
+            |lookup: CalcResult, value: CalcResult| exact_matcher(&lookup)((&value).into());
+        assert!(is_equal(number(0.3), number(0.3)));
+        assert!(!is_equal(number(0.1 + 0.2), number(0.3)));
+        assert!(!is_equal(
+            number(1234567890.123451),
+            number(1234567890.12345)
         ));
-        assert!(!exact_matcher(&number(0.0))(&CalcResult::EmptyCell));
-        assert!(!exact_matcher(&text(""))(&CalcResult::EmptyCell));
-        assert!(exact_matcher(&CalcResult::EmptyCell)(
-            &CalcResult::EmptyCell
-        ));
-        assert!(!exact_matcher(&CalcResult::EmptyCell)(&text("")));
+        assert!(is_equal(number(-0.0), number(0.0)));
+        assert!(!is_equal(number(1e-17), number(0.0)));
+        assert!(is_equal(text("STRASSE"), text("strasse")));
+        assert!(!is_equal(text("ss"), text("ß")));
+        assert!(!is_equal(text("0"), number(0.0)));
+        assert!(!is_equal(CalcResult::Boolean(false), CalcResult::EmptyCell));
+        assert!(!is_equal(number(0.0), CalcResult::EmptyCell));
+        assert!(!is_equal(text(""), CalcResult::EmptyCell));
+        assert!(is_equal(CalcResult::EmptyCell, CalcResult::EmptyCell));
+        assert!(!is_equal(CalcResult::EmptyCell, text("")));
     }
 }

@@ -53,7 +53,7 @@ fn linear_search(
                     length - l - 1
                 };
 
-                if result_matches(&array[index]) {
+                if result_matches((&array[index]).into()) {
                     return Some(index);
                 }
             }
@@ -97,12 +97,11 @@ fn linear_search(
             }
         }
         MatchMode::WildcardMatch => {
-            let result_matches: Box<dyn Fn(&CalcResult) -> bool> =
-                if let CalcResult::String(s) = &lookup_value {
-                    wildcard_matcher(s)
-                } else {
-                    exact_matcher(lookup_value)
-                };
+            let result_matches = if let CalcResult::String(s) = &lookup_value {
+                wildcard_matcher(s)
+            } else {
+                exact_matcher(lookup_value)
+            };
             for l in 0..length {
                 let index = if search_mode == SearchMode::StartAtFirstItem {
                     l
@@ -110,7 +109,7 @@ fn linear_search(
                     length - l - 1
                 };
                 let value = &array[index];
-                if result_matches(value) {
+                if result_matches(value.into()) {
                     return Some(index);
                 }
             }
@@ -253,7 +252,7 @@ impl<'a> Model<'a> {
                 "Cannot use wildcard in binary search".to_string(),
             )),
             (Some(index), MatchMode::ExactMatch) => {
-                let is_equal = exact_matcher(lookup_value)(&array[index as usize]);
+                let is_equal = exact_matcher(lookup_value)((&array[index as usize]).into());
                 Ok(is_equal.then_some(index))
             }
             (found, _) => Ok(found),

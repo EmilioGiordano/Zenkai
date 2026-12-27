@@ -58,7 +58,7 @@ fn linear_search(
             let matches = exact_matcher(lookup_value);
             for i in 0..len {
                 let idx = item(i);
-                if matches(&array[idx]) {
+                if matches((&array[idx]).into()) {
                     return Some(idx);
                 }
             }
@@ -92,15 +92,14 @@ fn linear_search(
             best_idx
         }
         MatchMode::Wildcard => {
-            let matches: Box<dyn Fn(&CalcResult) -> bool> =
-                if let CalcResult::String(s) = lookup_value {
-                    wildcard_matcher(s)
-                } else {
-                    exact_matcher(lookup_value)
-                };
+            let matches = if let CalcResult::String(s) = lookup_value {
+                wildcard_matcher(s)
+            } else {
+                exact_matcher(lookup_value)
+            };
             for i in 0..len {
                 let idx = item(i);
-                if matches(&array[idx]) {
+                if matches((&array[idx]).into()) {
                     return Some(idx);
                 }
             }
@@ -344,7 +343,7 @@ impl<'a> Model<'a> {
                     Some(l) => {
                         if match_mode == MatchMode::Exact {
                             let v = &array[l as usize];
-                            if !exact_matcher(lookup_value)(v) {
+                            if !exact_matcher(lookup_value)(v.into()) {
                                 return Ok(CalcResult::new_error(
                                     Error::NA,
                                     cell,
