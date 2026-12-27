@@ -1266,8 +1266,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`values_from_range` in `src/functions/statistical/chisq.rs`: LARGE, PERCENTILE, FREQUENCY,
   CORREL and others) and by LINEST, LOGEST, TREND and GROWTH (`collect_matrix_from_node` in
   `src/functions/statistical/linest.rs`), at 16 and 8 bytes for each one. It is not a limit of
-  every vector: MULTINOMIAL and XIRR keep a number for each cell they read, blanks included,
-  and other functions one for each cell with a number, without asking. Rows are also reserved
+  every vector that a function builds. Rows are also reserved
   at their size (`Model::evaluate_range`, `src/arithmetic.rs`, `src/functions/macros.rs`), as
   one that grows reserves four elements for a single one. Stands on its own. Tests:
   `src/test/test_array_room.rs`.
