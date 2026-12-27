@@ -34,6 +34,8 @@ mod agent_chip;
 #[cfg(test)]
 mod agent_copy_mode_paths;
 mod agent_files;
+#[cfg(test)]
+mod agent_moved_sheet_paths;
 mod agent_review;
 #[cfg(test)]
 mod agent_review_moves;
