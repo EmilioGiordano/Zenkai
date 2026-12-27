@@ -1756,6 +1756,19 @@ fn a_deletion_in_front_of_one_window_leaves_the_tabs_of_the_other() {
     assert_windows(&path, [(1, &[1]), (0, &[0])], "deleted");
 }
 
+fn chart_sheet_between_two(dir: &Path) -> PathBuf {
+    let path = dir.join("chart_sheet.xlsx");
+    let mut source = Source::new();
+    source.add_worksheet().set_name("Data").unwrap();
+    let mut chart = Chart::new(ChartType::Line);
+    chart.add_series().set_values("Data!$A$1:$A$3");
+    let shown = source.add_chartsheet().set_name("Chart1").unwrap();
+    shown.insert_chart(0, 0, &chart).unwrap();
+    source.add_worksheet().set_name("Other").unwrap();
+    source.save(&path).unwrap();
+    path
+}
+
 #[test]
 fn a_chart_sheet_does_not_stay_grouped_with_a_sheet_a_window_moves_to() {
     let cases: [(&str, Windows, Windows); 2] = [
@@ -1772,15 +1785,7 @@ fn a_chart_sheet_does_not_stay_grouped_with_a_sheet_a_window_moves_to() {
     ];
     for (case, before, after) in cases {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("chart_sheet.xlsx");
-        let mut source = Source::new();
-        source.add_worksheet().set_name("Data").unwrap();
-        let mut chart = Chart::new(ChartType::Line);
-        chart.add_series().set_values("Data!$A$1:$A$3");
-        let shown = source.add_chartsheet().set_name("Chart1").unwrap();
-        shown.insert_chart(0, 0, &chart).unwrap();
-        source.add_worksheet().set_name("Other").unwrap();
-        source.save(&path).unwrap();
+        let path = chart_sheet_between_two(dir.path());
         give_windows(&path, before);
         let held = parts(&path);
 
@@ -1797,6 +1802,29 @@ fn a_chart_sheet_does_not_stay_grouped_with_a_sheet_a_window_moves_to() {
             around_rows(&held[chart_sheet])
         );
         assert_relationships_resolve(&written);
+    }
+}
+
+#[test]
+fn a_chart_sheet_whose_tab_cannot_be_changed_is_copied_as_it_is() {
+    let chart_sheet = "xl/chartsheets/sheet1.xml";
+    for (from, to) in [
+        ("<sheetViews>", "<sheetViews><!DOCTYPE x>"),
+        ("chartsheet", "dialogsheet"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = chart_sheet_between_two(dir.path());
+        give_windows(&path, [(0, &[0, 1]), (0, &[0, 1])]);
+        let mut held = parts(&path);
+        let part = held.get_mut(chart_sheet).unwrap();
+        *part = part.replace(from, to);
+        write_parts(&path, &held);
+        let mut book = open(&path);
+        book.hide_sheet(DATA).unwrap();
+        assert_eq!(save(&book, &path), [], "{to}");
+        let written = parts(&path);
+        assert_eq!(written[chart_sheet], held[chart_sheet]);
+        assert!(written.contains_key("xl/charts/chart1.xml"));
     }
 }
 
