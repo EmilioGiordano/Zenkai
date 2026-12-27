@@ -281,6 +281,10 @@ fn an_array_reserves_what_its_elements_take() {
         "WRAPCOLS({1,2,3},2)",
         "TEXTSPLIT(\"a,b,c;d\",\",\",\";\")",
         "FORMULATEXT(B1:B3)",
+        "TAKE({1;2;3;4;5;6;7;8},1)",
+        "DROP({1;2;3;4;5;6;7;8},6)",
+        "UNIQUE({1;1;1;1;1;1;1;2})",
+        "FILTER({1;2;3;4;5;6;7;8},{1;0;0;0;0;0;0;1})",
     ] {
         let array = array_of(expression, None).unwrap();
         assert!(is_exact(&array), "{expression}");
