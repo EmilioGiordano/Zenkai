@@ -801,9 +801,9 @@ impl Carried {
                 gone.elements = if managed {
                     settings
                         .elements
-                        .moved_elsewhere_with_tables(!dropped_any, rel_ids)
+                        .moved_elsewhere_with_tables(moved_name, !dropped_any, rel_ids)
                 } else {
-                    settings.elements.moved_elsewhere()
+                    settings.elements.moved_elsewhere(moved_name)
                 };
             } else {
                 let indexed = match op.axis {
