@@ -91,6 +91,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   cells too (`DxfBorder` in `src/types.rs` and `src/styles.rs` of `ironcalc_base`,
   `src/import/styles.rs`, `src/export/styles_util.rs`). Test:
   `test_each_side_of_a_rule_border_is_decided_on_its_own` in `tests/test.rs`.
+- `get_extended_cell_style` takes the sides of the cells around with their rules applied
+  (`src/user_model/common.rs` of `ironcalc_base`). Test:
+  `crates/engine/src/conditional_format/tests.rs`.
 - A data bar keeps the lengths, border, direction, axis and colours of its extension, and is
   written with them (`src/import/conditional_formatting.rs`,
   `src/export/conditional_formatting.rs`). Needs `DataBarLook` in `ironcalc_base`
