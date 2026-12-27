@@ -109,6 +109,9 @@ mod tests {
             chart("<c:other>Gone!$A$1</c:other>"),
             chart(r#"<e:f xmlns:e="urn:extension">Gone!$A$1</e:f>"#),
             chart(r#"<e:g xmlns:e="urn:extension"><e:datalabelsRange/><e:f>Gone!$A$1</e:f></e:g>"#),
+            chart(
+                r#"<e:g xmlns:e="urn:extension"><e:datalabelsRange><e:f>One!$A$1</e:f></e:datalabelsRange><e:f>Gone!$A$1</e:f></e:g>"#,
+            ),
             drawing(r#"<e:tool xmlns:e="urn:extension" cellRange="Gone!$A$1"/>"#),
             "<xml><ClientData><FmlaLink>Gone!$A$1</FmlaLink></ClientData></xml>".to_string(),
             r#"<formControlPr fmlaLink="Gone!$A$1"/>"#.to_string(),
