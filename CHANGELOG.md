@@ -11,6 +11,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Zenkai no longer stops for a moment after each edit on a sheet where a great many rows have their own height or are hidden: the sizes of the sheet are laid out again only when an edit changes one. Going back to a sheet already seen is faster too.
   ([#358](https://github.com/EmilioGiordano/Zenkai/issues/358))
 
+### Formulas and functions
+
+- A formula whose result would be too large for the memory of the computer gives `#VALUE!`, and the rest of the workbook opens and calculates. Before, a single one could keep the file from opening, or close Zenkai. The limit is 1 GB for each array that a formula builds, which is about 40 whole columns of numbers, and it is the same on every computer. Excel has no fixed limit.
+  ([#233](https://github.com/EmilioGiordano/Zenkai/issues/233))
+- Formulas that calculate on a whole column, such as `=SUM(A:A*2)`, take less memory.
+  ([#233](https://github.com/EmilioGiordano/Zenkai/issues/233))
+
 ## [0.1.5]
 
 ### Files and saving
