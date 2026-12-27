@@ -249,8 +249,17 @@ impl Workbook {
         sheet: SheetId,
         pos: CellPos,
     ) -> Result<Option<CellStyle>, EngineError> {
-        self.rules_sheet(sheet)?;
+        if self.rules_sheet(sheet)?.conditional_formatting.is_empty() {
+            return Ok(None);
+        }
         let (row, col) = (row_i32(pos.row), col_i32(pos.col));
+        let formatted = |down, right| {
+            let model = self.model.get_model();
+            model.is_conditionally_formatted(sheet.0, row + down, col + right)
+        };
+        if !formatted(0, 0) && !EDGES.iter().any(|edge| formatted(edge.0, edge.1)) {
+            return Ok(None);
+        }
         let unreadable = |reason| EngineError::UnreadableStyle { pos, reason };
         let own = self.rule_borders(sheet, row, col).map_err(unreadable)?;
         let mut edges = Vec::with_capacity(EDGES.len());
