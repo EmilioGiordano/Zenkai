@@ -86,6 +86,7 @@ mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
 mod stale_temps;
+mod stored_rows;
 mod streamed_write;
 mod style_growth;
 #[cfg(test)]
@@ -157,6 +158,7 @@ pub use saved::Stamp;
 pub use series::{DateUnit, SeriesIn, SeriesRefusal, SeriesRequest, SeriesType};
 pub use series_fill::{SeriesPlan, SeriesReach};
 pub use shown_cells::{FileCell, FileCells, ShownCells};
+pub use stored_rows::StoredRows;
 pub use streamed_write::write_atomic_streaming;
 pub use text_convert::{
     ColumnFormat, Converted, ImportDateOrder, MarksError, NumberMarks, TrailingMinus, convert,
