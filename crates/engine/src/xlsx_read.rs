@@ -312,7 +312,6 @@ fn read_streaming(
         false => CarriedLinks::default(),
     };
     let text_runs = TextRuns::new(std::mem::take(&mut opened.layout.text_runs));
-    text_runs.follow_with_plain(&mut opened.book.shared_strings);
     Ok(FileRead {
         read: ReadBook {
             book: opened.book,

@@ -143,3 +143,52 @@ fn a_plain_text_held_by_its_cell_does_not_take_the_fonts_of_the_shared_list() {
     assert_eq!(item(&path, 1, "B1"), PLAIN);
     assert_eq!(item(&path, 1, "A1"), before);
 }
+
+#[test]
+fn a_cell_left_as_it_was_keeps_its_fonts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let before = item(&path, 1, "A1");
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(FIRST, at("A1"), LETTERS).unwrap();
+    save(&book, &path);
+    assert_eq!(item(&path, 1, "A1"), before);
+}
+
+#[test]
+fn a_text_typed_after_the_book_was_out_of_memory_is_plain() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let before = item(&path, 1, "A1");
+    let dump = dir.path().join("dump");
+    let kept = open_xlsx(&path).unwrap().workbook.hibernate(&dump).unwrap();
+    let mut book = Workbook::wake(&dump, &kept).unwrap();
+    book.set_input(FIRST, at("B1"), LETTERS).unwrap();
+    save(&book, &path);
+    assert_eq!(item(&path, 1, "B1"), PLAIN);
+    assert_eq!(item(&path, 1, "A1"), before);
+}
+
+#[test]
+fn a_save_adds_to_the_list_only_the_texts_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let list = |path: &Path| part(path, "xl/sharedStrings.xml");
+    let items = |path: &Path| list(path).matches("<si>").count();
+    let (as_opened, count) = (list(&path), items(&path));
+    for round in 1..=3 {
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.set_input(FIRST, at("D1"), &round.to_string()).unwrap();
+        save(&book, &path);
+        match round {
+            1 => assert_eq!(list(&path), as_opened),
+            _ => assert_eq!(items(&path), count + round - 1),
+        }
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        let text = format!("typed in round {round}");
+        book.set_input(FIRST, at(&format!("E{round}")), &text)
+            .unwrap();
+        save(&book, &path);
+        assert_eq!(items(&path), count + round);
+    }
+}
