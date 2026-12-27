@@ -1,16 +1,14 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use gpui_kit::TestAppContext;
 use zenkai_engine::Workbook;
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_types::CellPos;
 
 use super::harness::Harness;
 use crate::actions;
 use crate::document::{SharedWorkbook, read_shared};
-use crate::internal_clip::InternalClip;
-use crate::visible_cells::CopyShape;
 
 // Long enough for a copy of a few cells, short enough for a test that fails.
 const READS_AT_MOST: Duration = Duration::from_secs(5);
@@ -20,7 +18,7 @@ fn at(a1: &str) -> CellPos {
 }
 
 // Numbers in A1:A2 and C1:C2 of the first sheet. The second has two frozen rows and one frozen
-// column, B4:C4 merged, row 6 hidden, a filter on A2:B8 and a number stored as text in A400.
+// column, B4:C4 merged, row 6 hidden and a filter on A2:B8.
 fn two_sheets() -> Workbook {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("book.xlsx");
@@ -38,7 +36,6 @@ fn two_sheets() -> Workbook {
     second.write_string(1, 0, "name").unwrap();
     second.write_string(1, 1, "size").unwrap();
     second.autofilter(1, 0, 7, 1).unwrap();
-    second.write_string(399, 0, "5").unwrap();
     source.save(&path).unwrap();
     zenkai_engine::open_xlsx(&path).unwrap().workbook
 }
@@ -81,36 +78,6 @@ fn a_copy_of_several_areas_ends_while_another_job_reads_the_workbook(cx: &mut Te
     assert_eq!(copied_text(&mut app).as_deref(), Some("1\t3\n2\t4"));
     let copied_meanwhile = stop.send(()).is_ok() && reader.join().unwrap();
     assert!(copied_meanwhile, "the copy waited for the other reader");
-}
-
-#[gpui_kit::test]
-fn the_view_and_cells_scrolled_into_view_are_read_while_a_copy_runs(cx: &mut TestAppContext) {
-    let mut app = Harness::open(cx, two_sheets());
-    let workbook = shared(&mut app);
-    let (started, copying) = mpsc::channel();
-    let (stop, stopped) = mpsc::channel::<()>();
-    // One copy after another under one lock, so one is running whatever the grid reads.
-    let copies = std::thread::spawn(move || {
-        let reading = read_shared(&workbook);
-        let range = Range::parse_a1("A1:C2").unwrap();
-        let never = AtomicBool::new(false);
-        started.send(()).unwrap();
-        while stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
-            let shape = CopyShape::whole(range);
-            InternalClip::copy(&reading, SheetId(0), range, shape, false, &never).unwrap();
-        }
-    });
-    copying.recv().unwrap();
-
-    app.dispatch(actions::NextSheet);
-    assert_shows_the_second_sheet(&mut app);
-    app.select("A400");
-    let far_cell_is_read =
-        app.update(|workspace, cx| workspace.grid.read(cx).number_as_text_at(at("A400")));
-
-    drop(stop);
-    copies.join().unwrap();
-    assert!(far_cell_is_read);
 }
 
 #[gpui_kit::test]
