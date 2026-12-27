@@ -375,6 +375,8 @@ mod tests {
     fn network_and_device_paths_are_not_probed() {
         assert!(is_remote_or_device(Path::new(r"\\host\share\a.xlsx")));
         assert!(is_remote_or_device(Path::new(r"\\.\pipe\x")));
+        assert!(is_remote_or_device(Path::new(r"\??\UNC\host\share\a.xlsx")));
+        assert!(is_remote_or_device(Path::new("/??/pipe/x")));
         assert!(!is_remote_or_device(Path::new(r"C:\data\a.xlsx")));
     }
 

@@ -13,7 +13,7 @@ const PIECES: &[&str] = &[
     "ñ", "€", "😀", "e\u{301}", "---",
 ];
 
-// Every kind of mark gets its own color, so two of them are never taken for the same.
+// Marks differ by the length of their name; the two of the same length differ in italics.
 struct ColorPerName;
 
 impl HighlightStyleResolver for ColorPerName {

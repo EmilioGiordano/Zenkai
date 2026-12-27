@@ -27,6 +27,8 @@ const PIECES: &[&str] = &[
     "%2F",
     "%5C",
     "%2e%2e",
+    "%3F%3F",
+    "/%3F%3F/",
     "%00",
     "%",
     "%é",
@@ -127,6 +129,7 @@ proptest! {
                 let written = path.to_string_lossy();
                 prop_assert!(path.has_root(), "{path:?} depends on the folder of the app");
                 prop_assert!(!written.starts_with("//") && !written.starts_with("\\\\"), "{path:?}");
+                prop_assert!(!cfg!(windows) || !written.starts_with("\\??"), "{path:?}");
                 prop_assert!(!has_a_device_or_a_stream(&path), "{path:?}");
                 prop_assert!(OPENED.contains(&extension(&path).as_str()), "{path:?}");
             }

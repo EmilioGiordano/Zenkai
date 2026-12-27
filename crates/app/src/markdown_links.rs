@@ -221,6 +221,17 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn a_system_path_written_with_escapes_is_refused() {
+        for url in [
+            "/%3F%3F/UNC/host/share/a.md",
+            "%5C%3F%3F%5CUNC%5Chost%5Cshare%5Ca.xlsx",
+        ] {
+            assert_eq!(classify_link(url, None), LinkTarget::Refused, "{url}");
+        }
+    }
+
+    #[test]
     fn a_relative_link_to_a_workbook_or_markdown_opens_next_to_the_document() {
         assert_eq!(
             classify_link("data/q3.xlsx", Some(folder())),
