@@ -441,7 +441,7 @@ impl Workspace {
         };
         self.filter_list = None;
         self.forget_find_results();
-        let sheet = self.shown_sheet_view();
+        let sheet = self.shown_sheet_view(cx);
         self.grid.update(cx, |grid, cx| {
             grid.reset(sheet, cx);
             grid.restore_view(view, cx);

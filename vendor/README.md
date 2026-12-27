@@ -1846,12 +1846,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   General instead of taking `@` (`src/units.rs`). Stands on its own. Test:
   `a_formula_reading_a_text_cell_does_not_take_the_text_format` in
   `src/test/test_set_user_input.rs`.
-- `UserModel::copy_to_clipboard_within` copies the selection cut at a last row and column
-  the caller gives, so a caller that tracks the sheet's dimension copies many small areas
-  without walking every cell of the sheet once per copy; `copy_to_clipboard` passes the
-  walked dimension and copies as before (`src/user_model/clipboard.rs`). Stands on its
-  own. Tests: `copy_within_the_dimension_matches_copy_to_clipboard` and
-  `copy_within_stops_at_the_given_last_row_and_column` in
+- `UserModel::copy_range_to_clipboard` copies a range the caller gives with `&self`, so a
+  copy leaves the selection as it is and other readers go on meanwhile. It is cut at a last
+  row and column the caller gives too, so a caller that tracks the sheet's dimension copies
+  many small areas without walking every cell of the sheet once per copy, and a callback
+  before each row can end it. `copy_to_clipboard` passes the selection and the walked
+  dimension and copies as before. `Clipboard::data` is public, so a caller can serialize
+  the rows one at a time (`src/user_model/clipboard.rs`). Stands on its own. Tests:
+  `copy_of_a_range_matches_the_copy_of_the_selection_and_leaves_it`,
+  `copy_of_a_range_stops_at_the_given_last_row_and_column`,
+  `copy_of_a_range_ends_at_the_row_before_which_it_is_told_to` and
+  `copy_of_a_range_of_a_missing_sheet_is_an_error` in
   `src/test/user_model/test_cut_n_paste.rs`.
 - `Model::set_parser_tables` and `UserModel::set_parser_tables` replace the table map the
   formula parser resolves structured references against without changing `workbook.tables`,

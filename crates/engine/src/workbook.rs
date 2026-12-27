@@ -228,7 +228,7 @@ pub trait Engine: Send {
         cells: &[CellPos],
         persistent: bool,
     ) -> Result<usize, EngineError>;
-    fn copy(&mut self, sheet: SheetId, range: Range) -> Result<Copied, EngineError>;
+    fn copy(&self, sheet: SheetId, range: Range) -> Result<Copied, EngineError>;
     fn paste(
         &mut self,
         sheet: SheetId,
@@ -1103,7 +1103,7 @@ impl Workbook {
     // the cell's own, else its row's or column's. A style counts when it differs from the
     // workbook's default beyond `@` and quote prefix. Cheap: one look per distinct style, and a
     // sheet that cannot be read counts as styled.
-    fn range_has_style(&self, sheet: SheetId, range: Range) -> bool {
+    pub(crate) fn range_has_style(&self, sheet: SheetId, range: Range) -> bool {
         const MOST_STYLES_COMPARED: usize = 64;
         let model = self.model.get_model();
         let Ok(worksheet) = model.workbook.worksheet(sheet.0) else {
@@ -2904,30 +2904,8 @@ impl Engine for Workbook {
         Ok(plan)
     }
 
-    // The cached end equals IronCalc's dimension, so copying each visible block of a
-    // filter walks the sheet at most once instead of once per block.
-    fn copy(&mut self, sheet: SheetId, range: Range) -> Result<Copied, EngineError> {
-        let end = self.model.used_end(sheet);
-        let clipboard = self.model.select_without_invalidation(|model| {
-            select(model, sheet, range)?;
-            tracing::info_span!("copy_clipboard").in_scope(|| {
-                model
-                    .copy_to_clipboard_within(row_i32(end.row), col_i32(end.col))
-                    .map_err(rejected)
-            })
-        })?;
-        let payload = serde_json::to_value(&clipboard).map_err(|e| rejected(e.to_string()))?;
-        let text = payload
-            .get("csv")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| rejected("clipboard payload lacks csv".to_string()))?
-            .to_string();
-        let styled = self.range_has_style(sheet, range);
-        Ok(Copied {
-            text,
-            payload,
-            styled,
-        })
+    fn copy(&self, sheet: SheetId, range: Range) -> Result<Copied, EngineError> {
+        self.copy_unless_cancelled(sheet, range, &AtomicBool::new(false))
     }
 
     fn paste(

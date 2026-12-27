@@ -1003,7 +1003,7 @@ fn undo_and_redo_of_a_paste_that_sets_the_text_format_first() {
 }
 
 #[test]
-fn copy_within_the_dimension_matches_copy_to_clipboard() {
+fn copy_of_a_range_matches_the_copy_of_the_selection_and_leaves_it() {
     let mut model = new_empty_user_model();
     model.set_user_input(0, 2, 2, "1").unwrap();
     model.set_user_input(0, 3, 3, "=B2*2").unwrap();
@@ -1016,21 +1016,51 @@ fn copy_within_the_dimension_matches_copy_to_clipboard() {
             .set_selected_range(first_row, first_column, last_row, last_column)
             .unwrap();
         let walked = serde_json::to_value(model.copy_to_clipboard().unwrap()).unwrap();
-        let within = serde_json::to_value(model.copy_to_clipboard_within(4, 3).unwrap()).unwrap();
-        assert_eq!(within, walked);
+        model.set_selected_cell(7, 7).unwrap();
+        let range = [first_row, first_column, last_row, last_column];
+        let copied = model
+            .copy_range_to_clipboard(0, range, 4, 3, || Ok(()))
+            .unwrap();
+        assert_eq!(serde_json::to_value(copied).unwrap(), walked);
+        assert_eq!(model.get_selected_view().range, [7, 7, 7, 7]);
     }
 }
 
 #[test]
-fn copy_within_stops_at_the_given_last_row_and_column() {
+fn copy_of_a_range_stops_at_the_given_last_row_and_column() {
     let mut model = new_empty_user_model();
     model.set_user_input(0, 1, 1, "a").unwrap();
     model.set_user_input(0, 5, 4, "b").unwrap();
-    model.set_selected_cell(1, 1).unwrap();
-    model.set_selected_range(1, 1, 9, 9).unwrap();
-    let copied = model.copy_to_clipboard_within(2, 2).unwrap();
+    let copied = model
+        .copy_range_to_clipboard(0, [1, 1, 9, 9], 2, 2, || Ok(()))
+        .unwrap();
     assert_eq!(copied.range, (1, 1, 2, 2));
     assert_eq!(copied.csv, "a");
+}
+
+#[test]
+fn copy_of_a_range_ends_at_the_row_before_which_it_is_told_to() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 5, 1, "a").unwrap();
+    let rows = std::cell::Cell::new(0);
+    let copied = model.copy_range_to_clipboard(0, [1, 1, 5, 1], 5, 1, || {
+        rows.set(rows.get() + 1);
+        if rows.get() == 3 {
+            Err("stopped".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(copied.err().as_deref(), Some("stopped"));
+    assert_eq!(rows.get(), 3);
+}
+
+#[test]
+fn copy_of_a_range_of_a_missing_sheet_is_an_error() {
+    let model = new_empty_user_model();
+    assert!(model
+        .copy_range_to_clipboard(4, [1, 1, 1, 1], 1, 1, || Ok(()))
+        .is_err());
 }
 
 #[test]
