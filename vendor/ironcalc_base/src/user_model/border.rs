@@ -1,11 +1,24 @@
 use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::types::Area,
+    types::BorderItem,
 };
 
 use super::{
     border_utils::is_max_border, common::BorderType, history::Diff, BorderArea, UserModel,
 };
+
+impl BorderArea {
+    // The line of the next cell on the shared edge gives way, except a darker one of the same
+    // style, which goes on being shown.
+    fn changes_edge_of(&self, neighbour: Option<&BorderItem>) -> bool {
+        neighbour.is_some_and(|line| {
+            self.r#type == BorderType::None
+                || line.style != self.item.style
+                || is_max_border(Some(&self.item), Some(line))
+        })
+    }
+}
 
 impl<'a> UserModel<'a> {
     fn update_single_cell_border(
@@ -388,7 +401,7 @@ impl<'a> UserModel<'a> {
             let row = first_row - 1;
             for column in first_column..=last_column {
                 let old_value = self.model.get_style_for_cell(sheet, row, column)?;
-                if is_max_border(Some(&border_area.item), old_value.border.bottom.as_ref()) {
+                if border_area.changes_edge_of(old_value.border.bottom.as_ref()) {
                     let mut style = old_value.clone();
                     if border_area.r#type == BorderType::None {
                         style.border.bottom = None;
@@ -419,8 +432,7 @@ impl<'a> UserModel<'a> {
             let column = last_column + 1;
             for row in first_row..=last_row {
                 let old_value = self.model.get_style_for_cell(sheet, row, column)?;
-                // If the border in the adjacent cell is "heavier" we change it
-                if is_max_border(Some(&border_area.item), old_value.border.left.as_ref()) {
+                if border_area.changes_edge_of(old_value.border.left.as_ref()) {
                     let mut style = old_value.clone();
                     if border_area.r#type == BorderType::None {
                         style.border.left = None;
@@ -451,7 +463,7 @@ impl<'a> UserModel<'a> {
             let row = last_row + 1;
             for column in first_column..=last_column {
                 let old_value = self.model.get_style_for_cell(sheet, row, column)?;
-                if is_max_border(Some(&border_area.item), old_value.border.top.as_ref()) {
+                if border_area.changes_edge_of(old_value.border.top.as_ref()) {
                     let mut style = old_value.clone();
                     if border_area.r#type == BorderType::None {
                         style.border.top = None;
@@ -482,7 +494,7 @@ impl<'a> UserModel<'a> {
             let column = first_column - 1;
             for row in first_row..=last_row {
                 let old_value = self.model.get_style_for_cell(sheet, row, column)?;
-                if is_max_border(Some(&border_area.item), old_value.border.right.as_ref()) {
+                if border_area.changes_edge_of(old_value.border.right.as_ref()) {
                     let mut style = old_value.clone();
                     if border_area.r#type == BorderType::None {
                         style.border.right = None;

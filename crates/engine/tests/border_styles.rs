@@ -3,9 +3,9 @@
 use std::io::Read;
 use std::path::Path;
 
-use rust_xlsxwriter::{Format, FormatBorder, Workbook as Source};
+use rust_xlsxwriter::{Color, Format, FormatBorder, Workbook as Source};
 use zenkai_engine::{Engine, SaveTarget, open_xlsx, save_xlsx};
-use zenkai_types::{CellPos, Range, SheetId, StyleChange};
+use zenkai_types::{BorderPreset, CellPos, Range, SheetId, StyleChange};
 
 const STYLES: [(FormatBorder, &str); 13] = [
     (FormatBorder::Thin, "thin"),
@@ -77,4 +77,44 @@ fn a_cell_that_changes_format_keeps_the_line_of_its_border() {
         .map(|index| top_line_of(&path, &cell(index)))
         .collect();
     assert_eq!(written, STYLES.map(|(_, name)| name));
+}
+
+#[test]
+fn no_border_takes_away_the_line_of_the_next_cell_whatever_its_style() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("borders.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    for (column, (line, _)) in (0..).step_by(2).zip(STYLES) {
+        for (row, color) in [(1, None), (4, Some(Color::Black))] {
+            let mut format = Format::new().set_border_top(line);
+            if let Some(color) = color {
+                format = format.set_border_top_color(color);
+            }
+            sheet
+                .write_number_with_format(row, column, 1, &format)
+                .unwrap();
+        }
+    }
+    source.save(&path).unwrap();
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let at = |a1: &str| CellPos::parse_a1(a1).unwrap();
+    let above = [("A1", "Y1"), ("A4", "Y4")].map(|(from, to)| Range::new(at(from), at(to)));
+    let lines_below = |book: &zenkai_engine::Workbook| {
+        let cells = above.iter().flat_map(Range::positions);
+        cells
+            .filter(|pos| book.cell(SheetId(0), *pos).style.border_bottom)
+            .count()
+    };
+    let drawn = 2 * STYLES.len();
+    assert_eq!(lines_below(&book), drawn);
+    for area in above {
+        book.apply_style(SheetId(0), area, StyleChange::Borders(BorderPreset::None))
+            .unwrap();
+    }
+    assert_eq!(lines_below(&book), 0);
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(lines_below(&book), drawn);
 }

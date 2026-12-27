@@ -93,7 +93,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `test_each_side_of_a_rule_border_is_decided_on_its_own` in `tests/test.rs`.
 - The 13 line styles of a border are read and written with the names of the format, which are in
   camel case (`BorderStyle` in `src/types.rs` of `ironcalc_base`, `src/import/styles.rs`). Test:
-  `test_every_line_style_of_a_border_survives_a_round_trip` in `tests/test.rs`.
+  `test_every_line_style_of_a_border_survives_a_round_trip` in `tests/test.rs`. No Border takes away the
+  line of the next cell whatever its style (`src/user_model/border.rs`). Test:
+  `crates/engine/tests/border_styles.rs`.
 - A data bar keeps the lengths, border, direction, axis and colours of its extension, and is
   written with them (`src/import/conditional_formatting.rs`,
   `src/export/conditional_formatting.rs`). Needs `DataBarLook` in `ironcalc_base`
