@@ -1,4 +1,5 @@
 use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
+use crate::array_room::array_too_large;
 use crate::calc_result::Range;
 use crate::cast::{calc_result_to_array_node, NumberOrArray};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
@@ -974,14 +975,23 @@ impl<'a> Model<'a> {
                 read(self, &args[index_num], cell)
             }
             Ok(NumberOrArray::Array(index_array)) => {
-                let result = index_array
-                    .iter()
-                    .map(|row| {
-                        row.iter()
-                            .map(|node| self.choose_element(args, node, cell))
-                            .collect()
-                    })
-                    .collect();
+                let columns = index_array.first().map_or(0, Vec::len);
+                let mut room = match self.room_for_array(index_array.len(), columns, cell) {
+                    Ok(room) => room,
+                    Err(error) => return error,
+                };
+                let mut result = Vec::with_capacity(index_array.len());
+                for index_row in &index_array {
+                    let mut row = Vec::with_capacity(index_row.len());
+                    for index in index_row {
+                        let node = self.choose_element(args, index, cell);
+                        if !room.fits(&node) {
+                            return array_too_large(cell);
+                        }
+                        row.push(node);
+                    }
+                    result.push(row);
+                }
                 CalcResult::Array(result)
             }
             Err(calc_err) => calc_err,

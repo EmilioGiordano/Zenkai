@@ -8,6 +8,7 @@ mod switch;
 
 use crate::{
     arithmetic::bcast_idx,
+    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{
         parser::{ArrayNode, Node},
@@ -186,6 +187,10 @@ impl<'a> Model<'a> {
         let max_rows = cond_rows.max(true_rows).max(false_rows);
         let max_cols = cond_cols.max(true_cols).max(false_cols);
 
+        let mut room = match self.room_for_array(max_rows, max_cols, cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
         let mut output: Vec<Vec<ArrayNode>> = Vec::with_capacity(max_rows);
         for r in 0..max_rows {
             let mut row: Vec<ArrayNode> = Vec::with_capacity(max_cols);
@@ -206,6 +211,9 @@ impl<'a> Model<'a> {
                         },
                     },
                 };
+                if !room.fits(&node) {
+                    return array_too_large(cell);
+                }
                 row.push(node);
             }
             output.push(row);
@@ -279,6 +287,10 @@ impl<'a> Model<'a> {
         let max_rows = value_rows.max(fb_rows);
         let max_cols = value_cols.max(fb_cols);
 
+        let mut room = match self.room_for_array(max_rows, max_cols, cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
         let mut output: Vec<Vec<ArrayNode>> = Vec::with_capacity(max_rows);
         for r in 0..max_rows {
             let mut row: Vec<ArrayNode> = Vec::with_capacity(max_cols);
@@ -298,6 +310,9 @@ impl<'a> Model<'a> {
                     None if is_handled(&Error::NA) => if_arg_at(&fallback_arg, r, c),
                     None => ArrayNode::Error(Error::NA),
                 };
+                if !room.fits(&node) {
+                    return array_too_large(cell);
+                }
                 row.push(node);
             }
             output.push(row);
