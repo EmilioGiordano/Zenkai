@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, open_xlsx, save_xlsx};
+use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
 
 use super::support::{external_links, part, refusals};
 use super::{
@@ -204,6 +204,17 @@ fn a_defined_name_that_names_a_link_past_the_limit_stops_the_save_and_says_which
     }
 }
 
+// Another kind of file makes the save write every part.
+fn assert_too_many_links(book: &Workbook, target: &Path, count: usize) {
+    match book.save_snapshot(target, SaveTarget::Document) {
+        Err(EngineError::TooManyLinks { listed, limit }) => {
+            assert_eq!((listed, limit), (count, 1_024));
+        }
+        Err(other) => panic!("{other}"),
+        Ok(_) => panic!("saved without the links"),
+    }
+}
+
 #[test]
 fn a_defined_name_may_name_a_link_past_the_limit_while_the_file_lists_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -215,8 +226,7 @@ fn a_defined_name_may_name_a_link_past_the_limit_while_the_file_lists_it() {
     save_xlsx(book.save_snapshot(&file, SaveTarget::Document).unwrap()).unwrap();
     assert_eq!(external_links(&file).len(), 1_025);
     assert!(part(&file, "xl/workbook.xml").contains("[1025]Precios!"));
-    let whole = book.save_snapshot(&file.with_extension("xlsm"), SaveTarget::Document);
-    assert!(matches!(whole, Err(EngineError::UnlistedLink(1_025))));
+    assert_too_many_links(&book, &file.with_extension("xlsm"), 1_025);
 }
 
 #[test]
@@ -230,6 +240,21 @@ fn a_formula_may_name_a_link_past_the_limit_while_the_file_lists_it() {
     book.set_input(MAIN, at("D2"), "=[2024]*2").unwrap();
     save_xlsx(book.save_snapshot(&file, SaveTarget::Document).unwrap()).unwrap();
     assert_eq!(external_links(&file).len(), 1_025);
-    let whole = book.save_snapshot(&file.with_extension("xlsm"), SaveTarget::Document);
-    assert!(matches!(whole, Err(EngineError::UnlistedLink(1_025))));
+    assert_too_many_links(&book, &file.with_extension("xlsm"), 1_025);
+}
+
+// The second formula names none of the links the workbook has, so it is what has to be corrected.
+#[test]
+fn a_whole_save_of_too_many_links_says_how_many_unless_a_formula_names_none_of_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("linked.xlsx");
+    file_with_links(&file, 1_030);
+    let mut book = open_xlsx(&file).unwrap().workbook;
+    let target = dir.path().join("linked.xlsm");
+    book.set_input(MAIN, at("D1"), "=[1025]Precios!A1").unwrap();
+    assert_too_many_links(&book, &target, 1_030);
+
+    book.set_input(MAIN, at("D2"), "=[5000]Precios!A1").unwrap();
+    let refused = book.save_snapshot(&target, SaveTarget::Document);
+    assert!(matches!(refused, Err(EngineError::UnlistedLink(5_000))));
 }

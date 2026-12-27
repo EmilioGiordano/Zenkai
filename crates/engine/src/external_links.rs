@@ -59,6 +59,21 @@ impl CarriedLinks {
         links.extend(named.missing_from(links.len()));
         links
     }
+
+    // A formula may name a link the file has, and then the formula is not what is wrong. A list
+    // that could not be read counts as `usize::MAX`.
+    pub(crate) fn tell_too_many(&self, error: EngineError) -> EngineError {
+        let listed = self.listed();
+        match error {
+            EngineError::UnlistedLink(number) if number <= listed && listed != usize::MAX => {
+                EngineError::TooManyLinks {
+                    listed,
+                    limit: MAX_EXTERNAL_LINKS,
+                }
+            }
+            other => other,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -347,5 +362,12 @@ mod tests {
         assert_eq!(sheets, ["A & B", "C"]);
         named.add(MAX_EXTERNAL_LINKS, "Last");
         assert_eq!(named.missing_from(0).len(), MAX_EXTERNAL_LINKS);
+    }
+
+    #[test]
+    fn a_list_that_could_not_be_read_is_never_said_to_be_too_long() {
+        let unread = CarriedLinks::read(std::io::Cursor::new(b"not a package"));
+        let told = unread.tell_too_many(EngineError::UnlistedLink(1_025));
+        assert!(matches!(told, EngineError::UnlistedLink(1_025)), "{told}");
     }
 }
