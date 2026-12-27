@@ -228,6 +228,15 @@ impl Calm {
         }
     }
 
+    pub(crate) fn muted_on_fill(&self) -> Hsla {
+        readable(
+            self.muted_text,
+            self.secondary_active,
+            self.ink,
+            TEXT_CONTRAST,
+        )
+    }
+
     // A dimmed field; high contrast keeps full strength and greys the lines and text instead.
     pub(crate) fn disabled<E: Styled>(&self, control: E) -> E {
         self.dimmed(control, FIELD_DISABLED_OPACITY)
@@ -399,7 +408,8 @@ impl Calm {
         counted(self.inset_line())
     }
 
-    // The same line for a style that gpui applies only while the control has the focus.
+    // The same line, not counted as a ring: for a style gpui applies only while the control has
+    // the focus, and for the mark of a row.
     pub(crate) fn inset_line(&self) -> Vec<BoxShadow> {
         #[cfg(test)]
         crate::focus_ring::note_line_given();
@@ -965,9 +975,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn error_text_reads_on_the_status_bar_and_on_the_selected_fill_in_every_theme(
-        cx: &mut TestAppContext,
-    ) {
+    fn error_and_muted_text_read_on_the_selected_fill_in_every_theme(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::init(cx);
@@ -984,6 +992,11 @@ mod tests {
                         "{choice:?} error on the {name} {error:.2}"
                     );
                 }
+                let muted = ratio(quantised(calm.muted_on_fill()), calm.secondary_active);
+                assert!(
+                    muted >= 4.5 - EPSILON,
+                    "{choice:?} muted on fill {muted:.2}"
+                );
             }
         });
     }
