@@ -2,11 +2,8 @@ use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::types::CellReferenceIndex;
 use crate::lookup_indexes::{SearchFrom, Vector, Wildcards};
 use crate::{
-    calc_result::CalcResult,
-    expressions::parser::{ArrayNode, Node},
-    expressions::token::Error,
-    model::Model,
-    reference_operand::ReadArgument,
+    array_room::array_too_large, calc_result::CalcResult, expressions::parser::Node,
+    expressions::token::Error, model::Model, reference_operand::ReadArgument,
 };
 
 use super::{
@@ -168,19 +165,29 @@ impl<'a> Model<'a> {
                 }
             }
             LookupTable::Array(array) => {
-                let elements: Vec<Vec<ArrayNode>> = if is_row_vector {
-                    vec![array[row as usize].clone()]
+                let lines = if is_row_vector {
+                    &array[row as usize..=row as usize]
                 } else {
-                    array
-                        .iter()
-                        .map(|line| vec![line[column as usize].clone()])
-                        .collect()
+                    array.as_slice()
                 };
-                if elements.len() == 1 && elements[0].len() == 1 {
-                    returned.get(self, row, column, cell)
-                } else {
-                    CalcResult::Array(elements)
+                let columns = if is_row_vector { lines[0].len() } else { 1 };
+                if lines.len() == 1 && columns == 1 {
+                    return returned.get(self, row, column, cell);
                 }
+                let mut room = match self.room_for_array(lines.len(), columns, cell) {
+                    Ok(room) => room,
+                    Err(error) => return error,
+                };
+                let first = column as usize;
+                let mut elements = Vec::with_capacity(lines.len());
+                for line in lines {
+                    let picked = &line[first..first + columns];
+                    if !picked.iter().all(|node| room.fits(node)) {
+                        return array_too_large(cell);
+                    }
+                    elements.push(picked.to_vec());
+                }
+                CalcResult::Array(elements)
             }
         }
     }

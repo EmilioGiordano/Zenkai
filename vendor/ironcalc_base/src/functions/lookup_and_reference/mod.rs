@@ -202,6 +202,7 @@ fn index_effective_indices(
 /// `row_eff`/`col_eff` of `0` select every row/column respectively. A selection
 /// that resolves to a single cell is returned as a scalar; otherwise an array.
 fn index_from_array(
+    model: &mut Model,
     arr: &[Vec<ArrayNode>],
     row_eff: usize,
     col_eff: usize,
@@ -229,19 +230,25 @@ fn index_from_array(
     if row_start == row_end && col_start == col_end {
         return array_node_to_calc_result(&arr[row_start - 1][col_start - 1], cell);
     }
-    let mut result = Vec::with_capacity(row_end - row_start + 1);
+    let (rows, columns) = (row_end - row_start + 1, col_end - col_start + 1);
+    let mut room = match model.room_for_array(rows, columns, cell) {
+        Ok(room) => room,
+        Err(error) => return error,
+    };
+    let mut result = Vec::with_capacity(rows);
     for r in row_start..=row_end {
-        let mut data_row = Vec::with_capacity(col_end - col_start + 1);
-        for c in col_start..=col_end {
-            data_row.push(arr[r - 1][c - 1].clone());
+        let picked = &arr[r - 1][col_start - 1..col_end];
+        if !picked.iter().all(|node| room.fits(node)) {
+            return array_too_large(cell);
         }
-        result.push(data_row);
+        result.push(picked.to_vec());
     }
     CalcResult::Array(result)
 }
 
 /// What INDEX gives for one position of `source`: a reference where the source is one.
 fn index_in(
+    model: &mut Model,
     source: &CalcResult,
     row_num: usize,
     col_num: usize,
@@ -294,7 +301,7 @@ fn index_in(
                 };
             }
             let (row_eff, col_eff) = index_effective_indices(arr.len(), row_num, col_num, two_arg);
-            index_from_array(arr, row_eff, col_eff, cell)
+            index_from_array(model, arr, row_eff, col_eff, cell)
         }
         error @ CalcResult::Error { .. } => error.clone(),
         _ => CalcResult::Error {
@@ -434,7 +441,7 @@ impl<'a> Model<'a> {
         match self.index_numbers(positions, args.len(), cell) {
             Ok((row_num, col_num)) => {
                 let source = self.evaluate_node_in_context(&args[0], cell);
-                index_in(&source, row_num, col_num, args.len() == 2, cell)
+                index_in(self, &source, row_num, col_num, args.len() == 2, cell)
             }
             Err(error) => error,
         }
@@ -462,7 +469,7 @@ impl<'a> Model<'a> {
                 Ok((row_num, col_num)) => {
                     let (row, column) =
                         index_effective_indices(num_rows, row_num, col_num, two_arg);
-                    match index_in(&source, row.max(1), column.max(1), false, cell) {
+                    match index_in(model, &source, row.max(1), column.max(1), false, cell) {
                         CalcResult::Range { left, .. } => model.evaluate_cell(left),
                         result => result,
                     }

@@ -73,6 +73,47 @@ fn the_operands_that_wait_are_held_together() {
     ]);
 }
 
+// Those that move their rows hold no copy of them, and the others count it.
+#[test]
+fn an_array_copied_into_the_result_is_held_twice() {
+    let column = numbers(3, 1);
+    let table = numbers(2, 3);
+    check(&[
+        ("SUM(SORT({3;1;2}))", column),
+        ("SUM(SORT({3,1,2;4,5,6},1,-1,TRUE))", table),
+        ("SUM(SORTBY({3;1;2},{1;3;2}))", 2 * column),
+        ("SUM(UNIQUE({3;1;3}))", column),
+        ("SUM(UNIQUE({3,1,3;4,5,4},TRUE))", table),
+        ("SUM(FILTER({3;1;2},{1;0;1}))", 2 * column),
+        ("SUM(FILTER({3,1,2;4,5,6},{1,0,1}))", table + numbers(1, 3)),
+        ("SUM(TAKE({3,1,2;4,5,6},-1,2))", table),
+        ("SUM(DROP({3,1,2;4,5,6},1,-1))", table),
+        ("SUM(TRIMRANGE({3;1;2}))", column),
+        ("SUM(ABS({3;1;2}))", column),
+        ("SUM(INT({3;1;2}))", column),
+        ("SUM(-{3;1;2})", column),
+        ("SUM(INDEX({3,1,2;4,5,6},0,2))", table + numbers(2, 1)),
+        ("SUM(INDEX({3,1,2;4,5,6},2,0))", table + numbers(1, 3)),
+        (
+            "SUM(XLOOKUP(1,{3,1,2},{3,1,2;4,5,6}))",
+            numbers(1, 3) + table + numbers(2, 1),
+        ),
+    ]);
+    for (expression, value) in [
+        ("SUM(SORT({3,1,2;4,5,6},1,-1,TRUE)*{100,10,1})", "786"),
+        ("SUM(SORTBY({3;1;2},{1;3;2})*{100;10;1})", "321"),
+        ("SUM(UNIQUE({3,1,3;4,5,4},TRUE)*{10,1})", "76"),
+        ("SUM(FILTER({3,1,2;4,5,6},{1,0,1})*{10,1})", "78"),
+        ("SUM(TAKE({3,1,2;4,5,6},-1,2)*{10,1})", "45"),
+        ("SUM(DROP({3,1,2;4,5,6},1,-1)*{10,1})", "45"),
+        ("SUM(INDEX({3,1,2;4,5,6},0,2)*{10;1})", "15"),
+        ("SUM(XLOOKUP(1,{3,1,2},{3,1,2;4,5,6})*{10;1})", "15"),
+        ("SUM(XLOOKUP(1,{3;1},{3,1,2;4,5,6})*{100,10,1})", "456"),
+    ] {
+        assert_eq!(text_of(expression, None), value, "{expression}");
+    }
+}
+
 #[test]
 fn a_lambda_gives_back_what_each_step_takes() {
     // The elements, the value accumulated, and the larger one made of it.
