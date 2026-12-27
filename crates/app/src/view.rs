@@ -155,6 +155,8 @@ mod paste_special_write;
 mod paste_tiled;
 mod pdfs;
 #[cfg(test)]
+mod refused_text_paths;
+#[cfg(test)]
 mod region_paths;
 mod region_scan;
 mod remove_duplicates;
