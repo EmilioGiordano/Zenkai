@@ -62,6 +62,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas
 
+- `VLOOKUP`, `HLOOKUP`, `LOOKUP` and `MATCH` with an approximate match give the right row over a whole column or any range longer than its data. They gave 0 or the last row of the range, and a save kept that value: recalculate the workbooks that use them and save them again.
+  ([#1089](https://github.com/EmilioGiordano/Zenkai/issues/1089))
 - LEFTB, RIGHTB, MIDB, FORMULATEXT, MUNIT, INFO, CELL and the field of DSUM and the other database functions answer every value of a range or a list.
   ([#743](https://github.com/EmilioGiordano/Zenkai/issues/743))
 - AND, OR, XOR, NPV, SUMPRODUCT, ROWS and COLUMNS read an OFFSET or INDIRECT with several positions as Excel does, also through IF, CHOOSE and IFERROR.
