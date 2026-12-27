@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Editing and fill
+
+- While a large copy of several areas runs, the sheet keeps its frozen panes, sizes, hidden rows, merged cells and filter, and cells scrolled into view show at once. Before, they could vanish until the copy ended, and stay wrong after it. An edit made meanwhile ends the copy instead of waiting for it, and a filtered selection with too many separate areas to copy is refused without first listing them all.
+  ([#347](https://github.com/EmilioGiordano/Zenkai/issues/347))
+
 ## [0.1.5]
 
 ### Files and saving
