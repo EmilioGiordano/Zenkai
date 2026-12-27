@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::{
     calc_result::CalcResult, constants::LAST_COLUMN, expressions::types::CellReferenceIndex,
-    model::Model,
+    lookup_indexes::Vector, model::Model, settled_lines::SettledLines,
 };
 
 // Shorter ranges are read each time: reading this many cells costs about 0.2 ms, and a column
@@ -111,6 +111,7 @@ pub(crate) struct RangeTotals {
     kept: HashMap<Anchor, Kept>,
     oldest: VecDeque<Anchor>,
     last_rows: HashMap<u32, i32>,
+    settled_lines: SettledLines,
     // Tells a reading that a spill wrote cells while it ran.
     forgotten: u64,
     #[cfg(test)]
@@ -125,6 +126,7 @@ impl RangeTotals {
             kept: HashMap::new(),
             oldest: VecDeque::new(),
             last_rows: HashMap::new(),
+            settled_lines: SettledLines::default(),
             forgotten: 0,
             #[cfg(test)]
             row_walks: 0,
@@ -146,12 +148,42 @@ impl RangeTotals {
         self.kept = HashMap::new();
         self.oldest = VecDeque::new();
         self.last_rows = HashMap::new();
+        self.settled_lines = SettledLines::default();
         self.forgotten += 1;
     }
 
     #[cfg(test)]
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Changes each time a spill writes cells.
+    pub(crate) fn times_forgotten(&self) -> u64 {
+        self.forgotten
+    }
+
+    pub(crate) fn settled_lines(&self) -> &SettledLines {
+        &self.settled_lines
+    }
+
+    #[cfg(test)]
+    pub(crate) fn note_walk(&mut self) {
+        self.settled_lines.note_walk();
+    }
+
+    /// Notes that no cell of `vector` changes while this evaluation runs, unless a spill does it.
+    pub(crate) fn keep_settled(&mut self, vector: Vector) {
+        if self.active {
+            self.settled_lines.keep(vector);
+        }
     }
 
     fn entry(&mut self, anchor: Anchor) -> &mut Kept {

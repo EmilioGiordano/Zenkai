@@ -14,7 +14,7 @@ use crate::{
     locale::Locale,
     lookup_indexes::SearchFrom,
     number_format::to_excel_precision,
-    types::DateSystem,
+    types::{CachedValue, Cell, DateSystem, FormulaValue, SpillValue},
 };
 
 /// The number that a criterion writes after its operator, if any: a number, a date in the given
@@ -364,6 +364,44 @@ impl<'v> From<&'v CalcResult> for ValueRef<'v> {
             CalcResult::Boolean(boolean) => ValueRef::Boolean(*boolean),
             CalcResult::EmptyCell => ValueRef::Blank,
             _ => ValueRef::Other,
+        }
+    }
+}
+
+impl<'v> ValueRef<'v> {
+    /// The value of a cell that needs no evaluation, as `Model::get_cell_value` gives it.
+    pub(crate) fn of_cell(cell: &'v Cell, shared_strings: &'v [String]) -> ValueRef<'v> {
+        match cell {
+            Cell::EmptyCell { .. } => ValueRef::Blank,
+            Cell::BooleanCell { v, .. } => ValueRef::Boolean(*v),
+            Cell::NumberCell { v, .. } => ValueRef::Number(*v),
+            Cell::ErrorCell { .. } => ValueRef::Other,
+            Cell::SharedString { si, .. } => shared_strings
+                .get(*si as usize)
+                .map_or(ValueRef::Other, |text| ValueRef::Text(text)),
+            Cell::CellFormula { v, .. } => ValueRef::of_formula(v),
+            Cell::ArrayFormula(array) => ValueRef::of_formula(&array.v),
+            Cell::SpillCell(spill) => match &spill.v {
+                SpillValue::Number(number) => ValueRef::Number(*number),
+                SpillValue::Boolean(boolean) => ValueRef::Boolean(*boolean),
+                SpillValue::Text(text) => ValueRef::Text(text),
+                SpillValue::Error(_) => ValueRef::Other,
+            },
+        }
+    }
+
+    fn of_formula(value: &'v FormulaValue) -> ValueRef<'v> {
+        match value {
+            FormulaValue::Unevaluated | FormulaValue::Error(_) => ValueRef::Other,
+            FormulaValue::Boolean(boolean) => ValueRef::Boolean(*boolean),
+            FormulaValue::Number(number) => ValueRef::Number(*number),
+            FormulaValue::Text(text) => ValueRef::Text(text),
+            FormulaValue::Cached(cached) | FormulaValue::Circular(cached) => match &**cached {
+                CachedValue::Boolean(boolean) => ValueRef::Boolean(*boolean),
+                CachedValue::Number(number) => ValueRef::Number(*number),
+                CachedValue::Text(text) => ValueRef::Text(text),
+                CachedValue::Error(_) => ValueRef::Other,
+            },
         }
     }
 }
