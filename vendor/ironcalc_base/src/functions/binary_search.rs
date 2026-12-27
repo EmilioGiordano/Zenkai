@@ -172,31 +172,93 @@ impl<'a> Model<'a> {
     }
 }
 
-/// Old style binary search over an already materialized vector of values.
-/// Returns the index of the matching element or the largest element smaller
-/// than `target`. Returns `-2` if `target` is smaller than every element.
-pub(crate) fn binary_search_on_array(target: &CalcResult, array: &[CalcResult]) -> i32 {
-    // We apply binary search leftmost for value in the array
-    let mut l = 0;
-    let mut r = array.len();
-    while l < r {
-        let m = (l + r) / 2;
-        match compare_lookup_values(&array[m], target) {
-            -1 => {
-                l = m + 1;
-            }
-            1 => {
-                r = m;
-            }
-            _ => {
-                return m as i32;
+#[derive(Clone, Copy)]
+pub(crate) enum Order {
+    Ascending,
+    Descending,
+}
+
+/// The values of the row or column that VLOOKUP, HLOOKUP, LOOKUP and MATCH search.
+pub(crate) struct SearchedVector {
+    values: Vec<CalcResult>,
+    positions: Option<Positions>,
+}
+
+/// Where the values of each type are, in order.
+#[derive(Default)]
+struct Positions {
+    numbers: Vec<usize>,
+    texts: Vec<usize>,
+    booleans: Vec<usize>,
+}
+
+impl Positions {
+    fn of(values: &[CalcResult]) -> Self {
+        let mut positions = Positions::default();
+        for (index, value) in values.iter().enumerate() {
+            match value {
+                CalcResult::Number(_) => positions.numbers.push(index),
+                CalcResult::String(_) => positions.texts.push(index),
+                CalcResult::Boolean(_) => positions.booleans.push(index),
+                _ => {}
             }
         }
+        positions
     }
-    // If target is less than the minimum return #N/A
-    if l == 0 {
-        return -2;
+}
+
+impl SearchedVector {
+    pub(crate) fn new(values: Vec<CalcResult>) -> Self {
+        SearchedVector {
+            values,
+            positions: None,
+        }
     }
-    // Now l points to the leftmost element
-    (l - 1) as i32
+
+    pub(crate) fn values(&self) -> &[CalcResult] {
+        &self.values
+    }
+
+    /// Binary search for the last value that is not past `target` in the given order. As Excel,
+    /// it passes over blanks, errors and values of another type than the target.
+    pub(crate) fn find_sorted(&mut self, target: &CalcResult, order: Order) -> Option<usize> {
+        let zero = CalcResult::Number(0.0);
+        let target = match target {
+            CalcResult::EmptyCell => &zero,
+            _ => target,
+        };
+        let positions = self
+            .positions
+            .get_or_insert_with(|| Positions::of(&self.values));
+        let same_type = match target {
+            CalcResult::Number(_) => &positions.numbers,
+            CalcResult::String(_) => &positions.texts,
+            CalcResult::Boolean(_) => &positions.booleans,
+            _ => return None,
+        };
+        let mut found = None;
+        let mut l = 0;
+        let mut r = self.values.len();
+        while l < r {
+            let m = (l + r) / 2;
+            let next = same_type.partition_point(|&position| position < m);
+            let Some(&probed) = same_type.get(next).filter(|&&position| position < r) else {
+                r = m;
+                continue;
+            };
+            let compared = compare_lookup_values(&self.values[probed], target);
+            let is_past = match order {
+                Order::Ascending if compared == 0 => return Some(probed),
+                Order::Ascending => compared > 0,
+                Order::Descending => compared < 0,
+            };
+            if is_past {
+                r = m;
+            } else {
+                found = Some(probed);
+                l = probed + 1;
+            }
+        }
+        found
+    }
 }

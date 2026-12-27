@@ -13,9 +13,9 @@ use crate::{
     utils::ParsedReference,
 };
 
-use super::binary_search::binary_search_on_array;
+use super::binary_search::{Order, SearchedVector};
 use super::one_value::{gives_a_list, may_give_several_areas};
-use super::util::{compare_lookup_values, exact_matcher, wildcard_matcher};
+use super::util::{exact_matcher, wildcard_matcher};
 
 mod address_areas;
 mod choosecols_chooserows;
@@ -117,7 +117,7 @@ impl LookupTable {
         lookup_value: &CalcResult,
         is_sorted: bool,
         lines: Lines,
-        vector: &mut Option<Vec<CalcResult>>,
+        vector: &mut Option<SearchedVector>,
         cell: CellReferenceIndex,
     ) -> Option<usize> {
         if let (false, LookupTable::Range { left, .. }) = (is_sorted, self) {
@@ -131,9 +131,11 @@ impl LookupTable {
                 return found;
             }
         }
-        let vector = vector.get_or_insert_with(|| match lines {
-            Lines::Rows => self.first_column(model, cell),
-            Lines::Columns => self.first_row(model, cell),
+        let vector = vector.get_or_insert_with(|| {
+            SearchedVector::new(match lines {
+                Lines::Rows => self.first_column(model, cell),
+                Lines::Columns => self.first_row(model, cell),
+            })
         });
         lookup_index(lookup_value, vector, is_sorted)
     }
@@ -154,14 +156,11 @@ enum Lines {
 /// Returns `None` when the value is not found.
 fn lookup_index(
     lookup_value: &CalcResult,
-    search_vector: &[CalcResult],
+    search_vector: &mut SearchedVector,
     is_sorted: bool,
 ) -> Option<usize> {
     if is_sorted {
-        match binary_search_on_array(lookup_value, search_vector) {
-            -2 => None,
-            l => Some(l as usize),
-        }
+        search_vector.find_sorted(lookup_value, Order::Ascending)
     } else {
         let result_matches = match lookup_value {
             CalcResult::String(s) => wildcard_matcher(s),
@@ -169,7 +168,7 @@ fn lookup_index(
             CalcResult::EmptyCell => return None,
             _ => exact_matcher(lookup_value),
         };
-        search_vector.iter().position(result_matches)
+        search_vector.values().iter().position(result_matches)
     }
 }
 
@@ -558,7 +557,7 @@ impl<'a> Model<'a> {
         target: &CalcResult,
         match_type: &CalcResult,
         match_range: &CalcResult,
-        vector: &mut Option<Vec<CalcResult>>,
+        vector: &mut Option<SearchedVector>,
         cell: CellReferenceIndex,
     ) -> Result<Option<usize>, CalcResult> {
         if target.is_error() {
@@ -586,25 +585,11 @@ impl<'a> Model<'a> {
         // literal, into a flat list of values and then run the search on it.
         let values = match vector {
             Some(values) => values,
-            None => vector.insert(self.as_vector(match_range, cell)?),
+            None => vector.insert(SearchedVector::new(self.as_vector(match_range, cell)?)),
         };
 
         Ok(match match_type {
-            -1 => {
-                // We apply binary search leftmost for value in the vector
-                let mut l: usize = 0;
-                let mut r = values.len();
-                while l < r {
-                    let m = (l + r) / 2;
-                    if compare_lookup_values(&values[m], target) >= 0 {
-                        l = m + 1;
-                    } else {
-                        r = m;
-                    }
-                }
-                // l elements are not less than target, so with none there is no match.
-                l.checked_sub(1)
-            }
+            -1 => values.find_sorted(target, Order::Descending),
             0 => {
                 // We apply linear search
                 let result_matches: Box<dyn Fn(&CalcResult) -> bool> =
@@ -613,12 +598,9 @@ impl<'a> Model<'a> {
                     } else {
                         exact_matcher(target)
                     };
-                values.iter().position(result_matches)
+                values.values().iter().position(result_matches)
             }
-            _ => match binary_search_on_array(target, values) {
-                -2 => None,
-                l => Some(l as usize),
-            },
+            _ => values.find_sorted(target, Order::Ascending),
         })
     }
 
@@ -760,8 +742,8 @@ impl<'a> Model<'a> {
             // Vector form: search the lookup vector, return from the result
             // vector at the same position.
             let value = self.evaluate_node_in_context(&args[1], cell);
-            let lookup_vector = match self.as_vector(&value, cell) {
-                Ok(values) => values,
+            let mut lookup_vector = match self.as_vector(&value, cell) {
+                Ok(values) => SearchedVector::new(values),
                 Err(error) => return error,
             };
             let mut result_vector = None;
@@ -769,7 +751,7 @@ impl<'a> Model<'a> {
                 if targets[0].is_error() {
                     return targets[0].clone();
                 }
-                let Some(position) = lookup_index(&targets[0], &lookup_vector, true) else {
+                let Some(position) = lookup_index(&targets[0], &mut lookup_vector, true) else {
                     return not_found();
                 };
                 if result_vector.is_none() {
