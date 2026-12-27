@@ -1638,12 +1638,103 @@ fn a_deletion_leaves_every_window_on_a_visible_sheet_that_is_not_grouped() {
     }
 }
 
+// `Charted` has a chart and a text box that read `Gone`, and `Other` a chart that does not.
+fn charts_of_a_sheet_to_delete(dir: &Path) -> PathBuf {
+    let path = dir.join("charts.xlsx");
+    let mut book = Source::new();
+    let charted = book.add_worksheet().set_name("Charted").unwrap();
+    let mut chart = Chart::new(ChartType::Column);
+    let series = chart.add_series();
+    series
+        .set_name("Gone!$B$1")
+        .set_categories("Gone!$A$2:$A$4");
+    series.set_values("Gone!$B$2:$B$4");
+    chart.add_series().set_values("Charted!$A$1:$A$3");
+    for row in 0..3u32 {
+        charted.write_number(row, 0, f64::from(row) + 4.0).unwrap();
+    }
+    charted.insert_chart(4, 1, &chart).unwrap();
+    let shape = Shape::textbox().set_text_link("=Gone!$A$2");
+    charted.insert_shape(30, 1, &shape).unwrap();
+    let gone = book.add_worksheet().set_name("Gone").unwrap();
+    gone.write_string(0, 1, "SecretTitle").unwrap();
+    for row in 1..4u32 {
+        gone.write_string(row, 0, format!("Secret{row}")).unwrap();
+        gone.write_number(row, 1, f64::from(row) + 7000.0).unwrap();
+    }
+    let other = book.add_worksheet().set_name("Other").unwrap();
+    other.write_number(0, 0, 1.0).unwrap();
+    let mut chart = Chart::new(ChartType::Column);
+    chart.add_series().set_values("Other!$A$1:$A$1");
+    other.insert_chart(4, 1, &chart).unwrap();
+    book.save(&path).unwrap();
+    path
+}
+
+const CHART_OF_CHARTED: &str = "xl/charts/chart1.xml";
+
 #[test]
-fn a_chart_that_reads_a_deleted_sheet_leaves_the_deletion_to_a_whole_save() {
+fn a_chart_that_reads_a_deleted_sheet_loses_only_what_it_read_there() {
     let dir = tempfile::tempdir().unwrap();
-    let path = source(dir.path());
+    let path = charts_of_a_sheet_to_delete(dir.path());
+    let held = parts(&path);
     let mut book = open(&path);
-    book.delete_sheet(SheetId(2)).unwrap();
+    book.delete_sheet(SheetId(1)).unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_names_only_its_sheets(&path, &names_of(&book));
+    assert_same_model(&book, &path);
+
+    let written = parts(&path);
+    for (name, references) in [
+        (
+            CHART_OF_CHARTED,
+            ["Gone!$B$1", "Gone!$A$2:$A$4", "Gone!$B$2:$B$4"].as_slice(),
+        ),
+        ("xl/drawings/drawing1.xml", &["Gone!$A$2"]),
+        ("xl/charts/chart2.xml", &[]),
+        ("xl/drawings/drawing2.xml", &[]),
+    ] {
+        let mut expected = held[name].clone();
+        for reference in references {
+            assert!(expected.contains(reference), "{expected}");
+            expected = expected.replace(reference, "#REF!");
+        }
+        assert_eq!(written[name], expected, "{name}");
+    }
+
+    book.set_input(SheetId(0), pos("A1"), "9").unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(parts(&path)[CHART_OF_CHARTED], written[CHART_OF_CHARTED]);
+    assert_same_model(&book, &path);
+}
+
+#[test]
+fn a_chart_loses_a_deleted_sheet_while_another_takes_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = charts_of_a_sheet_to_delete(dir.path());
+    let mut book = open(&path);
+    book.delete_sheet(SheetId(1)).unwrap();
+    book.rename_sheet(SheetId(0), "Gone").unwrap();
+    assert_eq!(save(&book, &path), []);
+    let chart = &parts(&path)[CHART_OF_CHARTED];
+    assert_eq!(chart.matches("<c:f>#REF!</c:f>").count(), 3, "{chart}");
+    assert!(chart.contains("<c:f>Gone!$A$1:$A$3</c:f>"), "{chart}");
+    assert_same_model(&book, &path);
+}
+
+// What Excel writes there was not measured.
+#[test]
+fn a_chart_that_joins_cells_of_a_deleted_sheet_leaves_the_deletion_to_a_whole_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = charts_of_a_sheet_to_delete(dir.path());
+    edit_part(
+        &path,
+        CHART_OF_CHARTED,
+        "Gone!$B$2:$B$4",
+        "(Gone!$B$2,Charted!$A$1)",
+    );
+    let mut book = open(&path);
+    book.delete_sheet(SheetId(1)).unwrap();
     let dropped = assert_left_to_a_whole_save(&book, &path);
     assert!(dropped.contains(&Unsupported::Charts), "{dropped:?}");
 }
