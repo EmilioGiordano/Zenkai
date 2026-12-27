@@ -1,5 +1,5 @@
 use zenkai_engine::{Engine, EngineError, Workbook};
-use zenkai_types::SheetId;
+use zenkai_types::{SheetId, SheetInfo};
 
 // A sheet as an edit was asked for it. An edit waits for those before it, which can move or
 // delete sheets, so where the sheet is is only known when the edit runs.
@@ -16,17 +16,23 @@ impl SheetPlace {
     }
 
     pub fn now(self, workbook: &Workbook) -> Result<SheetId, EngineError> {
-        let is_it = |sheet: &SheetId| workbook.sheet_key(*sheet) == self.key;
-        // Where it was goes first: a malformed file can give two sheets the same key.
-        if self.key.is_none() || is_it(&self.asked) {
-            return Ok(self.asked);
-        }
-        workbook
-            .sheets()
-            .into_iter()
-            .map(|sheet| sheet.id)
-            .find(is_it)
+        self.among(&workbook.sheets(), |sheet| workbook.sheet_key(sheet))
             .ok_or(EngineError::UnknownSheet(self.asked))
+    }
+
+    pub fn among(
+        self,
+        sheets: &[SheetInfo],
+        key_of: impl Fn(SheetId) -> Option<u32>,
+    ) -> Option<SheetId> {
+        // Where it was goes first: a malformed file can give two sheets the same key.
+        if self.key.is_none() || key_of(self.asked) == self.key {
+            return Some(self.asked);
+        }
+        sheets
+            .iter()
+            .map(|sheet| sheet.id)
+            .find(|sheet| key_of(*sheet) == self.key)
     }
 }
 

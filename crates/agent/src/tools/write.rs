@@ -227,6 +227,11 @@ impl PlannedWrite {
         self.sheet
     }
 
+    // The same write once its sheet is at another place.
+    pub fn on_sheet(self, sheet: SheetId) -> PlannedWrite {
+        PlannedWrite { sheet, ..self }
+    }
+
     pub fn target(&self) -> Range {
         self.target
     }

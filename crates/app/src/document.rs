@@ -882,6 +882,11 @@ impl Document {
         SheetPlace::new(sheet, self.sheet_key(sheet))
     }
 
+    // None when that sheet is gone.
+    pub fn sheet_at(&self, place: SheetPlace) -> Option<SheetId> {
+        place.among(&self.sheets, |sheet| self.sheet_key(sheet))
+    }
+
     // False when the sheet of that key is gone or hidden, and then the sheet shown is as it was.
     pub fn stay_on_sheet(&mut self, key: u32) -> bool {
         let has_key = |sheet: &SheetId| self.sheet_keys.get(sheet.0 as usize) == Some(&Some(key));
