@@ -2981,8 +2981,10 @@ impl Workspace {
             None => CopyShape::of(range, scope, layout),
         }
         .leaving_out_rows(hidden_rows);
-        // Several rectangles are several engine copies: they run off the UI thread.
-        if shape.block_count() > 1 {
+        // Several rectangles are several engine copies: they run off the UI thread, as a large
+        // one does.
+        let cells = shape.within(end).cell_count();
+        if shape.block_count() > 1 || cells > clipboard::MAX_CELLS_COPIED_AT_ONCE {
             self.copy_in_background(range, marquee, shape, cut, window, cx);
             return;
         }
