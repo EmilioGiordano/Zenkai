@@ -418,6 +418,10 @@ fn the_older_lookups_read_a_blank_value_as_zero() {
         ("=MATCH(IF(TRUE,Y1),F1:F4,0)", "2"),
         ("=VLOOKUP(,F1:G4,2,FALSE)", "2"),
         ("=MATCH(,F1:F4,0)", "2"),
+        ("=MATCH(Y1,F1:F100)", "2"),
+        ("=MATCH(Y1,F3:F100)", "#N/A"),
+        ("=VLOOKUP(,F3:G100,2)", "#N/A"),
+        ("=MATCH(,F3:F100,0)", "#N/A"),
         ("=SUM(MATCH(Y1:Y2,F1:F4,0))", "4"),
         ("=SUM(VLOOKUP(Y1:Y2,F1:G4,2,FALSE))", "4"),
     ];

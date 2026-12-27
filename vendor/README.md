@@ -745,6 +745,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Excel does; upstream compares it as FALSE, 0 and "" (`compare_neighbours` in `src/functions/util.rs`).
   The blanks after the data of a whole column or row count too (`neighbour_in_whole`). Needs the
   exact match patch above. Tests: `src/test/lookup_and_reference/test_neighbour_lookups.rs`.
+- VLOOKUP, HLOOKUP, LOOKUP and MATCH (match types 1 and -1) search sorted values passing over
+  blanks, errors and values of another type than the one searched, as Excel does. They
+  find the last of equal values, and MATCH -1 the first. A blank searched counts as 0
+  (#1089). Upstream compared a blank as 0, "" or FALSE, so a range longer than
+  its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
+  match patch above. Tests in
+  `src/test/lookup_and_reference/test_sorted_lookups.rs`.
+- VLOOKUP, HLOOKUP and MATCH with an exact match look for 0 when the value searched is blank or
+  omitted, as Excel does (`blank_as_zero` in `src/functions/lookup_and_reference/mod.rs`, #632).
+  Upstream gave `#N/A`. Tests in `src/test/test_lookup_indexes.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
   step, so a sparse selection clears only the cells it holds instead of every cell of its
   box; an array formula may span areas as long as it lies inside the given bounds
@@ -838,10 +848,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `copies_that_share_a_formula_match_each_copy_entered` and
   `copies_that_are_stored_apart_do_not_share_a_formula` in
   `src/test/user_model/test_fill_formula_random.rs`.
-- Redoing a group evaluated between its edits evaluates before a fill whose area a spill
-  still takes, as that evaluation had moved it away; the redo failed there with part of the
-  step done (`src/user_model/undo_redo.rs`). Depends on the `fill_formula` patch above.
-  Test: `a_fill_over_cells_an_edit_of_its_group_freed_is_done_again` in
+- Redoing a fill never fails for what an array covers or a formula gives at that moment, as
+  neither is part of the step: an array in the area gives up its cells as when something is typed
+  over them. In a group evaluated between its edits the redo failed there with part of the step
+  done (`fill_formula_again` in `src/user_model/fill_formula.rs`, `src/user_model/undo_redo.rs`).
+  Depends on the `fill_formula` patch above. Tests:
+  `a_fill_over_cells_an_edit_of_its_group_freed_is_done_again`,
+  `a_fill_over_cells_an_array_wants_back_is_done_again` and
+  `a_fill_from_a_formula_that_shows_the_error_of_a_blocked_array_is_done_again` in
   `src/test/user_model/test_fill_formula.rs`.
 - A filled area is recalculated as one: the pending edits keep it as an area, the dependency
   index holds its formula once with what it reads by offset (`FormulaRun`) instead of an

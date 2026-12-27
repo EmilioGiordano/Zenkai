@@ -151,7 +151,7 @@ impl Model<'_> {
     }
 
     // The formula of the cell at `source` when every cell of `target` can hold it as is.
-    fn shareable_formula(
+    fn formula_held_as_is(
         &self,
         sheet: u32,
         source: (i32, i32),
@@ -168,9 +168,7 @@ impl Model<'_> {
                 is_dynamic: false,
             },
             Cell::ArrayFormula(array)
-                if array.kind == ArrayKind::Dynamic
-                    && !cell.is_cached_value()
-                    && !self.may_spill(sheet, cell) =>
+                if array.kind == ArrayKind::Dynamic && !cell.is_cached_value() =>
             {
                 StoredFormula {
                     index: array.f,
@@ -338,6 +336,16 @@ impl UserModel<'_> {
 
     // The formula every cell of `target` would get, before its cells are looked at.
     fn shared_formula(&self, source: (i32, i32), target: &Area) -> Option<StoredFormula> {
+        let worksheet = self.model.workbook.worksheet(target.sheet).ok()?;
+        let cell = worksheet.cell(source.0, source.1)?;
+        if self.model.may_spill(target.sheet, cell) {
+            return None;
+        }
+        self.formula_to_fill(source, target)
+    }
+
+    // As `shared_formula`, whatever the formula gives now.
+    fn formula_to_fill(&self, source: (i32, i32), target: &Area) -> Option<StoredFormula> {
         if !is_in_sheet(target) {
             return None;
         }
@@ -346,7 +354,7 @@ impl UserModel<'_> {
         if source_inside {
             return None;
         }
-        self.model.shareable_formula(target.sheet, source, target)
+        self.model.formula_held_as_is(target.sheet, source, target)
     }
 
     // The cells of `target` as they were, or None when they cannot be filled by sharing.
@@ -356,13 +364,54 @@ impl UserModel<'_> {
         target: &Area,
         style: FilledStyle,
     ) -> Result<Option<HeldCells>, String> {
-        let sheet = target.sheet;
         let Some(formula) = self.shared_formula(source, target) else {
             return Ok(None);
         };
         if self.has_array_or_spill(target)? {
             return Ok(None);
         }
+        self.write_formula_over(target, formula, style).map(Some)
+    }
+
+    // Redoes a fill. What was entered is as it was then, but the cells an array covers and what
+    // the source gives follow from the evaluations there were, so neither refuses it now: an array
+    // gives up its cells as when something is typed over them.
+    pub(super) fn fill_formula_again(
+        &mut self,
+        source: (i32, i32),
+        target: &Area,
+        style: FilledStyle,
+    ) -> Result<(), String> {
+        let Some(formula) = self.formula_to_fill(source, target) else {
+            return Err("Cannot fill the formula again".to_string());
+        };
+        let worksheet = self.model.workbook.worksheet(target.sheet)?;
+        let covered: Vec<(i32, i32)> = places(target)
+            .filter(|(row, column)| {
+                let cell = worksheet.cell(*row, *column);
+                self.model.blocks_sharing(target.sheet, cell)
+            })
+            .collect();
+        for (row, column) in &covered {
+            self.model
+                .structure_to_write_over(target.sheet, *row, *column)?;
+        }
+        for (row, column) in covered {
+            self.model
+                .prepare_cell_for_user_input(target.sheet, row, column)?;
+        }
+        self.write_formula_over(target, formula, style)?;
+        Ok(())
+    }
+
+    // Returns the cells of `target` as they were.
+    fn write_formula_over(
+        &mut self,
+        target: &Area,
+        formula: StoredFormula,
+        style: FilledStyle,
+    ) -> Result<HeldCells, String> {
+        let sheet = target.sheet;
         let mut styles = FormulaStyles::new(&self.model, sheet, formula.index);
         let last_column = target.column + target.width - 1;
         let mut holding = Holding::new(target);
@@ -390,7 +439,7 @@ impl UserModel<'_> {
                 );
             holding.push(old);
         }
-        Ok(Some(holding.held()))
+        Ok(holding.held())
     }
 
     // `holding` has what the places of `target` before `reached` held; the rest still hold it.
