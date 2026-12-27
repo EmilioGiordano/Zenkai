@@ -1,9 +1,12 @@
 use gpui_kit::TestAppContext;
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, SheetId, ShownValues};
 
 use super::harness::Harness;
-use crate::stats::{OUTDATED_SHOWN, StatsJob};
+use crate::actions;
+use crate::document::SharedWorkbook;
+use crate::filter::list_state::Outcome;
+use crate::stats::OUTDATED_SHOWN;
 
 const SHEET: SheetId = SheetId(0);
 const COLUMN_A: &str = "A1:A1048576";
@@ -113,8 +116,11 @@ fn another_sheet_shown_before_the_totals_end_gets_its_own(cx: &mut TestAppContex
 fn the_totals_before_stay_a_moment_and_then_leave_the_bar(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, tall());
     app.select_areas(&["A1:B1"]);
-    // As if a job were still running, so the totals of the next selection do not come.
-    app.update(|workspace, _| workspace.stats_job = StatsJob::Running);
+    // No totals are made while an edit waits, so those of the next selection do not come.
+    app.update(|workspace, _| {
+        let document = workspace.documents.active_mut().unwrap();
+        document.queue_in_test(Box::new(|_| Ok(())));
+    });
     app.select_areas(&[COLUMN_A]);
     assert_eq!(totals(&mut app), Some((2, 11.0)));
     app.advance(OUTDATED_SHOWN);
@@ -131,16 +137,151 @@ fn new_totals_outlive_the_moment_the_ones_before_were_shown(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn a_column_is_copied_while_its_totals_are_being_made(cx: &mut TestAppContext) {
-    let mut book = Workbook::new_empty().unwrap();
-    book.set_input(SHEET, at("A1"), "1").unwrap();
-    let mut app = Harness::open(cx, book);
+fn an_undo_made_before_the_totals_end_is_in_them(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, tall());
+    app.select("A5");
+    app.commit_to_selection("100");
     select_unsettled(&mut app, COLUMN_A);
-    let shared = app.update(|workspace, _| workspace.documents.active().unwrap().shared_workbook());
-    let read = shared.read().unwrap();
-    app.update(|workspace, cx| workspace.copy(false, cx));
-    drop(read);
+    app.dispatch_unsettled(actions::Undo);
     app.settle();
-    assert!(app.notice_texts().is_empty());
-    assert!(app.update(|workspace, _| workspace.clipboard_source.is_some()));
+    assert_eq!(app.input("A5"), "");
+    assert_eq!(totals(&mut app), Some((4, 7.0)));
+}
+
+#[gpui_kit::test]
+fn a_filter_cleared_before_the_totals_end_gives_back_its_rows(cx: &mut TestAppContext) {
+    let mut book = Workbook::new_empty().unwrap();
+    let rows = [
+        ["Group", "Amount"],
+        ["keep", "10"],
+        ["drop", "100"],
+        ["keep", "20"],
+    ]
+    .map(|row| row.map(str::to_string).to_vec());
+    book.set_inputs(SHEET, at("A1"), &rows).unwrap();
+    book.toggle_auto_filter(SHEET, Range::parse_a1("A1:B4").unwrap())
+        .unwrap();
+    let shown = ShownValues {
+        values: vec!["keep".to_string()],
+        blanks: false,
+    };
+    let group = ColIdx::clamped(0);
+    book.set_column_filter(SHEET, group, Some(shown)).unwrap();
+    let mut app = Harness::open(cx, book);
+    app.select_areas(&[COLUMN_B]);
+    assert_eq!(totals(&mut app), Some((3, 30.0)));
+
+    app.update(|workspace, cx| workspace.refresh_stats(cx));
+    app.update_in(|workspace, window, cx| {
+        workspace.apply_filter(SHEET, group, Outcome::Clear, window, cx)
+    });
+    app.settle();
+    assert_eq!(totals(&mut app), Some((4, 130.0)));
+}
+
+#[gpui_kit::test]
+fn a_sheet_deleted_before_its_totals_end_leaves_none_of_them(cx: &mut TestAppContext) {
+    let mut book = tall();
+    let other = book.add_sheet().unwrap();
+    book.set_input(other, at("A1"), "5").unwrap();
+    book.set_input(other, at("A2"), "6").unwrap();
+    let mut app = Harness::open(cx, book);
+    select_unsettled(&mut app, WHOLE_SHEET);
+    app.update_in(|workspace, window, cx| {
+        workspace.edit(window, cx, |book| book.delete_sheet(SHEET))
+    });
+    app.settle();
+    assert_eq!(app.input("A2"), "6");
+    app.select_areas(&[COLUMN_A]);
+    app.advance(OUTDATED_SHOWN);
+    assert_eq!(totals(&mut app), Some((2, 11.0)));
+}
+
+#[gpui_kit::test]
+fn the_release_notes_shown_before_the_totals_end_cancel_them(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, tall());
+    select_unsettled(&mut app, COLUMN_A);
+    app.update_in(|workspace, window, cx| workspace.show_whats_new(window, cx));
+    app.settle();
+    assert_eq!(totals(&mut app), None);
+}
+
+fn shared(app: &mut Harness<'_>) -> SharedWorkbook {
+    app.update(|workspace, _| workspace.documents.active().unwrap().shared_workbook())
+}
+
+// Column A with 1, column C with what an earlier copy left on the clipboard.
+fn with_an_earlier_copy(cx: &mut TestAppContext) -> Harness<'_> {
+    let mut book = Workbook::new_empty().unwrap();
+    for (cell, text) in [("A1", "1"), ("A2", "2"), ("C1", "old")] {
+        book.set_input(SHEET, at(cell), text).unwrap();
+    }
+    let mut app = Harness::open(cx, book);
+    app.select("C1");
+    app.dispatch(actions::Copy);
+    app
+}
+
+// The command and a paste in E1 right after it, while a thread of the totals reads.
+fn paste_at_once_after(app: &mut Harness<'_>, command: impl gpui_kit::Action) {
+    select_unsettled(app, COLUMN_A);
+    let workbook = shared(app);
+    let reading = workbook.read().unwrap();
+    app.dispatch_unsettled(command);
+    select_unsettled(app, "E1");
+    app.dispatch_unsettled(actions::Paste);
+    drop(reading);
+    app.settle();
+}
+
+#[gpui_kit::test]
+fn a_column_copied_while_its_totals_are_made_is_pasted_at_once(cx: &mut TestAppContext) {
+    let mut app = with_an_earlier_copy(cx);
+    paste_at_once_after(&mut app, actions::Copy);
+    assert_eq!(
+        ["A1", "A2", "E1", "E2"].map(|cell| app.input(cell)),
+        ["1", "2", "1", "2"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_column_cut_while_its_totals_are_made_is_moved_at_once(cx: &mut TestAppContext) {
+    let mut app = with_an_earlier_copy(cx);
+    paste_at_once_after(&mut app, actions::Cut);
+    assert_eq!(
+        ["A1", "A2", "E1", "E2"].map(|cell| app.input(cell)),
+        ["", "", "1", "2"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_save_while_the_totals_are_made_keeps_the_sheet_on_screen(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("book.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    for _ in 0..2 {
+        source.add_worksheet().write_number(0, 0, 1.0).unwrap();
+    }
+    source.save(&path).unwrap();
+    let selected_in_file = || {
+        let opened = zenkai_engine::open_xlsx(&path).unwrap();
+        opened.workbook.selected_sheet()
+    };
+    assert_eq!(selected_in_file(), SHEET);
+
+    let book = zenkai_engine::open_xlsx(&path).unwrap().workbook;
+    let mut app = Harness::open(cx, book);
+    app.update(|workspace, _| {
+        workspace.documents.active_mut().unwrap().path = Some(path.clone());
+    });
+    app.select("A1");
+    app.commit_to_selection("5");
+    app.dispatch(actions::NextSheet);
+    select_unsettled(&mut app, COLUMN_A);
+    let workbook = shared(&mut app);
+    let reading = workbook.read().unwrap();
+    app.dispatch_unsettled(actions::Save);
+    drop(reading);
+    app.settle();
+    assert_eq!(selected_in_file(), SheetId(1));
 }
