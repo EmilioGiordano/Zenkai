@@ -77,6 +77,9 @@ mod csv_files;
 mod delete_sheet_paths;
 pub(crate) mod dialog_button;
 pub(crate) mod dialog_controls;
+mod dialog_gate;
+#[cfg(test)]
+mod dialog_shortcut_paths;
 #[cfg(test)]
 mod disabled_paths;
 mod display;
@@ -1170,6 +1173,7 @@ impl Workspace {
                 .into_iter()
                 .fold(Command::new(state), Command::group)
                 .placeholder(t!("palette.placeholder"))
+                .empty(|_, _, cx| nothing_matches(t!("palette.none"), cx))
                 .rounded(rem_px(SHELL_RADIUS))
                 .border_color(Calm::of(cx).hairline_strong)
                 .on_confirm(move |_, window, cx| {
@@ -4764,7 +4768,8 @@ impl Render for Workspace {
         }
         self.rest_hidden_pdfs(window, cx);
         let busy_label = self.busy_label();
-        let root = Self::leave_full_window_for_sheet_commands(v_flex(), cx);
+        let root = Self::keep_commands_in_the_dialog(v_flex(), cx);
+        let root = Self::leave_full_window_for_sheet_commands(root, cx);
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_move_copy_actions(root, cx);
@@ -5496,7 +5501,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &RenameSpace, window, cx| this.rename_space(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &DeleteSpace, _, cx| this.delete_space(cx)))
+            .on_action(
+                cx.listener(|this, _: &DeleteSpace, window, cx| this.delete_space(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &CycleSpaceColor, _, cx| this.cycle_space_color(cx)))
             .on_action(
                 cx.listener(|this, _: &CustomizeSpace, window, cx| {
@@ -5695,6 +5702,17 @@ impl OverlayPlace {
             scrim: None,
         }
     }
+}
+
+// The component has this text in English only.
+fn nothing_matches(text: &'static str, cx: &App) -> Div {
+    div()
+        .w_full()
+        .py(rem_px(22.0))
+        .text_center()
+        .text_sm()
+        .text_color(Calm::of(cx).muted_text)
+        .child(text)
 }
 
 // The scrim covers the window: a click outside the panel closes it, and Esc does too.
