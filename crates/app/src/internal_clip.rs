@@ -87,21 +87,28 @@ pub enum CopyOutcome {
     CutNeedsOneArea,
 }
 
-fn text_fields(workbook: &Workbook, sheet: SheetId, blocks: &[ClipBlock]) -> TextFields {
-    let fields = blocks.iter().flat_map(|block| {
+fn text_fields(
+    workbook: &Workbook,
+    sheet: SheetId,
+    blocks: &[ClipBlock],
+    cancel: &AtomicBool,
+) -> Result<TextFields, EngineError> {
+    let mut fields = Vec::new();
+    for block in blocks {
         let first = block.source.start;
-        block
-            .source
-            .positions()
-            .filter(|pos| workbook.holds_text(sheet, *pos))
-            .map(move |pos| {
-                (
+        for pos in block.source.positions() {
+            if pos.col == first.col && cancel.load(Ordering::Relaxed) {
+                return Err(EngineError::Cancelled);
+            }
+            if workbook.holds_text(sheet, pos) {
+                fields.push((
                     block.row_offset + pos.row.get() - first.row.get(),
                     block.col_offset + pos.col.get() - first.col.get(),
-                )
-            })
-    });
-    TextFields::new(fields.collect())
+                ));
+            }
+        }
+    }
+    Ok(TextFields::new(fields))
 }
 
 // `areas` is the number of rectangles the copy would take inside the used area.
@@ -159,7 +166,7 @@ impl InternalClip {
             [only] => only.copied.text.clone(),
             _ => clipboard::shown_text(workbook, sheet, &used, cancel)?,
         };
-        let texts = Arc::new(text_fields(workbook, sheet, &blocks));
+        let texts = Arc::new(text_fields(workbook, sheet, &blocks, cancel)?);
         let cells = if is_whole_line(range) {
             used
         } else {

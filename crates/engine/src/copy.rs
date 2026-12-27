@@ -52,6 +52,7 @@ impl Workbook {
             .and_then(Value::as_str)
             .ok_or_else(|| rejected("clipboard payload lacks csv".to_string()))?
             .to_string();
+        unless_cancelled(cancel)?;
         Ok(Copied {
             text,
             payload,
