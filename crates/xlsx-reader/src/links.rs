@@ -3,13 +3,14 @@
 // point at, so this is what such a save drops beyond the sheet's own elements.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, Read, Seek};
 
 use ironcalc::import::relationship_part_name;
 pub use ironcalc::import::relationships_part;
 
 use crate::ReadError;
+use crate::base::WORKBOOK_PART;
 use crate::drawing_cells;
 use crate::layout::names_in_order;
 use crate::stream::{Budgets, CompressedMeter, Guard, read_part};
@@ -54,6 +55,51 @@ pub enum SheetLinks {
     // The relationships could not be read or point at something not listed here, so the
     // sheet may point at anything.
     Unknown,
+}
+
+// Which parts can point at the drawings, charts, notes, pivot tables and printer settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkOwners {
+    Worksheets,
+    // A chart sheet, the pictures inside cells or a part not known here may point at them too.
+    OthersToo,
+}
+
+// Parts that point at none of those, or only at what a worksheet reaches through them.
+const REACHED_FROM_WORKSHEETS: [&str; 7] = [
+    "xl/drawings/",
+    "xl/charts/",
+    "xl/pivottables/",
+    "xl/pivotcache/",
+    "xl/tables/",
+    "xl/externallinks/",
+    "customxml/",
+];
+
+fn link_owners<'a>(
+    names: impl IntoIterator<Item = &'a String>,
+    worksheets: &[String],
+) -> LinkOwners {
+    let worksheets: HashSet<String> = worksheets
+        .iter()
+        .map(|part| normalized_part_name(part))
+        .collect();
+    let known = |source: &str| {
+        source.is_empty()
+            || source == WORKBOOK_PART
+            || worksheets.contains(source)
+            || REACHED_FROM_WORKSHEETS
+                .iter()
+                .any(|folder| source.starts_with(folder))
+    };
+    let all_known = names
+        .into_iter()
+        .filter_map(|name| name.strip_suffix(".rels")?.rsplit_once("_rels/"))
+        .all(|(folder, part)| known(&format!("{folder}{part}")));
+    match all_known {
+        true => LinkOwners::Worksheets,
+        false => LinkOwners::OthersToo,
+    }
 }
 
 // %XX escapes are decoded; a malformed one is kept as written.
@@ -346,6 +392,7 @@ impl<R: Read> Read for Inflating<'_, R> {
 pub(crate) struct SheetLinksAndTables {
     pub(crate) links: Vec<SheetLinks>,
     pub(crate) tables: Vec<Option<Vec<SheetTablePart>>>,
+    pub(crate) owners: LinkOwners,
 }
 
 #[cfg(test)]
@@ -447,6 +494,7 @@ pub(crate) fn sheet_links_and_tables<R: Read + Seek>(
     Ok(SheetLinksAndTables {
         links: all,
         tables: all_tables,
+        owners: link_owners(reader.names.keys(), worksheets),
     })
 }
 
@@ -496,6 +544,33 @@ mod tests {
 
     fn known(links: &[SheetLink]) -> SheetLinks {
         SheetLinks::Known(links.iter().copied().collect())
+    }
+
+    #[test]
+    fn only_worksheets_own_links_until_another_part_has_relationships() {
+        let owners = |more: &[&str]| {
+            let names: Vec<String> = [
+                "_rels/.rels",
+                "xl/_rels/workbook.xml.rels",
+                SHEET_RELS,
+                DRAWING_RELS,
+                SHEET,
+            ]
+            .iter()
+            .chain(more)
+            .map(ToString::to_string)
+            .collect();
+            link_owners(&names, &["xl/Worksheets/sheet1.xml".to_string()])
+        };
+        assert_eq!(owners(&[]), LinkOwners::Worksheets);
+        for other in [
+            "xl/chartsheets/_rels/sheet1.xml.rels",
+            "xl/worksheets/_rels/sheet2.xml.rels",
+            "xl/richdata/_rels/richvaluerel.xml.rels",
+            "xl/theme/_rels/theme1.xml.rels",
+        ] {
+            assert_eq!(owners(&[other]), LinkOwners::OthersToo, "{other}");
+        }
     }
 
     #[test]

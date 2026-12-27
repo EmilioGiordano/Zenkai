@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::ReadError;
 use crate::base::NamesPlace;
 use crate::end_spaces::{EndSpaces, SpaceMarker};
-use crate::links::SheetLinks;
+use crate::links::{LinkOwners, SheetLinks};
 use crate::package::{Package, TextUsers};
 use crate::shared_strings::{SST_HEAD_BYTES, sst_root};
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter};
@@ -22,6 +22,7 @@ pub struct PackageLayout {
     pub names_place: NamesPlace,
     // By position, as `worksheets`.
     pub sheet_links: Vec<SheetLinks>,
+    pub link_owners: LinkOwners,
     // By position, the model's number of each formula the part writes as a shared one.
     pub shared_formulas: Vec<Vec<i32>>,
     // By the model's number of the string, the content of the <si> that holds it with its fonts.

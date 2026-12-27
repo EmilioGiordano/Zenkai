@@ -59,7 +59,9 @@ pub use external_links::{
 };
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;
-pub use links::{SheetLink, SheetLinks, SheetTablePart, normalized_part_name, relationships_part};
+pub use links::{
+    LinkOwners, SheetLink, SheetLinks, SheetTablePart, normalized_part_name, relationships_part,
+};
 pub use load_calculation::with_full_calculation;
 pub use nesting::check_joined_nesting;
 pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
@@ -416,6 +418,7 @@ fn read_phases<R: Read + Seek>(
     let links::SheetLinksAndTables {
         links: sheet_links,
         tables: sheet_tables,
+        owners: link_owners,
     } = tracing::info_span!("open_sheet_links").in_scope(|| {
         links::sheet_links_and_tables(&mut archive, meter, &budgets, &worksheet_paths)
     })?;
@@ -450,6 +453,7 @@ fn read_phases<R: Read + Seek>(
         part_names,
         names_place: package.names_place,
         sheet_links,
+        link_owners,
         shared_formulas: Vec::new(),
         text_runs: std::collections::BTreeMap::new(),
         refused_values: cells.iter().map(|cells| cells.refused_value).collect(),
