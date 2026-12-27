@@ -1155,7 +1155,7 @@ fn check_marks(
         }
         let zoom = written
             .and_then(SheetPatch::views_in_place)
-            .and_then(|(_, views)| views.zoom.clone());
+            .and_then(|(_, views)| views.zoom);
         let views = ViewEdit {
             zoom,
             tabs: marks.clone(),
