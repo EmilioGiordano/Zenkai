@@ -9,7 +9,7 @@ use crate::{
     Model,
 };
 
-// The sheet the answers of Excel 2021 were read from; every answer here is one of them.
+// The answers over D1:D4, A1:C3 and the database are the ones Excel 2021 gives on this sheet.
 fn model_with_cells() -> Model<'static> {
     let mut model = new_empty_model();
     for (cell, value) in [
