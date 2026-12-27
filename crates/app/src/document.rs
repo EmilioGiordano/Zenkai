@@ -23,7 +23,7 @@ use crate::files;
 use crate::find::FindBar;
 use crate::pending_save::{AfterJob, JobEnd, PendingSave};
 use crate::sheet_layouts::SheetLayouts;
-use crate::sheet_place::SheetPlace;
+use crate::sheet_place::{SheetPlace, SheetToShow};
 use crate::sheet_tabs::{self, StripTab, UnhideOrigin};
 use crate::sheet_zooms::{SheetZooms, WaitingZooms};
 use crate::spaces::SpaceId;
@@ -127,10 +127,7 @@ pub struct Document {
     autosaved_at: Option<u64>,
     // A zoom is no edit, so the count above does not tell that the copy misses one.
     recovery_misses_zoom: bool,
-    // The sheet to show when the edit that makes or moves it has run, apart while that edit
-    // waits for a running batch, whose end would find no such sheet yet.
-    sheet_after_queued: Option<SheetId>,
-    sheet_after_batch: Option<SheetId>,
+    sheet_to_show: SheetToShow,
     pub view: ViewState,
     pub find: Option<FindBar>,
     pub review: Review,
@@ -286,8 +283,7 @@ impl Document {
             edit_count: 0,
             autosaved_at: None,
             recovery_misses_zoom: false,
-            sheet_after_queued: None,
-            sheet_after_batch: None,
+            sheet_to_show: SheetToShow::default(),
             view: ViewState::default(),
             find: None,
             review: Review::default(),
@@ -350,17 +346,8 @@ impl Document {
         Some(self.review.take_followed(followed))
     }
 
-    // For the edit just queued, which may have started already.
-    pub fn show_sheet_after_edit(&mut self, sheet: SheetId) {
-        if self.has_queued_edits() {
-            self.sheet_after_queued = Some(sheet);
-        } else {
-            self.sheet_after_batch = Some(sheet);
-        }
-    }
-
-    pub fn take_sheet_after_batch(&mut self) -> Option<SheetId> {
-        self.sheet_after_batch.take()
+    pub fn sheet_to_show(&self) -> SheetToShow {
+        self.sheet_to_show.clone()
     }
 
     pub fn has_queued_edits(&self) -> bool {
@@ -540,7 +527,6 @@ impl Document {
         }
         self.batch_running = true;
         self.layouts_before_batch = std::mem::take(&mut self.layouts);
-        self.sheet_after_batch = self.sheet_after_queued.take();
         let mut edits = std::mem::take(&mut self.pending);
         if let Some(review) = self.review.follow_up() {
             let left = Arc::clone(&self.review_followed);
