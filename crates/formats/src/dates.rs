@@ -16,7 +16,7 @@ pub enum DateOrder {
 pub fn detect_date_order(rows: &[Vec<String>]) -> Option<DateOrder> {
     let mut found = None;
     for field in rows.iter().flatten() {
-        let Some((first, second, _)) = parts(field) else {
+        let Some((first, second, _)) = parts(without_time(field)) else {
             continue;
         };
         let order = match (first > 12, second > 12) {
@@ -31,6 +31,21 @@ pub fn detect_date_order(rows: &[Vec<String>]) -> Option<DateOrder> {
         }
     }
     found
+}
+
+// The date of a field that holds a time too, before or after it, and any other field as it is.
+fn without_time(field: &str) -> &str {
+    let is_time = |text: &str| {
+        text.contains(':')
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b": apmAPM".contains(&b))
+    };
+    match field.split_once(' ') {
+        Some((date, time)) if is_time(time) => date,
+        Some((time, date)) if is_time(time) => date.trim_start_matches(' '),
+        _ => field,
+    }
 }
 
 // What the import makes of a day-first date, so a save can tell what it turned a field of the
