@@ -439,14 +439,15 @@ fn write_a_file_no_save_copies_from(path: &Path) {
     let mut replaced = 0;
     for index in 0..from.len() {
         let mut part = from.by_index(index).unwrap();
+        let name = part.name().unwrap().into_owned();
         let mut bytes = Vec::new();
         part.read_to_end(&mut bytes).unwrap();
-        if part.name() == "xl/sharedStrings.xml" {
+        if name == "xl/sharedStrings.xml" {
             let xml = String::from_utf8(bytes).unwrap();
             replaced += xml.matches(">text<").count();
             bytes = xml.replace(">text<", "><![CDATA[text]]><").into_bytes();
         }
-        to.start_file(part.name(), zip::write::SimpleFileOptions::default())
+        to.start_file(name, zip::write::SimpleFileOptions::default())
             .unwrap();
         to.write_all(&bytes).unwrap();
     }
