@@ -82,6 +82,11 @@ pub fn probe_target(source: Option<&Path>, target: &Path) -> TargetProbe {
 }
 
 pub fn is_remote_or_device(path: &Path) -> bool {
+    // `\??\` is Windows' own spelling of `\\?\`, which Rust does not read as a prefix.
+    let system = Component::Normal("??".as_ref());
+    if cfg!(windows) && path.components().any(|part| part == system) {
+        return true;
+    }
     matches!(
         path.components().next(),
         Some(Component::Prefix(prefix)) if matches!(
@@ -375,6 +380,9 @@ mod tests {
     fn network_and_device_paths_are_not_probed() {
         assert!(is_remote_or_device(Path::new(r"\\host\share\a.xlsx")));
         assert!(is_remote_or_device(Path::new(r"\\.\pipe\x")));
+        assert!(is_remote_or_device(Path::new(r"\??\UNC\host\share\a.xlsx")));
+        assert!(is_remote_or_device(Path::new("/??/pipe/x")));
+        assert!(is_remote_or_device(Path::new("/a/../??/pipe/x")));
         assert!(!is_remote_or_device(Path::new(r"C:\data\a.xlsx")));
     }
 

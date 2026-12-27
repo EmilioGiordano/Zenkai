@@ -854,8 +854,9 @@ impl<'a> UserModel<'a> {
         let undone = self.apply_undo_diff_list(&group.diffs).map(|_| ());
         self.pause_evaluation = group.was_paused;
         // Nothing was evaluated and no cell changed, so every result, those of the rules
-        // included, is still the one for the restored model.
-        if !group.evaluated && self.pending_recalculation.changes_no_cell() {
+        // included, is still the one for the restored model. An undo that failed restored only
+        // part of it.
+        if undone.is_ok() && !group.evaluated && self.pending_recalculation.changes_no_cell() {
             self.pending_recalculation = group.pending_at_begin;
             if self.pending_recalculation.is_nothing() {
                 self.evaluation_left_out = false;

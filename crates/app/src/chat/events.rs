@@ -2,6 +2,8 @@ use gpui_kit::*;
 use zenkai_agent::chat::history::History;
 use zenkai_agent::chat::session::{Connection, SessionError, SessionEvent};
 use zenkai_agent::chat::state::{ConfigKind, ContextUsage, StateChange};
+#[cfg(test)]
+use zenkai_agent::chat::thread::AgentUpdate;
 use zenkai_agent::chat::thread::{Effect, MessageId, NoticeKind, TurnEnd};
 use zenkai_agent::presets::Preset;
 use zenkai_i18n::t;
@@ -48,6 +50,13 @@ impl ChatPanel {
             None => launch::chosen_agent(&cx.global::<AgentConfig>().state.current)?.0,
         };
         Preset::for_agent(&agent).map(|preset| preset.login_command)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn answer_in_test(&mut self, text: &str, cx: &mut Context<Self>) {
+        let update = AgentUpdate::Message(text.to_owned());
+        self.on_event(self.epoch, SessionEvent::Update(update), cx);
+        self.on_event(self.epoch, SessionEvent::TurnEnded(TurnEnd::Finished), cx);
     }
 
     pub(super) fn on_event(&mut self, epoch: u64, event: SessionEvent, cx: &mut Context<Self>) {

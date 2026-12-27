@@ -1575,6 +1575,7 @@ impl Grid {
                     start,
                     start_size: self.edge_size(edge),
                 });
+                cx.notify();
             }
             return;
         }

@@ -1291,7 +1291,7 @@ fn test_parts_read_by_name_load_under_another_spelling() {
     let expected =
         load_from_xlsx_bytes(&example_with_entries(&[], &[]), "home", "en", "UTC").unwrap();
     assert!(!expected.shared_strings.is_empty());
-    let spellings: [&[(&str, &str)]; 4] = [
+    let spellings: [&[(&str, &str)]; 5] = [
         &[("xl/sharedStrings.xml", "xl/SharedStrings.xml")],
         &[("xl/styles.xml", "XL/Styles.xml")],
         &[
@@ -1302,6 +1302,7 @@ fn test_parts_read_by_name_load_under_another_spelling() {
             ("docProps/core.xml", "docProps/Core.xml"),
             ("docProps/app.xml", "docProps//app.xml"),
         ],
+        &[("docProps/core.xml", "xl/media/../../docProps/core.xml")],
     ];
     for spelling in spellings {
         let bytes = example_with_entries(spelling, &[]);
