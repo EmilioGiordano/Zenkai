@@ -69,14 +69,18 @@ impl Workspace {
                 let show = hidden.gridlines;
                 (
                     show,
-                    self.edit(window, cx, move |wb| wb.set_gridlines_shown(sheet, show)),
+                    self.edit_on(sheet, window, cx, move |wb, sheet| {
+                        wb.set_gridlines_shown(sheet, show)
+                    }),
                 )
             }
             SheetFlag::Headings => {
                 let show = hidden.headings;
                 (
                     show,
-                    self.edit(window, cx, move |wb| wb.set_headings_shown(sheet, show)),
+                    self.edit_on(sheet, window, cx, move |wb, sheet| {
+                        wb.set_headings_shown(sheet, show)
+                    }),
                 )
             }
         };

@@ -182,6 +182,8 @@ fn pasting_only_formats_over_a_change_keeps_it_in_the_review(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn a_tiled_paste_of_what_the_agent_wrote_settles_it(cx: &mut TestAppContext) {
     let mut app = copied_beside_a_write(cx, ["x", "", ""], ["x", "x", "x"]);
+    app.press("escape");
+    assert!(app.update(|workspace, _| workspace.paste_special.is_none()));
     app.select("C1");
     app.dispatch(Copy);
     app.select("A1:A3");

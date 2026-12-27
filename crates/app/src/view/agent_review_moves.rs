@@ -89,8 +89,10 @@ fn agent_asks(app: &mut Harness<'_>, call: ToolCall, sheet: &str, start: &str, c
             rows,
         });
         let plan = plan_write(&request, &document.sheets).expect("a valid write");
+        let place = document.place_of(plan.sheet());
         let change = Change::Write {
             plan,
+            place,
             id,
             generation,
         };

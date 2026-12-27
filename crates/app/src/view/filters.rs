@@ -127,10 +127,12 @@ impl Workspace {
         };
         match target {
             Some(FilterTarget::Range(range)) => {
-                self.edit(window, cx, move |wb| wb.toggle_auto_filter(sheet, range));
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
+                    wb.toggle_auto_filter(sheet, range)
+                });
             }
             Some(FilterTarget::CurrentRegion) => {
-                self.edit(window, cx, move |wb| {
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
                     filter_current_region(wb, sheet, active)
                 });
             }
@@ -147,7 +149,7 @@ impl Workspace {
         };
         if self.filter_view().is_some_and(FilterView::is_filtering) {
             self.close_filter_list(window, cx);
-            self.edit(window, cx, move |wb| wb.clear_filters(sheet));
+            self.edit_on(sheet, window, cx, move |wb, sheet| wb.clear_filters(sheet));
         }
     }
 
@@ -247,11 +249,15 @@ impl Workspace {
             FilterListEvent::Sort { descending } => {
                 let descending = *descending;
                 self.close_filter_list(window, cx);
-                self.edit(window, cx, move |wb| wb.sort_filter(sheet, col, descending));
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
+                    wb.sort_filter(sheet, col, descending)
+                });
             }
             FilterListEvent::ClearColumn => {
                 self.close_filter_list(window, cx);
-                self.edit(window, cx, move |wb| wb.set_column_filter(sheet, col, None));
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
+                    wb.set_column_filter(sheet, col, None)
+                });
             }
             FilterListEvent::Apply(outcome) => {
                 let outcome = outcome.clone();
@@ -313,6 +319,13 @@ impl Workspace {
             return;
         };
         self.end_copy_mode(cx);
+        let Some(place) = self
+            .documents
+            .get(id)
+            .map(|document| document.place_of(sheet))
+        else {
+            return;
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let outcome = Arc::new(JobOutcome::default());
         let (job_cancel, job_outcome) = (cancel.clone(), outcome.clone());
@@ -321,6 +334,9 @@ impl Workspace {
                 job_outcome.set(Ended::Skipped);
                 return Ok(());
             }
+            let sheet = place
+                .now(wb)
+                .inspect_err(|_| job_outcome.set(Ended::Failed))?;
             let depth = wb.undo_depth();
             let written = wb.set_column_filter_cancellable(sheet, col, shown, &job_cancel);
             let cancelled = job_cancel.load(Ordering::SeqCst);
