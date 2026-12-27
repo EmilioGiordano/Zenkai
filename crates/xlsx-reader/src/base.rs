@@ -1596,6 +1596,16 @@ mod tests {
     }
 
     #[test]
+    fn a_part_is_read_whole_up_to_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let chart: &[u8] = b"<a>chart</a>";
+        let mut base = package(dir.path(), &[("xl/a.xml", chart)]);
+        assert_eq!(base.read_up_to("xl/a.xml", chart.len()).unwrap(), chart);
+        let refused = base.read_up_to("xl/a.xml", chart.len() - 1);
+        assert!(is_cannot_splice(&refused.unwrap_err()));
+    }
+
+    #[test]
     fn the_package_gives_its_workbook_part_with_the_filter_names() {
         let dir = tempfile::tempdir().unwrap();
         let workbook = format!(r#"<workbook xmlns="{MAIN}"><sheets/></workbook>"#);

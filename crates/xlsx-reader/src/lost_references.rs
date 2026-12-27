@@ -68,6 +68,11 @@ mod tests {
         format!(r#"<?xml version="1.0"?><c:chartSpace xmlns:c="{chart}">{body}</c:chartSpace>"#)
     }
 
+    fn drawing(body: &str) -> String {
+        let drawing = std::str::from_utf8(DRAWING).unwrap();
+        format!(r#"<wsDr xmlns="{drawing}">{body}</wsDr>"#)
+    }
+
     #[test]
     fn a_chart_and_a_drawing_lose_whole_references() {
         for (before, after) in [
@@ -77,14 +82,15 @@ mod tests {
             ("<c:f>Other!$A$1</c:f>", "<c:f>Gone!$A$1</c:f>"),
             ("<c:f>[1]Gone!$A$1</c:f>", "<c:f>[1]Gone!$A$1</c:f>"),
             ("<c:v>Gone!A1</c:v>", "<c:v>Gone!A1</c:v>"),
+            (
+                r#"<e:sqref xmlns:e="urn:extension">Gone!$A$1</e:sqref>"#,
+                r#"<e:sqref xmlns:e="urn:extension">#REF!</e:sqref>"#,
+            ),
         ] {
             assert_eq!(left(&chart(before)).unwrap(), chart(after));
         }
-        let drawing = |link: &str| {
-            let namespace = std::str::from_utf8(DRAWING).unwrap();
-            format!(r#"<wsDr xmlns="{namespace}"><sp macro="" textlink="{link}"/></wsDr>"#)
-        };
-        assert_eq!(left(&drawing("Gone!$A$2")).unwrap(), drawing("#REF!"));
+        let linked = |to: &str| drawing(&format!(r#"<sp macro="" textlink="{to}"/>"#));
+        assert_eq!(left(&linked("Gone!$A$2")).unwrap(), linked("#REF!"));
     }
 
     #[test]
@@ -95,6 +101,10 @@ mod tests {
             chart("<c:f>Gone!$A$1:Gone!$A$3</c:f>"),
             chart("<c:pivotSource><c:name>[Book.xlsx]Gone!Pivot</c:name></c:pivotSource>"),
             chart("<c:other>Gone!$A$1</c:other>"),
+            chart(r#"<e:f xmlns:e="urn:extension">Gone!$A$1</e:f>"#),
+            drawing(r#"<e:tool xmlns:e="urn:extension" cellRange="Gone!$A$1"/>"#),
+            "<xml><ClientData><FmlaLink>Gone!$A$1</FmlaLink></ClientData></xml>".to_string(),
+            r#"<formControlPr fmlaLink="Gone!$A$1"/>"#.to_string(),
             format!(r#"<chartSpace xmlns="{extended}"><f>Gone!$A$1</f></chartSpace>"#),
             "<chartSpace><f>Gone!$A$1</f></chartSpace>".to_string(),
         ] {
