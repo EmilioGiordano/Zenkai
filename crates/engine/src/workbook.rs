@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ironcalc::base::cf_types::CfRule;
-use ironcalc::base::expressions::parser::structured_reference::{TableMoves, columns_named};
+use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::formatter::clock::{Clock, ClockForm, read_clock};
 use ironcalc::base::types::{
@@ -52,7 +52,6 @@ use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
 use crate::table_headers::tables_on;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
-use crate::table_xml::{format_table_range, has_filters};
 use crate::trace::DirectDependents;
 use crate::unused_texts::TextLimits;
 use crate::watch::Watch;
@@ -2108,58 +2107,7 @@ impl Workbook {
         if book.tables.is_empty() {
             return;
         }
-        let mut sheet_by_name = std::collections::HashMap::with_capacity(book.worksheets.len());
-        let mut name_by_id = std::collections::HashMap::with_capacity(book.worksheets.len());
-        for ws in &book.worksheets {
-            sheet_by_name.insert(ws.name.to_ascii_lowercase(), ws.sheet_id);
-            name_by_id.insert(ws.sheet_id, ws.name.clone());
-        }
-        let mut tracked_by_name = std::collections::HashMap::new();
-        for ws in &book.worksheets {
-            if let Some(SheetTables::Tracked(list)) = self.carried.sheet_tables(ws.sheet_id) {
-                for table in list {
-                    tracked_by_name.insert(table.name.to_ascii_lowercase(), (ws.sheet_id, table));
-                }
-            }
-        }
-        let mut parser_tables = std::collections::HashMap::new();
-        for (key, orig) in &book.tables {
-            if let Some((sheet_id, tracked)) = tracked_by_name.get(&orig.name.to_ascii_lowercase())
-            {
-                let mut updated = orig.clone();
-                updated.reference = format_table_range(tracked.range);
-                updated.columns = columns_named(&orig.columns, &tracked.columns);
-                // A deleted column takes its criteria with it.
-                updated.has_filters = orig.has_filters && has_filters(&tracked.xml);
-                if let Some(current_name) = name_by_id.get(sheet_id) {
-                    updated.sheet_name = current_name.clone();
-                }
-                parser_tables.insert(key.clone(), updated);
-                continue;
-            }
-            let owner = sheet_by_name
-                .get(&orig.sheet_name.to_ascii_lowercase())
-                .copied();
-            match owner.map(|id| self.carried.sheet_tables(id)) {
-                Some(Some(SheetTables::Unmanaged {
-                    dropped_by_move: false,
-                })) => {
-                    parser_tables.insert(key.clone(), orig.clone());
-                }
-                // A row or column edit dropped it.
-                Some(Some(SheetTables::Tracked(_) | SheetTables::Unmanaged { .. })) => {}
-                // No sheet holds the table any more: its sheet was deleted, maybe for a new
-                // one that took its name. Deliberate: known under no sheet, formulas naming it
-                // read #REF! as in Excel, and the new sheet does not inherit it.
-                Some(None) | None => {
-                    let orphan = ironcalc::base::types::Table {
-                        sheet_name: String::new(),
-                        ..orig.clone()
-                    };
-                    parser_tables.insert(key.clone(), orphan);
-                }
-            }
-        }
+        let parser_tables = self.carried.defined_tables(book);
         self.model.edit_keeping_cells(|model| match dropped {
             DroppedTables::KeepTheirReads => {
                 model.set_parser_tables_keeping_dropped_reads(parser_tables)
