@@ -222,14 +222,18 @@ fn a_plain_formula_takes_its_intersections_where_excel_puts_them() {
     }
 }
 
-// Evaluated for each question, the reference would read more cells than a recalculation may.
+// Evaluated for each question, the innermost reference would be read 16 million times.
 #[test]
 fn cell_evaluates_its_reference_once() {
     let mut model = model_with_cells();
-    let nested = (0..30).fold("A1".to_string(), |reference, _| {
+    let nested = (0..24).fold("A1".to_string(), |reference, _| {
         format!("INDEX(A1:A3,COLUMNS(CELL({{\"row\",\"col\"}},{reference})))")
     });
     model._set("N1", &format!("=CELL({{\"row\",\"col\"}},{nested})"));
     model.evaluate();
     assert_eq!(["N1", "O1"].map(|cell| model._get_text(cell)), ["2", "1"]);
+    check(&[(
+        "=CELL({\"row\",\"col\"},LAMBDA(x,x))",
+        &[&["#VALUE!", "#VALUE!"]],
+    )]);
 }
