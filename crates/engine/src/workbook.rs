@@ -1980,6 +1980,10 @@ impl Workbook {
 
     // The app's own active sheet, so what a save writes as the active tab is what was
     // shown; a sheet that is not visible is never selected.
+    pub fn selected_sheet(&self) -> SheetId {
+        SheetId(self.model.get_selected_sheet())
+    }
+
     pub fn select_sheet(&mut self, sheet: SheetId) {
         let visible = self
             .model
