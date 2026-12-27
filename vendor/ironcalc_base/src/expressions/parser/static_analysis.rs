@@ -1044,7 +1044,7 @@ fn static_analysis_indirect(args: &[Node]) -> StaticResult {
 }
 
 // Unknown over a range, so that a plain formula takes its `@` on the whole call, as in Excel.
-fn static_analysis_formulatext(args: &[Node]) -> StaticResult {
+fn static_analysis_of_each_cell(args: &[Node]) -> StaticResult {
     if scalar_arguments(args).may_spill() {
         StaticResult::Unknown
     } else {
@@ -2647,7 +2647,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Iserr => scalar_arguments(args),
         Function::Iserror => scalar_arguments(args),
         Function::Iseven => one_value_or_elements(args),
-        Function::Isformula => scalar_arguments(args),
+        Function::Isformula => static_analysis_of_each_cell(args),
         Function::Islogical => scalar_arguments(args),
         Function::Isna => scalar_arguments(args),
         Function::Isnontext => scalar_arguments(args),
@@ -2898,7 +2898,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Rand => not_implemented(args),
         Function::Randbetween => one_value_arguments(kind, args),
         Function::Eomonth => one_value_arguments(kind, args),
-        Function::Formulatext => static_analysis_formulatext(args),
+        Function::Formulatext => static_analysis_of_each_cell(args),
         Function::Geomean => not_implemented(args),
         Function::Networkdays => one_value_arguments(kind, args),
         Function::NetworkdaysIntl => one_value_arguments(kind, args),
