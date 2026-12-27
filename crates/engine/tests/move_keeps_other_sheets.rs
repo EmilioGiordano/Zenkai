@@ -11,7 +11,9 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use rust_xlsxwriter::{Chart, ChartType, Image, Note, Shape, Workbook as Source, Worksheet};
+use rust_xlsxwriter::{
+    Chart, ChartType, DataValidation, Formula, Image, Note, Shape, Workbook as Source, Worksheet,
+};
 use zenkai_engine::{
     Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx, scan_unsupported,
 };
@@ -219,6 +221,56 @@ struct Naming<'a> {
 }
 
 // Sheet1 holds a note and `linked`, which names a cell on Sheet2.
+// Sheet1 holds a list and a link, both naming cells of Sheet2.
+fn listing_source(dir: &Path) -> PathBuf {
+    let path = dir.join("listing.xlsx");
+    let mut book = Source::new();
+    let held = book.add_worksheet();
+    let list = DataValidation::new().allow_list_formula(Formula::new("=Sheet2!$A$1:$A$3"));
+    held.add_data_validation(1, 1, 3, 1, &list).unwrap();
+    held.write_url(6, 0, "internal:Sheet2!A2").unwrap();
+    for _ in 0..2 {
+        let sheet = book.add_worksheet();
+        for row in 0..3 {
+            sheet.write_number(row, 0, f64::from(row + 1)).unwrap();
+        }
+    }
+    book.save(&path).unwrap();
+    path
+}
+
+#[test]
+fn a_move_keeps_the_lists_and_links_that_name_a_sheet_it_does_not_touch() {
+    const LISTS: SheetId = SheetId(1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = listing_source(dir.path());
+    let original = std::fs::read(&path).unwrap();
+    let held = part(&original, HELD).unwrap();
+    for step in MOVES {
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        apply(&mut book, DATA, step);
+        let saved = save(&book, &dir.path().join(format!("{step:?}.xlsx")));
+        assert_eq!(saved.dropped, [], "{step:?}");
+        assert_eq!(part(&saved.bytes, HELD).unwrap(), held, "{step:?}");
+
+        // Zenkai does not shift them as Excel would, so they still go with the cells they name.
+        let named = [Unsupported::DataValidation, Unsupported::Hyperlinks];
+        apply(&mut book, LISTS, step);
+        let dropping = dir.path().join(format!("{step:?} on the lists.xlsx"));
+        assert_eq!(
+            set(&save(&book, &dropping).dropped),
+            set(&named),
+            "{step:?}"
+        );
+        book.undo().unwrap();
+        let undone = save(&book, &dir.path().join(format!("{step:?} undone.xlsx")));
+        assert_eq!(undone.dropped, [], "{step:?}");
+        let xml = String::from_utf8(part(&undone.bytes, HELD).unwrap()).unwrap();
+        assert!(xml.contains("Sheet2!$A$1:$A$3"), "{xml}");
+        assert!(xml.contains("Sheet2!A2"), "{xml}");
+    }
+}
+
 fn naming_source(dir: &Path, linked: impl FnOnce(&mut Worksheet)) -> PathBuf {
     let path = dir.join("naming.xlsx");
     let mut book = Source::new();
