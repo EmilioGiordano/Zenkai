@@ -1260,12 +1260,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   element, 40 more for each row, and each text with 16 more, so about 41 whole columns of
   numbers fit. Asked by the operators over two arrays, IF, IFERROR, IFNA, DATE, MMULT, CHOOSE,
   EXPAND, WRAPROWS, WRAPCOLS, HSTACK, VSTACK, CHOOSECOLS, CHOOSEROWS, TOCOL, TRANSPOSE,
-  TEXTSPLIT, TEXT, UPPER, LOWER, MAP, SCAN, BYROW, BYCOL and MAKEARRAY; the others give no
-  more than their arguments or have the smaller limits above. The sizes of EXPAND, WRAPROWS
-  and WRAPCOLS come from their arguments and could be past what a vector can reserve, which
-  was a panic. Rows are also reserved at their size (`Model::evaluate_range`,
-  `src/arithmetic.rs`, `src/functions/macros.rs`), as one that grows reserves four elements
-  for a single one. Stands on its own. Tests: `src/test/test_array_room.rs`.
+  TEXTSPLIT, TEXT, UPPER, LOWER, MAP, SCAN, BYROW, BYCOL and MAKEARRAY, so EXPAND, WRAPROWS
+  and WRAPCOLS, whose sizes come from their arguments, are limited too. The same limit holds
+  for the numbers read from a reference by the functions that keep one for each cell
+  (`values_from_range` in `src/functions/statistical/chisq.rs`: LARGE, PERCENTILE, FREQUENCY,
+  CORREL and others) and by LINEST, LOGEST, TREND and GROWTH (`collect_matrix_from_node` in
+  `src/functions/statistical/linest.rs`), at 16 and 8 bytes for each one. It is not a limit of
+  every vector: MULTINOMIAL and XIRR keep a number for each cell they read, blanks included,
+  and other functions one for each cell with a number, without asking. Rows are also reserved
+  at their size (`Model::evaluate_range`, `src/arithmetic.rs`, `src/functions/macros.rs`), as
+  one that grows reserves four elements for a single one. Stands on its own. Tests:
+  `src/test/test_array_room.rs`.
 - The `errors` test of `src/test/user_model/test_to_from_bytes.rs` checks only IronCalc's
   `Error parsing workbook: ` prefix, since bitcode replaces its reason with `bitcode error`
   without debug assertions, so the test failed under `cargo test --release`. Stands on its own.
