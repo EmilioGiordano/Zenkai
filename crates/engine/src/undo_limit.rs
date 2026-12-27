@@ -34,6 +34,11 @@ impl Workbook {
         self.held_step = Some(self.model.undo_depth());
     }
 
+    // The command is kept after all, so the next edit frees them as after any other.
+    pub fn release_dropped_steps(&mut self) {
+        self.held_step = None;
+    }
+
     pub fn undo_history_bytes(&self) -> usize {
         self.model.history_bytes()
     }
@@ -299,6 +304,19 @@ pub(crate) mod tests {
             book.take_back_past(depth).unwrap();
             assert_eq!(book.dropped_undo_steps() == 0, held);
         }
+    }
+
+    #[test]
+    fn a_kept_command_is_held_no_longer_at_the_start_of_the_next_edit() {
+        let mut book = Workbook::new_empty().unwrap();
+        fill_history(&mut book);
+        book.set_input(SHEET, CellPos::default(), "kept").unwrap();
+        book.hold_dropped_steps();
+        book.release_dropped_steps();
+        assert_eq!(book.model.forgotten_steps(), 0);
+        book.start_edit();
+        assert!(book.dropped_undo_steps() > 0);
+        assert_eq!(book.model.forgotten_steps(), book.dropped_undo_steps());
     }
 
     #[test]
