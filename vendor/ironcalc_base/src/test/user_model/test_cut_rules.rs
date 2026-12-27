@@ -44,7 +44,7 @@ fn cut(model: &mut UserModel, area: Block, (sheet, row, column): (u32, i32, i32)
         .unwrap();
 }
 
-// By priority, the first one first.
+// The rule that wins over the others last.
 fn rules(model: &UserModel, sheet: u32) -> Vec<(String, String)> {
     let mut list = model.get_conditional_formatting_list(sheet).unwrap();
     list.sort_by_key(|rule| rule.priority);
@@ -132,6 +132,63 @@ fn a_cut_in_one_sheet_keeps_one_rule_over_all_its_cells() {
 
     cut(&mut model, (2, 1, 3, 1), (0, 4, 1));
     assert_rules(&model, 0, &[("A1 A4:A5", "=A1>2")]);
+}
+
+#[test]
+fn a_rule_cut_in_one_sheet_follows_the_cells_it_reads() {
+    let mut model = two_sheets();
+    add_rule(&mut model, 0, "A1:A5", "=A1>$A$2");
+    cut(&mut model, (2, 1, 3, 1), (0, 2, 3));
+    assert_rules(&model, 0, &[("A1 A4:A5 C2:C3", "=A1>$C$2")]);
+    model.undo().unwrap();
+    cut(&mut model, (1, 1, 5, 1), (0, 1, 3));
+    assert_rules(&model, 0, &[("C1:C5", "=C1>$C$2")]);
+
+    let mut model = two_sheets();
+    add_rule(&mut model, 0, "A1:A5", "=A1>$Z$1");
+    cut(&mut model, (1, 1, 5, 26), (0, 11, 1));
+    assert_rules(&model, 0, &[("A11:A15", "=A11>$Z$11")]);
+    model.undo().unwrap();
+    cut(&mut model, (1, 1, 5, 26), (1, 11, 1));
+    assert_rules(&model, 0, &[]);
+    assert_rules(&model, 1, &[("A11:A15", "=A11>$Z$1")]);
+}
+
+// Deliberate Excel quirk: the other cells of the rule follow too, though what they read stays.
+#[test]
+fn a_rule_follows_the_cell_its_first_cell_reads() {
+    let mut model = two_sheets();
+    add_rule(&mut model, 0, "B1:B5", "=A1>2");
+    cut(&mut model, (1, 1, 2, 1), (1, 1, 1));
+    assert_rules(&model, 0, &[("B1:B5", "=Sheet2!A1>2")]);
+}
+
+#[test]
+fn the_rules_that_land_win_and_take_the_cells_from_the_ones_there() {
+    let mut model = two_sheets();
+    add_rule(&mut model, 0, "A1:A5", "=A1>1");
+    add_rule(&mut model, 0, "A1:A5", "=A1>0");
+    add_rule(&mut model, 1, "C1:C5", "=C1>0");
+    add_rule(&mut model, 1, "C2:C3", "=C2>7");
+    cut(&mut model, (2, 1, 3, 1), (1, 2, 3));
+    let after = [
+        ("C1 C4:C5", "=C1>0"),
+        ("C2:C3", "=C2>1"),
+        ("C2:C3", "=C2>0"),
+    ];
+    assert_rules(&model, 1, &after);
+    model.undo().unwrap();
+    assert_rules(&model, 1, &[("C1:C5", "=C1>0"), ("C2:C3", "=C2>7")]);
+    model.redo().unwrap();
+    assert_rules(&model, 1, &after);
+}
+
+#[test]
+fn a_range_with_a_part_that_does_not_read_as_cells_is_kept() {
+    let mut model = two_sheets();
+    add_rule(&mut model, 0, "A1:A5 C:C", "=A1>2");
+    cut(&mut model, (2, 1, 2, 1), (1, 1, 1));
+    assert_rules(&model, 0, &[("A1:A5 C:C", "=A1>2")]);
 }
 
 #[test]
