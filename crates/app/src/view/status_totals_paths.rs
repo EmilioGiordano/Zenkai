@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use gpui_kit::TestAppContext;
@@ -255,22 +255,22 @@ fn a_column_cut_while_its_totals_are_made_is_moved_at_once(cx: &mut TestAppConte
     );
 }
 
-// A workbook with two sheets, saved with the first one selected.
-fn two_sheets_on_disk<'a>(cx: &'a mut TestAppContext, directory: &Path) -> (Harness<'a>, PathBuf) {
-    let path = directory.join("book.xlsx");
-    let mut source = rust_xlsxwriter::Workbook::new();
-    for _ in 0..2 {
-        source.add_worksheet().write_number(0, 0, 1.0).unwrap();
-    }
-    source.save(&path).unwrap();
-    assert_eq!(selected_in(&path), SHEET);
-    let book = zenkai_engine::open_xlsx(&path).unwrap().workbook;
+// Never read from a file, so a save writes every part. One that copies the parts of the file
+// it was read from keeps the active tab found there, whatever sheet is selected.
+fn two_sheets_not_on_disk<'a>(cx: &'a mut TestAppContext, path: &Path) -> Harness<'a> {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, at("A1"), "1").unwrap();
+    book.add_sheet().unwrap();
+    book.select_sheet(SHEET);
     let mut app = Harness::open(cx, book);
-    let on_disk = path.clone();
     app.update(|workspace, _| {
-        workspace.documents.active_mut().unwrap().path = Some(on_disk);
+        workspace.documents.active_mut().unwrap().path = Some(path.to_path_buf());
     });
-    (app, path)
+    app
+}
+
+fn selected(app: &mut Harness<'_>) -> SheetId {
+    app.with_workbook(|workbook, _| workbook.selected_sheet())
 }
 
 fn selected_in(path: &Path) -> SheetId {
@@ -281,23 +281,27 @@ fn selected_in(path: &Path) -> SheetId {
 #[gpui_kit::test]
 fn a_save_while_the_totals_are_made_keeps_the_sheet_on_screen(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
-    let (mut app, path) = two_sheets_on_disk(cx, directory.path());
+    let path = directory.path().join("book.xlsx");
+    let mut app = two_sheets_not_on_disk(cx, &path);
     app.select("A1");
     app.commit_to_selection("5");
     select_unsettled(&mut app, COLUMN_A);
     let workbook = shared(&mut app);
     let reading = workbook.read().unwrap();
     app.dispatch_unsettled(actions::NextSheet);
+    assert_eq!(selected(&mut app), SHEET, "the window could not select it");
     app.dispatch_unsettled(actions::Save);
     drop(reading);
     app.settle();
+    assert_eq!(selected(&mut app), SheetId(1));
     assert_eq!(selected_in(&path), SheetId(1));
 }
 
 #[gpui_kit::test]
 fn an_autosave_while_the_totals_are_made_keeps_the_sheet_on_screen(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
-    let (mut app, path) = two_sheets_on_disk(cx, directory.path());
+    let path = directory.path().join("book.xlsx");
+    let mut app = two_sheets_not_on_disk(cx, &path);
     let recovery_directory = directory.path().join("recovery");
     std::fs::create_dir_all(&recovery_directory).unwrap();
     let copy = app.update(|workspace, _| {
@@ -312,9 +316,11 @@ fn an_autosave_while_the_totals_are_made_keeps_the_sheet_on_screen(cx: &mut Test
     let workbook = shared(&mut app);
     let reading = workbook.read().unwrap();
     app.dispatch_unsettled(actions::NextSheet);
+    assert_eq!(selected(&mut app), SHEET, "the window could not select it");
     app.update_in(|workspace, window, cx| workspace.autosave_all(Duration::ZERO, window, cx));
     drop(reading);
     app.settle();
+    assert_eq!(selected(&mut app), SheetId(1));
     assert_eq!(selected_in(&copy), SheetId(1));
-    assert_eq!(selected_in(&path), SHEET, "the file itself is not written");
+    assert!(!path.exists(), "the file itself is not written");
 }
