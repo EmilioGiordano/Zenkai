@@ -470,3 +470,6 @@ mod tests {
         assert_eq!(stats.sum, 450_015_000.0);
     }
 }
+
+#[cfg(test)]
+mod property;
