@@ -191,6 +191,7 @@ impl Parser {
         let mut is_time = false;
         let mut sub_second_digits = 0_u8;
         let mut slash = None;
+        let mut slashes = 0;
         let mut denominator = None;
         let mut is_malformed = false;
 
@@ -289,7 +290,7 @@ impl Parser {
                     }
                     let is_divided = next_token_is_digit || matches!(next_token, Token::Number(_));
                     if value == '/' && last_token_is_digit && is_divided {
-                        is_malformed = is_malformed || slash.is_some();
+                        slashes += 1;
                         slash = Some(tokens.len());
                     }
                     tokens.push(TextToken::Literal(value));
@@ -473,8 +474,11 @@ impl Parser {
             })
         } else {
             let fraction = slash
-                .filter(|_| !found_decimal_dot && !is_scientific)
+                .filter(|_| slashes == 1 && !found_decimal_dot && !is_scientific)
                 .and_then(|slash| Fraction::around(slash, denominator, &tokens));
+            if denominator.is_some() && fraction.is_none() {
+                return ParsePart::Error(ErrorPart {});
+            }
             ParsePart::Number(NumberPart {
                 color,
                 condition,

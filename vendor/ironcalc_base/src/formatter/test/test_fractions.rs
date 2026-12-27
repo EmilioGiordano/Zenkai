@@ -97,9 +97,15 @@ fn a_slash_that_divides_nothing_is_text() {
     assert_eq!(shown(46_244.0, "yyyy/m/d"), "2026/8/10");
 }
 
+// As the numbers of files that hold a date as 10082026 are shown.
+#[test]
+fn two_bars_are_no_fraction() {
+    assert_eq!(shown(10_082_026.0, "00/00/0000"), "10/08/2026");
+}
+
 #[test]
 fn a_format_that_is_no_fraction_is_refused() {
-    for format in ["# ?/?/?", "0 5", "# ?/99999999999", "m/5"] {
+    for format in ["0 5", "# ?/99999999999", "m/5", "# ?/8 0", "0.0 ?/8"] {
         assert_eq!(shown(1.5, format), "#VALUE!", "{format}");
     }
 }
