@@ -190,7 +190,8 @@ impl Model<'_> {
             self.evaluate_indexed();
             return None;
         };
-        if self.edits_touch_spills(&dependencies.spills, edited) {
+        // The index does not tell which cells a spill of a circle would take.
+        if self.has_array_in_circle || self.edits_touch_spills(&dependencies.spills, edited) {
             self.evaluate_indexed();
             return None;
         }

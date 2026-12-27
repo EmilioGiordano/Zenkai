@@ -844,6 +844,7 @@ impl<'a> Model<'a> {
             cf_sink: Vec::new(),
             dependencies: None,
             circular_hits: 0,
+            has_array_in_circle: false,
             circular_cells: HashSet::new(),
             opened_values: None,
             keeps_circles: false,

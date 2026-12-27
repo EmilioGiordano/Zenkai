@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 
 use crate::dependency_index::CellKey;
 use crate::expressions::types::CellReferenceIndex;
@@ -18,6 +18,13 @@ pub(crate) struct SpillReads {
     blockers: HashSet<CellKey>,
     // Those of them that shrank after it.
     freed_by: Vec<CellKey>,
+    // The formulas being evaluated, each needed by the one before.
+    open: Vec<CellKey>,
+    has_array_in_circle: bool,
+    // The cells and ranges the formula at `reader` was the first to read.
+    first_reads: Vec<(CellKey, (i32, i32))>,
+    // Whether it needed a spill that was there from before.
+    needed_old_spill: bool,
 }
 
 impl SpillReads {
@@ -27,10 +34,46 @@ impl SpillReads {
 
     pub(crate) fn set_reader(&mut self, place: usize) {
         self.reader = Some(place);
+        self.first_reads.clear();
+        self.needed_old_spill = false;
+    }
+
+    /// Records nothing until `resume` gets what this returns, for a range that is measured and
+    /// not read.
+    pub(crate) fn pause(&mut self) -> Option<usize> {
+        self.reader.take()
+    }
+
+    pub(crate) fn resume(&mut self, reader: Option<usize>) {
+        self.reader = reader;
     }
 
     pub(crate) fn finish(&mut self) {
         *self = SpillReads::default();
+    }
+
+    pub(crate) fn enter(&mut self, formula: CellKey) {
+        if self.reader.is_some() {
+            self.open.push(formula);
+        }
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.open.pop();
+    }
+
+    /// The formulas being evaluated from `formula` on: a circle when the last one reads it.
+    pub(crate) fn open_from(&self, formula: CellKey) -> &[CellKey] {
+        let first = self.open.iter().rposition(|open| *open == formula);
+        first.map_or(&[], |first| &self.open[first..])
+    }
+
+    pub(crate) fn note_array_in_circle(&mut self) {
+        self.has_array_in_circle = true;
+    }
+
+    pub(crate) fn has_array_in_circle(&self) -> bool {
+        self.has_array_in_circle
     }
 
     pub(crate) fn record(&mut self, left: CellReferenceIndex, right: CellReferenceIndex) {
@@ -43,11 +86,33 @@ impl SpillReads {
             left.column.min(right.column),
         );
         let last = (left.row.max(right.row), left.column.max(right.column));
-        if (first.1, first.2) == last {
-            self.cells.entry(first).or_insert(reader);
+        let is_new = if (first.1, first.2) == last {
+            insert_first(&mut self.cells, first, reader)
         } else {
-            self.ranges.entry((first, last)).or_insert(reader);
+            insert_first(&mut self.ranges, (first, last), reader)
+        };
+        if is_new {
+            self.first_reads.push((first, last));
         }
+    }
+
+    pub(crate) fn note_old_spill(&mut self) {
+        self.needed_old_spill = true;
+    }
+
+    /// Where the areas from `anchor` to each range its evaluation read first end, when it needed
+    /// a spill that was there from before.
+    pub(crate) fn reaches_of_reads(&self, anchor: CellReferenceIndex) -> Vec<(i32, i32)> {
+        if !self.needed_old_spill {
+            return Vec::new();
+        }
+        let ahead = self.first_reads.iter().filter(|(first, last)| {
+            first.0 == anchor.sheet && last.0 >= anchor.row && last.1 >= anchor.column
+        });
+        ahead
+            .map(|(first, _)| (first.1.max(anchor.row), first.2.max(anchor.column)))
+            .filter(|end| *end != (anchor.row, anchor.column))
+            .collect()
     }
 
     /// Notes that the spill of `anchor` reached cells it did not cover before. Reading a cell it
@@ -107,6 +172,20 @@ impl SpillReads {
             })
             .map(|(_, reader)| reader);
         of_cells.chain(of_ranges).min().copied()
+    }
+}
+
+fn insert_first<K: Eq + std::hash::Hash>(
+    readers: &mut HashMap<K, usize>,
+    read: K,
+    reader: usize,
+) -> bool {
+    match readers.entry(read) {
+        Entry::Occupied(_) => false,
+        Entry::Vacant(place) => {
+            place.insert(reader);
+            true
+        }
     }
 }
 
