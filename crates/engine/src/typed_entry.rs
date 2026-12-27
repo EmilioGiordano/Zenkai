@@ -213,6 +213,8 @@ impl Workbook {
         range: Range,
         dates: YearlessDates,
     ) -> Result<(), EngineError> {
+        // Before anything parses it: a formula far past the limit would exhaust the stack.
+        check_input(text)?;
         let days = self.date_system();
         let cut = self.cut_typed_digits(text, TargetFormat::General);
         if let Some(cut) = cut.as_deref().filter(|_| self.is_formula(text)) {
