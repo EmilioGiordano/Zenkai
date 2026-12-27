@@ -709,6 +709,66 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
     }
 }
 
+const CROWDED_ROWS: i64 = 6;
+const CROWDED_COLS: i64 = 5;
+
+fn crowded_cell() -> impl Strategy<Value = CellPos> {
+    (0..CROWDED_ROWS, 0..CROWDED_COLS).prop_map(|(row, col)| pos(row, col))
+}
+
+fn crowded_cells() -> impl Strategy<Value = Range> {
+    (crowded_cell(), 0..5i64, 0..3i64).prop_map(|(at, rows, cols)| {
+        Range::new(at, CellPos::new(at.row.offset(rows), at.col.offset(cols)))
+    })
+}
+
+fn crowded_value() -> impl Strategy<Value = String> {
+    (crowded_cell(), crowded_cell(), 0..8usize).prop_map(|(a, b, kind)| match kind {
+        0 | 1 => format!("=SEQUENCE({a})"),
+        2 | 3 => format!("=SEQUENCE(1,MAX(1,MIN(3,{a})))"),
+        4 => format!("={a}+{b}"),
+        5 => format!("=IF({a}>1,{b},2)"),
+        6 => "3".to_string(),
+        _ => "1".to_string(),
+    })
+}
+
+// Few cells, so that arrays take part in circles and want what the step writes, which is several
+// areas evaluated one after the other, as Ctrl+Enter does.
+#[test]
+fn a_step_over_arrays_in_circles_is_undone_and_done_again() {
+    let in_circles = Cell::new(0);
+    let cases = 768;
+    let config = Config {
+        cases,
+        source_file: Some(file!()),
+        ..Config::default()
+    };
+    TestRunner::new(config)
+        .run(
+            &(
+                prop::collection::vec((crowded_cell(), crowded_value()), 3..12),
+                (crowded_cell(), crowded_cell()).prop_map(|(a, b)| format!("={a}+{b}")),
+                prop::collection::vec(crowded_cells(), 1..4),
+            ),
+            |(cells, text, areas)| {
+                let setups: Vec<Setup> = cells
+                    .into_iter()
+                    .map(|(at, text)| Setup::Set(SHEET, at, text))
+                    .collect();
+                let writes: Vec<(Written, Range)> = areas
+                    .into_iter()
+                    .map(|area| (Written::Typed(area.start, text.clone()), area))
+                    .collect();
+                add(&in_circles, has_cycle_with_an_array(&prepared(&setups)));
+                check(&setups, &writes, Steps::OneOpen, &Counts::default())
+            },
+        )
+        .unwrap();
+    let in_circles = in_circles.get();
+    assert!(in_circles > cases / 4, "only {in_circles} in circles");
+}
+
 fn at(a1: &str) -> CellPos {
     CellPos::parse_a1(a1).unwrap()
 }
