@@ -75,7 +75,7 @@ pub(crate) const LANGUAGE: &str = "en";
 // Stored heights are in points, which give Excel's pixels; widths are in `column_units`.
 const PIXELS_PER_POINT: f64 = 4.0 / 3.0;
 // IronCalc's setter takes its own pixels: the stored width times this factor.
-const COLUMN_WIDTH_FACTOR: f64 = 9.0;
+pub(crate) const COLUMN_WIDTH_FACTOR: f64 = 9.0;
 // And its row height setter takes points times this factor.
 const ROW_HEIGHT_FACTOR: f64 = 1.5625;
 // Excel's own limit for a number format code.
@@ -734,7 +734,7 @@ impl Workbook {
     }
 
     // The width, as a file stores it, of a column with no entry of its own.
-    fn stored_default_width(&self, ws: &ironcalc::base::types::Worksheet) -> f64 {
+    pub(crate) fn stored_default_width(&self, ws: &ironcalc::base::types::Worksheet) -> f64 {
         ws.default_sizes
             .column_width
             .or_else(|| {
@@ -1492,9 +1492,11 @@ impl Workbook {
             "type": kind,
         }))
         .map_err(|e| rejected(e.to_string()))?;
-        self.model
-            .set_area_with_border(&area(sheet, range), &border)
-            .map_err(rejected)
+        self.sizing_new_columns(sheet, range, |book| {
+            book.model
+                .set_area_with_border(&area(sheet, range), &border)
+                .map_err(rejected)
+        })
     }
 
     // `range` is whole rows or whole columns.
@@ -1808,13 +1810,8 @@ impl Workbook {
             }
         }
         if let Some(style_index) = text_style {
-            let default_width = model
-                .workbook
-                .worksheet(0)
-                .map_err(rejected)?
-                .get_actual_column_width(1)
-                .map_err(rejected)?
-                / COLUMN_WIDTH_FACTOR;
+            let default_width =
+                column_units::default_stored_width(column_units::DEFAULT_BASE_CHARACTERS);
             let ws_cols = &mut model.workbook.worksheet_mut(0).map_err(rejected)?.cols;
             let mut push_run = |min, max| {
                 ws_cols.push(ironcalc::base::types::Col {
@@ -2541,11 +2538,13 @@ impl Workbook {
         path: &str,
         value: &str,
     ) -> Result<(), EngineError> {
-        self.model
-            .write_within(sheet, target, |model| {
-                model.update_range_style(&area(sheet, target), path, value)
-            })
-            .map_err(rejected)
+        self.sizing_new_columns(sheet, target, |book| {
+            book.model
+                .write_within(sheet, target, |model| {
+                    model.update_range_style(&area(sheet, target), path, value)
+                })
+                .map_err(rejected)
+        })
     }
 }
 
@@ -3343,25 +3342,27 @@ impl Engine for Workbook {
         let painted = tiled_range(source, target).ok_or(EngineError::PastSheetEdge)?;
         let src_area = area(source_sheet, source);
         let tgt_area = area(target_sheet, target);
-        let result = self
-            .model
-            .write_removing_within(target_sheet, painted, |model| {
-                model.paint_format(&src_area, &tgt_area)
-            });
-        match result {
-            Ok(Some(_)) => {
-                self.model.count_number_format_edit();
-                self.model.count_style_edit();
-                Ok(painted)
+        self.sizing_new_columns(target_sheet, painted, |book| {
+            let result = book
+                .model
+                .write_removing_within(target_sheet, painted, |model| {
+                    model.paint_format(&src_area, &tgt_area)
+                });
+            match result {
+                Ok(Some(_)) => {
+                    book.model.count_number_format_edit();
+                    book.model.count_style_edit();
+                    Ok(painted)
+                }
+                Ok(None) => Ok(painted),
+                Err(PaintFormatError::PastSheetEdge) => Err(EngineError::PastSheetEdge),
+                Err(PaintFormatError::PatternNotSupported) => {
+                    Err(EngineError::PaintPatternNotSupported)
+                }
+                Err(PaintFormatError::TooManyCells) => Err(EngineError::PaintTooManyCells),
+                Err(PaintFormatError::Model(message)) => Err(rejected(message)),
             }
-            Ok(None) => Ok(painted),
-            Err(PaintFormatError::PastSheetEdge) => Err(EngineError::PastSheetEdge),
-            Err(PaintFormatError::PatternNotSupported) => {
-                Err(EngineError::PaintPatternNotSupported)
-            }
-            Err(PaintFormatError::TooManyCells) => Err(EngineError::PaintTooManyCells),
-            Err(PaintFormatError::Model(message)) => Err(rejected(message)),
-        }
+        })
     }
 
     fn set_number_format(
@@ -3372,12 +3373,7 @@ impl Engine for Workbook {
     ) -> Result<(), EngineError> {
         check_format_code(code)?;
         let target = self.formattable(sheet, range)?;
-        let applied = self
-            .model
-            .write_within(sheet, target, |model| {
-                model.update_range_style(&area(sheet, target), "num_fmt", code)
-            })
-            .map_err(rejected);
+        let applied = self.apply_style_path(sheet, target, "num_fmt", code);
         if applied.is_ok() {
             self.model.count_number_format_edit();
         }
