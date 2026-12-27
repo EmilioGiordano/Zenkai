@@ -173,9 +173,9 @@ impl MovedLinks {
             .descendants()
             .filter(|node| node.is_element() && node.tag_name().name() == "Relationship")
         {
-            let is_link = node
-                .attribute("Type")
-                .is_some_and(|kind| kind.ends_with("/hyperlink"));
+            let is_link = node.attribute("Type").is_some_and(|kind| {
+                kind.ends_with("/hyperlink") || kind.ends_with("/externalLinkPath")
+            });
             let is_external = node
                 .attribute("TargetMode")
                 .is_some_and(|mode| mode.eq_ignore_ascii_case("External"));
