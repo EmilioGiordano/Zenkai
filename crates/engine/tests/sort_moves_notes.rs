@@ -3,7 +3,7 @@
 // the rows end, the cell it names must hold that text.
 #![allow(clippy::unwrap_used)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
@@ -323,13 +323,13 @@ fn assert_beside(book: &Workbook, saved: &Saved, expected: &BTreeSet<(Kind, Stri
         .collect();
     assert_eq!(&labels, expected);
     assert_eq!(carried.len(), expected.len());
-    let notes: BTreeSet<CellPos> = carried
+    let notes: HashSet<CellPos> = carried
         .iter()
         .filter(|(kind, ..)| *kind == Kind::Note)
         .map(|(_, pos, _)| *pos)
         .collect();
     if !notes.is_empty() {
-        let shapes: BTreeSet<CellPos> = boxes(&saved.bytes).iter().map(|(pos, _)| *pos).collect();
+        let shapes: HashSet<CellPos> = boxes(&saved.bytes).iter().map(|(pos, _)| *pos).collect();
         assert_eq!(shapes, notes);
     }
 }
