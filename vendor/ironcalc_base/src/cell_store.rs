@@ -644,6 +644,8 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::expressions::types::Area;
+    use crate::UserModel;
 
     #[test]
     fn a_cell_written_with_room_grows_its_row_by_that_room_once() {
@@ -762,6 +764,55 @@ mod tests {
             store.insert_empty_runs(&(6..=10), &[(1, 7), (2, 7), (3, 7)]);
             assert_eq!(room(&store), before);
         }
+    }
+
+    // The cells the undo of the first sheet took out since the last look at the room.
+    fn undone(model: &UserModel) -> usize {
+        model.get_model().workbook.worksheets[0].sheet_data.removed
+    }
+
+    fn area(row: i32, column: i32, height: i32, width: i32) -> Area {
+        Area {
+            sheet: 0,
+            row,
+            column,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn undoing_a_format_over_empty_cells_counts_the_ones_it_takes_out() {
+        let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+        model.set_user_input(0, 1, 1, "1").unwrap();
+        model
+            .update_range_style(&area(1, 1, 4, 4), "font.b", "true")
+            .unwrap();
+        model.undo().unwrap();
+        // A1 holds a number and stays.
+        assert_eq!(undone(&model), 15);
+
+        model
+            .update_range_style(&area(1, 2, LAST_ROW, 1), "font.b", "true")
+            .unwrap();
+        model.range_clear_formatting(&area(1, 2, 4, 1)).unwrap();
+        model.undo().unwrap();
+        assert_eq!(undone(&model), 19);
+        let cells = &model.get_model().workbook.worksheets[0].sheet_data;
+        assert_eq!(cells.iter().count(), 1);
+    }
+
+    #[test]
+    fn painting_no_format_over_empty_cells_is_not_an_undo() {
+        let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+        let target = area(1, 2, 1, 1);
+        model.update_range_style(&target, "font.b", "true").unwrap();
+        model.paint_format(&area(9, 9, 1, 1), &target).unwrap();
+        model.undo().unwrap();
+        model.redo().unwrap();
+        let cells = &model.get_model().workbook.worksheets[0].sheet_data;
+        assert_eq!(cells.get(1, 2), None);
+        assert_eq!(undone(&model), 0);
     }
 
     #[test]
