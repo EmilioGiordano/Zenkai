@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Selection
 
-- The status bar shows the average, count, sum and the other totals of any selection: whole columns, rows and sheets of up to 1,048,576 rows, and several areas. Before, over 500,000 cells it showed none and said that the selection was too large. An edit, a copy, a save or a conditional format given while they are being made does not wait for them, and a save keeps the sheet on screen as the active one.
+- The status bar shows the average, count, sum and the other totals of any selection: whole columns, rows and sheets of up to 1,048,576 rows, and several areas. Before, over 500,000 cells it showed none and said that the selection was too large. An edit, a copy, a save or a conditional format given while they are being made does not wait for them.
   ([#1050](https://github.com/EmilioGiordano/Zenkai/issues/1050))
 
 ### Files and saving
