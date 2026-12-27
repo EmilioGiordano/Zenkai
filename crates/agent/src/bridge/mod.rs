@@ -3,12 +3,14 @@ mod line_limit;
 mod server;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use interprocess::local_socket::tokio::prelude::*;
 use interprocess::local_socket::{GenericNamespaced, ListenerOptions};
 use rmcp::ServiceExt;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::sync::Semaphore;
 
 pub use catalog::{CallError, parse_call, tools};
 pub use line_limit::MAX_LINE_BYTES;
@@ -23,6 +25,8 @@ pub const TOKEN_VARIABLE: &str = "ZENKAI_MCP_TOKEN";
 pub const ENDPOINT_FILE: &str = "mcp-endpoint.txt";
 const TOKEN_BYTES: usize = 32;
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(5);
+const SESSION_START_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CLIENTS: usize = 32;
 // Only the owner of the pipe (the user running Zenkai) may open it.
 #[cfg(windows)]
 const OWNER_ONLY: &str = "D:P(A;;GA;;;OW)";
@@ -112,14 +116,17 @@ async fn serve_connection(
         tracing::warn!("refused an MCP client without the session token");
         return;
     }
-    match (ZenkaiServer {
+    let server = ZenkaiServer {
         endpoint,
         folder,
         chat_agent,
-    })
-    .serve((reader, send))
-    .await
-    {
+    };
+    let started = tokio::time::timeout(SESSION_START_TIMEOUT, server.serve((reader, send)));
+    let Ok(session) = started.await else {
+        tracing::warn!("let go an MCP client that did not start its session");
+        return;
+    };
+    match session {
         Ok(service) => {
             if let Err(error) = service.waiting().await {
                 tracing::debug!(%error, "MCP client session ended with an error");
@@ -208,18 +215,27 @@ fn run(
         if ready.send(Ok(())).is_err() {
             return;
         }
+        let places = Arc::new(Semaphore::new(MAX_CLIENTS));
         loop {
             tokio::select! {
                 _ = &mut stopped => break,
                 accepted = listener.accept() => match accepted {
                     Ok(stream) => {
-                        tokio::spawn(serve_connection(
+                        let Ok(place) = Arc::clone(&places).try_acquire_owned() else {
+                            tracing::warn!(MAX_CLIENTS, "turned away an MCP client past the limit");
+                            continue;
+                        };
+                        let served = serve_connection(
                             stream,
                             token.clone(),
                             endpoint.clone(),
                             folder.clone(),
                             chat_agent.clone(),
-                        ));
+                        );
+                        tokio::spawn(async move {
+                            served.await;
+                            drop(place);
+                        });
                     }
                     Err(error) => tracing::warn!(%error, "MCP bridge could not accept a client"),
                 },
