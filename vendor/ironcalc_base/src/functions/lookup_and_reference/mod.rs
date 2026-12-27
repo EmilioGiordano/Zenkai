@@ -170,9 +170,9 @@ struct TableSearch {
     line: Option<SearchedLine>,
 }
 
-fn between_searches(values: &[&CalcResult]) -> BetweenSearches {
-    if values.iter().any(|value| value.is_range_or_array()) {
-        BetweenSearches::Results
+fn between_searches<'v>(values: impl IntoIterator<Item = &'v CalcResult>) -> BetweenSearches {
+    if values.into_iter().any(CalcResult::is_range_or_array) {
+        BetweenSearches::Cells
     } else {
         BetweenSearches::Nothing
     }
@@ -701,7 +701,7 @@ impl<'a> Model<'a> {
         let mut search = TableSearch {
             lines,
             is_sorted,
-            between: between_searches(&[&lookup_value, &index]),
+            between: between_searches([&lookup_value, &index]),
             line: None,
         };
         self.per_criteria(vec![lookup_value, index], cell, |model, values, _| {
@@ -770,7 +770,7 @@ impl<'a> Model<'a> {
         }
         // LOOKUP always assumes the values being searched are in ascending order.
         let not_found = || CalcResult::new_error(Error::NA, cell, "Not found".to_string());
-        let between = between_searches(&[&target]);
+        let between = between_searches([&target]);
 
         if args.len() == 3 {
             // Vector form: search the lookup vector, return from the result

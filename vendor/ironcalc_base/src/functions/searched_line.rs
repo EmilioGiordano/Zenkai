@@ -20,8 +20,8 @@ const MAX_PASSED: usize = if cfg!(test) { 16 } else { 1024 };
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum BetweenSearches {
     Nothing,
-    /// The cells of the results, which may spill over the ones searched.
-    Results,
+    /// The cells of the results or of the values looked up, which may spill over the ones searched.
+    Cells,
 }
 
 pub(crate) struct SearchedLine {
@@ -311,9 +311,9 @@ impl Model<'_> {
         vector: Vector,
         between: BetweenSearches,
     ) -> SearchedLine {
-        // A spill that a result brings while the spills are being put in order must not reach the
+        // A spill that those cells bring while the spills are being put in order must not reach the
         // searches after it, as it does not reach the values already read.
-        let may_change = between == BetweenSearches::Results && self.spill_reads.is_running();
+        let may_change = between == BetweenSearches::Cells && self.spill_reads.is_running();
         if !may_change && self.holds_final_values(vector) {
             // Every cell counts for the limit on the work of a name, so what is refused does not
             // depend on how the cells are searched.

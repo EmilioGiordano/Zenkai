@@ -15,7 +15,7 @@ use crate::functions::{
         binary_search_descending_or_greater, binary_search_descending_or_smaller,
         binary_search_or_greater, binary_search_or_smaller,
     },
-    searched_line::{BetweenSearches, SearchedLine},
+    searched_line::SearchedLine,
     util::{exact_matcher, wildcard_matcher, ValueRef, ValueTest},
 };
 
@@ -90,6 +90,8 @@ impl<'a> Model<'a> {
             values.push(mode);
         }
 
+        // Those in cells are read after the row or column is.
+        let between = super::between_searches(&values);
         // `lookup_array` may be a range reference or an in-formula array constant `{…}`;
         // either way it must be a single row or single column.
         let mut searched = match self.evaluate_node_in_context(&args[1], cell) {
@@ -139,7 +141,7 @@ impl<'a> Model<'a> {
                 };
                 Searched {
                     vector: Some(vector),
-                    line: self.searched_line(vector, BetweenSearches::Nothing),
+                    line: self.searched_line(vector, between),
                     whole: whole as usize,
                 }
             }

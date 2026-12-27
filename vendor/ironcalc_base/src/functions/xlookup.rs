@@ -268,7 +268,7 @@ impl<'a> Model<'a> {
         let between = if is_one_lookup {
             BetweenSearches::Nothing
         } else {
-            BetweenSearches::Results
+            BetweenSearches::Cells
         };
         let (mut searched, returned) = match self.xlookup_arrays(&args[1], &args[2], between, cell)
         {
