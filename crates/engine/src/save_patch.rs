@@ -180,18 +180,22 @@ fn strings_plan(
     };
     let cells = || sheets.iter().filter_map(SheetPatch::cells);
     let back = with_equal_texts(named_among(cells(), &file.emptied), &file.emptied, texts);
-    // Only the texts of the file: a new one that no cell holds never gets into it.
-    let left_out: Vec<usize> = match file.users {
-        TextUsers::Worksheets if !removed.is_empty() => unused_in(texts, 0, book.worksheets.iter())
-            .into_iter()
-            .filter(|number| *number < file.count && file.emptied.binary_search(number).is_err())
-            .collect(),
-        _ => Vec::new(),
-    };
     // A save of the document with an edit repairs the part; one without edits, and a
     // recovery copy, copy it as it is.
     let edited =
         asked.target == SaveTarget::Document && (asked.history == History::Edited || writes_cells);
+    // Only the texts of the file: a new one that no cell holds never gets into it.
+    let left_out: Vec<usize> = match file.users {
+        TextUsers::Worksheets if edited || !removed.is_empty() => {
+            unused_in(texts, 0, book.worksheets.iter())
+                .into_iter()
+                .filter(|number| {
+                    *number < file.count && file.emptied.binary_search(number).is_err()
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
     let spaces = match edited {
         true => file.spaces,
         false => EndSpaces::Marked,

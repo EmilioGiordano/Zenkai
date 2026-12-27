@@ -1,6 +1,6 @@
 // The model's list of texts only grows, as an undo may name any of them. No save adds to a file
-// one that no cell holds. Those a copied file has are left out only when a sheet was deleted:
-// finding them reads every cell.
+// one that no cell holds. Finding those a copied file has reads every cell, so only a save of the
+// document with an edit, or without a sheet of the file, leaves them out.
 
 use std::collections::{BTreeSet, HashSet};
 
