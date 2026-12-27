@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use roxmltree::Node;
-use zenkai_types::{LineAxis, LineOp};
+use zenkai_types::{GoToTarget, LineAxis, LineOp, parse_go_to};
 use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks, with_sheets_renamed_in_xml};
 
 use crate::data_validations::{self, SheetEdit, VALIDATIONS};
@@ -119,7 +119,7 @@ pub enum Relationships {
 enum Reach {
     // The last row and column its ranges name.
     Cells { rows: u32, columns: u32 },
-    // Its formulas or link locations may name cells on any sheet.
+    // Its formulas or link locations may name cells on other sheets.
     Workbook,
 }
 
@@ -193,6 +193,11 @@ impl Element {
     pub(crate) fn weigh(&self, weight: &mut Weight) {
         weight.texts(std::iter::once(&self.xml));
     }
+
+    // Whether rows or columns inserted or deleted on `moved`, another sheet, leave it right.
+    fn survives_move_on(&self, moved: &str) -> bool {
+        self.reach != Reach::Workbook || names_no_cell_of(&self.xml, moved)
+    }
 }
 
 // Every save and open hashes a sheet's elements into its print; the text, up to the byte
@@ -252,13 +257,13 @@ enum Linked {
 
 impl Linked {
     // Whether rows or columns inserted or deleted on another sheet leave it right.
-    fn survives_move_elsewhere(&self) -> bool {
+    fn survives_move_on(&self, moved: &str) -> bool {
         match self {
             Linked::Kept {
                 elements,
                 pointed: Pointed::OwnSheet,
                 ..
-            } => elements.iter().all(|e| e.reach != Reach::Workbook),
+            } => elements.iter().all(|e| e.survives_move_on(moved)),
             Linked::Kept {
                 pointed: Pointed::OwnSheetAndTables | Pointed::AnySheet,
                 ..
@@ -625,6 +630,14 @@ impl Elements {
         let held = self.holds_validations();
         self.standalone.retain(stays);
         self.validations_lost |= held && !self.holds_validations();
+    }
+
+    fn standalone_lost_to_move_on(&self, moved: &str) -> Vec<&'static str> {
+        self.standalone
+            .iter()
+            .filter(|element| !element.survives_move_on(moved))
+            .map(|element| element.name)
+            .collect()
     }
 
     pub(crate) fn bytes(&self) -> usize {
@@ -1013,29 +1026,31 @@ impl Elements {
         before
     }
 
-    // Rows or columns were inserted or deleted on another sheet. Unless the parts the
+    // Rows or columns were inserted or deleted on `moved`, another sheet. Unless the parts the
     // relationships point at are known to name only this sheet's cells, they may name
     // cells there (chart series, table formulas, pivot tables), so they all go.
-    pub fn moved_elsewhere(&mut self) -> Option<Elements> {
-        let linked_stays = self.linked.survives_move_elsewhere();
-        let changed = !linked_stays || self.standalone.iter().any(|e| e.reach == Reach::Workbook);
+    pub fn moved_elsewhere(&mut self, moved: &str) -> Option<Elements> {
+        let linked_stays = self.linked.survives_move_on(moved);
+        let lost = self.standalone_lost_to_move_on(moved);
+        let changed = !linked_stays || !lost.is_empty();
         let before = changed.then(|| self.clone());
         if !linked_stays {
             self.linked = Linked::Dropped;
             self.notes = None;
         }
-        self.keep_standalone(|e| e.reach != Reach::Workbook);
+        self.keep_standalone(|e| !lost.contains(&e.name));
         before
     }
 
     // Same as `moved_elsewhere`, when this sheet's tables were updated by the carried layer.
     pub(crate) fn moved_elsewhere_with_tables(
         &mut self,
+        moved: &str,
         all_survived: bool,
         rel_ids: &[String],
     ) -> Option<Elements> {
         if self.linked == Linked::Dropped || (rel_ids.is_empty() && self.notes.is_none()) {
-            return self.moved_elsewhere();
+            return self.moved_elsewhere(moved);
         }
         let linked_stays = all_survived
             && match &self.linked {
@@ -1043,18 +1058,18 @@ impl Elements {
                     elements, pointed, ..
                 } => {
                     *pointed != Pointed::AnySheet
-                        && elements.iter().all(|e| e.reach != Reach::Workbook)
+                        && elements.iter().all(|e| e.survives_move_on(moved))
                 }
                 Linked::TablesOnly { .. } | Linked::WithNotes { .. } | Linked::Dropped => true,
             };
         let next_linked = (!linked_stays).then(|| self.linked_to(rel_ids));
-        let changed =
-            next_linked.is_some() || self.standalone.iter().any(|e| e.reach == Reach::Workbook);
+        let lost = self.standalone_lost_to_move_on(moved);
+        let changed = next_linked.is_some() || !lost.is_empty();
         let before = changed.then(|| self.clone());
         if let Some(next_linked) = next_linked {
             self.linked = next_linked;
         }
-        self.keep_standalone(|e| e.reach != Reach::Workbook);
+        self.keep_standalone(|e| !lost.contains(&e.name));
         before
     }
 }
@@ -1188,16 +1203,7 @@ fn written_reach(xml: &str) -> Reach {
 fn reach(node: Node) -> Reach {
     let mut reach = Reach::NONE;
     for n in node.descendants().filter(|n| n.is_element() && in_main(*n)) {
-        let named = match n.tag_name().name() {
-            "formula" | "formula1" | "formula2" => {
-                Some(n.text().unwrap_or_default()).filter(|text| !is_literal(text))
-            }
-            "hyperlink" => n
-                .attribute("location")
-                .filter(|location| !location.is_empty()),
-            _ => None,
-        };
-        if let Some(named) = named {
+        if let Some(named) = named_cells(n) {
             reach = reach.and(match is_plain_range(named) {
                 true => Reach::SHEET,
                 false => Reach::Workbook,
@@ -1208,6 +1214,58 @@ fn reach(node: Node) -> Reach {
         }
     }
     reach
+}
+
+// The formula or link location of an element, unless it names no cell.
+fn named_cells<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    match node.tag_name().name() {
+        "formula" | "formula1" | "formula2" => {
+            Some(node.text().unwrap_or_default()).filter(|text| !is_literal(text))
+        }
+        "hyperlink" => node
+            .attribute("location")
+            .filter(|location| !location.is_empty()),
+        _ => None,
+    }
+}
+
+// Whether each formula and link location of an element names cells of its own sheet or of one
+// that is not `sheet`.
+fn names_no_cell_of(xml: &str, sheet: &str) -> bool {
+    let declared =
+        format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">{xml}</worksheet>"#);
+    let Ok(document) = roxmltree::Document::parse(&declared) else {
+        return false;
+    };
+    let own_or_other = |named: &str| {
+        is_plain_range(named)
+            || sheet_named(named).is_some_and(|name| name.to_lowercase() != sheet.to_lowercase())
+    };
+    document
+        .descendants()
+        .filter(|n| n.is_element() && in_main(*n))
+        .filter_map(named_cells)
+        .all(own_or_other)
+}
+
+// The sheet of a reference such as `Lists!$A$1:$A$5`. None for anything else, such as a formula
+// that starts with a name, another workbook or a range of sheets.
+fn sheet_named(text: &str) -> Option<String> {
+    let text = text.trim();
+    let text = text.strip_prefix('=').unwrap_or(text);
+    let GoToTarget::Cells {
+        sheet: Some(sheet), ..
+    } = parse_go_to(text)?
+    else {
+        return None;
+    };
+    let is_one = match text.starts_with('\'') {
+        true => !sheet.contains([':', '[', ']']),
+        false => sheet
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.')),
+    };
+    is_one.then_some(sheet)
 }
 
 // Only a plain cell or range is known to name cells of its own sheet alone; a defined
@@ -1543,7 +1601,7 @@ mod tests {
                 r#"<dataValidations count="2"><dataValidation sqref="A1"/>{joined}</dataValidations>"#
             )
         );
-        alone.moved_elsewhere();
+        alone.moved_elsewhere("Other");
         assert!(alone.kinds().is_empty());
     }
 
@@ -1673,7 +1731,7 @@ mod tests {
         assert!(extended(OWN_LIST, "<x14:other/>").validations_lost());
         assert!(!list("Other!A1").validations_lost());
         let mut moved = list("Other!A1");
-        let before = moved.moved_elsewhere().unwrap();
+        let before = moved.moved_elsewhere("Other").unwrap();
         assert!(moved.validations_lost());
         assert!(!before.validations_lost());
         let mut moved = list("$A$1");
@@ -1948,19 +2006,74 @@ mod tests {
         };
         let mut literal = validation(r#""yes""#);
         literal.moved(rows_from(3));
-        literal.moved_elsewhere();
+        literal.moved_elsewhere("Moved");
         assert_eq!(
             literal.kinds(),
             BTreeSet::from([Unsupported::DataValidation])
         );
         let mut same_sheet = validation("$A$1:$A$5");
-        same_sheet.moved_elsewhere();
+        same_sheet.moved_elsewhere("Moved");
         assert_eq!(same_sheet.kinds().len(), 1);
         same_sheet.moved(rows_from(1_000_000));
         assert!(same_sheet.kinds().is_empty());
         let mut other_sheet = validation("Lists!$A$1:$A$5");
-        other_sheet.moved_elsewhere();
+        other_sheet.moved_elsewhere("Moved");
+        assert_eq!(other_sheet.kinds().len(), 1);
+        other_sheet.moved_elsewhere("Lists");
         assert!(other_sheet.kinds().is_empty());
+    }
+
+    #[test]
+    fn a_reference_names_one_sheet_only_when_it_is_nothing_but_that() {
+        for (text, sheet) in [
+            ("Lists!$A$1:$A$5", Some("Lists")),
+            ("=Lists!A1", Some("Lists")),
+            ("Lists!$A:$A", Some("Lists")),
+            ("'It''s here'!$A$1", Some("It's here")),
+            ("Año_1.b!B2", Some("Año_1.b")),
+            ("$A$1:$A$5", None),
+            ("Options", None),
+            ("Lists!Options", None),
+            ("Table1[Name]", None),
+            ("A1+Lists!B2", None),
+            ("Lists!A1+B2", None),
+            ("Lists!A1,Moved!A1", None),
+            ("INDIRECT(\"Lists!A1\")", None),
+            ("First:Last!A1", None),
+            ("'First:Last'!A1", None),
+            ("[1]Lists!A1", None),
+            ("'[1]Lists'!A1", None),
+            ("#REF!A1", None),
+        ] {
+            assert_eq!(sheet_named(text).as_deref(), sheet, "{text}");
+        }
+    }
+
+    #[test]
+    fn one_reference_that_may_name_the_moved_sheet_is_enough() {
+        let list = |first: &str, second: &str| {
+            let rule = |formula: &str| {
+                format!(
+                    r#"<dataValidation sqref="B2"><formula1>{formula}</formula1></dataValidation>"#
+                )
+            };
+            elements(&format!(
+                r#"<dataValidations count="2">{}{}</dataValidations>"#,
+                rule(first),
+                rule(second)
+            ))
+        };
+        for (second, kept) in [
+            ("Other!$A$1", 1),
+            ("$C$1:$C$3", 1),
+            ("moved!$A$1", 0),
+            ("Options", 0),
+            ("OFFSET(Other!$A$1,1,0)", 0),
+        ] {
+            let mut sheet = list("Lists!$A$1:$A$5", second);
+            sheet.moved_elsewhere("Moved");
+            assert_eq!(sheet.kinds().len(), kept, "{second}");
+        }
     }
 
     #[test]
@@ -1971,10 +2084,12 @@ mod tests {
             ))
         };
         let mut other_sheet = link("Other!A5");
-        other_sheet.moved_elsewhere();
+        other_sheet.moved_elsewhere("Moved");
+        assert_eq!(other_sheet.kinds().len(), 1);
+        other_sheet.moved_elsewhere("Other");
         assert!(other_sheet.kinds().is_empty());
         let mut same_sheet = link("A5");
-        same_sheet.moved_elsewhere();
+        same_sheet.moved_elsewhere("Moved");
         assert_eq!(same_sheet.kinds().len(), 1);
         same_sheet.moved(rows_from(1_000_000));
         assert!(same_sheet.kinds().is_empty());
@@ -1989,7 +2104,7 @@ mod tests {
         ] {
             let mut sheet = elements(&format!(r#"{linked}<sheetProtection sheet="1"/>"#));
             assert_eq!(sheet.relationships(), Relationships::Kept);
-            sheet.moved_elsewhere();
+            sheet.moved_elsewhere("Moved");
             assert_eq!(sheet.relationships(), Relationships::Dropped, "{linked}");
             assert_eq!(
                 sheet.kinds(),
@@ -2000,7 +2115,7 @@ mod tests {
         // Pivot tables are reached through the relationships part alone.
         let mut unpointed = elements(r#"<sheetProtection sheet="1"/>"#);
         assert_eq!(unpointed.relationships(), Relationships::Kept);
-        unpointed.moved_elsewhere();
+        unpointed.moved_elsewhere("Moved");
         assert_eq!(unpointed.relationships(), Relationships::Dropped);
         assert_eq!(unpointed.kinds().len(), 1);
     }
@@ -2014,7 +2129,7 @@ mod tests {
         let mut sheet = elements(r#"<sheetProtection sheet="1"/>"#);
         sheet.links_read(&known(&[]));
         let before = sheet.clone();
-        sheet.moved_elsewhere();
+        sheet.moved_elsewhere("Moved");
         assert_eq!(sheet, before);
         assert_eq!(sheet.relationships(), Relationships::Kept);
         sheet.moved(rows_from(1));
@@ -2022,7 +2137,7 @@ mod tests {
         // An element pointing into the relationships part means the sheet does link.
         let mut linked = elements(r#"<drawing r:id="rId1"/>"#);
         linked.links_read(&known(&[]));
-        linked.moved_elsewhere();
+        linked.moved_elsewhere("Moved");
         assert_eq!(linked.relationships(), Relationships::Dropped);
     }
 
@@ -2042,7 +2157,7 @@ mod tests {
         let mut sheet = elements(NOTES_IMAGE_AND_LINK);
         sheet.links_read(&known(&OWN_SHEET));
         let before = sheet.clone();
-        assert_eq!(sheet.moved_elsewhere(), None);
+        assert_eq!(sheet.moved_elsewhere("Moved"), None);
         assert_eq!(sheet, before);
         assert_eq!(sheet.relationships(), Relationships::Kept);
         assert_eq!(sheet.kinds(), BTreeSet::from([Unsupported::Hyperlinks]));
@@ -2057,7 +2172,7 @@ mod tests {
         let mut links = OWN_SHEET.to_vec();
         links.push(SheetLink::PrinterSettings);
         sheet.links_read(&known(&links));
-        assert_eq!(sheet.moved_elsewhere(), None);
+        assert_eq!(sheet.moved_elsewhere("Moved"), None);
         assert_eq!(sheet.relationships(), Relationships::Kept);
     }
 
@@ -2072,16 +2187,16 @@ mod tests {
             let mut sheet = elements(NOTES_IMAGE_AND_LINK);
             sheet.links_read(&known(&[SheetLink::Drawing, SheetLink::Image, named]));
             let before = sheet.clone();
-            assert_eq!(sheet.moved_elsewhere(), Some(before), "{named:?}");
+            assert_eq!(sheet.moved_elsewhere("Moved"), Some(before), "{named:?}");
             assert_eq!(sheet.relationships(), Relationships::Dropped, "{named:?}");
         }
         let mut unknown = elements(NOTES_IMAGE_AND_LINK);
         unknown.links_read(&SheetLinks::Unknown);
-        unknown.moved_elsewhere();
+        unknown.moved_elsewhere("Moved");
         assert_eq!(unknown.relationships(), Relationships::Dropped);
         // Never told what the relationships point at, as the IronCalc reader leaves it.
         let mut unread = elements(NOTES_IMAGE_AND_LINK);
-        unread.moved_elsewhere();
+        unread.moved_elsewhere("Moved");
         assert_eq!(unread.relationships(), Relationships::Dropped);
     }
 
@@ -2093,7 +2208,7 @@ mod tests {
             r#"<sheetProtection sheet="1"/>"#
         ));
         sheet.links_read(&known(&OWN_SHEET));
-        sheet.moved_elsewhere();
+        sheet.moved_elsewhere("Moved");
         assert_eq!(sheet.relationships(), Relationships::Dropped);
         assert_eq!(
             sheet.kinds(),
@@ -2110,7 +2225,7 @@ mod tests {
         };
         for own in ["A5", "$A$1:$A$5", " =B2 "] {
             let mut kept = validation(own);
-            kept.moved_elsewhere();
+            kept.moved_elsewhere("Moved");
             assert_eq!(kept.kinds().len(), 1, "{own}");
         }
         for named in [
@@ -2124,12 +2239,12 @@ mod tests {
             "",
         ] {
             let mut dropped = validation(named);
-            dropped.moved_elsewhere();
+            dropped.moved_elsewhere("Moved");
             assert!(dropped.kinds().is_empty(), "{named}");
         }
         let mut named_link =
             elements(r#"<hyperlinks><hyperlink ref="B2" location="Target"/></hyperlinks>"#);
-        named_link.moved_elsewhere();
+        named_link.moved_elsewhere("Moved");
         assert!(named_link.kinds().is_empty());
     }
 
@@ -2303,7 +2418,7 @@ mod tests {
         assert_eq!(sheet.relationships(), Relationships::Kept);
         assert_eq!(before.notes().unwrap().print(), read);
         assert_ne!(sheet.notes().unwrap().print(), read);
-        assert_eq!(sheet.moved_elsewhere(), None);
+        assert_eq!(sheet.moved_elsewhere("Moved"), None);
         assert!(sheet.notes().is_some());
         assert_eq!(sheet.left_in(Remains::Unlinked).notes(), None);
         assert_eq!(sheet.left_in(Remains::Nothing).notes(), None);
@@ -2379,7 +2494,7 @@ mod tests {
         let alone = one_left.notes().unwrap().print();
         one_left.moved(rows_from(1));
         assert_ne!(one_left.notes().unwrap().print(), alone);
-        assert_eq!(one_left.moved_elsewhere(), None);
+        assert_eq!(one_left.moved_elsewhere("Moved"), None);
 
         // A move on another sheet drops a table and moves no note.
         for (left, body) in [
@@ -2451,7 +2566,7 @@ mod tests {
         let mut sheet = elements(r#"<legacyDrawing r:id="rId1"/>"#);
         sheet.notes_read(&note_parts("rId1", &[]));
         assert!(sheet.notes().is_some());
-        sheet.moved_elsewhere();
+        sheet.moved_elsewhere("Moved");
         assert_eq!(sheet.relationships(), Relationships::Dropped);
         assert_eq!(sheet.notes(), None);
     }
