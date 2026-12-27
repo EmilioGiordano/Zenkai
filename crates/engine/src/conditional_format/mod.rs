@@ -246,13 +246,13 @@ impl Workbook {
             return Ok(());
         }
         let shown = &mut merged.border;
-        for (shown, ruled) in [
-            (&mut shown.top, ruled.top),
-            (&mut shown.left, ruled.left),
-            (&mut shown.bottom, ruled.bottom),
-            (&mut shown.right, ruled.right),
+        for (shown, ruled, own) in [
+            (&mut shown.top, ruled.top, own.border.top),
+            (&mut shown.left, ruled.left, own.border.left),
+            (&mut shown.bottom, ruled.bottom, own.border.bottom),
+            (&mut shown.right, ruled.right, own.border.right),
         ] {
-            if ruled.is_some() {
+            if ruled.is_some() && ruled != own {
                 *shown = ruled;
             }
         }
