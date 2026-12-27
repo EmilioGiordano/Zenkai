@@ -194,6 +194,21 @@ fn the_rules_that_land_win_and_take_the_cells_from_the_ones_there() {
 }
 
 #[test]
+fn a_rule_for_each_cell_of_a_long_column_takes_only_their_cells() {
+    let mut model = two_sheets();
+    for row in 1..=300 {
+        add_rule(&mut model, 0, &format!("A{row}"), "=TRUE");
+    }
+    add_rule(&mut model, 1, "A1:A500", "=FALSE");
+    add_rule(&mut model, 1, "M1:M500", "=FALSE");
+    cut(&mut model, (1, 1, 300, 13), (1, 1, 1));
+    let there = rules(&model, 1);
+    assert_eq!(there.len(), 302);
+    let there: Vec<&str> = there.iter().map(|(range, _)| range.as_str()).collect();
+    assert_eq!(there[..3], ["A301:A500", "M1:M500", "A1"]);
+}
+
+#[test]
 fn a_range_with_a_part_that_does_not_read_as_cells_is_kept() {
     let mut model = two_sheets();
     add_rule(&mut model, 0, "A1:A5 C:C", "=A1>2");
