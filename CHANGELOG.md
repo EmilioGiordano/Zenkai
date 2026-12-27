@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Undo and redo
+
+- Redo no longer stops with "Cannot fill the formula again" and part of the step done when an array formula such as SEQUENCE has taken back cells the step wrote a formula in, as could happen after Ctrl+Enter over several areas.
+  ([#983](https://github.com/EmilioGiordano/Zenkai/issues/983))
+
 ## [0.1.5]
 
 ### Files and saving
