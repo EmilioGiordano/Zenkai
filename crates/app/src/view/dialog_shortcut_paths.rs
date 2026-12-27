@@ -91,7 +91,7 @@ fn behind(app: &mut Harness<'_>) -> Behind {
         areas: workspace.selected_areas(cx),
         documents: workspace.documents.iter().count(),
         document: workspace.documents.active_id(),
-        spaces: workspace.documents.spaces().len(),
+        spaces: workspace.documents.spaces().iter().count(),
         dirty: workspace.documents.active().unwrap().dirty,
         zoom: workspace.grid.read(cx).zoom(),
         editing: workspace.user_is_editing(cx),
