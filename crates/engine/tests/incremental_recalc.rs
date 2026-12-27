@@ -166,6 +166,7 @@ fn formula() -> impl Strategy<Value = String> {
         1 => Just("=TEXTJOIN(\"-\",TRUE,Sheet2!A:D)".to_string()),
         4 => criteria_total(),
         2 => exact_lookup(),
+        2 => approximate_lookup(),
         2 => date_formula(),
         2 => one_cell_reference(),
         2 => array_dimensions(),
@@ -387,6 +388,23 @@ fn exact_lookup() -> impl Strategy<Value = String> {
             format!("=XLOOKUP({a},Sheet2!$A$1:$D$1,Sheet2!$A$2:$D$3,\"none\",0,-1)")
         }),
         1 => cell().prop_map(|a| format!("=HLOOKUP({a},Sheet2!$A$1:$D$2,2,FALSE)")),
+    ]
+}
+
+// Searches that read only some cells of a column, in data that is seldom in order.
+fn approximate_lookup() -> impl Strategy<Value = String> {
+    prop_oneof![
+        cell().prop_map(|a| format!("=VLOOKUP({a},$A$1:$C$6,3)")),
+        cell().prop_map(|a| format!("=MATCH({a},Sheet2!$B$1:$B$6,1)")),
+        cell().prop_map(|a| format!("=MATCH({a},$A$1:$A$6,-1)")),
+        cell().prop_map(|a| format!("=LOOKUP({a},$A$1:$A$1100,$B$1:$B$1100)")),
+        cell().prop_map(|a| format!("=HLOOKUP({a},Sheet2!$A$1:$D$2,2)")),
+        cell().prop_map(|a| format!("=XLOOKUP({a},$A$1:$A$6,$C$1:$C$6,\"none\",-1,2)")),
+        cell().prop_map(|a| format!("=XLOOKUP({a},A:A,D:D,\"none\",1)")),
+        cell().prop_map(|a| format!("=XMATCH({a},$A$1:$A$6,1,-2)")),
+        cell().prop_map(|a| format!("=XMATCH({a},Sheet2!B:B,0,2)")),
+        cell().prop_map(|a| format!("=XMATCH({a},$A$1:$A$1100)")),
+        range().prop_map(|r| format!("=SUM(IFERROR(XMATCH({r},$A$1:$A$1100,-1),0))")),
     ]
 }
 
