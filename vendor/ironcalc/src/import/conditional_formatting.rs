@@ -12,17 +12,9 @@ use crate::error::XlsxError;
 
 use ironcalc_base::types::{Color, Dxf, Theme};
 
+use super::rule_formats::RuleFormats;
 use super::styles::parse_dxf;
 use super::util::{get_attribute, get_color};
-
-/// The index of an empty format, for a rule that has none: 0 would give it the first format
-/// of the file. `found` keeps it, so the rules of a sheet share one.
-fn empty_format(dxfs: &mut Vec<Dxf>, found: &mut Option<u32>) -> u32 {
-    *found.get_or_insert_with(|| {
-        dxfs.push(Dxf::default());
-        dxfs.len() as u32 - 1
-    })
-}
 
 /// The rules read from a workbook, over all its sheets. Each one costs memory and time at
 /// every calculation, and a small part can hold hundreds of thousands.
@@ -356,7 +348,7 @@ fn rating_icon_color(icon_set_attr: &str) -> (Icon, Color) {
 /// Parses standalone x14 conditional-formatting rules from the worksheet's
 /// `<extLst>`: extended icon sets and `expression` rules that live only in the
 /// x14 extension (e.g. formulas with cross-sheet references). `expression`
-/// rules carry an inline `<x14:dxf>` format, which is appended to `dxfs` and
+/// rules carry an inline `<x14:dxf>` format, which goes into `formats` and is
 /// referenced back by index.
 ///
 /// Unlike data bars (see [`parse_x14_data_bars`]), these rules are not merged
@@ -364,8 +356,7 @@ fn rating_icon_color(icon_set_attr: &str) -> (Icon, Color) {
 fn parse_x14_standalone_rules(
     ws: Node,
     theme: &Theme,
-    dxfs: &mut Vec<Dxf>,
-    empty: &mut Option<u32>,
+    formats: &mut RuleFormats,
     room: &mut RuleRoom,
 ) -> Result<LoadedRules, XlsxError> {
     let mut result = Vec::new();
@@ -400,9 +391,7 @@ fn parse_x14_standalone_rules(
                                 Some(r) => r,
                                 None => continue,
                             },
-                            Some("expression") => {
-                                parse_x14_expression_rule(rule, theme, dxfs, empty)?
-                            }
+                            Some("expression") => parse_x14_expression_rule(rule, theme, formats)?,
                             _ => continue,
                         };
 
@@ -517,12 +506,11 @@ fn parse_x14_icon_set_rule(rule: Node) -> Option<CfRule> {
 }
 
 /// Builds a [`CfRule::Formula`] from an x14 `expression` cfRule node. The inline
-/// `<x14:dxf>` format is appended to `dxfs` and referenced back by index.
+/// `<x14:dxf>` format goes into `formats` and is referenced back by index.
 fn parse_x14_expression_rule(
     rule: Node,
     theme: &Theme,
-    dxfs: &mut Vec<Dxf>,
-    empty: &mut Option<u32>,
+    formats: &mut RuleFormats,
 ) -> Result<CfRule, XlsxError> {
     // Formula lives in <xm:f> (local name "f").
     let formula = rule
@@ -532,19 +520,13 @@ fn parse_x14_expression_rule(
         .unwrap_or("")
         .to_string();
     let stop_if_true = rule.attribute("stopIfTrue") == Some("1");
-    // Inline <x14:dxf> format; append it to the shared dxfs and reference by index.
-    let dxf_id = match rule.children().find(|n| n.has_tag_name("dxf")) {
-        Some(dxf_node) => {
-            let dxf = parse_dxf(dxf_node, theme, None)?;
-            let id = dxfs.len() as u32;
-            dxfs.push(dxf);
-            id
-        }
-        None => empty_format(dxfs, empty),
+    let dxf = match rule.children().find(|n| n.has_tag_name("dxf")) {
+        Some(dxf_node) => parse_dxf(dxf_node, theme, None)?,
+        None => Dxf::default(),
     };
     Ok(CfRule::Formula {
         formula: format!("={formula}"),
-        dxf_id,
+        dxf_id: formats.id_of(dxf),
         stop_if_true,
     })
 }
@@ -605,11 +587,10 @@ fn rating_count(icon_set_attr: &str) -> Option<u32> {
 pub(super) fn load_conditional_formatting(
     ws: Node,
     theme: &Theme,
-    dxfs: &mut Vec<Dxf>,
+    formats: &mut RuleFormats,
     room: &mut RuleRoom,
 ) -> Result<LoadedRules, XlsxError> {
     let x14_data_bars = parse_x14_data_bars(ws, theme);
-    let mut empty = None;
     let mut result = Vec::new();
     let mut cut = false;
 
@@ -634,13 +615,9 @@ pub(super) fn load_conditional_formatting(
             let listed = cf_rule
                 .attribute("dxfId")
                 .and_then(|s| s.parse::<u32>().ok())
-                .filter(|&id| (id as usize) < dxfs.len());
-            let dxf_id = match (listed, cf_type) {
-                (Some(id), _) => id,
-                // These hold their format in themselves.
-                (None, "colorScale" | "dataBar" | "iconSet") => 0,
-                (None, _) => empty_format(dxfs, &mut empty),
-            };
+                .filter(|&id| formats.is_listed(id));
+            // Called only for a rule that is kept: with no format, it may add an empty one.
+            let mut dxf_id = || listed.unwrap_or_else(|| formats.id_of(Dxf::default()));
 
             let rule = match cf_type {
                 "colorScale" => {
@@ -685,12 +662,12 @@ pub(super) fn load_conditional_formatting(
                         operator,
                         formula,
                         formula2,
-                        dxf_id,
+                        dxf_id: dxf_id(),
                         stop_if_true,
                     }
                 }
                 "duplicateValues" => CfRule::DuplicateValues {
-                    dxf_id,
+                    dxf_id: dxf_id(),
                     stop_if_true,
                 },
                 "expression" => {
@@ -702,19 +679,19 @@ pub(super) fn load_conditional_formatting(
                         .to_string();
                     CfRule::Formula {
                         formula: format!("={}", formula),
-                        dxf_id,
+                        dxf_id: dxf_id(),
                         stop_if_true,
                     }
                 }
                 "aboveAverage" => {
                     if cf_rule.attribute("aboveAverage") == Some("0") {
                         CfRule::BelowAverage {
-                            dxf_id,
+                            dxf_id: dxf_id(),
                             stop_if_true,
                         }
                     } else {
                         CfRule::AboveAverage {
-                            dxf_id,
+                            dxf_id: dxf_id(),
                             stop_if_true,
                         }
                     }
@@ -730,14 +707,14 @@ pub(super) fn load_conditional_formatting(
                         CfRule::Bottom10 {
                             rank,
                             percent,
-                            dxf_id,
+                            dxf_id: dxf_id(),
                             stop_if_true,
                         }
                     } else {
                         CfRule::Top10 {
                             rank,
                             percent,
-                            dxf_id,
+                            dxf_id: dxf_id(),
                             stop_if_true,
                         }
                     }
@@ -863,19 +840,19 @@ pub(super) fn load_conditional_formatting(
                     }
                 }
                 "containsBlanks" => CfRule::Blanks {
-                    dxf_id,
+                    dxf_id: dxf_id(),
                     stop_if_true,
                 },
                 "notContainsBlanks" => CfRule::NotBlanks {
-                    dxf_id,
+                    dxf_id: dxf_id(),
                     stop_if_true,
                 },
                 "containsErrors" => CfRule::Errors {
-                    dxf_id,
+                    dxf_id: dxf_id(),
                     stop_if_true,
                 },
                 "notContainsErrors" => CfRule::NoErrors {
-                    dxf_id,
+                    dxf_id: dxf_id(),
                     stop_if_true,
                 },
                 "containsText" | "notContainsText" | "beginsWith" | "endsWith" => {
@@ -888,12 +865,12 @@ pub(super) fn load_conditional_formatting(
                     CfRule::Text {
                         operator,
                         value,
-                        dxf_id,
+                        dxf_id: dxf_id(),
                         stop_if_true,
                     }
                 }
                 "uniqueValues" => CfRule::UniqueValues {
-                    dxf_id,
+                    dxf_id: dxf_id(),
                     stop_if_true,
                 },
                 "timePeriod" => {
@@ -906,7 +883,7 @@ pub(super) fn load_conditional_formatting(
                         time_period: period,
                         date1: None,
                         date2: None,
-                        dxf_id,
+                        dxf_id: dxf_id(),
                         stop_if_true,
                     }
                 }
@@ -926,7 +903,7 @@ pub(super) fn load_conditional_formatting(
         }
     }
 
-    let extended = parse_x14_standalone_rules(ws, theme, dxfs, &mut empty, room)?;
+    let extended = parse_x14_standalone_rules(ws, theme, formats, room)?;
     cut |= extended.cut;
     result.extend(extended.rules);
 
@@ -980,7 +957,7 @@ mod tests {
         let rules = load_conditional_formatting(
             doc.root_element(),
             &dummy_theme(),
-            &mut dxfs,
+            &mut RuleFormats::new(&mut dxfs, Default::default()),
             &mut RuleRoom::workbook(),
         )
         .unwrap()
@@ -988,6 +965,55 @@ mod tests {
         let ids: Vec<Option<u32>> = rules.iter().map(|cf| cf.cf_rule.dxf_id()).collect();
         assert_eq!(ids, [Some(1), Some(0), Some(1), Some(1)]);
         assert_eq!(dxfs, [first, Dxf::default()]);
+    }
+
+    // A rule past the end of the list, in a sheet read after one that holds its own format.
+    #[test]
+    fn a_rule_past_the_list_of_the_file_does_not_take_the_format_of_another_sheet() {
+        let mut dxfs = vec![Dxf::default()];
+        let mut formats = RuleFormats::new(&mut dxfs, Default::default());
+        let mut ids = Vec::new();
+        for xml in [
+            r#"<worksheet xmlns:x14="urn:x14" xmlns:xm="urn:xm"><extLst><ext>
+            <x14:conditionalFormattings><x14:conditionalFormatting>
+            <x14:cfRule type="expression" priority="1"><xm:f>A1</xm:f>
+            <x14:dxf><font><b/></font></x14:dxf></x14:cfRule><xm:sqref>A1</xm:sqref>
+            </x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>"#,
+            r#"<worksheet><conditionalFormatting sqref="A1">
+            <cfRule type="expression" priority="1" dxfId="1"><formula>A1</formula></cfRule>
+            </conditionalFormatting></worksheet>"#,
+        ] {
+            let doc = parse_ws(xml);
+            let loaded = load_conditional_formatting(
+                doc.root_element(),
+                &dummy_theme(),
+                &mut formats,
+                &mut RuleRoom::workbook(),
+            )
+            .unwrap();
+            ids.extend(loaded.rules.iter().map(|cf| cf.cf_rule.dxf_id()));
+        }
+        assert_eq!(ids, [Some(1), Some(2)]);
+        assert_eq!(dxfs[2], Dxf::default());
+    }
+
+    #[test]
+    fn a_rule_that_is_not_kept_adds_no_format() {
+        let doc = parse_ws(
+            r#"<worksheet><conditionalFormatting sqref="A1:A3">
+            <cfRule type="unknown" priority="1"/><cfRule type="timePeriod" priority="2" timePeriod="someday"/>
+            </conditionalFormatting></worksheet>"#,
+        );
+        let mut dxfs = Vec::new();
+        let rules = load_conditional_formatting(
+            doc.root_element(),
+            &dummy_theme(),
+            &mut RuleFormats::new(&mut dxfs, Default::default()),
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
+        assert_eq!((rules.len(), dxfs.len()), (0, 0));
     }
 
     #[test]
@@ -1001,7 +1027,7 @@ mod tests {
         let rules = load_conditional_formatting(
             doc.root_element(),
             &dummy_theme(),
-            &mut dxfs,
+            &mut RuleFormats::new(&mut dxfs, Default::default()),
             &mut RuleRoom::workbook(),
         )
         .unwrap()
@@ -1042,10 +1068,14 @@ mod tests {
         let doc = parse_ws(xml);
         let ws = doc.root_element();
         let mut dxfs: Vec<Dxf> = Vec::new();
-        let rules =
-            load_conditional_formatting(ws, &dummy_theme(), &mut dxfs, &mut RuleRoom::workbook())
-                .unwrap()
-                .rules;
+        let rules = load_conditional_formatting(
+            ws,
+            &dummy_theme(),
+            &mut RuleFormats::new(&mut dxfs, Default::default()),
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
 
         // Both expression rules are imported.
         assert_eq!(rules.len(), 2);
@@ -1097,7 +1127,7 @@ mod tests {
         let rules = load_conditional_formatting(
             ws,
             &dummy_theme(),
-            &mut Vec::new(),
+            &mut RuleFormats::new(&mut Vec::new(), Default::default()),
             &mut RuleRoom::workbook(),
         )
         .unwrap()
@@ -1138,7 +1168,7 @@ mod tests {
         let rules = load_conditional_formatting(
             ws,
             &dummy_theme(),
-            &mut Vec::new(),
+            &mut RuleFormats::new(&mut Vec::new(), Default::default()),
             &mut RuleRoom::workbook(),
         )
         .unwrap()
@@ -1162,7 +1192,7 @@ mod tests {
         let rules = load_conditional_formatting(
             ws,
             &dummy_theme(),
-            &mut Vec::new(),
+            &mut RuleFormats::new(&mut Vec::new(), Default::default()),
             &mut RuleRoom::workbook(),
         )
         .unwrap()
@@ -1210,7 +1240,7 @@ mod tests {
             let loaded = load_conditional_formatting(
                 doc.root_element(),
                 &dummy_theme(),
-                &mut Vec::new(),
+                &mut RuleFormats::new(&mut Vec::new(), Default::default()),
                 &mut RuleRoom { rules, text_bytes },
             )
             .unwrap();
@@ -1237,7 +1267,7 @@ mod tests {
         let loaded = load_conditional_formatting(
             doc.root_element(),
             &dummy_theme(),
-            &mut Vec::new(),
+            &mut RuleFormats::new(&mut Vec::new(), Default::default()),
             &mut room,
         )
         .unwrap();
@@ -1268,7 +1298,7 @@ mod tests {
             load_conditional_formatting(
                 doc.root_element(),
                 &dummy_theme(),
-                &mut Vec::new(),
+                &mut RuleFormats::new(&mut Vec::new(), Default::default()),
                 &mut RuleRoom {
                     rules: 100,
                     text_bytes: 5_000,
@@ -1297,7 +1327,7 @@ mod tests {
             load_conditional_formatting(
                 doc.root_element(),
                 &dummy_theme(),
-                &mut Vec::new(),
+                &mut RuleFormats::new(&mut Vec::new(), Default::default()),
                 &mut room,
             )
             .unwrap()

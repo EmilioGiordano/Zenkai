@@ -15,7 +15,7 @@ use ironcalc_base::{
     },
     open_budget::{ArrayCells, ARRAY_CAP_REFUSAL_PREFIX, MAX_ARRAY_CELLS_PER_SHEET},
     types::{
-        ArrayKind, CalculationSettings, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf,
+        ArrayKind, CalculationSettings, Cell, Col, Color, Comment, DateSystem, DefinedName,
         FormulaValue, Row, SheetState, SpillValue, StoredKind, Table, Theme, Worksheet,
         WorksheetView,
     },
@@ -31,6 +31,7 @@ use super::{
     auto_filter::load_auto_filter,
     conditional_formatting::load_conditional_formatting,
     part_names::{is_external, relationship_part_name, relationships_part, PartEntries},
+    rule_formats::RuleFormats,
     shared_strings::{decode_xlsx_escapes, is_phonetic_run_text, InlineText, SharedStrings},
     tables::load_table,
     util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
@@ -808,7 +809,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
     shared_strings: &mut SharedStrings,
     defined_names: Vec<DefinedNameS>,
     theme: &Theme,
-    dxfs: &mut Vec<Dxf>,
+    formats: &mut RuleFormats,
     style_count: usize,
     room_for_rules: &mut RuleRoom,
 ) -> Result<LoadedSheet, XlsxError> {
@@ -1260,7 +1261,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
     let LoadedRules {
         rules: conditional_formatting,
         cut: rules_cut,
-    } = load_conditional_formatting(ws, theme, dxfs, room_for_rules)?;
+    } = load_conditional_formatting(ws, theme, formats, room_for_rules)?;
     // pageSetup
     // <pageSetup orientation="portrait" r:id="rId1"/>
 
@@ -1326,7 +1327,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     tables: &mut HashMap<String, Table>,
     shared_strings: &mut SharedStrings,
     theme: &Theme,
-    dxfs: &mut Vec<Dxf>,
+    formats: &mut RuleFormats,
     style_count: usize,
 ) -> Result<LoadedSheets, XlsxError> {
     // load comments and tables
@@ -1377,7 +1378,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
                 shared_strings,
                 defined_names.clone(),
                 theme,
-                dxfs,
+                formats,
                 style_count,
                 &mut room_for_rules,
             )?;
