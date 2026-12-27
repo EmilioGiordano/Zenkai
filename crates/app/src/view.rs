@@ -185,6 +185,8 @@ mod sheet_layout_paths;
 mod sheet_zoom_paths;
 mod size_dialog;
 mod space_panel;
+#[cfg(test)]
+mod status_totals_paths;
 mod tab_color;
 mod text_actions;
 mod text_columns;
