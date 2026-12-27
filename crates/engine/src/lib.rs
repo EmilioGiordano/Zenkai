@@ -10,6 +10,7 @@ mod column_units;
 mod conditional_format;
 #[cfg(test)]
 mod content_cells_property;
+mod copy;
 #[cfg(test)]
 mod copy_tests;
 mod data_validations;
