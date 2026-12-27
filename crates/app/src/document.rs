@@ -203,6 +203,9 @@ fn unsupported_label(unsupported: Unsupported) -> &'static str {
         Unsupported::ErrorValues => t!("unsupported.error_values"),
         Unsupported::UnknownExtensions => t!("unsupported.unknown_extensions"),
         Unsupported::ExcessConditionalFormats => t!("unsupported.excess_conditional_formats"),
+        Unsupported::FormControls => t!("unsupported.form_controls"),
+        Unsupported::EmbeddedObjects => t!("unsupported.embedded_objects"),
+        Unsupported::OtherSheetContent => t!("unsupported.other_sheet_content"),
     }
 }
 

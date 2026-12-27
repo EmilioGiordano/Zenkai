@@ -27,13 +27,16 @@ pub(crate) fn fill(
     workbook: &mut Workbook,
     sheets: Vec<SheetCells>,
     converted: Converted,
+    shared_runs: &BTreeMap<usize, Arc<str>>,
 ) -> Result<Filled, ReadError> {
     let mut shared_by_sheet = Vec::with_capacity(sheets.len());
     // The workbook's own strings are only borrowed, never cloned: fresh strings are
     // collected per sheet and appended once, after every lookup is done.
     let base = index(workbook.shared_strings.len())?;
     let mut existing: HashMap<&str, i32> = HashMap::with_capacity(workbook.shared_strings.len());
-    for (position, text) in workbook.shared_strings.iter().enumerate() {
+    // A plain text of a cell must not take the fonts of one of the list with the same letters.
+    let plain = |(position, _): &(usize, &String)| !shared_runs.contains_key(position);
+    for (position, text) in workbook.shared_strings.iter().enumerate().filter(plain) {
         existing.insert(text.as_str(), index(position)?);
     }
     let mut fresh: HashMap<Arc<str>, i32> = HashMap::new();
@@ -127,8 +130,8 @@ pub(crate) fn fill(
         worksheet.mark_filtered_rows();
         worksheet.shared_formulas = shared_formulas;
     }
-    // A typed text, and a plain one of a cell once the file is saved and opened again, take the
-    // last string equal to them, which must not be one with fonts.
+    // Versions up to 0.1.5 give a plain text the last string equal to it, fonts included, when they
+    // open a file saved from this list.
     let mut twinned = HashSet::new();
     plain_twins.retain(|text| twinned.insert(Arc::clone(text)));
     index(workbook.shared_strings.len() + fresh_order.len() + plain_twins.len())?;

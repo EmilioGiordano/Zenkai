@@ -450,6 +450,10 @@ cargo test --manifest-path vendor\ironcalc_base\Cargo.toml --target-dir target\v
 
 Meant for upstream, each with tests. Unless noted, each stands on its own:
 
+- A caller can keep the shared strings with fonts of their own out of those a new text shares
+  (`Model::keep_apart_strings_with_fonts` in `src/model.rs`, and the same in
+  `src/user_model/common.rs`), and a cell given the text it holds keeps its string. Stands on
+  its own. Tests: `src/test/test_strings_with_fonts.rs`.
 - `column_to_number` saturates while it reads the letters, so a column identifier longer
   than any real one is `Column is not valid.` instead of overflowing, which panicked in
   debug builds and could wrap to a valid column in release (`src/expressions/utils/mod.rs`).

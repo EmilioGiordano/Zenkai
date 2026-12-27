@@ -85,6 +85,7 @@ mod sheet_settings;
 mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
+mod stale_temps;
 mod streamed_write;
 mod style_growth;
 #[cfg(test)]
