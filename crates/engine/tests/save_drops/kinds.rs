@@ -320,13 +320,23 @@ fn embedded_objects_are_reported_when_their_sheet_is_written() {
 }
 
 #[test]
-fn controls_that_are_written_back_are_not_reported_as_lost() {
-    let dir = tempfile::tempdir().unwrap();
-    let controls = r#"<controls><control shapeId="1025" name="Check 1"/></controls>"#;
-    let path = at_the_end(dir.path(), controls);
-    let same = saved_after(&path, Edit::SameSheet);
-    assert!(same.dropped.is_empty(), "{:?}", same.dropped);
-    assert!(held_sheet(&same.bytes).contains("<controls>"));
+fn controls_and_objects_that_are_written_back_are_not_reported_as_lost() {
+    for (element, tag) in [
+        (
+            r#"<controls><control shapeId="1025" name="Check 1"/></controls>"#,
+            "<controls>",
+        ),
+        (
+            r#"<oleObjects><oleObject progId="Word.Document.12" shapeId="1025"/></oleObjects>"#,
+            "<oleObjects>",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = at_the_end(dir.path(), element);
+        let same = saved_after(&path, Edit::SameSheet);
+        assert!(same.dropped.is_empty(), "{tag}: {:?}", same.dropped);
+        assert!(held_sheet(&same.bytes).contains(tag));
+    }
 }
 
 #[test]
