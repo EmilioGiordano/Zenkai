@@ -410,15 +410,31 @@ fn an_undone_copy_leaves_no_warning_about_its_validations() {
         assert_eq!(save(&book, &path, SaveTarget::Document), []);
         book
     };
-    let mut book = saved_with_a_copy();
-    book.undo().unwrap();
-    book.add_sheet().unwrap();
-    assert_eq!(save(&book, &whole, SaveTarget::Copy), []);
+    let copied = dir.path().join("copied.xlsx");
+    for path in [&whole, &copied] {
+        let mut book = saved_with_a_copy();
+        book.undo().unwrap();
+        book.add_sheet().unwrap();
+        assert_eq!(save(&book, path, SaveTarget::Copy), []);
+        assert_eq!(
+            save(
+                &open_xlsx(path).unwrap().workbook,
+                path,
+                SaveTarget::Document
+            ),
+            []
+        );
 
-    let mut book = saved_with_a_copy();
-    book.undo().unwrap();
-    book.duplicate_sheet(DATA).unwrap();
-    assert_eq!(save(&book, &whole, SaveTarget::Copy), []);
+        let mut book = saved_with_a_copy();
+        book.undo().unwrap();
+        book.duplicate_sheet(DATA).unwrap();
+        assert_eq!(save(&book, path, SaveTarget::Copy), []);
+        let names = |book: &Workbook| -> Vec<String> {
+            book.sheets().into_iter().map(|sheet| sheet.name).collect()
+        };
+        assert_eq!(names(&open_xlsx(path).unwrap().workbook), names(&book));
+        assert!(part(path, READER_PART).contains("dataValidation"));
+    }
 
     let mut book = saved_with_a_copy();
     let data = book.sheets()[2].id;

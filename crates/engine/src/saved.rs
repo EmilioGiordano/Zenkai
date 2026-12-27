@@ -237,6 +237,18 @@ impl Contents {
         (found == places.len()).then_some(origins)
     }
 
+    // The ids of the sheets of the file that another sheet of `book` has now: the next one added
+    // takes that of a sheet whose adding was undone after the save.
+    pub(crate) fn reused_ids(&self, book: &Workbook, carried: &Carried) -> HashSet<u32> {
+        let sources = carried.copy_sources();
+        let in_file: HashSet<u32> = self.sheet_ids.iter().copied().collect();
+        sheet_ids(book)
+            .into_iter()
+            .filter(|id| in_file.contains(id))
+            .filter(|id| self.copy_sources.get(id) != sources.get(id))
+            .collect()
+    }
+
     // As if the file held the sheets of `data` where they are now, the new ones visible, empty and
     // in the parts a save writes them to, and none of `deleted`. `prints` are those of the sheets
     // of `data`.
@@ -408,8 +420,7 @@ impl Contents {
     }
 
     // Those of a deleted sheet go with it. What the file holds of a sheet tells what it still
-    // can lose; a sheet added since, as a copy of another, tells it itself, also when the file
-    // holds under its id one whose adding was undone.
+    // can lose; a sheet added since, as a copy of another, tells it itself.
     fn loses_validations(
         &self,
         data: ModelData<'_>,
@@ -417,9 +428,10 @@ impl Contents {
         written: &[BTreeSet<Unsupported>],
     ) -> bool {
         let kind = Unsupported::DataValidation;
+        let reused = self.reused_ids(data.book, carried);
         let in_file: HashMap<u32, bool> = (0..)
             .zip(&self.sheet_ids)
-            .filter(|(_, id)| !carried.deleted_since(**id, self.deletion))
+            .filter(|(_, id)| !carried.deleted_since(**id, self.deletion) && !reused.contains(id))
             .map(|(index, id)| (*id, self.held.has_element(index, kind)))
             .collect();
         self.held.in_other_parts(kind)
@@ -428,7 +440,7 @@ impl Contents {
                 .zip(written)
                 .filter(|(_, kinds)| !kinds.contains(&kind))
                 .any(|(id, _)| match in_file.get(&id) {
-                    Some(held) => *held && (!carried.was_added(id) || carried.validations_lost(id)),
+                    Some(held) => *held,
                     None => carried.validations_lost(id),
                 })
     }

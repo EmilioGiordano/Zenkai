@@ -381,10 +381,11 @@ pub(crate) fn patch_plan(
     carried: &Carried,
 ) -> Result<Option<Patched>, EngineError> {
     let on_disk = &base.contents;
-    let Some(deleted) = carried.deleted_after(on_disk.deletion) else {
+    let Some(mut deleted) = carried.deleted_after(on_disk.deletion) else {
         tracing::info!("the deletion of a sheet was undone; the save writes everything");
         return Ok(None);
     };
+    deleted.extend(on_disk.reused_ids(data.book, carried));
     let origins = on_disk
         .origins(data.book, &deleted)
         .filter(|_| on_disk.book.without_sheets(&deleted) == *book);
