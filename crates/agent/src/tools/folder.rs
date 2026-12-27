@@ -57,15 +57,22 @@ impl WorkingFolder {
         Ok(InsidePath { path, relative })
     }
 
-    // Creates the missing folders of `inside` and checks again, so a folder swapped for a
-    // junction between the first check and the creation is still caught.
+    // Checks before each folder it creates, so nothing is created behind one swapped for a
+    // junction since the first check.
     pub fn create_parents(&self, inside: &InsidePath) -> Result<(), PathError> {
         let shown = inside.relative.display().to_string();
-        if let Some(parent) = inside.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| PathError::Unreadable {
-                path: shown.clone(),
-                message: error.to_string(),
-            })?;
+        let mut folder = self.shown.clone();
+        for name in inside.relative.parent().into_iter().flatten() {
+            folder.push(name);
+            self.check_inside(&folder, &shown)?;
+            if let Err(error) = std::fs::create_dir(&folder)
+                && !folder.is_dir()
+            {
+                return Err(PathError::Unreadable {
+                    path: shown,
+                    message: error.to_string(),
+                });
+            }
         }
         self.check_inside(&inside.path, &shown)
     }
