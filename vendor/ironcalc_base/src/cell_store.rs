@@ -71,12 +71,9 @@ impl Row {
         self.cells.capacity() - self.cells.len()
     }
 
-    // The eighth a row grows by in `CellStore::insert_with_room` stays.
     fn give_room_back(&mut self) {
-        if self.spare() > self.cells.len() / 8 {
-            self.columns.shrink_to_fit();
-            self.cells.shrink_to_fit();
-        }
+        self.columns.shrink_to_fit();
+        self.cells.shrink_to_fit();
     }
 }
 
