@@ -118,6 +118,25 @@ fn an_insert_past_the_end_or_with_too_many_formats_says_which() {
 }
 
 #[test]
+fn a_name_no_sheet_can_have_and_a_taken_one_say_which() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.add_sheet().unwrap();
+    let long = "x".repeat(32);
+    for name in ["a/b", "", "is part of an array formula:", &long] {
+        let refused = book.rename_sheet(SHEET, name);
+        assert!(
+            matches!(refused, Err(EngineError::BadSheetName)),
+            "{name}: {refused:?}"
+        );
+    }
+    let refused = book.rename_sheet(SHEET, "SHEET2");
+    assert!(
+        matches!(refused, Err(EngineError::SheetNameTaken)),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn a_formula_too_long_or_too_deep_says_which() {
     let mut book = Workbook::new_empty().unwrap();
     let long = format!("=1{}", "+1".repeat(5_000));

@@ -70,6 +70,14 @@ pub enum EngineError {
         "Clear All here would give too many cells a format of their own; clear the filter or select fewer columns first"
     )]
     ClearKeepsTooMuch,
+    #[error("a sheet name has 1 to 31 characters and none of \\ / ? * : [ ]")]
+    BadSheetName,
+    #[error("another sheet already has that name")]
+    SheetNameTaken,
+    #[error("a number format is limited to {max} characters", max = crate::workbook::MAX_FORMAT_CODE)]
+    FormatCodeTooLong,
+    #[error("the number format cannot be used: {0}")]
+    BadFormatCode(String),
     #[error("a rule would have too many separate areas; select fewer")]
     TooManyRuleAreas,
     #[error(transparent)]
@@ -111,12 +119,11 @@ impl EngineError {
     // IronCalc tells its refusals in words. Those a user can meet have a variant, which the app
     // shows in its language; `tests/refusals_of_the_model.rs` meets each one.
     pub(crate) fn of_model(message: String) -> EngineError {
-        const OF_AN_ARRAY: [&str; 5] = [
+        const OF_AN_ARRAY: [&str; 4] = [
             "is part of an array formula",
             "contains array formulas",
             "holds part of an array",
             "would break an array formula",
-            "partially overlaps an array formula",
         ];
         let ends = |end: &str| message.ends_with(end);
         if OF_AN_ARRAY.into_iter().any(ends) {
@@ -125,6 +132,10 @@ impl EngineError {
             EngineError::CellsPastEnd
         } else if ends("because of the formatted cells beside them") {
             EngineError::InsertCopiesTooMuch
+        } else if message.starts_with("Invalid name for a sheet: ") {
+            EngineError::BadSheetName
+        } else if message.starts_with("Sheet already exists: ") {
+            EngineError::SheetNameTaken
         } else {
             EngineError::Rejected(message)
         }

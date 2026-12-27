@@ -6,6 +6,7 @@ use zenkai_engine::{ColumnFormat, EngineError, SplitPlan, SplitRefusal, TextToCo
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId};
 
+use super::format_painter::edit_error_text;
 use super::remove_duplicates::Origin;
 use super::text_columns::{Phase, Session, Step, field_text};
 use super::text_columns_report::{overlap_text, past_end_text, past_rows_text, plan_is_clean};
@@ -239,7 +240,7 @@ impl Workspace {
                     wizard.phase = Phase::Editing;
                     window.focus(&wizard.finish_focus.clone(), cx);
                 }
-                self.notify_edit_error(&error, cx);
+                self.notify(Severity::Warning, edit_error_text(&error), cx);
             }
             Ok(plan) => {
                 if plan_is_clean(&plan) {

@@ -368,6 +368,10 @@ fn warning_notice(error: &EngineError) -> Option<&'static str> {
         EngineError::CellsPastEnd => Some(t!("notice.insert_past_end")),
         EngineError::InsertCopiesTooMuch => Some(t!("notice.insert_copies_too_much")),
         EngineError::ClearKeepsTooMuch => Some(t!("notice.clear_keeps_too_much")),
+        EngineError::BadSheetName => Some(t!("notice.bad_sheet_name")),
+        EngineError::SheetNameTaken => Some(t!("notice.sheet_name_taken")),
+        EngineError::FormatCodeTooLong => Some(t!("notice.format_code_too_long")),
+        EngineError::BadFormatCode(_) => Some(t!("notice.invalid_number_format")),
         EngineError::TooManyRuleAreas => Some(t!("condfmt.too_many_areas")),
         EngineError::FormulaTooBig(FormulaTooBig::Long(_)) => Some(t!("notice.formula_too_long")),
         EngineError::FormulaTooBig(FormulaTooBig::Deep(_)) => Some(t!("notice.formula_too_deep")),
@@ -637,6 +641,16 @@ mod tests {
             (
                 EngineError::InsertCopiesTooMuch,
                 t!("notice.insert_copies_too_much"),
+            ),
+            (EngineError::BadSheetName, t!("notice.bad_sheet_name")),
+            (EngineError::SheetNameTaken, t!("notice.sheet_name_taken")),
+            (
+                EngineError::FormatCodeTooLong,
+                t!("notice.format_code_too_long"),
+            ),
+            (
+                EngineError::BadFormatCode(String::new()),
+                t!("notice.invalid_number_format"),
             ),
             (EngineError::TooManyRuleAreas, t!("condfmt.too_many_areas")),
             (

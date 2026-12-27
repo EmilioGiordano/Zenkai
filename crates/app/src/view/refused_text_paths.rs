@@ -186,6 +186,29 @@ fn an_edit_of_part_of_an_array_is_refused_in_the_language_of_the_interface(
 }
 
 #[gpui_kit::test]
+fn a_sheet_name_that_cannot_be_used_is_told_in_the_language_of_the_interface(
+    cx: &mut TestAppContext,
+) {
+    let mut app = open_with_5(cx);
+    app.update_in_window(|workspace, window, cx| workspace.add_sheet(window, cx));
+    app.settle();
+    for (name, notice) in [
+        ("a/b", t!("notice.bad_sheet_name")),
+        ("Sheet1", t!("notice.sheet_name_taken")),
+    ] {
+        app.dispatch(actions::RenameSheet);
+        app.update_in(|workspace, window, cx| {
+            let (input, _) = workspace.rename.as_ref().expect("the name is being typed");
+            input
+                .clone()
+                .update(cx, |state, cx| state.set_value(name, window, cx));
+        });
+        app.press("enter");
+        assert!(app.notice_texts().contains(&notice.to_string()), "{name}");
+    }
+}
+
+#[gpui_kit::test]
 fn ctrl_enter_over_a_whole_array_writes_over_it(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, book_with_an_array());
     app.select("C1:C2");

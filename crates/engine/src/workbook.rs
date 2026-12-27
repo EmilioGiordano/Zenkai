@@ -79,7 +79,7 @@ const COLUMN_WIDTH_FACTOR: f64 = 9.0;
 // And its row height setter takes points times this factor.
 const ROW_HEIGHT_FACTOR: f64 = 1.5625;
 // Excel's own limit for a number format code.
-const MAX_FORMAT_CODE: usize = 255;
+pub(crate) const MAX_FORMAT_CODE: usize = 255;
 
 fn whole_lines(range: Range) -> bool {
     (range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST)
@@ -97,9 +97,7 @@ fn check_border_range(range: Range) -> Result<(), EngineError> {
 
 fn check_format_code(code: &str) -> Result<(), EngineError> {
     if code.chars().count() > MAX_FORMAT_CODE {
-        return Err(rejected(format!(
-            "a number format is limited to {MAX_FORMAT_CODE} characters"
-        )));
+        return Err(EngineError::FormatCodeTooLong);
     }
     Ok(())
 }
@@ -4671,7 +4669,7 @@ pub fn format_preview(
         date_system.into(),
     );
     match formatted.error {
-        Some(error) => Err(rejected(error)),
+        Some(error) => Err(EngineError::BadFormatCode(error)),
         None => Ok(formatted.text),
     }
 }
