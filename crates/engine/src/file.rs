@@ -41,6 +41,9 @@ pub enum Unsupported {
     ErrorValues,
     UnknownExtensions,
     ExcessConditionalFormats,
+    FormControls,
+    EmbeddedObjects,
+    OtherSheetContent,
 }
 
 impl Unsupported {
@@ -75,6 +78,9 @@ impl Unsupported {
             Unsupported::ErrorValues => "error values a file cannot hold",
             Unsupported::UnknownExtensions => "extension data Zenkai does not know",
             Unsupported::ExcessConditionalFormats => "conditional formatting rules past the limit",
+            Unsupported::FormControls => "form controls",
+            Unsupported::EmbeddedObjects => "embedded objects",
+            Unsupported::OtherSheetContent => "other sheet content Zenkai does not keep",
         }
     }
 }
