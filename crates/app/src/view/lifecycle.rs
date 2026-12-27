@@ -389,7 +389,12 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let opened = cx
                 .background_executor()
-                .spawn(async move { open_xlsx(&path).map(|opened| (opened, path)) })
+                .spawn(async move {
+                    let mut opened = open_xlsx(&path)?;
+                    // Which file the work is of went with its session.
+                    opened.workbook.read_links_of(None);
+                    Ok::<_, EngineError>((opened, path))
+                })
                 .await;
             let update = this.update_in(cx, |this, window, cx| match opened {
                 Ok((opened, path)) => {

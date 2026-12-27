@@ -1863,10 +1863,13 @@ impl Workbook {
     ) -> Result<Workbook, EngineError> {
         let model =
             tracing::info_span!("open_engine_model").in_scope(|| engine_model(book, cancel))?;
-        let carried =
+        let mut carried =
             carried_by_position(&model, beside.settings, beside.tables).with_links(beside.links);
+        let path = known.as_ref().map(|known| known.path.clone());
+        carried.read_links_of(path.as_deref());
         let saved = SavedSlot::default();
         saved.set_known(known);
+        saved.read_links_of(path.as_deref());
         if let Some(file) = file {
             saved.set(
                 tracing::info_span!("open_saved_parts")
@@ -2478,6 +2481,7 @@ impl Workbook {
     // known: the relative links of the copy are still those of that file.
     pub fn read_links_of(&mut self, file: Option<&std::path::Path>) {
         self.saved.read_links_of(file);
+        self.carried.read_links_of(file);
     }
 
     pub fn format_edits(&self) -> crate::model::FormatEdits {

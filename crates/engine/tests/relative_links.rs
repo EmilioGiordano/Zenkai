@@ -137,8 +137,9 @@ fn recovered_work_links_to_the_files_of_the_workbook() {
     assert_eq!(targets(&kept), links);
     let mut recovered = open_xlsx(&kept).unwrap().workbook;
     recovered.read_links_of(Some(&file));
-    save(&recovered, &kept, SaveTarget::Copy);
-    assert_eq!(targets(&kept), links);
+    let again = dir.path().join("app/recovery/again.xlsx");
+    save(&recovered, &again, SaveTarget::Copy);
+    assert_eq!(targets(&again), links);
     save(&recovered, &file, SaveTarget::Document);
     assert_eq!(targets(&file), links);
     let moved = dir.path().join("y/moved.xlsx");
@@ -240,4 +241,22 @@ fn a_formula_of_a_copy_reads_the_same_workbook() {
         assert!(written.contains(r#"Target="../Book.xlsx""#), "{written}");
         assert_eq!(part(&copy, LINK), part(&file, LINK));
     }
+}
+
+// A file of another kind is written whole, with the links read when the workbook was opened.
+#[test]
+fn a_save_that_writes_every_part_reads_the_same_workbook() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("x/from.xlsx");
+    book_reading_another(&file, "", "Book.xlsx");
+    let book = open_xlsx(&file).unwrap().workbook;
+    let target = |file: &Path| part(file, LINK_RELS).contains(r#"Target="../../x/Book.xlsx""#);
+    let first = dir.path().join("y/copy.xlsx");
+    save(&book, &first, SaveTarget::Document);
+    let whole = dir.path().join("y/deep/copy.xlsm");
+    save(&book, &whole, SaveTarget::Document);
+    assert!(target(&whole), "{}", part(&whole, LINK_RELS));
+    let kept = dir.path().join("recovery/kept.xlsx");
+    save(&book, &kept, SaveTarget::Copy);
+    assert!(target(&kept), "{}", part(&kept, LINK_RELS));
 }

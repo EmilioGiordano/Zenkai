@@ -171,6 +171,14 @@ impl MovedLinks {
         Some(format!("{moved}{place}"))
     }
 
+    // The relationships part of a link to an external workbook.
+    pub fn of_external_link(&self, relationships: &[u8]) -> io::Result<Vec<u8>> {
+        let text = std::str::from_utf8(relationships).map_err(io::Error::other)?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let moved = self.relationships(text)?;
+        Ok(moved.unwrap_or_else(|| relationships.to_vec()))
+    }
+
     // The relationships part `text` with its links to files where the workbook goes. None when
     // it holds none that changes.
     pub(crate) fn relationships(&self, text: &str) -> io::Result<Option<Vec<u8>>> {

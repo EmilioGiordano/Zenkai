@@ -120,7 +120,7 @@ pub(crate) struct PatchPlan {
     // The ids of all of them, once they are not the ones of the file with the new ones after.
     order: Option<Vec<u32>>,
     // For a file that goes to another folder.
-    moved_links: Option<MovedLinks>,
+    pub(crate) moved_links: Option<MovedLinks>,
 }
 
 enum StringsPatch {
@@ -808,17 +808,11 @@ pub(crate) fn patch_plan(
         stored_errors,
         links: saved.links.saturating_add(links.len()),
         load: load_now,
-        // `choose` sets it, as it knows the target.
-        links_of: None,
-    };
-    // Only Zenkai reads a copy for recovery, and it knows which file the copy is of.
-    let moved_links = match (asked.target, &saved.links_of) {
-        (SaveTarget::Document, Some(from)) => MovedLinks::between(from, asked.path),
-        _ => None,
     };
     Ok(Some(Patched {
         plan: PatchPlan {
-            moved_links,
+            // `choose` sets it.
+            moved_links: None,
             base,
             sheets,
             strings: strings.patch,
@@ -1025,7 +1019,6 @@ impl Tabs {
     }
 }
 
-// Returns what was written, part by part, for the verification.
 // The relationships parts, by the names the package keeps, whose relative links are read from the
 // folder of the file.
 fn linking_parts(
@@ -1056,6 +1049,7 @@ fn linking_parts(
         .collect()
 }
 
+// Returns what was written, part by part, for the verification.
 pub(crate) fn write_patch<W: Write + Seek>(
     mut plan: PatchPlan,
     writer: W,
@@ -1565,7 +1559,6 @@ mod tests {
                 stored_errors: Vec::new(),
                 links: 0,
                 load: ironcalc::export::LoadCalculation::AsSet,
-                links_of: None,
             },
             unspliceable: Vec::new(),
             sheet_list: SheetList::Editable,
