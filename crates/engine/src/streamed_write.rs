@@ -3,7 +3,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use crate::error::EngineError;
-use crate::file::{create_temp, remove_temp};
+use crate::file::{create_temp, remove_temp, replace_with};
 
 struct Counted<W> {
     inner: W,
@@ -38,14 +38,7 @@ pub fn write_atomic_streaming(
         remove_temp(&temp);
         return Err(error);
     }
-    if let Err(source) = fs::rename(&temp, path) {
-        remove_temp(&temp);
-        return Err(EngineError::Write {
-            path: path.to_path_buf(),
-            source,
-        });
-    }
-    Ok(())
+    replace_with(&temp, path)
 }
 
 fn sync_and_verify(counted: Counted<BufWriter<File>>, temp: &Path) -> Result<(), EngineError> {

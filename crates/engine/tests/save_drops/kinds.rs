@@ -291,6 +291,86 @@ fn cell_watches_are_reported_when_their_sheet_is_written() {
     dropped_when_its_sheet_is_written(&path, Unsupported::CellWatches, "cellWatches");
 }
 
+// As Excel writes them: a choice that a reader of the first format skips.
+fn as_a_choice(element: &str) -> String {
+    format!(
+        concat!(
+            r#"<mc:AlternateContent "#,
+            r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">"#,
+            r#"<mc:Choice Requires="x14">{}</mc:Choice></mc:AlternateContent>"#
+        ),
+        element
+    )
+}
+
+#[test]
+fn form_controls_are_reported_when_their_sheet_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let controls = as_a_choice(r#"<controls><control shapeId="1025" name="Check 1"/></controls>"#);
+    let path = at_the_end(dir.path(), &controls);
+    dropped_when_its_sheet_is_written(&path, Unsupported::FormControls, "<controls>");
+}
+
+#[test]
+fn embedded_objects_are_reported_when_their_sheet_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let object = as_a_choice(r#"<oleObject progId="Word.Document.12" shapeId="1025"/>"#);
+    let path = at_the_end(dir.path(), &format!("<oleObjects>{object}</oleObjects>"));
+    dropped_when_its_sheet_is_written(&path, Unsupported::EmbeddedObjects, "<oleObjects>");
+}
+
+#[test]
+fn controls_and_objects_that_are_written_back_are_not_reported_as_lost() {
+    for (element, tag) in [
+        (
+            r#"<controls><control shapeId="1025" name="Check 1"/></controls>"#,
+            "<controls>",
+        ),
+        (
+            r#"<oleObjects><oleObject progId="Word.Document.12" shapeId="1025"/></oleObjects>"#,
+            "<oleObjects>",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = at_the_end(dir.path(), element);
+        let same = saved_after(&path, Edit::SameSheet);
+        assert!(same.dropped.is_empty(), "{tag}: {:?}", same.dropped);
+        assert!(held_sheet(&same.bytes).contains(tag));
+    }
+}
+
+#[test]
+fn a_consolidation_is_reported_when_its_sheet_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = after_cells(
+        dir.path(),
+        r#"<dataConsolidate><dataRefs count="1"><dataRef ref="A1:B2"/></dataRefs></dataConsolidate>"#,
+    );
+    dropped_when_its_sheet_is_written(&path, Unsupported::OtherSheetContent, "dataConsolidate");
+}
+
+#[test]
+fn content_only_older_versions_of_excel_write_is_reported_when_its_sheet_is_written() {
+    for (element, name) in [
+        (
+            r#"<customProperties><customPr name="a"/></customProperties>"#,
+            "customProperties",
+        ),
+        (
+            r#"<smartTags><cellSmartTags r="A1"><cellSmartTag type="0"/></cellSmartTags></smartTags>"#,
+            "smartTags",
+        ),
+        (
+            r#"<webPublishItems count="1"><webPublishItem id="1"/></webPublishItems>"#,
+            "webPublishItems",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = at_the_end(dir.path(), element);
+        dropped_when_its_sheet_is_written(&path, Unsupported::OtherSheetContent, name);
+    }
+}
+
 const PRINTER_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings" Target="../printerSettings/printerSettings1.bin"/></Relationships>"#;
 

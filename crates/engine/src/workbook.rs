@@ -1863,8 +1863,9 @@ impl Workbook {
     ) -> Result<Workbook, EngineError> {
         let model =
             tracing::info_span!("open_engine_model").in_scope(|| engine_model(book, cancel))?;
-        let mut carried =
-            carried_by_position(&model, beside.settings, beside.tables).with_links(beside.links);
+        let mut carried = carried_by_position(&model, beside.settings, beside.tables)
+            .with_links(beside.links)
+            .with_text_runs(beside.text_runs);
         let path = known.as_ref().map(|known| known.path.clone());
         carried.read_links_of(path.as_deref());
         let saved = SavedSlot::default();
@@ -2471,10 +2472,10 @@ impl Workbook {
         profile
     }
 
-    // When the file the workbook came from was last read or written by it; `None` if it
-    // did not come from a file it can copy from.
+    // The file the workbook came from as it last read or wrote it, also when a save cannot copy
+    // from it; `None` if it did not come from a file.
     pub fn file_stamp(&self) -> Option<crate::saved::Stamp> {
-        self.saved.current().map(|file| file.stamp)
+        self.saved.known().map(|file| file.stamp)
     }
 
     // For a workbook just opened from a copy for recovery of `file`, None when the file is not
@@ -4788,11 +4789,12 @@ pub(crate) fn evaluated_user_model(
 }
 
 fn warmed(
-    model: UserModel<'static>,
+    mut model: UserModel<'static>,
     carried: Carried,
     saved: SavedSlot,
     opened: Vec<Unsupported>,
 ) -> Workbook {
+    model.keep_apart_strings_with_fonts(&carried.text_runs().numbers());
     let ignored = Arc::new(ignored_from_carried(&model, &carried));
     let workbook = Workbook {
         model: CachedModel::new(model),

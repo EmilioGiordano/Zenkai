@@ -22,6 +22,7 @@ use crate::entry::{FileSeen, display_name};
 use crate::files;
 use crate::find::FindBar;
 use crate::pending_save::{AfterJob, JobEnd, PendingSave};
+use crate::sheet_place::SheetPlace;
 use crate::sheet_tabs::{self, StripTab, UnhideOrigin};
 use crate::sheet_zooms::{SheetZooms, WaitingZooms};
 use crate::spaces::SpaceId;
@@ -202,6 +203,9 @@ fn unsupported_label(unsupported: Unsupported) -> &'static str {
         Unsupported::ErrorValues => t!("unsupported.error_values"),
         Unsupported::UnknownExtensions => t!("unsupported.unknown_extensions"),
         Unsupported::ExcessConditionalFormats => t!("unsupported.excess_conditional_formats"),
+        Unsupported::FormControls => t!("unsupported.form_controls"),
+        Unsupported::EmbeddedObjects => t!("unsupported.embedded_objects"),
+        Unsupported::OtherSheetContent => t!("unsupported.other_sheet_content"),
     }
 }
 
@@ -869,7 +873,21 @@ impl Document {
     }
 
     pub fn shown_sheet_key(&self) -> Option<u32> {
-        *self.sheet_keys.get(self.sheet.0 as usize)?
+        self.sheet_key(self.sheet)
+    }
+
+    fn sheet_key(&self, sheet: SheetId) -> Option<u32> {
+        *self.sheet_keys.get(sheet.0 as usize)?
+    }
+
+    // For an edit of `sheet`, which can run after others that change the places.
+    pub fn place_of(&self, sheet: SheetId) -> SheetPlace {
+        SheetPlace::new(sheet, self.sheet_key(sheet))
+    }
+
+    // None when that sheet is gone.
+    pub fn sheet_at(&self, place: SheetPlace) -> Option<SheetId> {
+        place.among(&self.sheets, |sheet| self.sheet_key(sheet))
     }
 
     // False when the sheet of that key is gone or hidden, and then the sheet shown is as it was.

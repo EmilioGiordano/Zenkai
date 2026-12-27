@@ -8,7 +8,7 @@ use zenkai_agent::preferences::{AppearanceSettings, ThemeChoice};
 use zenkai_i18n::t;
 
 use super::title_bar::{self, PickerPlace};
-use super::{OverlayAlign, OverlayPlace, Workspace, command_overlay};
+use super::{OverlayAlign, OverlayPlace, Workspace, command_overlay, nothing_matches};
 use crate::actions::CancelThemePicker;
 use crate::calm::Calm;
 use crate::interface_scale::rem_px;
@@ -333,15 +333,7 @@ fn theme_command(
         .placeholder(t!("theme_picker.search"))
         .rounded(rem_px(crate::calm::SHELL_RADIUS))
         .border_color(calm.hairline_strong)
-        .empty(move |_, _, _| {
-            div()
-                .w_full()
-                .py(rem_px(22.0))
-                .text_center()
-                .text_sm()
-                .text_color(calm.muted_text)
-                .child(t!("theme_picker.none"))
-        })
+        .empty(|_, _, cx| nothing_matches(t!("theme_picker.none"), cx))
         .footer(move |state, _, _| footer(state, kept.row, kept.theme.name(), &calm))
 }
 

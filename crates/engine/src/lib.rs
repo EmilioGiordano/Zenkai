@@ -85,6 +85,7 @@ mod sheet_settings;
 mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
+mod stale_temps;
 mod streamed_write;
 mod style_growth;
 #[cfg(test)]
@@ -108,6 +109,7 @@ mod text_inputs;
 mod text_losses;
 mod text_numbers;
 mod text_preview;
+mod text_runs;
 mod text_source;
 mod text_split;
 mod text_to_columns;

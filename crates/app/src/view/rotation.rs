@@ -198,7 +198,11 @@ impl Workspace {
         };
         let repeat = change.clone();
         self.end_copy_mode(cx);
-        let Some(mark) = self.documents.get(id).map(|document| document.edit_mark()) else {
+        let Some((mark, place)) = self
+            .documents
+            .get(id)
+            .map(|document| (document.edit_mark(), document.place_of(sheet)))
+        else {
             return;
         };
         let label = match areas.as_slice() {
@@ -210,7 +214,10 @@ impl Workspace {
         let (job_cancel, job_outcome) = (cancel.clone(), outcome.clone());
         let queued = self.edit_document(id, window, cx, move |wb| {
             let cancelled = || job_cancel.load(Ordering::SeqCst);
-            match apply_rotation(wb, sheet, &areas, change, cancelled) {
+            let turned = place
+                .now(wb)
+                .and_then(|sheet| apply_rotation(wb, sheet, &areas, change, cancelled));
+            match turned {
                 Ok(ended) => {
                     job_outcome.set(ended);
                     Ok(())

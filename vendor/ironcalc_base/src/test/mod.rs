@@ -75,6 +75,7 @@ mod test_set_user_input;
 mod test_sheet_markup;
 mod test_sheets;
 mod test_styles;
+mod test_strings_with_fonts;
 mod test_sumsq;
 mod test_text_limit;
 mod test_trigonometric;

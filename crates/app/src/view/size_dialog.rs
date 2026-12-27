@@ -149,7 +149,7 @@ impl Workspace {
                     );
                     return;
                 }
-                self.edit(window, cx, move |workbook| {
+                self.edit_on(sheet, window, cx, move |workbook, sheet| {
                     line_size_apply::apply_runs(workbook, sheet, &lines, size)
                 });
             }
@@ -206,7 +206,7 @@ impl Workspace {
             return;
         };
         let lines = Lines::union_of(axis, areas);
-        self.edit(window, cx, move |workbook| {
+        self.edit_on(sheet, window, cx, move |workbook, sheet| {
             in_areas_step(workbook, &[], Budget::Unlimited, |workbook| {
                 autofit::fit_lines(workbook, sheet, axis, &lines)
             })

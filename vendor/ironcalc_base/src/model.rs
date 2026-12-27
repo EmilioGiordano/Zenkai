@@ -1,6 +1,6 @@
 #![deny(missing_docs)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::vec::Vec;
 
@@ -3293,7 +3293,35 @@ impl<'a> Model<'a> {
         Ok(formula_index)
     }
 
+    /// Leaves the shared strings numbered `with_fonts` out of the ones a new text shares: a cell
+    /// that shares one takes the fonts the file gives to parts of it.
+    pub fn keep_apart_strings_with_fonts(&mut self, with_fonts: &BTreeSet<usize>) {
+        let strings = &self.workbook.shared_strings;
+        let mut plain: HashMap<&str, Option<usize>> = with_fonts
+            .iter()
+            .filter_map(|number| strings.get(*number))
+            .map(|text| (text.as_str(), None))
+            .collect();
+        if plain.is_empty() {
+            return;
+        }
+        for (number, text) in strings.iter().enumerate() {
+            if let Some(last) = plain.get_mut(text.as_str()) {
+                if !with_fonts.contains(&number) {
+                    *last = Some(number);
+                }
+            }
+        }
+        for (text, number) in plain {
+            match number {
+                Some(number) => self.shared_strings.insert(text.to_string(), number),
+                None => self.shared_strings.remove(text),
+            };
+        }
+    }
+
     /// Stores `value` as a string cell with `style` without parsing or looking up the cell's style.
+    /// A cell that holds `value` already keeps the string it has.
     pub fn set_cell_with_string(
         &mut self,
         sheet: u32,
@@ -3302,7 +3330,15 @@ impl<'a> Model<'a> {
         value: &str,
         style: i32,
     ) -> Result<(), String> {
-        match self.shared_strings.get(value) {
+        let held = match self.workbook.worksheet(sheet)?.cell(row, column) {
+            Some(Cell::SharedString { si, .. }) => usize::try_from(*si).ok(),
+            _ => None,
+        };
+        let held = held.filter(|&held| {
+            let text = self.workbook.shared_strings.get(held);
+            text.is_some_and(|text| text == value)
+        });
+        match held.as_ref().or_else(|| self.shared_strings.get(value)) {
             Some(string_index) => {
                 self.workbook.worksheet_mut(sheet)?.set_cell_with_string(
                     row,

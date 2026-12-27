@@ -20,7 +20,7 @@ fn doubled() -> Workbook {
     book
 }
 
-fn opened(cx: &mut TestAppContext, permission: PermissionMode) -> Harness<'_> {
+pub(super) fn opened(cx: &mut TestAppContext, permission: PermissionMode) -> Harness<'_> {
     // The engine runs its edits on a thread of its own and wakes the waiting task from there.
     cx.executor().allow_parking();
     let mut app = Harness::open(cx, doubled());
@@ -32,12 +32,12 @@ fn opened(cx: &mut TestAppContext, permission: PermissionMode) -> Harness<'_> {
     app
 }
 
-fn active_id(app: &mut Harness<'_>) -> WorkbookId {
+pub(super) fn active_id(app: &mut Harness<'_>) -> WorkbookId {
     app.update(|workspace, _| workspace.documents.active_id())
         .expect("a workbook is open")
 }
 
-fn agent_writes(
+pub(super) fn agent_writes(
     app: &mut Harness<'_>,
     workbook: WorkbookId,
     start: &str,

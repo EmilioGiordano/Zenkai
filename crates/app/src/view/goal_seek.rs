@@ -409,9 +409,9 @@ impl Workspace {
         let request = seek.checked.request;
         let text = end.input_text.clone();
         let recorded = Arc::clone(&depth);
-        let written = self.edit(window, cx, move |workbook| {
+        let written = self.edit_on(request.sheet, window, cx, move |workbook, sheet| {
             recorded.get_or_init(|| workbook.undo_depth());
-            let written = workbook.set_input(request.sheet, request.change, &text);
+            let written = workbook.set_input(sheet, request.change, &text);
             // Cancel takes it back in an edit of its own.
             workbook.hold_dropped_steps();
             written

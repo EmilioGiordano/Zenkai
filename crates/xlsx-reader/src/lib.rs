@@ -347,7 +347,7 @@ fn read_phases<R: Read + Seek>(
     drop(entries_span);
     check_not_cancelled(cancel)?;
 
-    let strings = tracing::info_span!("open_shared_strings").in_scope(|| {
+    let shared = tracing::info_span!("open_shared_strings").in_scope(|| {
         guarded(|| string_items::shared_strings(&mut archive, &strings_name, meter, &budgets))
     })?;
     check_not_cancelled(cancel)?;
@@ -382,7 +382,7 @@ fn read_phases<R: Read + Seek>(
         guarded(|| {
             ironcalc::import::load_from_xlsx_bytes_reporting(
                 &stub,
-                Some(strings),
+                Some(shared.strings),
                 name,
                 locale,
                 timezone,
@@ -445,6 +445,7 @@ fn read_phases<R: Read + Seek>(
         names_place: package.names_place,
         sheet_links,
         shared_formulas: Vec::new(),
+        text_runs: std::collections::BTreeMap::new(),
         refused_values: cells.iter().map(|cells| cells.refused_value).collect(),
     };
     let names = Names {
@@ -465,7 +466,10 @@ fn read_phases<R: Read + Seek>(
     tracing::info_span!("open_fill")
         .in_scope(|| {
             guarded(|| {
-                layout.shared_formulas = assemble::fill(&mut workbook, cells, converted)?;
+                let filled = assemble::fill(&mut workbook, cells, converted, &shared.runs)?;
+                layout.shared_formulas = filled.shared_formulas;
+                layout.text_runs = shared.runs;
+                layout.text_runs.extend(filled.text_runs);
                 Ok(workbook)
             })
         })
