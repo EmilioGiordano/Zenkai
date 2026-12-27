@@ -11,6 +11,7 @@ use zenkai_types::{CellPos, SheetId};
 
 use super::agent_calls::Change;
 use super::calm_panels_paths::hold_settings;
+use super::dialog_button::ANSWER_GRACE;
 use super::harness::Harness;
 use super::notices::NoticeKind;
 use crate::agent_settings::AgentConfig;
@@ -131,8 +132,31 @@ fn press_tab(app: &mut Harness<'_>, times: usize) {
 fn enter_on_the_focused_allow_button_allows_instead_of_denying(cx: &mut TestAppContext) {
     let (mut app, answer) = asking_to_write(cx, "5");
     press_tab(&mut app, 2);
+    app.advance(ANSWER_GRACE);
     app.press("enter");
     allowed_and_written(&mut app, &answer);
+}
+
+#[gpui_kit::test]
+fn keys_already_on_their_way_when_the_strip_appears_do_not_allow(cx: &mut TestAppContext) {
+    let (mut app, answer) = asking_to_write(cx, "5");
+    press_tab(&mut app, 2);
+    app.press("enter");
+    app.press("space");
+    assert_eq!(app.input("A1"), "1");
+    assert!(answer.try_recv().is_err(), "the strip still asks");
+    assert!(app.drawn_bounds("agent-allow").is_some());
+    app.advance(ANSWER_GRACE);
+    app.press("enter");
+    allowed_and_written(&mut app, &answer);
+}
+
+#[gpui_kit::test]
+fn a_key_on_deny_answers_as_soon_as_the_strip_appears(cx: &mut TestAppContext) {
+    let (mut app, answer) = asking_to_write(cx, "5");
+    press_tab(&mut app, 1);
+    app.press("space");
+    denied_and_untouched(&mut app, &answer);
 }
 
 #[gpui_kit::test]
@@ -205,9 +229,28 @@ fn enter_on_the_focused_held_allow_button_applies_instead_of_keeping(cx: &mut Te
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
     hold_settings(&mut app, Some(automatic_request()));
     press_tab(&mut app, 1);
+    app.advance(ANSWER_GRACE);
     app.press("enter");
     assert_eq!(permission_in_force(&mut app), PermissionMode::Automatic);
     assert!(!held_is_pending(&mut app));
+}
+
+#[gpui_kit::test]
+fn a_newer_request_on_the_held_strip_starts_its_moment_again(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    hold_settings(&mut app, Some(automatic_request()));
+    press_tab(&mut app, 1);
+    app.press("enter");
+    assert!(held_is_pending(&mut app), "the strip has just appeared");
+    app.advance(ANSWER_GRACE);
+    let mut newer = automatic_request();
+    newer.escalations.push(Escalation::WriteWithoutAsking);
+    hold_settings(&mut app, Some(newer));
+    app.press("enter");
+    assert!(held_is_pending(&mut app), "the strip has just changed");
+    app.advance(ANSWER_GRACE);
+    app.press("enter");
+    assert_eq!(permission_in_force(&mut app), PermissionMode::Automatic);
 }
 
 #[gpui_kit::test]

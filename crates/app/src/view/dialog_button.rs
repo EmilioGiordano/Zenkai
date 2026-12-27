@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,6 +18,7 @@ const MIN_WIDTH: f32 = 80.0;
 const PADDING: f32 = 14.0;
 const CHOICE_PADDING: f32 = 10.0;
 const TEXT_SIZE: f32 = 13.0;
+pub(crate) const ANSWER_GRACE: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ButtonLook {
@@ -25,6 +27,9 @@ pub(crate) enum ButtonLook {
     Compact,
     // The one action of a strip, a card or a bar, at the compact height.
     CompactPrimary,
+    // The primary ones on a washed fill, which the gap of their focus ring takes.
+    PrimaryOnWash,
+    CompactPrimaryOnWash,
     // A compact button that holds a single glyph, such as a close mark.
     Square,
 }
@@ -103,6 +108,20 @@ pub(crate) fn bar_button(
     ))
     .key_context("BarButton")
     .debug_selector(|| id.to_string())
+}
+
+// A strip can take the keyboard while the user is still pressing keys meant for the grid, so a
+// button that grants something ignores Enter and Space until the strip has been up for a moment.
+pub(crate) fn ignoring_early_keys(button: Stateful<Div>, shown_at: Instant) -> Stateful<Div> {
+    button.capture_key_down(move |event, _, cx| {
+        let shown_for = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(shown_at);
+        if activates_button(event) && (event.is_held || shown_for < ANSWER_GRACE) {
+            cx.stop_propagation();
+        }
+    })
 }
 
 // A bar button whose tooltip is its own label with the shortcut the command has right now.
@@ -261,14 +280,16 @@ fn button_shape(
         .items_center()
         .justify_center();
     let shape = match look {
-        ButtonLook::Standard | ButtonLook::Primary => shape
+        ButtonLook::Standard | ButtonLook::Primary | ButtonLook::PrimaryOnWash => shape
             .h(rem_px(HEIGHT))
             .min_w(rem_px(MIN_WIDTH))
             .px(rem_px(PADDING)),
-        ButtonLook::Compact | ButtonLook::CompactPrimary => shape
-            .h(rem_px(COMPACT_HEIGHT))
-            .min_w(rem_px(MIN_WIDTH))
-            .px(rem_px(PADDING)),
+        ButtonLook::Compact | ButtonLook::CompactPrimary | ButtonLook::CompactPrimaryOnWash => {
+            shape
+                .h(rem_px(COMPACT_HEIGHT))
+                .min_w(rem_px(MIN_WIDTH))
+                .px(rem_px(PADDING))
+        }
         ButtonLook::Square => shape.size(rem_px(COMPACT_HEIGHT)).flex_none(),
     };
     shape
@@ -287,14 +308,20 @@ pub(crate) fn button_face(
     calm: &Calm,
 ) -> Stateful<Div> {
     let face = button_shape(id, label, look).cursor_pointer();
-    if matches!(look, ButtonLook::Primary | ButtonLook::CompactPrimary) {
-        primary(face, ring, calm)
-    } else {
-        secondary(face, ring, calm)
+    match look {
+        ButtonLook::Primary | ButtonLook::CompactPrimary => {
+            primary(face, ring, calm.dialog_bg, calm)
+        }
+        ButtonLook::PrimaryOnWash | ButtonLook::CompactPrimaryOnWash => {
+            primary(face, ring, calm.row_wash, calm)
+        }
+        ButtonLook::Standard | ButtonLook::Compact | ButtonLook::Square => {
+            secondary(face, ring, calm)
+        }
     }
 }
 
-fn primary(face: Stateful<Div>, ring: bool, calm: &Calm) -> Stateful<Div> {
+fn primary(face: Stateful<Div>, ring: bool, surface: Hsla, calm: &Calm) -> Stateful<Div> {
     let (hover, active, background, text) = (
         calm.primary_hover,
         calm.primary_active,
@@ -315,7 +342,7 @@ fn primary(face: Stateful<Div>, ring: bool, calm: &Calm) -> Stateful<Div> {
             }
         })
         .active(move |style| style.bg(active).border_color(active).text_color(text));
-    face.when(ring, |face| face.shadow(calm.gap_focus(calm.dialog_bg)))
+    face.when(ring, |face| face.shadow(calm.gap_focus(surface)))
 }
 
 fn resting_secondary(face: Stateful<Div>, calm: &Calm) -> Stateful<Div> {
@@ -346,7 +373,7 @@ fn outlined(face: Stateful<Div>, ring: bool, calm: &Calm) -> Stateful<Div> {
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::Theme;
-    use gpui_kit::{InteractiveElement, Styled, div};
+    use gpui_kit::{InteractiveElement, Styled, div, rgb};
 
     use super::{
         ButtonLook, button_face, button_shape, choice_surface, resting_secondary,
@@ -367,6 +394,27 @@ mod tests {
         assert_eq!(rings(ButtonLook::Standard, true, &calm), Some(2));
         assert_eq!(rings(ButtonLook::Compact, true, &calm), Some(2));
         assert_eq!(rings(ButtonLook::CompactPrimary, true, &calm), Some(3));
+    }
+
+    #[test]
+    fn the_gap_of_a_primary_ring_is_the_surface_under_the_button() {
+        let mut calm = Calm::new(&Theme::default(), false);
+        calm.dialog_bg = rgb(0x112233).into();
+        calm.row_wash = rgb(0x445566).into();
+        for (look, surface) in [
+            (ButtonLook::Primary, calm.dialog_bg),
+            (ButtonLook::CompactPrimary, calm.dialog_bg),
+            (ButtonLook::PrimaryOnWash, calm.row_wash),
+            (ButtonLook::CompactPrimaryOnWash, calm.row_wash),
+        ] {
+            let mut face = button_face("test-button", "OK", look, true, &calm);
+            let gap = face
+                .style()
+                .box_shadow
+                .as_ref()
+                .and_then(|ring| ring.last());
+            assert_eq!(gap.map(|gap| gap.color), Some(surface));
+        }
     }
 
     #[test]

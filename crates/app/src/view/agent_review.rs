@@ -348,7 +348,7 @@ impl Workspace {
         let keep_all = bar_button(
             "review-keep-all",
             keymap::labeled(cx, t!("review.keep_all"), &KeepAllAgentChanges),
-            ButtonLook::CompactPrimary,
+            ButtonLook::CompactPrimaryOnWash,
             window,
             cx,
             || Box::new(KeepAllAgentChanges),
