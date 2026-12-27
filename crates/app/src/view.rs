@@ -48,6 +48,7 @@ mod announced_paths;
 mod areas;
 #[cfg(test)]
 mod autofit_paths;
+mod background_copy;
 #[cfg(test)]
 mod background_copy_paths;
 #[cfg(test)]
@@ -266,9 +267,7 @@ use crate::font_names::SystemFonts;
 use crate::format_dialog::{FormatDialog, FormatTab};
 use crate::go_to::{self, GoToError};
 use crate::interface_scale::{self, rem_px};
-use crate::internal_clip::{
-    CopyOutcome, CopyStamp, InternalClip, RunningCopy, copy_still_current, refused_for_areas,
-};
+use crate::internal_clip::{CopyOutcome, InternalClip, RunningCopy, refused_for_areas};
 use crate::jump::jump_target;
 use crate::keymap;
 use crate::line_size::Lines;
@@ -2929,7 +2928,7 @@ impl Workspace {
         read_only
     }
 
-    fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+    fn copy(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         if cut && self.refuse_read_only(cx) {
             return;
         }
@@ -2984,7 +2983,7 @@ impl Workspace {
         .leaving_out_rows(hidden_rows);
         // Several rectangles are several engine copies: they run off the UI thread.
         if shape.block_count() > 1 {
-            self.copy_in_background(range, marquee, shape, cut, cx);
+            self.copy_in_background(range, marquee, shape, cut, window, cx);
             return;
         }
         let never = AtomicBool::new(false);
@@ -2992,57 +2991,6 @@ impl Workspace {
             .workbook()
             .map(|workbook| InternalClip::copy(&workbook, sheet, range, shape, cut, &never));
         self.finish_copy(outcome, sheet, &marquee, cx);
-    }
-
-    fn copy_in_background(
-        &mut self,
-        range: Range,
-        marquee: Vec<Range>,
-        shape: CopyShape,
-        cut: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(document) = self.documents.active() else {
-            return;
-        };
-        let Some(shared) = document.begin_read() else {
-            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-            return;
-        };
-        let sheet = document.sheet;
-        let Some(started) = self.copy_stamp() else {
-            return;
-        };
-        let cancel = self.running_copy.cancel();
-        self.start_long_job(LongJob::Calculating, cx);
-        cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_executor()
-                .spawn(async move {
-                    let workbook = document::read_shared(&shared);
-                    InternalClip::copy(&workbook, sheet, range, shape, cut, &cancel)
-                })
-                .await;
-            let update = this.update(cx, |this, cx| {
-                this.end_long_job(LongJob::Calculating, cx);
-                if copy_still_current(started, this.copy_stamp()) {
-                    this.finish_copy(Some(outcome), sheet, &marquee, cx);
-                }
-            });
-            if let Err(error) = update {
-                tracing::debug!(%error, "workspace closed during a copy");
-            }
-        })
-        .detach();
-    }
-
-    fn copy_stamp(&self) -> Option<CopyStamp> {
-        let document = self.documents.active()?;
-        Some(CopyStamp {
-            request: self.running_copy.request(),
-            document: document.id,
-            generation: document.generation(),
-        })
     }
 
     // The frames are drawn only on the sheet copied from: a switch while a copy runs keeps
@@ -4965,10 +4913,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &Copy, window, cx| {
                 if !this.forward_to_pdf(window, cx, |view, _, cx| view.copy_selection(cx)) {
-                    this.copy(false, cx);
+                    this.copy(false, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Cut, _, cx| this.copy(true, cx)))
+            .on_action(cx.listener(|this, _: &Cut, window, cx| this.copy(true, window, cx)))
             .on_action(cx.listener(|this, _: &Paste, window, cx| this.paste(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleBold, window, cx| {
                 this.toggle_flag(|s| s.bold, StyleChange::Bold, window, cx)
