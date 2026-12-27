@@ -376,21 +376,25 @@ fn active_place(window: &roxmltree::Node<'_, '_>) -> Option<usize> {
     place.trim().parse().ok()
 }
 
-// The `sheetId` of the sheet the first window opens on in `text`, the workbook part. It may be
-// the one of a chart sheet. `None` when the part does not tell.
-pub fn active_sheet(text: &str) -> io::Result<Option<u32>> {
+// The `sheetId` of the sheet each window opens on in `text`, the workbook part, the first one
+// when it lists no windows. It may be the one of a chart sheet. `None` when the part does not tell.
+pub fn active_sheets(text: &str) -> io::Result<Vec<Option<u32>>> {
     let document = parsed(text)?;
-    let place = match windows(&document)?.first() {
-        Some(window) => active_place(window),
-        None => Some(0),
-    };
+    let mut places: Vec<_> = windows(&document)?.iter().map(active_place).collect();
+    if places.is_empty() {
+        places.push(Some(0));
+    }
     let sheets = main_child(&document, "sheets").map_err(cannot_splice)?;
-    let mut listed = sheets
+    let listed: Vec<Option<u32>> = sheets
         .into_iter()
         .flat_map(|sheets| sheets.children())
-        .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "sheet")));
-    let active = place.and_then(|place| listed.nth(place));
-    Ok(active.and_then(|sheet| sheet.attribute("sheetId")?.trim().parse().ok()))
+        .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "sheet")))
+        .map(|sheet| sheet.attribute("sheetId")?.trim().parse().ok())
+        .collect();
+    let active = places
+        .into_iter()
+        .map(|place| listed.get(place?).copied().flatten());
+    Ok(active.collect())
 }
 
 impl SheetStates {
@@ -653,21 +657,25 @@ mod tests {
         ] {
             let written = hide.written_in(&with_views(before, sheets)).unwrap();
             assert_eq!(written, with_views(after, hidden));
-            assert_eq!(active_sheet(&written).unwrap(), Some(7));
+            let active = active_sheets(&written).unwrap();
+            assert!(active.iter().all(|sheet| *sheet == Some(7)), "{active:?}");
         }
     }
 
     #[test]
-    fn the_active_sheet_is_the_one_the_first_window_names() {
+    fn the_active_sheets_are_the_ones_the_windows_name() {
         let sheets = r#"<sheet name="One" sheetId="1"/><sheet name="Two" sheetId="7"/>"#;
         for (view, active) in [
-            ("", Some(1)),
-            ("<workbookView/>", Some(1)),
-            (r#"<workbookView activeTab="1"/><workbookView/>"#, Some(7)),
-            (r#"<workbookView activeTab="2"/>"#, None),
-            (r#"<workbookView activeTab="x"/>"#, None),
+            ("", vec![Some(1)]),
+            ("<workbookView/>", vec![Some(1)]),
+            (
+                r#"<workbookView activeTab="1"/><workbookView/>"#,
+                vec![Some(7), Some(1)],
+            ),
+            (r#"<workbookView activeTab="2"/>"#, vec![None]),
+            (r#"<workbookView activeTab="x"/>"#, vec![None]),
         ] {
-            let found = active_sheet(&with_views(view, sheets));
+            let found = active_sheets(&with_views(view, sheets));
             assert_eq!(found.unwrap(), active, "{view}");
         }
     }

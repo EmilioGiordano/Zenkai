@@ -65,12 +65,19 @@ pub enum TextUsers {
 // What sheet parsing needs from workbook.xml, built the way IronCalc's importer builds it:
 // every <sheet> (chart sheets included) names a formula target, and defined names carry
 // their raw formulas, scoped by sheet position.
+// The model does not hold these.
+pub struct ChartSheet {
+    pub sheet_id: u32,
+    pub part: String,
+}
+
 pub(crate) struct Package {
     pub(crate) sheet_names: Vec<String>,
     pub(crate) hidden: Vec<bool>,
     pub(crate) defined_names: Vec<DefinedNameS>,
     pub(crate) names_place: NamesPlace,
     pub(crate) worksheets: Vec<WorksheetPart>,
+    pub(crate) chart_sheets: Vec<ChartSheet>,
     pub(crate) shared_strings: Option<String>,
     pub(crate) text_users: TextUsers,
     pub(crate) importer_sheets: ImporterSheets,
@@ -241,6 +248,7 @@ pub(crate) fn read_package<R: Read + Seek>(
         entries.entry_name(archive, part).map_err(ReadError::from)
     };
     let mut worksheets: Vec<WorksheetPart> = Vec::new();
+    let mut chart_sheets = Vec::new();
     let mut importer_sheets = ImporterSheets {
         themes: theme_parts(targets.values()),
         ..ImporterSheets::default()
@@ -254,6 +262,11 @@ pub(crate) fn read_package<R: Read + Seek>(
         if !kind.ends_with("worksheet") {
             if !kind.ends_with("chartsheet") {
                 text_users = TextUsers::OtherSheetsToo;
+            } else if let Ok(part) = entry_of(part) {
+                chart_sheets.push(ChartSheet {
+                    sheet_id: sheet.sheet_id,
+                    part,
+                });
             }
             continue;
         }
@@ -280,6 +293,7 @@ pub(crate) fn read_package<R: Read + Seek>(
         defined_names,
         names_place,
         worksheets,
+        chart_sheets,
         shared_strings,
         text_users,
         importer_sheets,

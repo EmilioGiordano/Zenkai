@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, Write};
 use std::ops::Range;
@@ -11,7 +11,7 @@ use crate::end_spaces::EndSpaces;
 use crate::layout::{PartNames, StringScan, names_in_order, part_names_of};
 use crate::limits;
 use crate::links::MAX_RELATIONSHIPS_BYTES;
-use crate::package::{read_entry, read_package};
+use crate::package::{ChartSheet, read_entry, read_package};
 use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, StringChanges, copy_changed};
 use crate::sheet_list::{
     RenamedSheet, check_names_follow, check_workbook_follows, with_sheet_names,
@@ -19,8 +19,8 @@ use crate::sheet_list::{
 };
 use crate::splice::{
     ReachingAnchor, Renamed, RowFormulas, RowSpan, SheetRenames, ViewEdit, cannot_splice,
-    check_views, copy_with_views, is_cannot_splice, names_renamed_sheet, splice_rows,
-    tab_is_selected,
+    check_views, copy_chart_sheet_with_views, copy_with_views, is_cannot_splice,
+    names_renamed_sheet, splice_rows, windows_with_tab_selected,
 };
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
 use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts};
@@ -67,6 +67,7 @@ impl<R: Read> Read for Capped<'_, R> {
 
 pub struct BaseFacts {
     pub worksheets: Vec<String>,
+    pub chart_sheets: Vec<ChartSheet>,
     // Chart sheets included, which are no worksheets.
     pub listed_sheets: usize,
     pub styles: StyleCounts,
@@ -911,11 +912,22 @@ impl BasePackage {
         })
     }
 
-    // Whether the worksheet `part` has its tab selected.
-    pub fn tab_is_selected(&mut self, part: &str) -> io::Result<bool> {
+    // The chart sheet `part` as it is, with only its views changed.
+    pub fn chart_sheet_with_views(&mut self, part: &str, views: &ViewEdit) -> io::Result<Vec<u8>> {
+        let entry = self.archive.by_name(part).map_err(io::Error::other)?;
+        let mut guard = self.budgets.stream(entry, &self.meter, part);
+        with_renames(GuardRead(&mut guard), &self.renames, |part| {
+            let mut written = Vec::new();
+            copy_chart_sheet_with_views(part, views, &mut written)?;
+            Ok(written)
+        })
+    }
+
+    // The windows a worksheet or a chart sheet has its tab selected in, by their places.
+    pub fn windows_with_tab_selected(&mut self, part: &str) -> io::Result<BTreeSet<usize>> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
-        tab_is_selected(GuardRead(&mut guard))
+        windows_with_tab_selected(GuardRead(&mut guard))
     }
 
     // An error means `copy_with_views` cannot write the part.
@@ -964,6 +976,7 @@ impl BasePackage {
                 .into_iter()
                 .map(|part| part.path)
                 .collect(),
+            chart_sheets: package.chart_sheets,
             styles: style_counts(&mut self.archive, &styles_name, &self.meter, &self.budgets)?,
         })
     }
