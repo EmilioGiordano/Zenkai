@@ -59,6 +59,8 @@ mod calm_panels_strips;
 #[cfg(test)]
 mod calm_panels_writes;
 mod chat_dock;
+#[cfg(test)]
+mod chat_link_paths;
 mod close_dialog;
 mod closing;
 #[cfg(test)]

@@ -87,6 +87,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Agents
 
+- Links in the answers of the agent chat are checked before they open, as in a Markdown document: the web asks first, a workbook opens in Zenkai and anything else is refused. The chat no longer draws the pictures of an answer.
+  ([#1078](https://github.com/EmilioGiordano/Zenkai/pull/1078))
 - Keeping or rejecting an agent's formula also keeps or rejects the cells it fills, so the old values no longer turn it into `#SPILL!`.
   ([#800](https://github.com/EmilioGiordano/Zenkai/issues/800))
 - The connection for agents takes at most 32 clients and lets go the silent ones, folders are checked before an agent's workbook creates them, and only the exact names of known agents get their usual name.
