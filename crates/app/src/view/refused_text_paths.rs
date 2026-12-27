@@ -215,19 +215,22 @@ fn a_refused_edit_leaves_a_clean_workbook_unmodified(cx: &mut TestAppContext) {
 }
 
 // A typed text is checked before it is queued. These commands are refused by the engine.
+fn assert_unmodified_after(cx: &mut TestAppContext, command: impl FnOnce(&mut Harness<'_>)) {
+    let mut app = Harness::open(cx, book_with_an_array());
+    app.select("C2");
+    command(&mut app);
+    assert!(!app.notice_texts().is_empty(), "the command is refused");
+    assert!(!is_dirty(&mut app));
+}
+
 #[gpui_kit::test]
-fn a_command_refused_by_the_engine_leaves_a_clean_workbook_unmodified(cx: &mut TestAppContext) {
-    let commands: [(&str, fn(&mut Harness<'_>)); 2] = [
-        ("delete", |app| app.press("delete")),
-        ("insert rows", |app| app.dispatch(actions::InsertRows)),
-    ];
-    for (name, command) in commands {
-        let mut app = Harness::open(cx, book_with_an_array());
-        app.select("C2");
-        command(&mut app);
-        assert!(!app.notice_texts().is_empty(), "{name} is refused");
-        assert!(!is_dirty(&mut app), "{name}");
-    }
+fn a_refused_delete_leaves_a_clean_workbook_unmodified(cx: &mut TestAppContext) {
+    assert_unmodified_after(cx, |app| app.press("delete"));
+}
+
+#[gpui_kit::test]
+fn a_refused_row_insert_leaves_a_clean_workbook_unmodified(cx: &mut TestAppContext) {
+    assert_unmodified_after(cx, |app| app.dispatch(actions::InsertRows));
 }
 
 #[gpui_kit::test]
