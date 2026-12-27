@@ -528,6 +528,9 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
 struct Remembered {
     file: Option<Arc<SavedFile>>,
     known: Option<Arc<KnownFile>>,
+    // The file whose folder the relative links are read from, None when it is not known. A
+    // copy for recovery has those of the file it was made from.
+    links_of: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -563,6 +566,22 @@ impl SavedSlot {
                 tracing::warn!(%error, "the first save writes the whole file");
                 held.file = None;
             }
+        }
+    }
+
+    pub(crate) fn links_of(&self) -> Option<PathBuf> {
+        self.lock().links_of.clone()
+    }
+
+    pub(crate) fn read_links_of(&self, file: Option<&Path>) {
+        self.lock().links_of = file.map(Path::to_path_buf);
+    }
+
+    // Links that nobody knows where to read from stay so.
+    pub(crate) fn links_moved_to(&self, file: &Path) {
+        let mut held = self.lock();
+        if held.links_of.is_some() {
+            held.links_of = Some(file.to_path_buf());
         }
     }
 

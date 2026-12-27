@@ -11,10 +11,10 @@ use ironcalc::base::types::{DefinedName, SheetState, Workbook, Worksheet};
 use ironcalc::export::{LoadCalculation, get_defined_name_formulas, get_filter_database_xml};
 use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, ChartSheet, EndSpaces, ExternalLink, FILTER_DATABASE,
-    NameFormula, NamesPlace, PackageLists, ReadError, Removal, RemovedSheet, RenamedSheet,
-    RowFormulas, SHARED_STRINGS_PART, STYLES_PART, SheetStates, StringChanges, StyleAppendix,
-    TabMark, TakenItems, TextUsers, ViewEdit, WORKBOOK_PART, Written, active_sheets, cannot_splice,
-    is_cannot_splice, normalized_part_name, relationships_part, shared_strings_part,
+    MovedLinks, NameFormula, NamesPlace, PackageLists, ReadError, Removal, RemovedSheet,
+    RenamedSheet, RowFormulas, SHARED_STRINGS_PART, STYLES_PART, SheetStates, StringChanges,
+    StyleAppendix, TabMark, TakenItems, TextUsers, ViewEdit, WORKBOOK_PART, Written, active_sheets,
+    cannot_splice, is_cannot_splice, normalized_part_name, relationships_part, shared_strings_part,
     with_full_calculation, with_sheets_in_order,
 };
 
@@ -47,6 +47,8 @@ use crate::text_runs::TextRuns;
 use crate::unused_texts::{
     EMPTY_ITEM, TextLimits, fits, packing, unused_in, used_among, with_equal_texts, without_unused,
 };
+
+const EXTERNAL_LINK_RELATIONSHIPS: &str = "xl/externallinks/_rels/";
 
 enum SheetPatch {
     Whole(Box<SheetJob>),
@@ -119,6 +121,8 @@ pub(crate) struct PatchPlan {
     states: SheetStates,
     // The ids of all of them, once they are not the ones of the file with the new ones after.
     order: Option<Vec<u32>>,
+    // For a file that goes to another folder.
+    pub(crate) moved_links: Option<MovedLinks>,
 }
 
 enum StringsPatch {
@@ -847,6 +851,8 @@ pub(crate) fn patch_plan(
     };
     Ok(Some(Patched {
         plan: PatchPlan {
+            // `choose` sets it.
+            moved_links: None,
             base,
             sheets,
             strings: strings.patch,
@@ -1079,6 +1085,36 @@ impl Windows {
             views,
         }))
     }
+}
+
+// The relationships parts, by the names the package keeps, whose relative links are read from the
+// folder of the file.
+fn linking_parts(
+    base: &mut BasePackage,
+    names: &[String],
+    worksheets: &HashSet<&str>,
+) -> Vec<String> {
+    let has_base = base.has_link_base().unwrap_or_else(|error| {
+        tracing::warn!(%error, "the base of the links is not known; those of the cells are copied");
+        true
+    });
+    let of_sheets: HashSet<String> = match has_base {
+        true => HashSet::new(),
+        false => worksheets
+            .iter()
+            .map(|part| normalized_part_name(&relationships_part(part)))
+            .collect(),
+    };
+    names
+        .iter()
+        .filter(|name| {
+            let name = normalized_part_name(name);
+            // Excel reads the workbooks of formulas from the folder of the file even when there
+            // is a base for the links of the cells.
+            name.starts_with(EXTERNAL_LINK_RELATIONSHIPS) || of_sheets.contains(&name)
+        })
+        .cloned()
+        .collect()
 }
 
 // Returns what was written, part by part, for the verification.
@@ -1343,6 +1379,25 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .relationships_keeping_ids(&exact, keep_ids)
             .map_err(read_failed)?;
         rewritten.insert(exact, bytes);
+    }
+    if let Some(links) = &plan.moved_links {
+        let left_out: HashSet<String> = rels
+            .iter()
+            .chain(&dropped)
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        let linking: Vec<String> = linking_parts(&mut base, &names, &worksheets)
+            .into_iter()
+            .filter(|name| !left_out.contains(&name.to_ascii_lowercase()))
+            .collect();
+        for name in linking {
+            match base.relationships_with_moved_links(&name, links, &rewritten) {
+                Ok(moved) => rewritten.extend(moved),
+                Err(error) => {
+                    tracing::warn!(%error, %name, "the links are copied as they are");
+                }
+            }
+        }
     }
     let mut sheets: HashMap<String, SheetPatch> = HashMap::with_capacity(plan.sheets.len());
     for job in &mut plan.sheets {
