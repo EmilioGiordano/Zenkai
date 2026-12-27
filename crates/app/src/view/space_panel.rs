@@ -128,6 +128,21 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn close_panel_of_space(
+        &mut self,
+        space: SpaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .space_panel
+            .as_ref()
+            .is_some_and(|panel| panel.space == space)
+        {
+            self.close_space_panel(window, cx);
+        }
+    }
+
     pub(super) fn reset_space_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = self
             .space_panel

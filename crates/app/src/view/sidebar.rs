@@ -316,13 +316,7 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.last_space"), cx);
             return;
         }
-        if self
-            .space_panel
-            .as_ref()
-            .is_some_and(|panel| panel.space == target)
-        {
-            self.close_space_panel(window, cx);
-        }
+        self.close_panel_of_space(target, window, cx);
         self.sidebar.cursor = None;
         if count > 0 {
             self.notify(

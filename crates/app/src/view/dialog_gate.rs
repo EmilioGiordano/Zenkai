@@ -55,7 +55,7 @@ impl Workspace {
     }
 
     // A key the dialog does not use, and a command of the palette, would act on what is
-    // behind it. The other dialogs belong to a sheet and close themselves when it changes;
+    // behind it. The other dialogs belong to a sheet, and close or refuse to apply on another;
     // the CSV preview has none.
     pub(super) fn keep_commands_in_the_dialog<E: InteractiveElement>(
         root: E,
