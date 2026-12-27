@@ -168,18 +168,44 @@ fn filtered_book_with_an_array() -> Workbook {
     book
 }
 
+fn steps(app: &mut Harness<'_>) -> usize {
+    app.with_workbook(|workbook, _| workbook.undo_depth())
+}
+
+#[gpui_kit::test]
+fn values_pasted_over_filtered_rows_and_refused_by_an_array_change_nothing(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, filtered_book_with_an_array());
+    let before = steps(&mut app);
+    app.select("A2");
+    app.dispatch(actions::Copy);
+    app.select("C2:C4");
+    app.dispatch(actions::PasteValues);
+    assert_eq!(app.input("C2"), "");
+    assert_eq!(steps(&mut app), before);
+}
+
+#[gpui_kit::test]
+fn a_date_typed_over_an_array_leaves_its_format_alone(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, filtered_book_with_an_array());
+    let format = |app: &mut Harness<'_>| {
+        app.with_workbook(|workbook, sheet| workbook.cell(sheet, at("C5")).style.num_fmt)
+    };
+    let before = (format(&mut app), steps(&mut app));
+    app.select("C5");
+    app.type_text("3/5");
+    app.press("enter");
+    assert!(!app.notice_texts().is_empty());
+    assert_eq!((format(&mut app), steps(&mut app)), before);
+}
+
 #[gpui_kit::test]
 fn a_value_of_another_program_refused_by_an_array_leaves_the_visible_rows_alone(
     cx: &mut TestAppContext,
 ) {
     for text in ["7", "word"] {
         let mut app = Harness::open(cx, filtered_book_with_an_array());
-        let steps = |app: &mut Harness<'_>| {
-            app.update(|workspace, _| {
-                let document = workspace.documents.active().unwrap();
-                document.workbook().unwrap().undo_depth()
-            })
-        };
         let before = steps(&mut app);
         paste_from_another_program(&mut app, text, "C2:C4");
         assert_eq!(app.input("C2"), "", "{text}");
