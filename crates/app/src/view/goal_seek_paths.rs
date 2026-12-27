@@ -1,15 +1,13 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use gpui_kit::{ClipboardItem, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, SheetId};
 
-use super::error_convert::{Conversion, ConversionPhase, ConversionSlot, ScanKind};
 use super::goal_seek::Session;
 use super::harness::Harness;
+use super::move_copy_paths::block_editing;
 use super::{Overwrite, SAVE_AGAIN_POLL};
 use crate::actions;
 use crate::csv_options::CsvBinding;
@@ -448,19 +446,7 @@ fn a_solution_found_while_numbers_are_searched_is_not_shown_and_says_so(cx: &mut
     app.select("B1");
     app.dispatch(actions::GoalSeek);
     type_into_entry(&mut app, "12", "A1");
-    app.update(|workspace, _| {
-        let document = workspace.documents.active().unwrap();
-        workspace.conversion = Some(Conversion {
-            document: document.id,
-            sheet: SHEET,
-            slot: ConversionSlot::new(),
-            mark: document.edit_mark(),
-            cancel: Arc::new(AtomicBool::new(false)),
-            request: 0,
-            phase: ConversionPhase::Scanning,
-            kind: ScanKind::Convert,
-        });
-    });
+    block_editing(&mut app);
     app.dispatch(actions::ApplyGoalSeek);
     assert!(is_idle(&mut app));
     assert_eq!(app.input("A1"), "2");
