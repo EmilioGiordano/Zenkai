@@ -220,7 +220,6 @@ struct Naming<'a> {
     lost: &'a [Unsupported],
 }
 
-// Sheet1 holds a note and `linked`, which names a cell on Sheet2.
 // Sheet1 holds a list and a link, both naming cells of Sheet2.
 fn listing_source(dir: &Path) -> PathBuf {
     let path = dir.join("listing.xlsx");
@@ -271,6 +270,25 @@ fn a_move_keeps_the_lists_and_links_that_name_a_sheet_it_does_not_touch() {
     }
 }
 
+#[test]
+fn a_move_drops_the_lists_and_links_that_name_the_sheet_by_its_new_name() {
+    const LISTS: SheetId = SheetId(1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = listing_source(dir.path());
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.rename_sheet(LISTS, "Options").unwrap();
+    apply(&mut book, DATA, Move::InsertRows);
+    let kept = save(&book, &dir.path().join("kept.xlsx"));
+    assert_eq!(kept.dropped, []);
+    let xml = String::from_utf8(part(&kept.bytes, HELD).unwrap()).unwrap();
+    assert!(xml.contains("Options!$A$1:$A$3"), "{xml}");
+    let named = [Unsupported::DataValidation, Unsupported::Hyperlinks];
+    apply(&mut book, LISTS, Move::InsertRows);
+    let moved = save(&book, &dir.path().join("moved.xlsx"));
+    assert_eq!(set(&moved.dropped), set(&named));
+}
+
+// Sheet1 holds a note and `linked`, which names a cell on Sheet2.
 fn naming_source(dir: &Path, linked: impl FnOnce(&mut Worksheet)) -> PathBuf {
     let path = dir.join("naming.xlsx");
     let mut book = Source::new();

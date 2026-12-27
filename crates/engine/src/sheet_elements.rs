@@ -1239,7 +1239,7 @@ fn names_no_cell_of(xml: &str, sheet: &str) -> bool {
     };
     let own_or_other = |named: &str| {
         is_plain_range(named)
-            || sheet_named(named).is_some_and(|name| name.to_lowercase() != sheet.to_lowercase())
+            || sheet_named(named).is_some_and(|name| name.to_uppercase() != sheet.to_uppercase())
     };
     document
         .descendants()
@@ -1251,8 +1251,12 @@ fn names_no_cell_of(xml: &str, sheet: &str) -> bool {
 // The sheet of a reference such as `Lists!$A$1:$A$5`. None for anything else, such as a formula
 // that starts with a name, another workbook or a range of sheets.
 fn sheet_named(text: &str) -> Option<String> {
-    let text = text.trim();
+    let text = text.trim_ascii();
     let text = text.strip_prefix('=').unwrap_or(text);
+    // The rename of a sheet does not reach a name after such a space.
+    if text.starts_with(char::is_whitespace) {
+        return None;
+    }
     let GoToTarget::Cells {
         sheet: Some(sheet), ..
     } = parse_go_to(text)?
@@ -2044,6 +2048,8 @@ mod tests {
             ("[1]Lists!A1", None),
             ("'[1]Lists'!A1", None),
             ("#REF!A1", None),
+            ("\u{a0}Lists!A1", None),
+            ("=\u{a0}Lists!A1", None),
         ] {
             assert_eq!(sheet_named(text).as_deref(), sheet, "{text}");
         }
@@ -2067,6 +2073,7 @@ mod tests {
             ("Other!$A$1", 1),
             ("$C$1:$C$3", 1),
             ("moved!$A$1", 0),
+            ("'Moved'!$A$1", 0),
             ("Options", 0),
             ("OFFSET(Other!$A$1,1,0)", 0),
         ] {
