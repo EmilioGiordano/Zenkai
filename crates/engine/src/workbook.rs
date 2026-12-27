@@ -690,7 +690,7 @@ impl Workbook {
             return self.set_inputs(sheet, range.start, rows);
         }
         let runs = crate::auto_filter::rows_around(range, skipped);
-        self.as_one_undo_step(|book| {
+        self.as_one_undo_step_or_nothing(|book| {
             runs.iter().try_for_each(|(first, last)| {
                 let offset = (first.get() - range.start.row.get()) as usize;
                 let count = (last.get() - first.get()) as usize + 1;

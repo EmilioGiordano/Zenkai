@@ -5833,7 +5833,7 @@ fn enter_text(
     dates: YearlessDates,
 ) -> Result<(), EngineError> {
     wb.without_counting(|wb| {
-        wb.as_one_undo_step(|wb| {
+        wb.as_one_undo_step_or_nothing(|wb| {
             // Excel turns on wrap text for a cell typed with a line break.
             let wraps = text.contains('\n') && !text.starts_with('=');
             wb.enter_typed(sheet, pos, text, dates)?;
