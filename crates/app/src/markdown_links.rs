@@ -151,6 +151,12 @@ pub fn classify_link(url: &str, folder: Option<&Path>) -> LinkTarget {
     let Some(path) = local_path(url) else {
         return LinkTarget::Anchor;
     };
+    // `C:a.xlsx` would be looked for in the current folder of the app, not of the document.
+    let drive_without_root =
+        matches!(path.components().next(), Some(Component::Prefix(_))) && !path.has_root();
+    if drive_without_root || is_network_style(&path.to_string_lossy()) {
+        return LinkTarget::Refused;
+    }
     let full = if path.is_absolute() || path.has_root() {
         path
     } else if let Some(folder) = folder {
