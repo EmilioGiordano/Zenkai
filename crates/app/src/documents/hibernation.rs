@@ -455,8 +455,6 @@ fn write_a_file_no_save_copies_from(path: &Path) {
     assert_eq!(replaced, 1);
 }
 
-// Issue 105: with nothing known of its file, the workbook always took it as changed, so it
-// came back without its undo history and with a warning.
 #[test]
 fn a_rested_workbook_knows_its_file_also_when_no_save_can_copy_from_it() {
     let dir = tempfile::tempdir().unwrap();
