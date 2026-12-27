@@ -18,7 +18,7 @@ fn at(a1: &str) -> CellPos {
 }
 
 // Numbers in A1:A2 and C1:C2 of the first sheet. The second has two frozen rows and one frozen
-// column, B4:C4 merged, row 6 hidden, a filter on A2:B8 and a number stored as text in A400.
+// column, B4:C4 merged, row 6 hidden and a filter on A2:B8.
 fn two_sheets() -> Workbook {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("book.xlsx");
@@ -36,7 +36,6 @@ fn two_sheets() -> Workbook {
     second.write_string(1, 0, "name").unwrap();
     second.write_string(1, 1, "size").unwrap();
     second.autofilter(1, 0, 7, 1).unwrap();
-    second.write_string(399, 0, "5").unwrap();
     source.save(&path).unwrap();
     zenkai_engine::open_xlsx(&path).unwrap().workbook
 }
