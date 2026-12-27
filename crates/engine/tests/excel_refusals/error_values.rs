@@ -7,7 +7,7 @@ use zenkai_engine::{Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_x
 use super::support::part;
 use super::{DATA, MAIN, MAIN_PART, at, base_file, edit_parts, file_with_cells, type_own_codes};
 
-const LOST: [Unsupported; 1] = [Unsupported::ErrorValues];
+pub(super) const LOST: [Unsupported; 1] = [Unsupported::ErrorValues];
 const OWN: [&str; 5] = ["#CIRC!", "#SPILL!", "#CALC!", "#N/IMPL!", "#ERROR!"];
 const OF_EXCEL: [&str; 7] = [
     "#REF!", "#NAME?", "#VALUE!", "#DIV/0!", "#N/A", "#NUM!", "#NULL!",
@@ -38,7 +38,7 @@ fn edited(dir: &Path, way: &str, edit: impl Fn(&mut Workbook)) -> (Workbook, Pat
     (book, file)
 }
 
-fn told(book: &Workbook, file: &Path, way: &str) -> Vec<Unsupported> {
+pub(super) fn told(book: &Workbook, file: &Path, way: &str) -> Vec<Unsupported> {
     let (path, target) = match way {
         "recovery copy" => (file.with_file_name("copy.xlsx"), SaveTarget::Copy),
         _ => (file.to_path_buf(), SaveTarget::Document),

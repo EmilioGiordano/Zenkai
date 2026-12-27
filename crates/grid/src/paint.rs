@@ -324,7 +324,7 @@ impl Colors {
 }
 
 pub struct Frame {
-    pub layout: Rc<Layout>,
+    pub layout: Arc<Layout>,
     pub cells: Rc<HashMap<CellPos, GridCell>>,
     pub center_runs: Rc<RunRows>,
     pub shown_rows: Vec<RowIdx>,

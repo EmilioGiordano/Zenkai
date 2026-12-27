@@ -67,22 +67,13 @@ impl Workspace {
             .filter(|clip| clip.text == text)
     }
 
+    // Also while a job of one of them runs with nothing on screen.
     pub(super) fn another_dialog_is_open(&self) -> bool {
-        self.paste_run.is_some()
+        self.a_dialog_covers_the_cells()
+            || self.paste_run.is_some()
             || self.fill_series_is_open()
-            || self.format_dialog.is_some()
-            || self.size_dialog.is_some()
-            || self.unhide.is_some()
-            || self.tab_color.is_some()
-            || self.move_copy.is_some()
-            || self.generate.is_some()
             || !matches!(self.duplicates, Duplicates::Idle)
-            || self.condfmt_sheet_locked()
-            || self.text_columns_open()
             || !matches!(self.goal_seek, super::goal_seek::Session::Idle)
-            || self.close_dialog.is_some()
-            || self.csv_preview.is_some()
-            || self.space_panel.is_some()
     }
 
     // Excel's Ctrl+Alt+V: what to paste of the cells copied here, and whether to turn them over.

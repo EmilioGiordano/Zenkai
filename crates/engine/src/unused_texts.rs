@@ -124,8 +124,8 @@ pub(crate) fn unused_in<'s>(
         .collect();
     if !unused.is_empty() {
         let candidates: HashSet<&str> = unused.iter().map(|&place| texts[place].as_str()).collect();
-        // The plain string after one with fonts stays with it: an open gives a plain text the last
-        // string equal to it.
+        // A string with fonts and the plain one equal to it stay together, so the letters leave the
+        // file only when no cell holds either.
         let held: HashSet<&str> = used
             .iter()
             .zip(texts)
