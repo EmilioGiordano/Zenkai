@@ -1155,7 +1155,9 @@ fn a_copied_sheet_goes_next_to_its_source() {
     ] {
         assert_eq!(saved[name], held[name], "{name}");
     }
-    let copy = roxmltree::Document::parse(&saved["xl/worksheets/sheet3.xml"]).unwrap();
+    // The copy is not the sheet added before it, whose part goes.
+    assert!(!saved.contains_key("xl/worksheets/sheet3.xml"));
+    let copy = roxmltree::Document::parse(&saved["xl/worksheets/sheet4.xml"]).unwrap();
     assert!(!copy.descendants().any(|node| node.has_tag_name("drawing")));
     assert_same_model(&book, &path);
 }
