@@ -4,10 +4,8 @@
 // every part reads back with certainty; otherwise the sheet has none here, and a move drops
 // its relationships and reports the loss (`sheet_elements`).
 //
-// The comments and threaded parts are written as read, with each ref moved and the notes of
-// deleted cells cut out. The VML is written anew from the notes: Excel's VML need not be
-// well-formed, so it is never edited in place, and a note's own size and position go back
-// to Excel's default.
+// The three are written as read, with each ref, shape and box moved and the notes of deleted
+// cells cut out.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -20,7 +18,7 @@ use zenkai_xlsx_reader::{NotePart, NoteParts};
 
 use crate::error::EngineError;
 use crate::kept_beside::Weight;
-use crate::note_drawing::{Shape, Shown, drawing, is, note_shapes, only_child};
+use crate::note_drawing::{Replaced, is, note_shapes, only_child};
 use crate::save::rejected;
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -32,8 +30,6 @@ struct Note {
     read_at: CellPos,
     // None once a deleted row or column took its cell.
     at: Option<CellPos>,
-    shape: u32,
-    shown: Shown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,8 +51,7 @@ impl Part {
 pub(crate) struct Notes {
     comments: Part,
     threaded: Option<Part>,
-    drawing: Arc<str>,
-    idmap: Arc<str>,
+    drawing: Part,
     // Of the sheet's relationships to the three parts.
     rel_ids: Vec<String>,
     // In the order of the comments part.
@@ -69,16 +64,16 @@ pub(crate) struct Notes {
 // read, and its digest stands for it.
 impl Hash for Notes {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        (self.digest, &self.drawing, &self.idmap, &self.notes).hash(state);
+        (self.digest, &self.notes).hash(state);
     }
 }
 
 impl Notes {
     pub(crate) fn texts(&self) -> impl Iterator<Item = &Arc<str>> {
-        let parts = std::iter::once(&self.comments).chain(&self.threaded);
-        parts
+        [&self.comments, &self.drawing]
+            .into_iter()
+            .chain(&self.threaded)
             .flat_map(|part| [&part.name, &part.text])
-            .chain([&self.drawing, &self.idmap])
     }
 
     // Beside its texts.
@@ -110,18 +105,13 @@ impl Notes {
             return None;
         }
         let drawing = Document::parse(&parts.drawing.text).ok()?;
-        let (idmap, shapes) = note_shapes(&drawing)?;
-        if shapes.len() != cells.len() {
+        let shapes = note_shapes(&parts.drawing.text, &drawing)?;
+        let shown: HashSet<CellPos> = shapes.iter().map(|shape| shape.at).collect();
+        if shapes.len() != cells.len() || shown.len() != cells.len() {
             return None;
         }
-        let mut paired: Vec<Option<Shape>> = vec![None; cells.len()];
-        let mut numbers = HashSet::new();
-        for shape in shapes {
-            let index = *by_cell.get(&shape.at)?;
-            if paired[index].is_some() || !numbers.insert(shape.number) {
-                return None;
-            }
-            paired[index] = Some(shape);
+        if !cells.iter().all(|cell| shown.contains(cell)) {
+            return None;
         }
         if let Some(threaded) = &parts.threaded {
             let document = Document::parse(&threaded.text).ok()?;
@@ -133,24 +123,22 @@ impl Notes {
         }
         let notes = cells
             .into_iter()
-            .zip(paired)
-            .map(|(cell, shape)| {
-                shape.map(|shape| Note {
-                    read_at: cell,
-                    at: Some(cell),
-                    shape: shape.number,
-                    shown: shape.shown,
-                })
+            .map(|cell| Note {
+                read_at: cell,
+                at: Some(cell),
             })
-            .collect::<Option<Vec<Note>>>()?;
+            .collect();
         let mut hasher = DefaultHasher::new();
-        let threaded = parts.threaded.as_ref().map(|part| (&part.name, &part.text));
-        (&parts.comments.name, &parts.comments.text, threaded).hash(&mut hasher);
+        for part in [&parts.comments, &parts.drawing]
+            .into_iter()
+            .chain(&parts.threaded)
+        {
+            (&part.name, &part.text).hash(&mut hasher);
+        }
         Some(Notes {
             comments: Part::of(&parts.comments),
             threaded: parts.threaded.as_ref().map(Part::of),
-            drawing: parts.drawing.name.as_str().into(),
-            idmap: idmap.into(),
+            drawing: Part::of(&parts.drawing),
             rel_ids: parts.note_ids.clone(),
             notes,
             digest: hasher.finish(),
@@ -191,13 +179,13 @@ impl Notes {
             self.comments.name.to_string(),
             spliced(&self.comments.text, edits),
         ));
+        let now: HashMap<CellPos, Option<CellPos>> = self
+            .notes
+            .iter()
+            .map(|note| (note.read_at, note.at))
+            .collect();
         if let Some(threaded) = &self.threaded {
             let document = Document::parse(&threaded.text).map_err(|_| changed())?;
-            let now: HashMap<CellPos, Option<CellPos>> = self
-                .notes
-                .iter()
-                .map(|note| (note.read_at, note.at))
-                .collect();
             let edits = threaded_nodes(&document)
                 .ok_or_else(changed)?
                 .into_iter()
@@ -209,12 +197,20 @@ impl Notes {
                 .ok_or_else(changed)?;
             parts.push((threaded.name.to_string(), spliced(&threaded.text, edits)));
         }
-        let placed = self
-            .notes
-            .iter()
-            .filter_map(|note| note.at.map(|at| (note.shape, note.shown, at)));
-        let vml = drawing(&self.idmap, placed).map_err(|_| changed())?;
-        parts.push((self.drawing.to_string(), vml.into_bytes()));
+        let drawing = Document::parse(&self.drawing.text).map_err(|_| changed())?;
+        let edits = note_shapes(&self.drawing.text, &drawing)
+            .ok_or_else(changed)?
+            .into_iter()
+            .map(|shape| {
+                let to = *now.get(&shape.at)?;
+                Some(shape.moved(to))
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(changed)?;
+        parts.push((
+            self.drawing.name.to_string(),
+            spliced(&self.drawing.text, edits.concat()),
+        ));
         Ok(parts)
     }
 }
@@ -278,7 +274,7 @@ fn cell_of(node: Node) -> Option<CellPos> {
 }
 
 // The edit that puts the element's ref on `at`, or cuts the element out when its cell went.
-fn moved_ref(text: &str, node: Node, at: Option<CellPos>) -> Option<(Range<usize>, String)> {
+fn moved_ref(text: &str, node: Node, at: Option<CellPos>) -> Option<Replaced> {
     match at {
         Some(at) => Some((ref_value(text, node)?, at.to_string())),
         None => Some((node.range(), String::new())),
@@ -303,7 +299,7 @@ fn ref_value(text: &str, node: Node) -> Option<Range<usize>> {
 }
 
 // `text` with each range replaced; the ranges never overlap.
-fn spliced(text: &str, mut edits: Vec<(Range<usize>, String)>) -> Vec<u8> {
+fn spliced(text: &str, mut edits: Vec<Replaced>) -> Vec<u8> {
     edits.sort_by_key(|(range, _)| range.start);
     let mut out = Vec::with_capacity(text.len());
     let mut from = 0;
@@ -437,13 +433,9 @@ mod tests {
             ("xl/comments1.xml".to_string(), COMMENTS.to_string())
         );
         assert_eq!(written[1].1, THREADED);
-        assert_eq!(written[2].0, "xl/drawings/vmldrawing1.vml");
         assert_eq!(
-            cells_of_shapes(&written[2].1),
-            [
-                ("1".to_string(), "1".to_string(), false),
-                ("4".to_string(), "2".to_string(), true)
-            ]
+            written[2],
+            ("xl/drawings/vmldrawing1.vml".to_string(), two_shapes())
         );
     }
 
@@ -539,44 +531,48 @@ mod tests {
     }
 
     #[test]
-    fn a_note_shows_always_only_when_its_visible_value_says_so() {
-        for (visible, always) in [
-            ("<x:Visible/>", true),
-            ("<x:Visible>True</x:Visible>", true),
-            ("<x:Visible>t</x:Visible>", true),
-            ("<x:Visible>False</x:Visible>", false),
-            ("<x:Visible>f</x:Visible>", false),
-            ("", false),
-        ] {
-            let vml = drawing(&format!(
-                "{}{}",
-                shape(1025, 1, 1, ""),
-                shape(1026, 4, 2, visible)
-            ));
-            let notes = Notes::read(&parts(COMMENTS, &vml, None)).unwrap();
-            let written = parts_written(&notes);
-            let shown: Vec<bool> = cells_of_shapes(&written[1].1)
-                .into_iter()
-                .map(|(.., shown)| shown)
-                .collect();
-            assert_eq!(shown, [false, always], "{visible}");
-        }
+    fn a_note_that_moves_keeps_how_it_looks_and_its_box_moves_with_it() {
+        let mut notes = Notes::read(&parts(COMMENTS, &two_shapes(), None)).unwrap();
+        notes.shift(op(LineAxis::Row, LineChange::Insert, 2, 3));
+        let written = parts_written(&notes);
+        let second = shape(1026, 4, 2, "<x:Visible/>");
+        let moved = second
+            .replace("<x:Row>4<", "<x:Row>7<")
+            .replace("1, 2, 3, 4, 5, 6, 7, 8", "1, 2, 6, 4, 5, 6, 10, 8");
+        assert_eq!(written[1].1, two_shapes().replace(&second, &moved));
     }
 
     #[test]
-    fn a_visible_value_outside_true_false_or_blank_keeps_no_notes() {
-        for visible in [
-            "<x:Visible>maybe</x:Visible>",
-            "<x:Visible>False</x:Visible><x:Visible/>",
+    fn a_shape_without_a_box_moves_without_one() {
+        let anchor = "<x:Anchor>1, 2, 3, 4, 5, 6, 7, 8</x:Anchor>";
+        let without = two_shapes().replace(anchor, "");
+        let mut notes = Notes::read(&parts(COMMENTS, &without, None)).unwrap();
+        notes.shift(op(LineAxis::Row, LineChange::Insert, 0, 1));
+        let written = parts_written(&notes);
+        assert_eq!(
+            written[1].1,
+            without
+                .replace("<x:Row>1<", "<x:Row>2<")
+                .replace("<x:Row>4<", "<x:Row>5<")
+        );
+    }
+
+    #[test]
+    fn a_shape_whose_cell_or_box_cannot_be_replaced_keeps_no_notes() {
+        for (held, instead) in [
+            ("<x:Row>4<", "<x:Row>4<!-- -->0<"),
+            ("<x:Row>4<", "<x:Row>4, 4<"),
+            ("<x:Row>4<", "<x:Row><"),
+            ("<x:Column>2<", "<x:Column>-2<"),
+            ("5, 6, 7, 8<", "5, 6, 7<"),
+            ("5, 6, 7, 8<", "5, 6, 7, high<"),
+            ("</x:Anchor>", "</x:Anchor><x:Anchor>1</x:Anchor>"),
         ] {
-            let vml = drawing(&format!(
-                "{}{}",
-                shape(1025, 1, 1, ""),
-                shape(1026, 4, 2, visible)
-            ));
+            let vml = two_shapes().replace(held, instead);
+            assert_ne!(vml, two_shapes());
             assert!(
                 Notes::read(&parts(COMMENTS, &vml, None)).is_none(),
-                "{visible}"
+                "{instead}"
             );
         }
     }
@@ -591,12 +587,12 @@ mod tests {
             shape(1026, 9, 9, "")
         ));
         assert!(Notes::read(&parts(COMMENTS, &elsewhere, None)).is_none());
-        let same_number = drawing(&format!(
+        let same_cell = drawing(&format!(
             "{}{}",
             shape(1025, 1, 1, ""),
-            shape(1025, 4, 2, "")
+            shape(1026, 1, 1, "")
         ));
-        assert!(Notes::read(&parts(COMMENTS, &same_number, None)).is_none());
+        assert!(Notes::read(&parts(COMMENTS, &same_cell, None)).is_none());
     }
 
     #[test]
@@ -618,8 +614,6 @@ mod tests {
         }
         let twice = COMMENTS.replace("ref = 'C5'", "ref = 'B2'");
         assert!(Notes::read(&parts(&twice, &two_shapes(), None)).is_none());
-        let without_map = two_shapes().replace(r#" data="1""#, "");
-        assert!(Notes::read(&parts(COMMENTS, &without_map, None)).is_none());
     }
 
     #[test]
