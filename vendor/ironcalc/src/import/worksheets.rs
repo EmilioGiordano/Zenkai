@@ -50,7 +50,7 @@ pub(crate) struct Sheet {
 
 pub(crate) struct WorkbookXML {
     pub(crate) worksheets: Vec<Sheet>,
-    /// The place among `worksheets` of the sheet the first window has in front, when it names one.
+    /// The place among `worksheets` of the sheet the first window has in front, when there is one.
     pub(crate) active_tab: Option<usize>,
     pub(crate) defined_names: Vec<DefinedName>,
     pub(crate) date_system: DateSystem,
