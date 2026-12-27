@@ -387,6 +387,10 @@ impl Workspace {
             return;
         }
         self.commit_edit_text(window, cx);
+        // Open again with a text the engine refuses, and its workbook leaves the screen.
+        if let Some((_, text)) = self.grid.update(cx, |grid, cx| grid.take_edit(cx)) {
+            self.show_refused_text(text, cx);
+        }
         if let Some(clip) = self.clipboard_source.take() {
             self.left_copy = Some(clip.left_copy());
         }
@@ -436,7 +440,7 @@ impl Workspace {
         };
         self.filter_list = None;
         self.forget_find_results();
-        let sheet = self.shown_sheet_view();
+        let sheet = self.shown_sheet_view(cx);
         self.grid.update(cx, |grid, cx| {
             grid.reset(sheet, cx);
             grid.restore_view(view, cx);

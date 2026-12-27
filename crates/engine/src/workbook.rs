@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
-use ironcalc::base::formatter::clock::{Clock, ClockForm, read_clock};
 use ironcalc::base::types::{
     Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
     SpillValue, Style, VerticalAlignment,
@@ -53,6 +52,7 @@ use crate::sort_header::sort_has_header;
 use crate::table_headers::tables_on;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::trace::DirectDependents;
+use crate::typed_time::{TypedTime, read_csv_time};
 use crate::unused_texts::TextLimits;
 use crate::watch::Watch;
 use crate::xlsx_read::ReadBeside;
@@ -228,7 +228,7 @@ pub trait Engine: Send {
         cells: &[CellPos],
         persistent: bool,
     ) -> Result<usize, EngineError>;
-    fn copy(&mut self, sheet: SheetId, range: Range) -> Result<Copied, EngineError>;
+    fn copy(&self, sheet: SheetId, range: Range) -> Result<Copied, EngineError>;
     fn paste(
         &mut self,
         sheet: SheetId,
@@ -1118,7 +1118,7 @@ impl Workbook {
     // the cell's own, else its row's or column's. A style counts when it differs from the
     // workbook's default beyond `@` and quote prefix. Cheap: one look per distinct style, and a
     // sheet that cannot be read counts as styled.
-    fn range_has_style(&self, sheet: SheetId, range: Range) -> bool {
+    pub(crate) fn range_has_style(&self, sheet: SheetId, range: Range) -> bool {
         const MOST_STYLES_COMPARED: usize = 64;
         let model = self.model.get_model();
         let Ok(worksheet) = model.workbook.worksheet(sheet.0) else {
@@ -1741,6 +1741,15 @@ impl Workbook {
         rows: &[Vec<String>],
         is_text: impl Fn(ColIdx) -> bool,
     ) -> Result<Workbook, EngineError> {
+        Workbook::from_csv(rows, is_text, Language::English)
+    }
+
+    // As `from_inputs_with_text`, with the dates that have a time written as in `dates`.
+    pub fn from_csv(
+        rows: &[Vec<String>],
+        is_text: impl Fn(ColIdx) -> bool,
+        dates: Language,
+    ) -> Result<Workbook, EngineError> {
         let height = rows.len() as u64;
         let width = rows.iter().map(Vec::len).max().unwrap_or(0) as u64;
         if height > u64::from(zenkai_types::MAX_ROWS) || width > u64::from(zenkai_types::MAX_COLS) {
@@ -1771,7 +1780,7 @@ impl Workbook {
         } else {
             None
         };
-        let mut time_styles: std::collections::HashMap<&'static str, i32> =
+        let mut time_styles: std::collections::HashMap<Option<String>, i32> =
             std::collections::HashMap::new();
         // Cells are populated before `ws.cols` so General columns pay no column-list scan
         // inside `set_user_input`.
@@ -1788,17 +1797,14 @@ impl Workbook {
                     model
                         .set_cell_with_string(0, row_num, col_num, field, style)
                         .map_err(rejected)?;
-                } else if let Some(Clock {
-                    days,
-                    form: ClockForm::TimeOfDay { format },
-                }) = read_clock(field, '.')
+                } else if let Some(TypedTime { value, format }) =
+                    read_csv_time(field, dates, DateSystem::Date1900)
                 {
-                    // The other forms, such as 25:30, stay text until Excel's reading of them in
-                    // a csv is measured.
-                    let style_index = match time_styles.get(format) {
+                    let style_index = match time_styles.get(&format) {
                         Some(&index) => index,
                         None => {
-                            let index = default_style_with_format(&mut model, format)?;
+                            let code = format.as_deref().unwrap_or("general");
+                            let index = default_style_with_format(&mut model, code)?;
                             time_styles.insert(format, index);
                             index
                         }
@@ -1807,7 +1813,7 @@ impl Workbook {
                         .workbook
                         .worksheet_mut(0)
                         .map_err(rejected)?
-                        .set_cell_with_number(row_num, col_num, days, style_index)
+                        .set_cell_with_number(row_num, col_num, value, style_index)
                         .map_err(rejected)?;
                 } else {
                     model
@@ -2892,30 +2898,8 @@ impl Engine for Workbook {
         Ok(plan)
     }
 
-    // The cached end equals IronCalc's dimension, so copying each visible block of a
-    // filter walks the sheet at most once instead of once per block.
-    fn copy(&mut self, sheet: SheetId, range: Range) -> Result<Copied, EngineError> {
-        let end = self.model.used_end(sheet);
-        let clipboard = self.model.select_without_invalidation(|model| {
-            select(model, sheet, range)?;
-            tracing::info_span!("copy_clipboard").in_scope(|| {
-                model
-                    .copy_to_clipboard_within(row_i32(end.row), col_i32(end.col))
-                    .map_err(rejected)
-            })
-        })?;
-        let payload = serde_json::to_value(&clipboard).map_err(|e| rejected(e.to_string()))?;
-        let text = payload
-            .get("csv")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| rejected("clipboard payload lacks csv".to_string()))?
-            .to_string();
-        let styled = self.range_has_style(sheet, range);
-        Ok(Copied {
-            text,
-            payload,
-            styled,
-        })
+    fn copy(&self, sheet: SheetId, range: Range) -> Result<Copied, EngineError> {
+        self.copy_unless_cancelled(sheet, range, &AtomicBool::new(false))
     }
 
     fn paste(
