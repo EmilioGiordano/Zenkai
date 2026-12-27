@@ -756,6 +756,7 @@ mod tests {
         let worksheets = HashSet::from(["xl/worksheets/sheet1.xml"]);
         BasePackage::open(&path).unwrap().without_sheets(
             &[removed],
+            &unchanged(),
             &worksheets,
             &HashSet::new(),
             rewritten,
