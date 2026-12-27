@@ -5,6 +5,7 @@ use zenkai_types::{CellPos, Range, SheetId, StyleChange};
 use super::harness::Harness;
 use crate::actions;
 use crate::documents::Documents;
+use crate::filter::list_state::Outcome;
 
 const FIRST: SheetId = SheetId(0);
 const SECOND: SheetId = SheetId(1);
@@ -160,6 +161,11 @@ fn text_entered_while_its_sheet_is_deleted_is_in_no_other(cx: &mut TestAppContex
     delete_first(&mut app);
     enter(&mut app, FIRST, "lost");
     assert_eq!(content(&mut app, FIRST), other);
+    assert!(app.notice_texts().contains(&gone_notice()));
+}
+
+fn gone_notice() -> String {
+    zenkai_i18n::t!("notice.edit_sheet_gone").to_string()
 }
 
 #[gpui_kit::test]
@@ -171,4 +177,19 @@ fn a_rotation_whose_sheet_is_deleted_ends_and_turns_no_other(cx: &mut TestAppCon
     app.settle();
     assert_eq!(content(&mut app, FIRST), other);
     assert!(!app.update(|workspace, _| workspace.rotation_is_running()));
+    assert!(app.notice_texts().contains(&gone_notice()));
+}
+
+#[gpui_kit::test]
+fn a_filter_whose_sheet_is_deleted_ends(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    let other = content(&mut app, SECOND);
+    delete_first(&mut app);
+    app.update_in(|workspace, window, cx| {
+        workspace.apply_filter(FIRST, at("A1").col, Outcome::Clear, window, cx);
+        assert!(workspace.filter_job.is_some());
+    });
+    app.settle();
+    assert_eq!(content(&mut app, FIRST), other);
+    assert!(app.update(|workspace, _| workspace.filter_job.is_none()));
 }
