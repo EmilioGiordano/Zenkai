@@ -68,7 +68,7 @@ fn several_positions_of_index_still_give_several_values() {
         ("=AVERAGE(IF(TRUE,INDEX(B1:B3,{1,2})))", "15"),
         ("=OR(INDEX(B1:B3>15,{1,2}))", "TRUE"),
         ("=AND(INDEX(B1:B3>15,{1,2}))", "FALSE"),
-        ("=NPV(1,INDEX(B1:B3,{1,2}))", "10"),
+        ("=NPV(1,INDEX(B1:B3,{1,2}))", "$10.00"),
         ("=AVERAGE(INDEX(C1:C2,ROW(C1)),3)", "3"),
     ] {
         assert_eq!(shown(formula), expected, "{formula}");
@@ -82,7 +82,7 @@ fn an_intersection_over_a_name_of_an_array_takes_its_first_value() {
         ("=AVERAGE(Several)", "2"),
         ("=AND(@Flags)", "TRUE"),
         ("=AND(Flags)", "FALSE"),
-        ("=NPV(1,@Several)", "0.5"),
+        ("=NPV(1,@Several)", "$0.50"),
     ] {
         assert_eq!(shown(formula), expected, "{formula}");
     }
