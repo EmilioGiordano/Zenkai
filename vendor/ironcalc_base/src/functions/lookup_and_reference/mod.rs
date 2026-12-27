@@ -1329,7 +1329,8 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        if let CalcResult::Range { left, right } = self.evaluate_reference_operand(&args[0], cell) {
+        if let CalcResult::Range { left, right } = self.evaluate_reference_operand(&args[0], cell)
+        {
             if left.sheet != right.sheet {
                 return CalcResult::Error {
                     error: Error::ERROR,
