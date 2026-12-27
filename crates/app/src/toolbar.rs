@@ -16,7 +16,7 @@ use crate::calm::Calm;
 use crate::condfmt::menus::condfmt_menu;
 use crate::csv_preview::controls::focus_ring;
 use crate::document::StepsLeft;
-use crate::focus_ring::keyboard_focus;
+use crate::focus_ring::{keyboard_focus, keyboard_in_use};
 use crate::interface_scale::{self, rem_px};
 use crate::keymap;
 
@@ -27,13 +27,16 @@ use more_menu::{MoreState, borders_rows, more_menu, orientation_rows};
 use overflow::{Slot, drawn, moved_controls};
 
 // The component's own ring is half transparent and does not read on the bar in every theme.
+// `focus_visible` would drop the line when the mouse only moves.
 fn bar_button(id: &'static str, cx: &App) -> Button {
     let line = Calm::of(cx).inset_line();
     Button::new(id)
         .ghost()
         .compact()
         .focus_ring(false)
-        .focus_visible(move |style| style.shadow(line))
+        .when(keyboard_in_use(cx), |button| {
+            button.focus(move |style| style.shadow(line))
+        })
 }
 
 // The component draws no ring on a color picker that shows an icon, and the icon fills it, so a
