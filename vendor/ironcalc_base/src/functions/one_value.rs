@@ -43,6 +43,8 @@ pub(crate) enum OneValue {
     CellsOfAreas,
 }
 
+const FIELD_OF_A_DATABASE: OneValue = OneValue::ComputedAt(&[1]);
+
 impl OneValue {
     pub(crate) fn reads_one_value(self, kind: &Function, index: usize) -> bool {
         match self {
@@ -199,7 +201,7 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
 
         Function::Text | Function::Weekday => OneValue::EveryAfterFirst,
 
-        Function::Forecast | Function::ForecastLinear => OneValue::At(&[0]),
+        Function::Cell | Function::Forecast | Function::ForecastLinear => OneValue::At(&[0]),
         Function::Irr
         | Function::PercentileCompat
         | Function::PercentileExc
@@ -316,6 +318,18 @@ pub(crate) fn one_value_rule(kind: &Function) -> Option<OneValue> {
             OneValue::ComputedAt(&[0, 1, 2])
         }
         Function::Xirr => OneValue::ComputedAt(&[2]),
+        Function::Daverage
+        | Function::Dcount
+        | Function::Dcounta
+        | Function::Dget
+        | Function::Dmax
+        | Function::Dmin
+        | Function::Dproduct
+        | Function::Dstdev
+        | Function::Dstdevp
+        | Function::Dsum
+        | Function::Dvar
+        | Function::Dvarp => FIELD_OF_A_DATABASE,
 
         Function::Averageif
         | Function::Averageifs
@@ -809,6 +823,12 @@ impl Model<'_> {
         let mut reread = RereadSize::default();
         let mut ranges = Vec::new();
         for &index in &fixed {
+            // CELL reads one cell of the reference, which its value would no longer name.
+            if *kind == Function::Cell {
+                let reference = self.evaluate_reference_operand(&args[index], cell);
+                nodes[index] = value_node(reference).unwrap_or(Node::ErrorKind(Error::VALUE));
+                continue;
+            }
             let value = self.evaluate_node_in_context(&args[index], cell);
             if let CalcResult::Range { left, right } = value {
                 ranges.push(FixedRange { index, left, right });
@@ -831,7 +851,23 @@ impl Model<'_> {
                 nodes[index] = node;
             }
         }
-        self.cut_at_used_area(kind, &mut ranges);
+        if rule == FIELD_OF_A_DATABASE {
+            self.cut_database(kind, &mut ranges);
+            if let [database, criteria] = ranges.as_slice() {
+                // Every row is compared with the criteria.
+                let rows = cells_in(
+                    database.left,
+                    CellReferenceIndex {
+                        column: database.left.column,
+                        ..database.right
+                    },
+                );
+                let compared = rows.saturating_mul(cells_in(criteria.left, criteria.right));
+                reread.cells = reread.cells.saturating_add(compared);
+            }
+        } else {
+            self.cut_at_used_area(kind, &mut ranges);
+        }
         for FixedRange { index, left, right } in ranges {
             reread.add(&CalcResult::Range { left, right });
             nodes[index] = range_node(left, right);
@@ -1130,6 +1166,17 @@ impl Model<'_> {
             }
             if cuts_columns {
                 range.right.column = column;
+            }
+        }
+    }
+
+    // Cuts the rows of a database and its criteria past the used area. A blank row of criteria
+    // lets every row through, so one stays; DGET counts the blank rows of the database.
+    fn cut_database(&self, kind: &Function, ranges: &mut [FixedRange]) {
+        for range in ranges {
+            let end = self.used_end(range.left, range.right);
+            if range.index != 0 || *kind != Function::Dget {
+                range.right.row = range.right.row.min(end.row + 1);
             }
         }
     }

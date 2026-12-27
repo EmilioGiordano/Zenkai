@@ -144,6 +144,79 @@ fn filtered_book_with_block() -> Workbook {
     book
 }
 
+// The filter hides row 3, and C4:C5 is one array formula.
+fn filtered_book_with_an_array() -> Workbook {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("array.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    for (row, text) in (0..).zip(["Kind", "x", "y", "x", "x"]) {
+        sheet.write_string(row, 0, text).unwrap();
+    }
+    sheet
+        .write_array_formula(3, 2, 4, 2, "{=ROW(A1:A2)}")
+        .unwrap();
+    source.save(&path).unwrap();
+    let mut book = zenkai_engine::open_xlsx(&path).unwrap().workbook;
+    book.toggle_auto_filter(SHEET, range("A1:A5")).unwrap();
+    let shown = ShownValues {
+        values: vec!["x".to_string()],
+        blanks: false,
+    };
+    book.set_column_filter(SHEET, ColIdx::clamped(0), Some(shown))
+        .unwrap();
+    book
+}
+
+fn steps(app: &mut Harness<'_>) -> usize {
+    app.with_workbook(|workbook, _| workbook.undo_depth())
+}
+
+#[gpui_kit::test]
+fn values_pasted_over_filtered_rows_and_refused_by_an_array_change_nothing(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, filtered_book_with_an_array());
+    let before = steps(&mut app);
+    app.select("A2");
+    app.dispatch(actions::Copy);
+    app.select("A2:C4");
+    app.dispatch(actions::PasteValues);
+    assert!(!app.notice_texts().is_empty());
+    assert_eq!(inputs(&mut app, &["B2", "C2"]), ["", ""]);
+    assert_eq!(steps(&mut app), before);
+}
+
+#[gpui_kit::test]
+fn a_date_typed_over_an_array_leaves_its_format_alone(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, filtered_book_with_an_array());
+    let format = |app: &mut Harness<'_>| {
+        app.with_workbook(|workbook, sheet| workbook.cell(sheet, at("C5")).style.num_fmt)
+    };
+    let before = (format(&mut app), steps(&mut app));
+    app.select("C5");
+    app.type_text("3/5");
+    app.press("enter");
+    assert!(!app.notice_texts().is_empty());
+    assert_eq!((format(&mut app), steps(&mut app)), before);
+}
+
+#[gpui_kit::test]
+fn a_value_of_another_program_refused_by_an_array_leaves_the_visible_rows_alone(
+    cx: &mut TestAppContext,
+) {
+    for text in ["7", "word"] {
+        let mut app = Harness::open(cx, filtered_book_with_an_array());
+        let before = steps(&mut app);
+        paste_from_another_program(&mut app, text, "C2:C4");
+        assert_eq!(app.input("C2"), "", "{text}");
+        assert!(!app.notice_texts().is_empty(), "{text}");
+        assert_eq!(steps(&mut app), before, "{text}");
+        paste_from_another_program(&mut app, text, "C2:C3");
+        assert_eq!(inputs(&mut app, &["C2", "C3"]), [text, ""]);
+    }
+}
+
 #[gpui_kit::test]
 fn a_tiled_paste_over_rows_a_filter_hides_is_refused(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, filtered_book_with_block());

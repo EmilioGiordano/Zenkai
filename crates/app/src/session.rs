@@ -178,7 +178,7 @@ impl Session {
     }
 }
 
-const ALL_UNSUPPORTED: [Unsupported; 29] = [
+const ALL_UNSUPPORTED: [Unsupported; 32] = [
     Unsupported::Charts,
     Unsupported::Images,
     Unsupported::PivotTables,
@@ -208,6 +208,9 @@ const ALL_UNSUPPORTED: [Unsupported; 29] = [
     Unsupported::ErrorValues,
     Unsupported::UnknownExtensions,
     Unsupported::ExcessConditionalFormats,
+    Unsupported::FormControls,
+    Unsupported::EmbeddedObjects,
+    Unsupported::OtherSheetContent,
 ];
 
 fn unsupported_code(unsupported: Unsupported) -> &'static str {
@@ -241,6 +244,9 @@ fn unsupported_code(unsupported: Unsupported) -> &'static str {
         Unsupported::ErrorValues => "error-values",
         Unsupported::UnknownExtensions => "unknown-extensions",
         Unsupported::ExcessConditionalFormats => "excess-conditional-formats",
+        Unsupported::FormControls => "form-controls",
+        Unsupported::EmbeddedObjects => "embedded-objects",
+        Unsupported::OtherSheetContent => "other-sheet-content",
     }
 }
 

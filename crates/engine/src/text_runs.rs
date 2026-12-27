@@ -1,7 +1,7 @@
-// The fonts inside the texts that the cells of the opened file held themselves. The model keeps
-// only the letters, so a save takes them from here when it writes the text as a shared string.
+// The fonts inside the texts of the opened file. The model keeps only the letters, so a save takes
+// them from here when it writes the text as a shared string.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ironcalc::export::get_shared_string_item_xml;
@@ -16,6 +16,10 @@ pub(crate) struct TextRuns(Arc<BTreeMap<usize, Arc<str>>>);
 impl TextRuns {
     pub(crate) fn new(runs: BTreeMap<usize, Arc<str>>) -> TextRuns {
         TextRuns(Arc::new(runs))
+    }
+
+    pub(crate) fn numbers(&self) -> BTreeSet<usize> {
+        self.0.keys().copied().collect()
     }
 
     // Whether any string from number `first` on has them.

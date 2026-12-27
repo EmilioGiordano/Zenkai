@@ -264,6 +264,11 @@ pub(crate) fn element_kind(name: &str) -> Option<Unsupported> {
         "customSheetViews" | "customWorkbookViews" => Some(Unsupported::CustomViews),
         "scenarios" => Some(Unsupported::Scenarios),
         "cellWatches" => Some(Unsupported::CellWatches),
+        "controls" => Some(Unsupported::FormControls),
+        "oleObjects" => Some(Unsupported::EmbeddedObjects),
+        "customProperties" | "dataConsolidate" | "smartTags" | "webPublishItems" => {
+            Some(Unsupported::OtherSheetContent)
+        }
         "rPh" => Some(Unsupported::Phonetic),
         _ => None,
     }

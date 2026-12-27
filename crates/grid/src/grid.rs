@@ -325,7 +325,7 @@ impl Suggestion {
 pub struct Grid {
     label: SharedString,
     focus: FocusHandle,
-    layout: Rc<Layout>,
+    layout: Arc<Layout>,
     cells: Rc<HashMap<CellPos, GridCell>>,
     center_runs: Rc<RunRows>,
     top: RowIdx,
@@ -379,7 +379,7 @@ struct ScrollDrag {
 #[derive(Clone, Debug, Default)]
 pub struct SheetView {
     pub used_end: CellPos,
-    pub layout: Layout,
+    pub layout: Arc<Layout>,
     pub frozen_rows: u32,
     pub frozen_cols: u16,
     pub hidden: Hidden,
@@ -401,7 +401,7 @@ impl Grid {
         Grid {
             label,
             focus: cx.focus_handle(),
-            layout: Rc::new(Layout::default()),
+            layout: Arc::default(),
             cells: Rc::new(HashMap::new()),
             center_runs: Rc::new(RunRows::default()),
             top: RowIdx::default(),
@@ -561,7 +561,7 @@ impl Grid {
     }
 
     fn apply_view(&mut self, view: SheetView) {
-        self.layout = Rc::new(view.layout);
+        self.layout = view.layout;
         Rc::make_mut(&mut self.center_runs).lay_out(&self.layout);
         (self.frozen_rows, self.frozen_cols) = capped_frozen(view.frozen_rows, view.frozen_cols);
         self.hidden = view.hidden;
