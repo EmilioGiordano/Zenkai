@@ -221,13 +221,16 @@ impl<'a> Model<'a> {
                 let m2 = a2.first().map(|r| r.len()).unwrap_or(0);
                 let n = n1.max(n2);
                 let m = m1.max(m2);
+                if let Err(error) = self.room_for_array(n, m, cell) {
+                    return error;
+                }
 
-                let mut array = Vec::new();
+                let mut array = Vec::with_capacity(n);
                 for i in 0..n {
                     let row1 = bcast_idx(n1, i).and_then(|ri| a1.get(ri));
                     let row2 = bcast_idx(n2, i).and_then(|ri| a2.get(ri));
 
-                    let mut data_row = Vec::new();
+                    let mut data_row = Vec::with_capacity(m);
                     for j in 0..m {
                         let val1 = row1.and_then(|r| bcast_idx(m1, j).and_then(|cj| r.get(cj)));
                         let val2 = row2.and_then(|r| bcast_idx(m2, j).and_then(|cj| r.get(cj)));
@@ -407,6 +410,9 @@ impl<'a> Model<'a> {
                 let m2 = ra.first().map(|r| r.len()).unwrap_or(0);
                 let rows = n1.max(n2);
                 let cols = m1.max(m2);
+                if let Err(error) = self.room_for_array(rows, cols, cell) {
+                    return error;
+                }
                 let mut array = Vec::with_capacity(rows);
                 for ri in 0..rows {
                     let lrow = bcast_idx(n1, ri).and_then(|i| la.get(i));
