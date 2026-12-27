@@ -7,16 +7,17 @@ use ironcalc::base::number_format::to_excel_precision_str;
 use ironcalc::base::types::Cell;
 use zenkai_types::{CellPos, Language, Range, SheetId};
 
-use crate::auto_filter::worksheet;
+use crate::auto_filter::{rows_around, worksheet};
 use crate::date_system::DateSystem;
 use crate::date_time_text::{Moment, date_time_text};
 use crate::day_first_date::{DayFirst, read_day_first};
 use crate::error::EngineError;
+use crate::inputs_plan::{array_split_by, splits_an_array};
 use crate::rectangles::covering_rectangles;
 use crate::text_convert::TargetFormat;
 use crate::text_write::TargetFormats;
 use crate::typed_time::read_time;
-use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, col_i32, row_i32};
+use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, check_input, col_i32, row_i32};
 use crate::yearless_date::{DAY_MONTH_FORMAT, YearlessDates, read_yearless_date};
 
 // The input the engine is given in place of the typed text, and the number format the cell
@@ -154,6 +155,52 @@ impl Workbook {
                 book.set_input(sheet, pos, &input)
             }),
         }
+    }
+
+    // Why `enter_typed` would refuse the text, without writing it.
+    pub fn typed_refusal(&self, sheet: SheetId, pos: CellPos, text: &str) -> Option<EngineError> {
+        check_input(text).err().or_else(|| {
+            self.is_part_of_array(sheet, pos).then(|| {
+                EngineError::Rejected(
+                    "Cannot write in a cell that is part of an array formula".to_string(),
+                )
+            })
+        })
+    }
+
+    // As `typed_refusal`, for `fill_typed` over each of the ranges.
+    pub fn fill_refusal(
+        &self,
+        sheet: SheetId,
+        text: &str,
+        ranges: &[Range],
+    ) -> Option<EngineError> {
+        check_input(text)
+            .and_then(|()| {
+                ranges
+                    .iter()
+                    .try_for_each(|range| self.check_filled(sheet, *range))
+            })
+            .err()
+    }
+
+    fn check_filled(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
+        if range.cell_count() > MAX_FILL_CELLS {
+            return Err(EngineError::FillTooManyCells);
+        }
+        let skipped = self.skipped_rows(sheet, range)?;
+        let cells = &worksheet(self.model.get_model(), sheet)?.sheet_data;
+        let splits = rows_around(range, &skipped).iter().any(|(first, last)| {
+            let written = Range::new(
+                CellPos::new(*first, range.start.col),
+                CellPos::new(*last, range.end.col),
+            );
+            array_split_by(cells, written).is_some()
+        });
+        if splits {
+            return Err(splits_an_array());
+        }
+        Ok(())
     }
 
     // Ctrl+Enter: what typing `text` writes, in every cell of `range` by that cell's format,

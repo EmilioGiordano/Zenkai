@@ -140,6 +140,18 @@ pub struct Editor {
     opened_as: Option<String>,
 }
 
+// What leaving the editor would write: `text` typed at `pos`, or in every cell of `filled`.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub pos: CellPos,
+    pub text: String,
+    pub filled: Option<Vec<Range>>,
+}
+
+// Whether the owner of the grid can write the entry; when it cannot, the editor stays open. It
+// is called while the grid is being updated, so it must not read the grid.
+pub type EntryCheck = Rc<dyn Fn(&Entry, &App) -> bool>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PointRef {
     pub anchor: CellPos,
@@ -240,6 +252,7 @@ pub enum GridEvent {
         gesture: FillGesture,
     },
     FillFeedbackChanged,
+    EntryRefused(Entry),
     CommitToSelection {
         pos: CellPos,
         text: String,
@@ -336,6 +349,7 @@ pub struct Grid {
     selection: Selection,
     extra_ranges: Arc<[Range]>,
     editor: Option<Editor>,
+    entry_check: Option<EntryCheck>,
     zoom: f32,
     dragging: bool,
     marquee: Arc<[Range]>,
@@ -415,6 +429,7 @@ impl Grid {
             },
             extra_ranges: Arc::default(),
             editor: None,
+            entry_check: None,
             zoom: 1.0,
             dragging: false,
             marquee: Arc::default(),
@@ -892,6 +907,8 @@ impl Grid {
             left_as: None,
             opened_as: None,
         });
+        // A press on the grid can be what brought the editor back, and it is no selection.
+        self.dragging = false;
         cx.emit(GridEvent::EditChanged);
         cx.notify();
     }
@@ -928,17 +945,75 @@ impl Grid {
         (!untouched).then_some((editor.pos, editor.into_text()))
     }
 
-    fn commit_edit(&mut self, cx: &mut Context<Self>) {
-        if let Some(editor) = self.editor.take() {
-            self.suggestion.reset();
-            if !editor.is_unchanged() {
-                cx.emit(GridEvent::Commit {
-                    pos: editor.pos,
-                    text: editor.into_text(),
-                });
-            }
-            cx.emit(GridEvent::EditChanged);
+    pub fn set_entry_check(&mut self, check: EntryCheck) {
+        self.entry_check = Some(check);
+    }
+
+    // False when the entry is refused: the editor stays open, and whatever ended the edit must
+    // do nothing.
+    #[must_use]
+    fn commit_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = self.editor.take() else {
+            return true;
+        };
+        self.suggestion.reset();
+        if !editor.is_unchanged() {
+            let Some(Entry { pos, text, .. }) = self.accepted(editor, None, cx) else {
+                return false;
+            };
+            cx.emit(GridEvent::Commit { pos, text });
         }
+        cx.emit(GridEvent::EditChanged);
+        true
+    }
+
+    fn commit_to_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.take() else {
+            return;
+        };
+        self.suggestion.reset();
+        let ranges = self.selected_areas();
+        if !editor.is_unchanged() || ranges != [Range::single(editor.pos)] {
+            let Some(Entry { pos, text, .. }) = self.accepted(editor, Some(ranges.clone()), cx)
+            else {
+                return;
+            };
+            cx.emit(GridEvent::CommitToSelection { pos, text, ranges });
+        }
+        self.tab_start = None;
+        cx.emit(GridEvent::EditChanged);
+        cx.notify();
+    }
+
+    // What the editor enters. Refused, the editor goes back with its text, where the arrows now
+    // move the cursor.
+    fn accepted(
+        &mut self,
+        editor: Editor,
+        filled: Option<Vec<Range>>,
+        cx: &mut Context<Self>,
+    ) -> Option<Entry> {
+        let entry = Entry {
+            pos: editor.pos,
+            text: editor.clone().into_text(),
+            filled,
+        };
+        let accepts = self
+            .entry_check
+            .clone()
+            .is_none_or(|check| check(&entry, cx));
+        if accepts {
+            return Some(entry);
+        }
+        self.editor = Some(Editor {
+            mode: EditMode::Edit,
+            point: None,
+            ..editor
+        });
+        cx.emit(GridEvent::EntryRefused(entry));
+        cx.emit(GridEvent::EditChanged);
+        cx.notify();
+        None
     }
 
     fn move_active(&mut self, direction: Direction, cx: &mut Context<Self>) {
@@ -1008,7 +1083,9 @@ impl Grid {
                 cx.notify();
                 return;
             }
-            self.commit_edit(cx);
+            if !self.commit_edit(cx) {
+                return;
+            }
         }
         if extend {
             let corner = self.step_visible(self.selection.corner, direction);
@@ -1528,8 +1605,8 @@ impl Grid {
             cx.notify();
             return;
         }
-        if self.editor.is_some() {
-            self.commit_edit(cx);
+        if !self.commit_edit(cx) {
+            return;
         }
         let extend = event.modifiers.shift;
         let painting = self.painter != PainterMode::Off;
@@ -1597,8 +1674,8 @@ impl Grid {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        if self.editor.is_some() {
-            self.commit_edit(cx);
+        if !self.commit_edit(cx) {
+            return;
         }
         let hit = self.hit(event.position);
         self.menu_target = menu_target_of(&hit);
@@ -2388,21 +2465,7 @@ impl Render for Grid {
             .on_action(cx.listener(|g, _: &ConfirmInSelection, _, cx| {
                 // Excel's Ctrl+Enter: the entry goes into every selected cell and the
                 // selection stays.
-                let Some(editor) = g.editor.take() else {
-                    return;
-                };
-                g.tab_start = None;
-                g.suggestion.reset();
-                let ranges = g.selected_areas();
-                if !editor.is_unchanged() || ranges != [Range::single(editor.pos)] {
-                    cx.emit(GridEvent::CommitToSelection {
-                        pos: editor.pos,
-                        text: editor.into_text(),
-                        ranges,
-                    });
-                }
-                cx.emit(GridEvent::EditChanged);
-                cx.notify();
+                g.commit_to_selection(cx)
             }))
             .on_action(cx.listener(|g, _: &InsertLineBreak, _, cx| g.insert_line_break(cx)))
             .on_action(cx.listener(|g, _: &CycleReference, _, cx| {
@@ -2559,7 +2622,9 @@ impl Grid {
         if direction == Direction::Right && self.accept_suggestion(cx) {
             return;
         }
-        self.commit_edit(cx);
+        if !self.commit_edit(cx) {
+            return;
+        }
         let single = self.selection.range().cell_count() == 1;
         let active = self.selection.active;
         match (direction, self.tab_start) {
@@ -2580,8 +2645,8 @@ impl Grid {
     }
 
     fn jump(&mut self, direction: Direction, extend: bool, cx: &mut Context<Self>) {
-        if self.editor.is_some() {
-            self.commit_edit(cx);
+        if !self.commit_edit(cx) {
+            return;
         }
         cx.emit(GridEvent::Jump { direction, extend });
     }
@@ -2720,11 +2785,10 @@ impl Grid {
                         MouseButton::Left,
                         cx.listener(move |grid, _: &MouseDownEvent, window, cx| {
                             window.focus(&grid.focus, cx);
-                            if grid.editor.is_some() {
-                                grid.commit_edit(cx);
-                            }
-                            cx.emit(GridEvent::FilterButton(col));
                             cx.stop_propagation();
+                            if grid.commit_edit(cx) {
+                                cx.emit(GridEvent::FilterButton(col));
+                            }
                         }),
                     )
                     .into_any_element(),
