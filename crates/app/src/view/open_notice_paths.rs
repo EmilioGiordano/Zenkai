@@ -1,6 +1,9 @@
+use std::path::Path;
+
 use gpui_kit::TestAppContext;
 use zenkai_engine::{Unsupported, Workbook};
 use zenkai_i18n::t;
+use zenkai_types::WorkbookId;
 
 use super::Severity;
 use super::harness::Harness;
@@ -48,34 +51,91 @@ fn the_open_warning_of_one_workbook_is_gone_after_switching_to_another(cx: &mut 
     }));
 }
 
-// The warnings a load from `provenance` shows for a workbook with tables, read-only or not.
-fn warned_after_a_load(cx: &mut TestAppContext, provenance: Provenance, read_only: bool) -> bool {
-    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
-    app.update_in(|workspace, window, cx| {
-        let id = workspace.open_document(
-            Workbook::new_empty().unwrap(),
-            None,
-            vec![Unsupported::Tables],
-            window,
-            cx,
-        );
-        workspace.documents.get_mut(id).unwrap().read_only = read_only;
-        workspace.announce_loaded("book.xlsx", provenance, false, false, None, cx);
-    });
+fn write_file(path: &Path, with_chart: bool) {
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_number(0, 0, 1.0).unwrap();
+    if with_chart {
+        let mut chart = rust_xlsxwriter::Chart::new(rust_xlsxwriter::ChartType::Line);
+        chart.add_series().set_values("Sheet1!$A$1:$A$1");
+        sheet.insert_chart(1, 1, &chart).unwrap();
+    }
+    source.save(path).unwrap();
+}
+
+// The file at `path` open in its tab, and another workbook on screen.
+fn open_and_leave(app: &mut Harness<'_>, path: &Path, warned: bool) -> WorkbookId {
+    app.update_in(|workspace, window, cx| workspace.open_path(path.to_path_buf(), window, cx));
+    app.settle();
+    let id = app.update(|workspace, _| workspace.documents.active_id().unwrap());
+    assert_eq!(warns(app), warned);
+    app.update_in(|workspace, window, cx| workspace.create_document(window, cx));
+    app.settle();
+    assert!(!warns(app));
+    id
+}
+
+fn rest(app: &mut Harness<'_>, id: WorkbookId) {
+    assert!(app.update(|workspace, _| workspace.documents.unload(id)));
+}
+
+fn come_back(app: &mut Harness<'_>, id: WorkbookId) {
+    app.update_in(|workspace, window, cx| workspace.switch_to(id, window, cx));
+    app.settle();
+    let loaded = app.update(|workspace, _| workspace.documents.active_id() == Some(id));
+    assert!(loaded, "the workbook is on screen again");
+}
+
+fn warns(app: &mut Harness<'_>) -> bool {
     app.update(|workspace, _| workspace.notices.card().is_some())
 }
 
-#[gpui_kit::test]
-fn a_workbook_that_wakes_from_rest_does_not_warn_again(cx: &mut TestAppContext) {
-    assert!(!warned_after_a_load(cx, Provenance::Dump, false));
+fn tells_of_charts(app: &mut Harness<'_>) -> bool {
+    let charts = t!("unsupported.charts");
+    app.notice_texts().iter().any(|text| text.contains(charts))
 }
 
 #[gpui_kit::test]
-fn a_read_only_workbook_that_wakes_from_rest_does_not_warn_again(cx: &mut TestAppContext) {
-    assert!(!warned_after_a_load(cx, Provenance::Dump, true));
+fn a_workbook_that_comes_back_from_rest_does_not_warn_again(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("charted.xlsx");
+    write_file(&path, true);
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    let id = open_and_leave(&mut app, &path, true);
+    rest(&mut app, id);
+    come_back(&mut app, id);
+    assert!(!warns(&mut app));
 }
 
 #[gpui_kit::test]
-fn a_workbook_of_the_last_session_warns_when_its_tab_loads(cx: &mut TestAppContext) {
-    assert!(warned_after_a_load(cx, Provenance::File, false));
+fn a_file_that_got_a_chart_while_its_workbook_rested_warns(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("plain.xlsx");
+    write_file(&path, false);
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    let id = open_and_leave(&mut app, &path, false);
+    rest(&mut app, id);
+    write_file(&path, true);
+    come_back(&mut app, id);
+    assert!(tells_of_charts(&mut app));
+}
+
+#[gpui_kit::test]
+fn a_read_only_workbook_warns_the_first_time_it_is_shown_and_no_more(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    let shown = |app: &mut Harness<'_>, provenance: Provenance| {
+        app.update(|workspace, cx| {
+            workspace.notices.dismiss_card();
+            workspace.announce_loaded("book.xls", provenance, false, false, None, cx);
+        });
+        warns(app)
+    };
+    app.update(|workspace, _| {
+        let id = workspace.documents.active_id().unwrap();
+        workspace.documents.get_mut(id).unwrap().read_only = true;
+    });
+    // One that loaded while another was on screen has not told yet.
+    assert!(shown(&mut app, Provenance::Dump));
+    assert!(!shown(&mut app, Provenance::Dump));
+    assert!(!shown(&mut app, Provenance::File));
 }
