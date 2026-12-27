@@ -1,7 +1,7 @@
 use gpui_kit::*;
 use zenkai_engine::EngineError;
 use zenkai_i18n::t;
-use zenkai_types::{Range, SheetId};
+use zenkai_types::{Range, SheetId, WorkbookId};
 
 use super::{Severity, Workspace};
 use crate::document;
@@ -58,6 +58,15 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    // An edit is about to change the cells it reads. The clipboard keeps what it had, so the
+    // user is told that nothing was copied.
+    pub(super) fn cancel_copy_of(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
+        if self.running_copy.reads(id) {
+            self.running_copy.supersede();
+            self.notify(Severity::Warning, t!("notice.copy_cancelled"), cx);
+        }
     }
 
     // Its workbook is closed or off screen, so only its text is left, as after a copy that

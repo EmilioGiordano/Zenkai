@@ -1710,8 +1710,6 @@ impl Workspace {
         let Some(document) = self.documents.get_mut(id) else {
             return false;
         };
-        // A copy still running describes cells this edit is about to change.
-        self.running_copy.supersede();
         if document.queue_user_edit(Box::new(edit)).is_err() {
             self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             return false;
@@ -1719,6 +1717,7 @@ impl Workspace {
         if shown {
             window.set_window_title(&self.documents.shown_title());
         }
+        self.cancel_copy_of(id, cx);
         self.flush_edits(id, cx);
         true
     }
