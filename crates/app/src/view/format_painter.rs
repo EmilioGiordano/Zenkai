@@ -268,8 +268,17 @@ impl Workspace {
                 let target = target.unwrap_or(painted);
                 let outcome = Arc::new(Mutex::new(PaintOutcome::Pending));
                 let job_outcome = Arc::clone(&outcome);
+                let Some((from, to)) = self
+                    .documents
+                    .get(doc_id)
+                    .map(|document| (document.place_of(source.sheet), document.place_of(sheet)))
+                else {
+                    return;
+                };
                 let queued = self.edit_keeping_format_painter(window, cx, move |wb| {
-                    let result = wb.paint_format(source.sheet, source.range, sheet, target);
+                    let places = from.now(wb).and_then(|from| Ok((from, to.now(wb)?)));
+                    let result = places
+                        .and_then(|(from, to)| wb.paint_format(from, source.range, to, target));
                     let mut slot = job_outcome.lock().unwrap_or_else(PoisonError::into_inner);
                     *slot = match result {
                         Ok(actual) => PaintOutcome::Succeeded(actual),
@@ -348,7 +357,9 @@ fn warning_notice(error: &EngineError) -> Option<&'static str> {
         EngineError::StyleTooManyCells => Some(t!("notice.style_too_many_cells")),
         EngineError::SortTooManyCells => Some(t!("notice.sort_too_many_cells")),
         EngineError::FilteredPaste => Some(t!("filter.paste_refused")),
+        EngineError::UnknownSheet(_) => Some(t!("notice.edit_sheet_gone")),
         EngineError::PartOfArray => Some(t!("notice.part_of_array")),
+        EngineError::ArrayCellsKept => Some(t!("notice.array_cells_kept")),
         EngineError::TooManyIgnoredErrors => Some(t!("error_checking.too_many_ignored")),
         _ => None,
     }
@@ -602,6 +613,7 @@ mod tests {
             ),
             (EngineError::FilteredPaste, t!("filter.paste_refused")),
             (EngineError::PartOfArray, t!("notice.part_of_array")),
+            (EngineError::ArrayCellsKept, t!("notice.array_cells_kept")),
         ];
         for (error, notice) in cases {
             let shown = warning_notice(&error).unwrap();

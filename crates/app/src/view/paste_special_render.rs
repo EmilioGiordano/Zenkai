@@ -290,6 +290,9 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
                 this.cycle_paste_special_focus(false, window, cx)
             }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.press_paste_special_letter(event, window, cx)
+            }))
             .child(
                 div()
                     .text_lg()

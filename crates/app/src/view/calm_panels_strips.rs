@@ -49,8 +49,10 @@ fn asking_to_write<'a>(
             rows: vec![vec![entry]],
         });
         let plan = plan_write(&request, &document.sheets).expect("a valid write");
+        let place = document.place_of(plan.sheet());
         let change = Change::Write {
             plan,
+            place,
             id,
             generation,
         };

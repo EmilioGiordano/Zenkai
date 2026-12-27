@@ -2,6 +2,7 @@ mod auto_filter;
 mod conditional_formatting;
 mod metadata;
 mod part_names;
+mod rich_errors;
 pub(crate) mod shared_strings;
 mod styles;
 mod tables;
@@ -37,6 +38,8 @@ pub use auto_filter::is_auto_filter_damaged;
 pub use part_names::{
     relationship_part_name, relationships_part, AmbiguousPart, PartEntries, MAX_TARGET_BYTES,
 };
+
+pub use rich_errors::{stored_error, ErrorOf, RichErrors};
 
 use metadata::load_metadata;
 use styles::load_styles;
@@ -131,6 +134,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     name: String,
     reader: R,
     shared_strings: Option<Vec<String>>,
+    rich_errors: Option<&RichErrors>,
     locale: &str,
     tz: &str,
 ) -> Result<LoadedWorkbook, XlsxError> {
@@ -200,6 +204,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
         &theme,
         &mut styles.dxfs,
         styles.cell_xfs.len(),
+        rich_errors,
     )?;
     // reparse formulas in defined names, since they may refer to sheets and tables that have been loaded
     let worksheet_names = worksheets
@@ -276,7 +281,7 @@ fn load_from_excel(file_name: &str, locale: &str, tz: &str) -> Result<Workbook, 
         .ok_or_else(|| XlsxError::IO("Could not extract workbook name".to_string()))?
         .to_string_lossy()
         .to_string();
-    load_xlsx_from_reader(name, reader, None, locale, tz).map(|loaded| loaded.workbook)
+    load_xlsx_from_reader(name, reader, None, None, locale, tz).map(|loaded| loaded.workbook)
 }
 
 /// Loads a [Workbook] from the bytes of an xlsx file.
@@ -287,20 +292,30 @@ pub fn load_from_xlsx_bytes(
     locale: &str,
     tz: &str,
 ) -> Result<Workbook, XlsxError> {
-    load_from_xlsx_bytes_reporting(bytes, None, name, locale, tz).map(|loaded| loaded.workbook)
+    load_from_xlsx_bytes_reporting(bytes, None, None, name, locale, tz)
+        .map(|loaded| loaded.workbook)
 }
 
 /// Loads a workbook as [load_from_xlsx_bytes] does, or as [load_from_xlsx_bytes_with_strings]
-/// when given the shared strings, and tells what the read left out.
+/// when given the shared strings, and tells what the read left out. `rich_errors` are those the
+/// caller read from the file's rich values.
 pub fn load_from_xlsx_bytes_reporting(
     bytes: &[u8],
     shared_strings: Option<Vec<String>>,
+    rich_errors: Option<&RichErrors>,
     name: &str,
     locale: &str,
     tz: &str,
 ) -> Result<LoadedWorkbook, XlsxError> {
     let reader = BufReader::new(Cursor::new(bytes));
-    load_xlsx_from_reader(name.to_string(), reader, shared_strings, locale, tz)
+    load_xlsx_from_reader(
+        name.to_string(),
+        reader,
+        shared_strings,
+        rich_errors,
+        locale,
+        tz,
+    )
 }
 
 /// Loads a [Workbook] from the bytes of an xlsx file whose shared strings the caller has
@@ -313,7 +328,7 @@ pub fn load_from_xlsx_bytes_with_strings(
     locale: &str,
     tz: &str,
 ) -> Result<Workbook, XlsxError> {
-    load_from_xlsx_bytes_reporting(bytes, Some(shared_strings), name, locale, tz)
+    load_from_xlsx_bytes_reporting(bytes, Some(shared_strings), None, name, locale, tz)
         .map(|loaded| loaded.workbook)
 }
 
@@ -377,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it() {
+    fn a_text_in_a_cell_takes_the_number_of_the_last_string_equal_to_it() {
         let model = Model::new_empty("b", "en", "UTC", "en").unwrap();
         let bytes = crate::export::save_xlsx_to_writer(&model, Cursor::new(Vec::new()))
             .unwrap()
@@ -391,6 +406,13 @@ mod tests {
             r#"<c r="D1" t="str"><v>b</v></c>"#,
             r#"<c r="E1" t="str"><v>last</v></c>"#,
             r#"<c r="F1" t="inlineStr"><is><t>last</t></is></c>"#,
+            // One with a font of its own is apart from the plain ones, and a plain one follows it.
+            r#"<c r="G1" t="inlineStr"><is><r><rPr><b/></rPr><t>b</t></r></is></c>"#,
+            r#"<c r="H1" t="inlineStr"><is><t>b</t></is></c>"#,
+            r#"<c r="I1" t="inlineStr"><is><r><rPr><b/></rPr><t>bold</t></r></is></c>"#,
+            r#"<c r="J1" t="inlineStr"><is><t>bold</t></is></c>"#,
+            r#"<c r="K1" t="inlineStr"><is><r><rPr><b/></rPr><t>b</t></r></is></c>"#,
+            r#"<c r="L1" t="inlineStr"><is><r><rPr><i/></rPr><t>b</t></r></is></c>"#,
             r#"</row></sheetData></worksheet>"#
         );
         let mut archive = archived(&bytes);
@@ -411,7 +433,10 @@ mod tests {
         let given = ["a", "b", "a"].map(str::to_string).to_vec();
         let read =
             load_from_xlsx_bytes_with_strings(&zipped(&entries), given, "b", "en", "UTC").unwrap();
-        assert_eq!(read.shared_strings, ["a", "b", "a", "new", "last"]);
+        assert_eq!(
+            read.shared_strings,
+            ["a", "b", "a", "new", "last", "b", "bold", "bold", "b", "b", "bold"]
+        );
         let numbers: Vec<i32> = read.worksheets[0]
             .sheet_data
             .iter()
@@ -420,7 +445,7 @@ mod tests {
                 other => panic!("{other:?} is not a shared string"),
             })
             .collect();
-        assert_eq!(numbers, [0, 3, 3, 1, 4, 4]);
+        assert_eq!(numbers, [2, 3, 3, 1, 4, 4, 5, 1, 6, 7, 5, 8]);
     }
 
     #[test]

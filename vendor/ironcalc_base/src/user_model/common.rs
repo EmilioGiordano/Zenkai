@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     fmt::Debug,
 };
 
@@ -571,6 +571,11 @@ impl<'a> UserModel<'a> {
     /// Returns the internal model
     pub fn get_model(&self) -> &Model<'_> {
         &self.model
+    }
+
+    /// See [Model::keep_apart_strings_with_fonts()].
+    pub fn keep_apart_strings_with_fonts(&mut self, with_fonts: &BTreeSet<usize>) {
+        self.model.keep_apart_strings_with_fonts(with_fonts);
     }
 
     /// Unknown function names whose cached values were kept when the workbook was opened,

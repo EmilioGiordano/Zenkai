@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ironcalc::base::types::Cell;
 
-use super::{FormulaEvent, SheetCells, unreadable, unsupported};
+use super::{FormulaEvent, SheetCells, SheetText, unreadable, unsupported};
 use crate::ReadError;
 use crate::shapes::{ShapeReader, merge_jobs};
 
@@ -29,7 +29,10 @@ impl SheetCells {
         let strings: Vec<i32> = piece
             .strings
             .iter()
-            .map(|text| self.intern_with(text, || Arc::clone(text)))
+            .map(|SheetText { text, fonts }| match fonts {
+                None => self.intern_with(text, || Arc::clone(text)),
+                Some(fonts) => self.intern_with_fonts(Arc::clone(text), fonts.clone()),
+            })
             .collect();
         let events_start = self.events.len();
         if !piece.events.is_empty() {
