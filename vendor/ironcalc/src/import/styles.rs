@@ -2,8 +2,8 @@ use std::{collections::HashMap, io::Read};
 
 use ironcalc_base::types::{
     Alignment, Border, BorderItem, BorderStyle, CellStyleXfs, CellStyles, CellXfs, Color, Dxf,
-    DxfFont, Fill, Font, FontScheme, FontUnderline, HorizontalAlignment, NumFmt, Styles, Theme,
-    VerticalAlignment,
+    DxfBorder, DxfBorderSide, DxfFont, Fill, Font, FontScheme, FontUnderline, HorizontalAlignment,
+    NumFmt, Styles, Theme, VerticalAlignment,
 };
 use roxmltree::Node;
 
@@ -67,11 +67,11 @@ fn get_border(
             Some("mediumdashed") => BorderStyle::MediumDashed,
             Some("mediumdashdot") => BorderStyle::MediumDashDot,
             Some("mediumdashdotdot") => BorderStyle::MediumDashDotDot,
-            // TODO: Should we fail in this case or set the border to None?
-            Some(_) => BorderStyle::Thin,
-            None => {
+            Some("none") | None => {
                 return Ok(None);
             }
+            // TODO: Should we fail in this case or set the border to None?
+            Some(_) => BorderStyle::Thin,
         };
 
         let color_node = border
@@ -87,6 +87,22 @@ fn get_border(
         return Ok(None);
     }
     Ok(Some(BorderItem { style, color }))
+}
+
+fn get_dxf_border_side(
+    node: Node,
+    name: &str,
+    theme: &Theme,
+    indexed: Option<&[String]>,
+) -> Result<Option<DxfBorderSide>, XlsxError> {
+    if !node.children().any(|n| n.has_tag_name(name)) {
+        return Ok(None);
+    }
+    let side = match get_border(node, name, theme, indexed)? {
+        Some(item) => DxfBorderSide::Line(item),
+        None => DxfBorderSide::Empty,
+    };
+    Ok(Some(side))
 }
 
 pub(super) fn load_styles<R: Read + std::io::Seek>(
@@ -610,19 +626,11 @@ pub(super) fn parse_dxf(
                 }
             }
             "border" => {
-                let left = get_border(child, "left", theme, indexed)?;
-                let right = get_border(child, "right", theme, indexed)?;
-                let top = get_border(child, "top", theme, indexed)?;
-                let bottom = get_border(child, "bottom", theme, indexed)?;
-                let diagonal = get_border(child, "diagonal", theme, indexed)?;
-                border = Some(Border {
-                    diagonal_up: false,
-                    diagonal_down: false,
-                    left,
-                    right,
-                    top,
-                    bottom,
-                    diagonal,
+                border = Some(DxfBorder {
+                    left: get_dxf_border_side(child, "left", theme, indexed)?,
+                    right: get_dxf_border_side(child, "right", theme, indexed)?,
+                    top: get_dxf_border_side(child, "top", theme, indexed)?,
+                    bottom: get_dxf_border_side(child, "bottom", theme, indexed)?,
                 });
             }
             "numFmt" => {
