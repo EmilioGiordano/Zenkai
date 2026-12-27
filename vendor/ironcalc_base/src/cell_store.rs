@@ -589,6 +589,62 @@ mod tests {
         Cell::EmptyCell { s }
     }
 
+    // One cell in the first column of each row and `columns` after it.
+    fn store_with_run(rows: i32, columns: i32) -> CellStore {
+        let mut store = CellStore::new();
+        for row in 1..=rows {
+            store.insert_row(row, [(1, cell(row))]);
+            store.insert_empty_run(row, 2..=columns + 1, 7);
+        }
+        assert_eq!(store.spare_cells(), 0);
+        store
+    }
+
+    const FULL_COLUMN: usize = crate::constants::LAST_ROW as usize;
+
+    #[test]
+    fn taking_columns_out_keeps_the_room_of_one_full_column_at_most() {
+        let first_only = |column| (column == 1).then_some(1);
+        let mut kept = store_with_run(1024, 1024);
+        kept.move_columns(first_only);
+        assert_eq!(kept.spare_cells(), FULL_COLUMN);
+
+        let mut given_back = store_with_run(1024, 1025);
+        given_back.move_columns(first_only);
+        assert_eq!(given_back.spare_cells(), 0);
+        assert_eq!(given_back, kept);
+        assert!((1..=1024).all(|row| given_back.get(row, 1) == Some(&cell(row))));
+    }
+
+    #[test]
+    fn removing_cells_one_by_one_gives_their_room_back_too() {
+        let mut store = store_with_run(1024, 3000);
+        for row in 1..=1024 {
+            for column in 2..=3001 {
+                store.remove(row, column);
+            }
+            // The room is looked at each time as many cells as a full column are gone.
+            assert!(store.spare_cells() <= 2 * FULL_COLUMN);
+        }
+        assert_eq!(store.iter().count(), 1024);
+        assert!((1..=1024).all(|row| store.get(row, 1) == Some(&cell(row))));
+    }
+
+    #[test]
+    fn a_cell_taken_out_and_put_back_uses_the_same_room() {
+        let mut store = store_with_run(3, 9);
+        let room = |store: &CellStore| store.row(2).unwrap().cells.as_ptr();
+        let before = room(&store);
+        for _ in 0..3 {
+            store.remove(2, 5);
+            assert_eq!(store.spare_cells(), 1);
+            store.insert(2, 5, cell(7));
+            store.move_columns(|column| (column < 6).then_some(column));
+            store.insert_empty_run(2, 6..=10, 7);
+            assert_eq!(room(&store), before);
+        }
+    }
+
     #[test]
     fn insert_get_replace_and_remove() {
         let mut store = CellStore::new();
