@@ -1,3 +1,6 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
 use gpui_kit::TestAppContext;
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, ColIdx, Range, SheetId, ShownValues};
@@ -6,6 +9,7 @@ use super::harness::Harness;
 use crate::actions;
 use crate::document::SharedWorkbook;
 use crate::filter::list_state::Outcome;
+use crate::recovery;
 use crate::stats::OUTDATED_SHOWN;
 
 const SHEET: SheetId = SheetId(0);
@@ -182,8 +186,10 @@ fn a_sheet_deleted_before_its_totals_end_leaves_none_of_them(cx: &mut TestAppCon
     book.set_input(other, at("A2"), "6").unwrap();
     let mut app = Harness::open(cx, book);
     select_unsettled(&mut app, WHOLE_SHEET);
+    // What the menu command runs once its question is answered.
     app.update_in(|workspace, window, cx| {
-        workspace.edit(window, cx, |book| book.delete_sheet(SHEET))
+        let asked = workspace.documents.active_id().unwrap();
+        workspace.delete_confirmed_sheet(asked, "Sheet1".to_string(), window, cx);
     });
     app.settle();
     assert_eq!(app.input("A2"), "6");
@@ -249,26 +255,33 @@ fn a_column_cut_while_its_totals_are_made_is_moved_at_once(cx: &mut TestAppConte
     );
 }
 
-#[gpui_kit::test]
-fn a_save_while_the_totals_are_made_keeps_the_sheet_on_screen(cx: &mut TestAppContext) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("book.xlsx");
+// A workbook with two sheets, saved with the first one selected.
+fn two_sheets_on_disk<'a>(cx: &'a mut TestAppContext, directory: &Path) -> (Harness<'a>, PathBuf) {
+    let path = directory.join("book.xlsx");
     let mut source = rust_xlsxwriter::Workbook::new();
     for _ in 0..2 {
         source.add_worksheet().write_number(0, 0, 1.0).unwrap();
     }
     source.save(&path).unwrap();
-    let selected_in_file = || {
-        let opened = zenkai_engine::open_xlsx(&path).unwrap();
-        opened.workbook.selected_sheet()
-    };
-    assert_eq!(selected_in_file(), SHEET);
-
+    assert_eq!(selected_in(&path), SHEET);
     let book = zenkai_engine::open_xlsx(&path).unwrap().workbook;
     let mut app = Harness::open(cx, book);
+    let on_disk = path.clone();
     app.update(|workspace, _| {
-        workspace.documents.active_mut().unwrap().path = Some(path.clone());
+        workspace.documents.active_mut().unwrap().path = Some(on_disk);
     });
+    (app, path)
+}
+
+fn selected_in(path: &Path) -> SheetId {
+    let opened = zenkai_engine::open_xlsx(path).unwrap();
+    opened.workbook.selected_sheet()
+}
+
+#[gpui_kit::test]
+fn a_save_while_the_totals_are_made_keeps_the_sheet_on_screen(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, path) = two_sheets_on_disk(cx, directory.path());
     app.select("A1");
     app.commit_to_selection("5");
     select_unsettled(&mut app, COLUMN_A);
@@ -278,5 +291,30 @@ fn a_save_while_the_totals_are_made_keeps_the_sheet_on_screen(cx: &mut TestAppCo
     app.dispatch_unsettled(actions::Save);
     drop(reading);
     app.settle();
-    assert_eq!(selected_in_file(), SheetId(1));
+    assert_eq!(selected_in(&path), SheetId(1));
+}
+
+#[gpui_kit::test]
+fn an_autosave_while_the_totals_are_made_keeps_the_sheet_on_screen(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, path) = two_sheets_on_disk(cx, directory.path());
+    let recovery_directory = directory.path().join("recovery");
+    std::fs::create_dir_all(&recovery_directory).unwrap();
+    let copy = app.update(|workspace, _| {
+        workspace.recovery_dir = Some(recovery_directory.clone());
+        let document = workspace.documents.active_mut().unwrap();
+        // Unsaved with no edit of this run, as when restored: an autosave does not wait for a
+        // pause in the edits.
+        document.dirty = true;
+        recovery::document_file(&recovery_directory, document.id)
+    });
+    select_unsettled(&mut app, COLUMN_A);
+    let workbook = shared(&mut app);
+    let reading = workbook.read().unwrap();
+    app.dispatch_unsettled(actions::NextSheet);
+    app.update_in(|workspace, window, cx| workspace.autosave_all(Duration::ZERO, window, cx));
+    drop(reading);
+    app.settle();
+    assert_eq!(selected_in(&copy), SheetId(1));
+    assert_eq!(selected_in(&path), SHEET, "the file itself is not written");
 }

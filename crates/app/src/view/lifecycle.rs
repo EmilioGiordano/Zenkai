@@ -226,7 +226,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn autosave_all(&mut self, every: Duration, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn autosave_all(
+        &mut self,
+        every: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Closing writes its own copies; a stray autosave could outlive a discarded workbook.
         if self.lifecycle == Lifecycle::Closing {
             return;
