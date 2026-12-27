@@ -165,7 +165,9 @@ impl Calm {
             ink
         } else {
             let on_wash = readable(theme.muted_foreground, wash, ink, MUTED_ON_WASH_CONTRAST);
-            readable(on_wash, popover, ink, TEXT_CONTRAST)
+            let on_popover = readable(on_wash, popover, ink, TEXT_CONTRAST);
+            // What's new writes on the fill of the window itself.
+            readable(on_popover, theme.background, ink, TEXT_CONTRAST)
         };
         let (primary_bg, primary_hover, primary_active, primary_fg) = if high_contrast {
             (
@@ -877,6 +879,11 @@ mod tests {
             for choice in ThemeChoice::ALL {
                 crate::theme::show(choice, cx);
                 let calm = Calm::of(cx);
+                let page = ratio(quantised(calm.muted_text), cx.theme().background);
+                assert!(
+                    page >= 4.5 - EPSILON,
+                    "{choice:?} muted text on the page {page:.2}"
+                );
                 let surfaces = [calm.dialog_bg, calm.field_bg, calm.row_wash];
                 for surface in surfaces {
                     let text = ratio(quantised(calm.muted_text), surface);
