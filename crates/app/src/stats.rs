@@ -1,6 +1,6 @@
 use std::num::NonZero;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{RwLock, RwLockReadGuard};
 use std::thread;
 use std::time::Duration;
 
@@ -125,7 +125,11 @@ fn compute_on(
     cancel: &AtomicBool,
     before_read: &(impl Fn() + Sync),
 ) -> Option<SelectionStats> {
-    let end = read_shared(shared).used_end(sheet);
+    let known = read_shared(shared).used_end_if_known(sheet);
+    let end = match known {
+        Some(end) => end,
+        None => end_in_steps(shared, sheet, cancel, before_read)?,
+    };
     let clipped: Vec<Range> = areas.iter().filter_map(|area| area.clip_to(end)).collect();
     let tally_all = |bands: &[Range]| {
         bands
@@ -164,6 +168,52 @@ fn compute_on(
     })
 }
 
+// What `used_end` gives, without keeping an edit out while it walks the whole sheet.
+fn end_in_steps(
+    shared: &RwLock<Workbook>,
+    sheet: SheetId,
+    cancel: &AtomicBool,
+    before_read: &(impl Fn() + Sync),
+) -> Option<CellPos> {
+    let mut end = CellPos::default();
+    let mut row = 0;
+    loop {
+        let workbook = next_read(shared, cancel, before_read)?;
+        let rows = rows_of(&workbook, sheet)?;
+        let Some(last) = rows.last_row() else {
+            return Some(end);
+        };
+        end.row = last;
+        let mut steps = STEPS_PER_READ;
+        while steps > 0 {
+            if row > last.get() {
+                return Some(end);
+            }
+            steps -= 1;
+            if let Some(column) = rows.last_column(RowIdx::clamped(i64::from(row))) {
+                end.col = end.col.max(column);
+                steps = steps.saturating_sub(usize::from(column.get()) + 1);
+            }
+            row += 1;
+        }
+    }
+}
+
+// `None` once cancelled. The guard is for one read: a waiting edit gets in when it is dropped.
+fn next_read<'a>(
+    shared: &'a RwLock<Workbook>,
+    cancel: &AtomicBool,
+    before_read: &(impl Fn() + Sync),
+) -> Option<RwLockReadGuard<'a, Workbook>> {
+    before_read();
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let workbook = read_shared(shared);
+    // An edit may have held the workbook meanwhile, and it cancels.
+    (!cancel.load(Ordering::Relaxed)).then_some(workbook)
+}
+
 fn rows_of(workbook: &Workbook, sheet: SheetId) -> Option<StoredRows<'_>> {
     workbook
         .stored_rows(sheet)
@@ -198,15 +248,7 @@ fn tally_in_steps(
     let mut stats = SelectionStats::default();
     let mut left = Some(band);
     while let Some(area) = left {
-        before_read();
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        let workbook = read_shared(shared);
-        // An edit may have held the workbook meanwhile, and it cancels.
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
+        let workbook = next_read(shared, cancel, before_read)?;
         let rows = rows_of(&workbook, sheet)?;
         left = tally(&rows, area, skipped, STEPS_PER_READ, &mut stats);
     }

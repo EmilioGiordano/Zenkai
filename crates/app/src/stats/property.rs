@@ -7,7 +7,7 @@ use zenkai_types::{CellPos, ColIdx, Contents, MAX_ROWS, Range, RowIdx, SheetId, 
 
 use super::{
     PARALLEL_CELLS, STEPS_PER_READ, SelectionStats, bands_of, cells_in, compute, compute_on,
-    compute_small, is_small, tally,
+    compute_small, end_in_steps, is_small, tally,
 };
 
 const SHEET: SheetId = SheetId(0);
@@ -182,6 +182,23 @@ fn a_read_stops_after_its_steps_and_says_where_to_go_on() {
     assert_eq!((stats.count, stats.sum), (1, 1.0));
 }
 
+#[test]
+fn a_sheet_whose_end_is_not_known_is_walked_in_steps() {
+    let shared = RwLock::new(reaching_the_last_row());
+    let running = AtomicBool::new(false);
+    let edits = AtomicUsize::new(0);
+    let edit = || {
+        let value = edits.fetch_add(1, Ordering::Relaxed).to_string();
+        let mut workbook = shared
+            .try_write()
+            .expect("the walk lets go of the workbook between two reads");
+        workbook.set_input(SHEET, pos(5, 1), &value).unwrap();
+    };
+    let end = end_in_steps(&shared, SHEET, &running, &edit).unwrap();
+    assert_eq!(end, shared.read().unwrap().used_end(SHEET));
+    assert_eq!(edits.into_inner(), reads_of_a_column());
+}
+
 // How many times one thread locks the workbook to read a column with two cells in it.
 fn reads_of_a_column() -> usize {
     (MAX_ROWS as usize + 2).div_ceil(STEPS_PER_READ)
@@ -189,7 +206,10 @@ fn reads_of_a_column() -> usize {
 
 #[test]
 fn the_workbook_is_free_for_an_edit_before_every_read() {
-    let shared = RwLock::new(reaching_the_last_row());
+    let book = reaching_the_last_row();
+    // Known before, so that every read counted is one of the cells.
+    book.used_end(SHEET);
+    let shared = RwLock::new(book);
     let running = AtomicBool::new(false);
     let edits = AtomicUsize::new(0);
     let edit = || {
@@ -207,7 +227,10 @@ fn the_workbook_is_free_for_an_edit_before_every_read() {
 
 #[test]
 fn a_cancel_ends_the_totals_before_the_next_read() {
-    let shared = RwLock::new(reaching_the_last_row());
+    let book = reaching_the_last_row();
+    // Known before, so that every read counted is one of the cells.
+    book.used_end(SHEET);
+    let shared = RwLock::new(book);
     let cancel = AtomicBool::new(false);
     let reads = AtomicUsize::new(0);
     let cancel_the_third = || {

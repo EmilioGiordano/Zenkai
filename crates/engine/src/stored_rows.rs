@@ -1,10 +1,11 @@
 use std::ops::RangeInclusive;
 
 use ironcalc::base::cell_store::CellStore;
-use zenkai_types::{ColIdx, Contents, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Contents, RowIdx, SheetId};
 
 use crate::auto_filter::worksheet;
 use crate::error::EngineError;
+use crate::model::position;
 use crate::workbook::{Workbook, col_i32, contents_of, row_i32};
 
 // The rows of a sheet for a caller that walks many of them and lets go of the workbook on the
@@ -18,9 +19,24 @@ impl Workbook {
         let cells = &worksheet(self.model.get_model(), sheet)?.sheet_data;
         Ok(StoredRows { cells })
     }
+
+    // `None` when `used_end` would have to walk the whole sheet.
+    pub fn used_end_if_known(&self, sheet: SheetId) -> Option<CellPos> {
+        self.model.used_end_if_known(sheet)
+    }
 }
 
 impl StoredRows<'_> {
+    pub fn last_row(&self) -> Option<RowIdx> {
+        self.cells.last_row().map(|row| position(row, 1).row)
+    }
+
+    pub fn last_column(&self, row: RowIdx) -> Option<ColIdx> {
+        let row = row_i32(row);
+        let (column, _) = self.cells.row_cells(row).last()?;
+        Some(position(row, column).col)
+    }
+
     // In column order. A cell that only keeps a style is visited as empty. Gives how many
     // places and cells it looked at, those outside `columns` included.
     pub fn visit(
@@ -127,6 +143,22 @@ mod tests {
         assert_eq!(look(0, 10, 11), 2);
         assert_eq!(look(0, 10, 99), 5);
         assert_eq!(look(1, 0, 99), 0);
+    }
+
+    #[test]
+    fn the_last_row_and_the_last_column_of_each_give_the_used_end() {
+        let at = |a1: &str| CellPos::parse_a1(a1).unwrap();
+        let mut book = Workbook::new_empty().unwrap();
+        assert_eq!(book.stored_rows(SHEET).unwrap().last_row(), None);
+        for cell in ["D2", "B2", "A5"] {
+            book.set_input(SHEET, at(cell), "1").unwrap();
+        }
+        let rows = book.stored_rows(SHEET).unwrap();
+        assert_eq!(rows.last_row(), Some(at("A5").row));
+        assert_eq!(rows.last_column(at("A2").row), Some(at("D2").col));
+        assert_eq!(rows.last_column(at("A3").row), None);
+        assert_eq!(book.used_end(SHEET), at("D5"));
+        assert_eq!(book.used_end_if_known(SHEET), Some(at("D5")));
     }
 
     #[test]
