@@ -50,6 +50,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - LEFTB, RIGHTB, MIDB, FORMULATEXT, MUNIT, INFO, CELL and the field of DSUM and the other database functions answer every value of a range or a list.
   ([#743](https://github.com/EmilioGiordano/Zenkai/issues/743))
+### Undo and redo
+
+- Redo no longer stops with "Cannot fill the formula again" and part of the step done when an array formula such as SEQUENCE has taken back cells the step wrote a formula in, as could happen after Ctrl+Enter over several areas.
+  ([#983](https://github.com/EmilioGiordano/Zenkai/issues/983))
 
 ### Rows, columns and sheets
 

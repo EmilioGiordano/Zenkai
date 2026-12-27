@@ -2591,6 +2591,29 @@ impl<'a> Model<'a> {
         }
     }
 
+    // What the cell is part of, unless it is an array that has to stay whole.
+    pub(crate) fn structure_to_write_over(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+    ) -> Result<CellStructure, String> {
+        let structure = self.get_cell_structure(sheet, row, column)?;
+        let is_kept_whole = match &structure {
+            CellStructure::ArrayFormula { range } => *range != (1, 1),
+            CellStructure::SpillArray { .. } => true,
+            // A cached array cannot spill again, so it stays whole, like a CSE array.
+            CellStructure::SpillDynamic { anchor, .. } => {
+                self.is_cached_anchor(sheet, anchor.0, anchor.1)?
+            }
+            CellStructure::SingleCell | CellStructure::DynamicFormula { .. } => false,
+        };
+        if is_kept_whole {
+            return Err("Cannot write in a cell that is part of an array formula".to_string());
+        }
+        Ok(structure)
+    }
+
     // If we are writing in (sheet, row, column). If it is:
     // - A single cell => do nothing
     // - Part of an array formula => we bail
@@ -2598,24 +2621,17 @@ impl<'a> Model<'a> {
     // - Part of a dynamic array formula => we delete the formula and we clear the spill
     // - Anchor of a dynamic array formula
     //     => we clear the spill and we set an unevaluated dynamic formula.
-    fn prepare_cell_for_user_input(
+    pub(crate) fn prepare_cell_for_user_input(
         &mut self,
         sheet: u32,
         row: i32,
         column: i32,
     ) -> Result<(), String> {
-        match self.get_cell_structure(sheet, row, column)? {
-            CellStructure::SingleCell => {
+        match self.structure_to_write_over(sheet, row, column)? {
+            CellStructure::SingleCell
+            | CellStructure::ArrayFormula { .. }
+            | CellStructure::SpillArray { .. } => {
                 // noop
-            }
-            CellStructure::ArrayFormula { range } => {
-                // We cannot write in a cell that is part of an array formula
-                let (width, height) = range;
-                if width > 1 || height > 1 {
-                    return Err(
-                        "Cannot write in a cell that is part of an array formula".to_string()
-                    );
-                }
             }
             CellStructure::DynamicFormula { range } => {
                 // clear the spill of the dynamic formula
@@ -2623,15 +2639,6 @@ impl<'a> Model<'a> {
                 ws.clear_spill_of((row, column), range);
                 // We ignore errors here
                 let _ = ws.cell_clear_contents(row, column);
-            }
-            CellStructure::SpillArray { .. } => {
-                return Err("Cannot write in a cell that is part of an array formula".to_string());
-            }
-            CellStructure::SpillDynamic { anchor, .. }
-                if self.is_cached_anchor(sheet, anchor.0, anchor.1)? =>
-            {
-                // A cached array cannot spill again, so it stays whole, like a CSE array.
-                return Err("Cannot write in a cell that is part of an array formula".to_string());
             }
             CellStructure::SpillDynamic { anchor, range } => {
                 // It is part of a dynamic array formula, but it is not the anchor.
