@@ -1,4 +1,6 @@
+use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
+use std::sync::{Mutex, PoisonError};
 
 use bitcode::{Decode, Encode};
 
@@ -98,6 +100,53 @@ impl Block {
             .map(|index| low + index)
             .map_err(|index| low + index)
     }
+
+    // Drops the rows left without cells; one that never had any stays.
+    fn move_columns(&mut self, landing: &impl Fn(i32) -> Option<i32>) {
+        let kept: Vec<bool> = self
+            .rows
+            .iter_mut()
+            .map(|row| row.columns.is_empty() || row.move_columns(landing))
+            .collect();
+        if kept.contains(&false) {
+            let mut keeps = kept.iter();
+            self.numbers.retain(|_| keeps.next() == Some(&true));
+            let mut keeps = kept.iter();
+            self.rows.retain(|_| keeps.next() == Some(&true));
+        }
+    }
+}
+
+const MAX_THREADS: usize = 8;
+// 4,096 rows take some 300 us, against tens of microseconds to start a thread.
+const BLOCKS_PER_TURN: usize = 4;
+
+// Runs `work` on every block, in no defined order. The threads take turns of a few blocks, so
+// one that cannot be started leaves its part to the others and to the calling thread.
+fn over_blocks(blocks: &mut [Block], work: impl Fn(&mut Block) + Sync) {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, NonZeroUsize::get)
+        .min(MAX_THREADS)
+        .min(blocks.len().div_ceil(BLOCKS_PER_TURN));
+    let turns = Mutex::new(blocks.chunks_mut(BLOCKS_PER_TURN));
+    let take_turns = || loop {
+        let turn = turns.lock().unwrap_or_else(PoisonError::into_inner).next();
+        let Some(blocks) = turn else {
+            return;
+        };
+        blocks.iter_mut().for_each(&work);
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, take_turns)
+                .is_err()
+            {
+                break;
+            }
+        }
+        take_turns();
+    });
 }
 
 /// Cells of a worksheet, addressed by (row, column). It is row first, like the xlsx format.
@@ -349,21 +398,8 @@ impl CellStore {
 
     /// Moves the cells of each column to where `landing` puts it, or drops them for `None`.
     /// No two columns can land on the same one. A row left without cells is removed.
-    pub(crate) fn move_columns(&mut self, landing: impl Fn(i32) -> Option<i32>) {
-        for block in &mut self.blocks {
-            // Only a row that lost its last cell goes; one that never had any stays.
-            let kept: Vec<bool> = block
-                .rows
-                .iter_mut()
-                .map(|row| row.columns.is_empty() || row.move_columns(&landing))
-                .collect();
-            if kept.contains(&false) {
-                let mut keeps = kept.iter();
-                block.numbers.retain(|_| keeps.next() == Some(&true));
-                let mut keeps = kept.iter();
-                block.rows.retain(|_| keeps.next() == Some(&true));
-            }
-        }
+    pub(crate) fn move_columns(&mut self, landing: impl Fn(i32) -> Option<i32> + Sync) {
+        over_blocks(&mut self.blocks, |block| block.move_columns(&landing));
         self.settle_blocks();
     }
 
@@ -788,6 +824,26 @@ mod tests {
         assert_eq!(store.get(1, 5), Some(&cell(5)));
         assert!(!store.has_row(2));
         assert!(store.has_row(3));
+    }
+
+    #[test]
+    fn moving_the_columns_of_many_blocks_reaches_every_row() {
+        let rows = 1..=100 * BLOCK_ROWS as i32;
+        let mut store = CellStore::new();
+        for row in rows.clone() {
+            store.insert(row, 1 + row % 2, cell(row));
+            store.insert(row, 4, cell(-row));
+        }
+        store.move_columns(|column| (column != 4).then_some(column * 3));
+        assert_eq!(store.row_count(), rows.clone().count());
+        assert!(rows
+            .clone()
+            .all(|row| store.row_cells_sorted(row) == [(3 * (1 + row % 2), &cell(row))]));
+        store.move_columns(|column| (column == 3).then_some(1));
+        assert_eq!(
+            store.rows_sorted(),
+            rows.filter(|row| row % 2 == 0).collect::<Vec<_>>()
+        );
     }
 
     #[test]
