@@ -9,6 +9,7 @@ use zenkai_types::{CellPos, SheetId};
 use super::calm_panels_paths::focus_grid;
 use super::harness::Harness;
 use crate::actions;
+use crate::close_prompt::ClosePlan;
 use crate::document::{SharedWorkbook, read_shared};
 
 // Long enough for a copy of a few cells, short enough for a test that fails.
@@ -293,4 +294,18 @@ fn text_is_not_pasted_in_a_field_while_a_copy_runs(cx: &mut TestAppContext) {
     app.dispatch_unsettled(gpui_kit::component::input::Paste);
     let refusal = "Still copying. Paste again when it ends.";
     assert_eq!(app.notice_texts(), [refusal]);
+}
+
+#[gpui_kit::test]
+fn the_app_closes_once_the_copy_is_on_the_clipboard(cx: &mut TestAppContext) {
+    let mut app = copying(cx, actions::Copy);
+    let ready_to_close = |app: &mut Harness<'_>| {
+        app.update(|workspace, cx| {
+            let plan = ClosePlan::default();
+            workspace.begin_recovery_writes(&plan, cx).is_some()
+        })
+    };
+    assert!(!ready_to_close(&mut app));
+    app.settle();
+    assert!(ready_to_close(&mut app));
 }
