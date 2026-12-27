@@ -46,6 +46,17 @@ impl LostColumns {
     /// column or table, `None` when none does. Brackets without a table name, as the formulas of a
     /// table can hold, read `own_table`.
     pub fn taken_out(&self, formula: &str, own_table: Option<&str>) -> Option<String> {
+        self.replaced(formula, own_table, &mut |_| LOST.to_string())
+    }
+
+    /// As [`LostColumns::taken_out`], with what `write` gives for the text of each reference. One
+    /// that names a sheet before the table is a `#REF!`.
+    pub fn replaced(
+        &self,
+        formula: &str,
+        own_table: Option<&str>,
+        write: &mut dyn FnMut(&str) -> String,
+    ) -> Option<String> {
         if self.is_empty() || self.gone.is_empty() && !formula.contains('[') {
             return None;
         }
@@ -91,7 +102,10 @@ impl LostColumns {
             };
             if is_lost {
                 left.push_str(&formula[copied..at]);
-                left.push_str(LOST);
+                match formula[..at].ends_with('!') {
+                    true => left.push_str(LOST),
+                    false => left.push_str(&write(&formula[at..end])),
+                }
                 copied = end;
             }
             in_other_book = match c {
@@ -264,5 +278,20 @@ mod tests {
         for kept in ["Sales[#Totals]", "Sales[[#Totals],[Item]]", "Sales[@x]"] {
             assert_eq!(lost.taken_out(kept, None), None, "{kept}");
         }
+    }
+
+    #[test]
+    fn each_reference_to_a_lost_table_is_written_apart() {
+        let mut lost = LostColumns::default();
+        lost.insert_table("Tax");
+        let written = |formula: &str| lost.replaced(formula, None, &mut |text| format!("<{text}>"));
+        for (formula, expected) in [
+            ("[@Item]*SUM(Tax[Q])", "[@Item]*SUM(<Tax[Q]>)"),
+            ("ROWS(tax)+Tax[[#All],[Q]]", "ROWS(<tax>)+<Tax[[#All],[Q]]>"),
+            ("Data!Tax[Q]+Tax[Q]", "Data!#REF!+<Tax[Q]>"),
+        ] {
+            assert_eq!(written(formula).as_deref(), Some(expected));
+        }
+        assert_eq!(written("[@Item]&\"Tax[Q]\"&[1]!Tax[Q]"), None);
     }
 }

@@ -40,7 +40,7 @@ pub struct BasePackage {
     budgets: Budgets,
     entries: PartEntries,
     renamed: Vec<RenamedSheet>,
-    renames: SheetRenames,
+    pub(crate) renames: SheetRenames,
     // What `names_renamed_sheet` and `copy_renamed` may still expand.
     scan_left: u64,
 }
@@ -540,6 +540,22 @@ impl BasePackage {
             left: &mut self.scan_left,
         };
         names_renamed_sheet(part, renames, rows)
+    }
+
+    // The whole part, an error `is_cannot_splice` tells when it is longer than `limit`.
+    pub(crate) fn read_up_to(&mut self, part: &str, limit: usize) -> io::Result<Vec<u8>> {
+        let entry = self.archive.by_name(part).map_err(io::Error::other)?;
+        let mut guard = self.budgets.scan(entry, &self.meter, part);
+        let part = Capped {
+            inner: GuardRead(&mut guard),
+            left: &mut self.scan_left,
+        };
+        let mut read = Vec::new();
+        part.take(limit as u64 + 1).read_to_end(&mut read)?;
+        match read.len() > limit {
+            true => Err(cannot_splice("a part too long to write again")),
+            false => Ok(read),
+        }
     }
 
     pub fn copy_renamed(
@@ -1668,6 +1684,16 @@ mod tests {
                 assert!(is_cannot_splice(&copied.unwrap_err()));
             }
         }
+    }
+
+    #[test]
+    fn a_part_is_read_whole_up_to_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let chart: &[u8] = b"<a>chart</a>";
+        let mut base = package(dir.path(), &[("xl/a.xml", chart)]);
+        assert_eq!(base.read_up_to("xl/a.xml", chart.len()).unwrap(), chart);
+        let refused = base.read_up_to("xl/a.xml", chart.len() - 1);
+        assert!(is_cannot_splice(&refused.unwrap_err()));
     }
 
     #[test]

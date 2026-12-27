@@ -54,11 +54,13 @@ impl Workspace {
         let Some(active) = self.documents.get(document) else {
             return;
         };
-        let mark = active.edit_mark();
+        let (mark, place) = (active.edit_mark(), active.place_of(sheet));
         let slot = ConversionSlot::new();
         let filler = slot.clone();
         let queued = self.edit_document(document, window, cx, move |wb| {
-            let outcome = wb.convert_number_text(sheet, range);
+            let outcome = place
+                .now(wb)
+                .and_then(|sheet| wb.convert_number_text(sheet, range));
             match outcome {
                 Ok(outcome) => {
                     filler.fill(ConversionOutcome::Converted(outcome));

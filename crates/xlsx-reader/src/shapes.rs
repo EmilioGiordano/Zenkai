@@ -6,6 +6,7 @@ use ironcalc::base::expressions::parser::{DefinedNameS, Parser, new_parser_engli
 use ironcalc::base::expressions::token::{OpCompare, OpProduct, OpSum, TokenType};
 use ironcalc::base::language::get_default_language;
 use ironcalc::base::locale::get_default_locale;
+use ironcalc::import::RichErrors;
 
 use crate::formulas::{keeps_cell_text, parse_node};
 use crate::sheet_data::FormulaJob;
@@ -13,12 +14,13 @@ use crate::sheet_data::FormulaJob;
 mod fill;
 
 // The names a formula of one sheet can refer to, known from the package before any row
-// is read.
+// is read, and the errors its cells can hold by a metadata index.
 #[derive(Clone, Copy)]
 pub(crate) struct SheetNames<'n> {
     pub(crate) sheet: &'n str,
     pub(crate) sheets: &'n [String],
     pub(crate) defined_names: &'n [DefinedNameS],
+    pub(crate) rich_errors: Option<&'n RichErrors>,
 }
 
 // How the cells of one shape share its job. Cells with the same shape parse to the same
@@ -344,6 +346,7 @@ pub(crate) fn sheet1() -> SheetNames<'static> {
         sheet: "Sheet1",
         sheets: &SHEETS,
         defined_names: &[],
+        rich_errors: None,
     }
 }
 

@@ -3,7 +3,7 @@ use std::io::{Cursor, Read, Seek, Write};
 use std::num::NonZeroU64;
 
 use ironcalc::base::expressions::parser::DefinedNameS;
-use ironcalc::import::{PartEntries, relationship_part_name, relationships_part};
+use ironcalc::import::{PartEntries, RichErrors, relationship_part_name, relationships_part};
 
 use crate::ReadError;
 use crate::base::{NamesPlace, WORKBOOK_PART, WORKBOOK_RELS_PART, names_place};
@@ -81,6 +81,8 @@ pub(crate) struct Package {
     pub(crate) shared_strings: Option<String>,
     pub(crate) text_users: TextUsers,
     pub(crate) importer_sheets: ImporterSheets,
+    // Only an open reads them, after the rest.
+    pub(crate) rich_errors: Option<RichErrors>,
 }
 
 impl Package {
@@ -107,6 +109,7 @@ impl Package {
             sheet: &self.worksheets[position].name,
             sheets: &self.sheet_names,
             defined_names: &self.defined_names,
+            rich_errors: self.rich_errors.as_ref(),
         }
     }
 }
@@ -304,6 +307,7 @@ pub(crate) fn read_package<R: Read + Seek>(
         shared_strings,
         text_users,
         importer_sheets,
+        rich_errors: None,
     })
 }
 

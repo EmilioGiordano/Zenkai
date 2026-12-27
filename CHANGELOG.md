@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Rows, columns and sheets
+
+- Zenkai no longer stops for a moment after each edit on a sheet where a great many rows have their own height or are hidden: the sizes of the sheet are laid out again only when an edit changes one. Going back to a sheet already seen is faster too.
+  ([#358](https://github.com/EmilioGiordano/Zenkai/issues/358))
+
 ## [0.1.5]
 
 ### Files and saving

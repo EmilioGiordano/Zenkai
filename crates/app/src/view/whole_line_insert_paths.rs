@@ -61,6 +61,25 @@ fn two_inserts_in_flight_leave_the_selection_where_it_was(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_third_insert_in_flight_leaves_the_selection_where_it_was(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    let depth = undo_depth(&mut app);
+    let selected = [range(&columns("B", "C")), range(&columns("F", "F"))];
+    app.select_areas(&[&columns("B", "C"), &columns("F", "F")]);
+    for _ in 0..3 {
+        app.dispatch_unsettled(actions::InsertColumns);
+    }
+    app.settle();
+    assert_eq!(undo_depth(&mut app), depth + 3);
+    assert_eq!(areas(&mut app), selected);
+    app.dispatch(actions::InsertColumns);
+    assert_eq!(
+        areas(&mut app),
+        [range(&columns("B", "C")), range(&columns("H", "H"))]
+    );
+}
+
+#[gpui_kit::test]
 fn an_insert_keeps_the_active_cell_of_a_backwards_drag(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, lettered());
     let drag = Selection {
