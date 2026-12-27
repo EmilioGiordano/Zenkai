@@ -160,3 +160,136 @@ fn a_blank_searched_counts_as_zero() {
         ],
     );
 }
+
+// The answers of Excel 16 to the cases of #1089.
+#[test]
+fn sorted_lookups_answer_as_excel_does() {
+    let mut model = numbers_from_one_to_ten();
+    model._set("C1", "Name");
+    for number in 1..=10 {
+        model._set(&format!("C{}", number + 1), &number.to_string());
+        model._set(&format!("E{number}"), &(11 - number).to_string());
+    }
+    for (cell, value) in [
+        ("D1", "1"),
+        ("D2", "2"),
+        ("D5", "5"),
+        ("D6", "6"),
+        ("D9", "9"),
+        ("F1", "10"),
+        ("F2", "9"),
+        ("F5", "6"),
+        ("F6", "5"),
+        ("G1", "1"),
+        ("G2", "2"),
+        ("G3", "x"),
+        ("G4", "TRUE"),
+        ("G5", "=NA()"),
+        ("G6", "6"),
+        ("G7", "7"),
+        ("H1", "1"),
+        ("H2", "3"),
+        ("H3", "3"),
+        ("H4", "3"),
+        ("H5", "5"),
+        ("I1", "a"),
+        ("I2", "b"),
+        ("I3", "5"),
+        ("I4", "d"),
+        ("J1", "FALSE"),
+        ("J2", "TRUE"),
+        ("L1", "5"),
+        ("L2", "=\"\""),
+        ("L3", "=\"\""),
+        ("L4", "7"),
+    ] {
+        model._set(cell, value);
+    }
+    check(
+        &mut model,
+        &[
+            ("MATCH(5,A1:A19)", "5"),
+            ("MATCH(1E+300,A1:A19)", "10"),
+            ("MATCH(0,A1:A19)", "#N/A"),
+            ("VLOOKUP(5,A1:B19,2)", "500"),
+            ("LOOKUP(5,A1:A19,B1:B19)", "500"),
+            ("LOOKUP(1E+300,A1:A19)", "10"),
+            ("MATCH(5,C1:C19)", "6"),
+            ("MATCH(5,C1:C11)", "6"),
+            ("MATCH(\"Name\",C1:C19)", "1"),
+            ("MATCH(\"zz\",C1:C19)", "1"),
+            ("MATCH(1,D1:D9)", "1"),
+            ("MATCH(2,D1:D9)", "2"),
+            ("MATCH(3,D1:D9)", "2"),
+            ("MATCH(5,D1:D9)", "5"),
+            ("MATCH(5.5,D1:D9)", "5"),
+            ("MATCH(6,D1:D9)", "6"),
+            ("MATCH(8,D1:D9)", "6"),
+            ("MATCH(9,D1:D9)", "9"),
+            ("MATCH(10,D1:D9)", "9"),
+            ("MATCH(5,E1:E19,-1)", "6"),
+            ("MATCH(5.5,E1:E19,-1)", "5"),
+            ("MATCH(1,E1:E19,-1)", "10"),
+            ("MATCH(0,E1:E19,-1)", "10"),
+            ("MATCH(11,E1:E19,-1)", "#N/A"),
+            ("MATCH(10,F1:F9,-1)", "1"),
+            ("MATCH(9,F1:F9,-1)", "2"),
+            ("MATCH(7,F1:F9,-1)", "2"),
+            ("MATCH(6,F1:F9,-1)", "5"),
+            ("MATCH(5,F1:F9,-1)", "6"),
+            ("MATCH(1,F1:F9,-1)", "6"),
+            ("MATCH(2,G1:G7)", "2"),
+            ("MATCH(5,G1:G7)", "2"),
+            ("MATCH(6,G1:G7)", "6"),
+            ("MATCH(7,G1:G7)", "7"),
+            ("MATCH(9,G1:G7)", "7"),
+            ("MATCH(\"x\",G1:G7)", "3"),
+            ("MATCH(TRUE,G1:G7)", "4"),
+            ("MATCH(FALSE,G1:G7)", "#N/A"),
+            ("MATCH(\"c\",I1:I4)", "2"),
+            ("MATCH(\"z\",I1:I4)", "4"),
+            ("MATCH(5,I1:I4)", "3"),
+            ("MATCH(TRUE,J1:J19)", "2"),
+            ("MATCH(3,H1:H5)", "4"),
+            ("MATCH(3,H1:H19)", "4"),
+            ("MATCH(4,H1:H5)", "4"),
+            ("MATCH(3,H1:H4)", "4"),
+            ("MATCH(3,{5,3,3,3,1},-1)", "2"),
+            ("MATCH(Y1,A1:A19)", "#N/A"),
+            ("VLOOKUP(Y1,A1:B19,2)", "#N/A"),
+            ("LOOKUP(Y1,A1:A19,B1:B19)", "#N/A"),
+            ("MATCH(5,{1,2,\"x\",5,6})", "4"),
+            ("MATCH(5,{1,2,TRUE,5,6})", "4"),
+            ("MATCH(5,{\"n\",1,2,5,6})", "4"),
+            ("MATCH(6,L1:L4)", "1"),
+            ("MATCH(7,L1:L4)", "4"),
+            ("MATCH(\"a\",L1:L4)", "3"),
+        ],
+    );
+}
+
+#[test]
+fn the_last_of_equal_values_is_found_and_the_first_when_they_descend() {
+    let mut model = new_empty_model();
+    for size in 1..=8 {
+        for first in 0..size {
+            for last in first..size {
+                for row in 0..size {
+                    let value = i32::from(row >= first) + i32::from(row > last);
+                    model._set(&format!("A{}", row + 1), &value.to_string());
+                    model._set(&format!("B{}", row + 1), &(-value).to_string());
+                }
+                let up = format!("MATCH(1,A1:A{size})");
+                let down = format!("MATCH(-1,B1:B{size},-1)");
+                let (first, last) = ((first + 1).to_string(), (last + 1).to_string());
+                check(
+                    &mut model,
+                    &[
+                        (up.as_str(), last.as_str()),
+                        (down.as_str(), first.as_str()),
+                    ],
+                );
+            }
+        }
+    }
+}
