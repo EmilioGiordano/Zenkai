@@ -3,7 +3,8 @@ use gpui_kit::{BorrowAppContext, TestAppContext};
 use zenkai_agent::settings::{Escalation, HeldChange, PermissionMode, Settings};
 use zenkai_agent::settings_file::{self, SettingsPaths};
 use zenkai_agent::tools::{
-    self, ToolError, ToolReply, ToolRequest, ToolResult, WriteCells, WriteRequest, plan_write,
+    self, CallOrigin, ToolError, ToolReply, ToolRequest, ToolResult, WriteCells, WriteRequest,
+    plan_write,
 };
 use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
@@ -23,13 +24,23 @@ fn asking_to_write<'a>(
     cx: &'a mut TestAppContext,
     entry: &str,
 ) -> (Harness<'a>, Receiver<ToolResult>) {
+    asking_from(CallOrigin::External, cx, entry)
+}
+
+fn asking_from<'a>(
+    origin: CallOrigin,
+    cx: &'a mut TestAppContext,
+    entry: &str,
+) -> (Harness<'a>, Receiver<ToolResult>) {
     // The engine runs its edits on a thread of its own and wakes the waiting task from there.
     cx.executor().allow_parking();
     let (endpoint, calls) = tools::channel();
     let (reply, answer) = async_channel::bounded(1);
     cx.executor()
         .spawn(async move {
-            let result = endpoint.call(ToolRequest::ListWorkbooks).await;
+            let result = endpoint
+                .call_from(ToolRequest::ListWorkbooks, None, origin)
+                .await;
             reply.send(result).await.expect("the test waits for it");
         })
         .detach();
@@ -40,6 +51,13 @@ fn asking_to_write<'a>(
     book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
     let mut app = Harness::open(cx, book);
     let entry = entry.to_string();
+    if origin == CallOrigin::Chat {
+        // Not `open_chat`, which would start the agent program of this machine.
+        app.update_in(|workspace, window, cx| {
+            workspace.chat_panel(window, cx);
+            workspace.chat.open = true;
+        });
+    }
     app.update_in(|workspace, window, cx| {
         let document = workspace.documents.active().expect("a workbook is open");
         let (id, generation) = (document.id, document.generation());
@@ -160,6 +178,23 @@ fn a_key_held_down_since_before_does_not_allow(cx: &mut TestAppContext) {
     assert_eq!(app.input("A1"), "1");
     assert!(answer.try_recv().is_err(), "the strip still asks");
     app.press("enter");
+    allowed_and_written(&mut app, &answer);
+}
+
+#[gpui_kit::test]
+fn keys_already_on_their_way_do_not_allow_on_the_card_of_the_chat(cx: &mut TestAppContext) {
+    let (mut app, answer) = asking_from(CallOrigin::Chat, cx, "5");
+    assert!(
+        app.drawn_bounds("agent-allow").is_none(),
+        "the chat carries the question, not the strip"
+    );
+    // Past the button that shows the cells.
+    press_tab(&mut app, 2);
+    app.press("space");
+    assert_eq!(app.input("A1"), "1");
+    assert!(answer.try_recv().is_err(), "the card still asks");
+    app.advance(ANSWER_GRACE);
+    app.press("space");
     allowed_and_written(&mut app, &answer);
 }
 
