@@ -621,6 +621,10 @@ mod tests {
 
     fn model() -> Model<'static> {
         let mut model = Model::new_empty("b", "en", "UTC", "en").unwrap();
+        // A new workbook holds the second it was made in, which would tell two of them apart.
+        let metadata = &mut model.workbook.metadata;
+        metadata.created = "2026-01-01T00:00:00Z".to_string();
+        metadata.last_modified = metadata.created.clone();
         model.set_user_input(0, 1, 1, "1".to_string()).unwrap();
         model.set_user_input(0, 2, 1, "=A1*2".to_string()).unwrap();
         model.new_sheet();

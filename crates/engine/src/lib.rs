@@ -87,10 +87,12 @@ mod shown_cells;
 mod sort_header;
 #[cfg(test)]
 mod spare_room_tests;
+mod stale_temps;
 mod streamed_write;
 mod style_growth;
 #[cfg(test)]
 mod subtotal_tables_tests;
+mod table_cells;
 mod table_columns;
 mod table_fill;
 mod table_formula;
@@ -110,6 +112,7 @@ mod text_inputs;
 mod text_losses;
 mod text_numbers;
 mod text_preview;
+mod text_runs;
 mod text_source;
 mod text_split;
 mod text_to_columns;

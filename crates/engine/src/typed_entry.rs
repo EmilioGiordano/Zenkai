@@ -147,7 +147,7 @@ impl Workbook {
             Some(CellWrite {
                 input,
                 format: Some(code),
-            }) => self.as_one_undo_step(|book| {
+            }) => self.as_one_undo_step_or_nothing(|book| {
                 book.without_counting(|book| {
                     book.set_number_format(sheet, Range::single(pos), &code)
                 })?;
@@ -225,7 +225,7 @@ impl Workbook {
                 })
                 .collect()
         };
-        self.as_one_undo_step(|book| {
+        self.as_one_undo_step_or_nothing(|book| {
             book.without_counting(|book| {
                 formatted.into_iter().try_for_each(|(code, cells)| {
                     covering_rectangles(cells)

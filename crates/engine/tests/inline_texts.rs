@@ -19,6 +19,7 @@ const STRINGS_PART: &str = "xl/sharedStrings.xml";
 const TYPES_PART: &str = "[Content_Types].xml";
 const LINKS_PART: &str = "xl/_rels/workbook.xml.rels";
 const EDITED_PART: &str = "xl/worksheets/sheet1.xml";
+const OTHER_PART: &str = "xl/worksheets/sheet2.xml";
 const EDITED: SheetId = SheetId(0);
 const OTHER: SheetId = SheetId(1);
 
@@ -308,5 +309,261 @@ fn a_file_the_part_does_not_fit_in_is_written_whole_by_the_next_save() {
     );
     assert_eq!(parts(&path), before);
     assert!(dropped_by_saving(&book, &path).contains(&Unsupported::Comments));
+    assert_reads_the_same(&book, &path);
+}
+
+const BOLD_WORD: &str = concat!(
+    r#"<r><t xml:space="preserve">Edited </t></r>"#,
+    r#"<r><rPr><b/><sz val="11"/><color rgb="FFFF0000"/></rPr><t>2</t></r>"#
+);
+
+// A3 and A4 show the same text, and only A3 holds a word in bold.
+fn source_with_a_bold_word(dir: &Path) -> PathBuf {
+    let path = source(dir, |sheet| {
+        sheet.write_string(3, 0, "Edited 2").unwrap();
+        sheet.insert_note(1, 1, &Note::new("checked")).unwrap();
+    });
+    let mut parts = parts(&path);
+    let (_, sheet) = parts
+        .iter_mut()
+        .find(|(name, _)| name == EDITED_PART)
+        .unwrap();
+    let plain = "<is><t>Edited 2</t></is>";
+    let xml = String::from_utf8(sheet.clone()).unwrap();
+    assert_eq!(xml.matches(plain).count(), 2);
+    *sheet = xml
+        .replacen(plain, &format!("<is>{BOLD_WORD}</is>"), 1)
+        .into_bytes();
+    write_parts(&path, &parts);
+    path
+}
+
+// The <si> of the shared string a cell of a part names.
+fn shared_item(parts: &[Part], part: &str, cell: &str) -> String {
+    let sheet = text(parts, part);
+    let sheet = roxmltree::Document::parse(&sheet).unwrap();
+    let cell = sheet
+        .descendants()
+        .find(|node| node.attribute("r") == Some(cell))
+        .unwrap();
+    assert_eq!(cell.attribute("t"), Some("s"));
+    let value = cell.children().find(|node| node.has_tag_name("v")).unwrap();
+    let index: usize = value.text().unwrap().parse().unwrap();
+    let strings = text(parts, STRINGS_PART);
+    let list = roxmltree::Document::parse(&strings).unwrap();
+    let mut items = list.descendants().filter(|node| node.has_tag_name("si"));
+    let item = items.nth(index).unwrap();
+    strings[item.range()].to_string()
+}
+
+#[test]
+fn a_word_in_bold_stays_when_its_row_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source_with_a_bold_word(dir.path());
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(EDITED, at("D1"), "first").unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    let saved = parts(&path);
+    let bold = format!("<si>{BOLD_WORD}</si>");
+    let plain = "<si><t>Edited 2</t></si>";
+    assert_eq!(shared_item(&saved, EDITED_PART, "A3"), bold);
+    assert_eq!(shared_item(&saved, EDITED_PART, "A4"), plain);
+    assert_reads_the_same(&book, &path);
+
+    // Of the two, the one typed over is the only one that changes.
+    book.set_input(EDITED, at("A3"), "typed").unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    let typed = "<si><t>typed</t></si>";
+    assert_eq!(shared_item(&parts(&path), EDITED_PART, "A3"), typed);
+    book.undo().unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    assert_eq!(shared_item(&parts(&path), EDITED_PART, "A3"), bold);
+    assert_eq!(shared_item(&parts(&path), EDITED_PART, "A4"), plain);
+    assert_reads_the_same(&book, &path);
+}
+
+// Typed where the only equal text of the file, and where the last one, holds a word in bold.
+#[test]
+fn a_text_typed_like_one_with_a_word_in_bold_is_plain() {
+    for also_plain in ["", "A2"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source_with_a_bold_word(dir.path());
+        let mut listed = parts(&path);
+        let (_, sheet) = listed
+            .iter_mut()
+            .find(|(name, _)| name == EDITED_PART)
+            .unwrap();
+        let xml = String::from_utf8(sheet.clone()).unwrap();
+        let mut xml = xml.replace("<is><t>Edited 2</t></is>", "<is><t>other</t></is>");
+        if also_plain == "A2" {
+            xml = xml.replace("<is><t>Edited 1</t></is>", "<is><t>Edited 2</t></is>");
+        }
+        *sheet = xml.into_bytes();
+        write_parts(&path, &listed);
+
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.set_input(EDITED, at("D1"), "Edited 2").unwrap();
+        assert_eq!(dropped_by_saving(&book, &path), []);
+        let saved = parts(&path);
+        let plain = "<si><t>Edited 2</t></si>";
+        assert_eq!(shared_item(&saved, EDITED_PART, "D1"), plain);
+        let bold = format!("<si>{BOLD_WORD}</si>");
+        assert_eq!(shared_item(&saved, EDITED_PART, "A3"), bold);
+        assert_reads_the_same(&book, &path);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Before {
+    Opened,
+    Saved,
+    Reopened,
+}
+
+// Edited holds a word in bold, and Other a secret with one and a plain secret.
+fn source_with_a_secret_sheet(dir: &Path) -> PathBuf {
+    let path = source_with_a_bold_word(dir);
+    let mut listed = parts(&path);
+    let secret =
+        r#"<is><r><t xml:space="preserve">SECRET </t></r><r><rPr><b/></rPr><t>word</t></r></is>"#;
+    for (part, old, new) in [
+        (
+            EDITED_PART,
+            "<is><t>Edited 2</t></is>",
+            "<is><t>other</t></is>",
+        ),
+        (OTHER_PART, "<is><t>Other 1</t></is>", secret),
+        (
+            OTHER_PART,
+            "<is><t>Other 2</t></is>",
+            "<is><t>SECRET plain</t></is>",
+        ),
+    ] {
+        let (_, sheet) = listed.iter_mut().find(|(name, _)| name == part).unwrap();
+        let xml = String::from_utf8(sheet.clone()).unwrap();
+        assert_eq!(xml.matches(old).count(), 1, "{old}");
+        *sheet = xml.replace(old, new).into_bytes();
+    }
+    write_parts(&path, &listed);
+    path
+}
+
+fn holds_a_secret(path: &Path) -> bool {
+    parts(path)
+        .iter()
+        .any(|(_, content)| String::from_utf8_lossy(content).contains("SECRET"))
+}
+
+// What a text typed in a reopened file is saved as.
+fn item_typed_after_a_reopen(path: &Path, typed: &str) -> String {
+    let copy = path.with_file_name("reopened.xlsx");
+    std::fs::copy(path, &copy).unwrap();
+    let mut book = open_xlsx(&copy).unwrap().workbook;
+    book.set_input(EDITED, at("D2"), typed).unwrap();
+    assert_eq!(dropped_by_saving(&book, &copy), []);
+    shared_item(&parts(&copy), EDITED_PART, "D2")
+}
+
+#[test]
+fn a_word_in_bold_stays_when_a_deleted_sheet_takes_its_texts_out_of_the_file() {
+    let bold = format!("<si>{BOLD_WORD}</si>");
+    let bold_secret = r#"<r><rPr><b/></rPr><t>word</t></r></si>"#;
+    for before in [Before::Opened, Before::Saved, Before::Reopened] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source_with_a_secret_sheet(dir.path());
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        if !matches!(before, Before::Opened) {
+            book.set_input(OTHER, at("D1"), "listed").unwrap();
+            assert_eq!(dropped_by_saving(&book, &path), []);
+            assert!(text(&parts(&path), STRINGS_PART).contains(bold_secret));
+        }
+        if matches!(before, Before::Reopened) {
+            book = open_xlsx(&path).unwrap().workbook;
+        }
+        book.set_input(EDITED, at("D1"), "first").unwrap();
+        assert!(holds_a_secret(&path));
+        book.delete_sheet(OTHER).unwrap();
+        assert_eq!(dropped_by_saving(&book, &path), [], "{before:?}");
+        assert!(!holds_a_secret(&path), "{before:?}");
+        assert_eq!(shared_item(&parts(&path), EDITED_PART, "A3"), bold);
+        let typed = item_typed_after_a_reopen(&path, "Edited 2");
+        assert_eq!(typed, "<si><t>Edited 2</t></si>", "{before:?}");
+    }
+}
+
+#[test]
+fn a_word_in_bold_comes_back_with_the_sheet_an_undo_restores() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source_with_a_secret_sheet(dir.path());
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(EDITED, at("D1"), "first").unwrap();
+    book.delete_sheet(OTHER).unwrap();
+    dropped_by_saving(&book, &path);
+    assert!(!holds_a_secret(&path));
+    book.undo().unwrap();
+    dropped_by_saving(&book, &path);
+    let strings = text(&parts(&path), STRINGS_PART);
+    assert!(strings.contains("<rPr><b/></rPr><t>word</t>"), "{strings}");
+    let typed = item_typed_after_a_reopen(&path, "SECRET word");
+    assert_eq!(typed, "<si><t>SECRET word</t></si>");
+}
+
+// The first save copies the other sheet, whose plain text is then read beside the bold one.
+#[test]
+fn a_plain_text_copied_beside_one_with_a_word_in_bold_stays_plain() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source_with_a_bold_word(dir.path());
+    let mut listed = parts(&path);
+    let (_, sheet) = listed
+        .iter_mut()
+        .find(|(name, _)| name == OTHER_PART)
+        .unwrap();
+    let xml = String::from_utf8(sheet.clone()).unwrap();
+    let same = xml.replace("<is><t>Other 2</t></is>", "<is><t>Edited 2</t></is>");
+    assert_ne!(same, xml);
+    *sheet = same.into_bytes();
+    write_parts(&path, &listed);
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(EDITED, at("D1"), "first").unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(OTHER, at("D1"), "second").unwrap();
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    let saved = parts(&path);
+    let plain = "<si><t>Edited 2</t></si>";
+    assert_eq!(shared_item(&saved, OTHER_PART, "A3"), plain);
+    let bold = format!("<si>{BOLD_WORD}</si>");
+    assert_eq!(shared_item(&saved, EDITED_PART, "A3"), bold);
+    assert_reads_the_same(&book, &path);
+}
+
+#[test]
+fn a_word_in_bold_stays_in_a_file_written_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source_with_a_bold_word(dir.path());
+    let mut listed = parts(&path);
+    let (_, types) = listed
+        .iter_mut()
+        .find(|(name, _)| name == TYPES_PART)
+        .unwrap();
+    let as_another_part =
+        r#"<Override PartName="/xl/sharedStrings.xml" ContentType="application/xml"/></Types>"#;
+    *types = String::from_utf8(types.clone())
+        .unwrap()
+        .replace("</Types>", as_another_part)
+        .into_bytes();
+    write_parts(&path, &listed);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(EDITED, at("D1"), "first").unwrap();
+    let refused = save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap());
+    assert!(
+        matches!(refused, Err(EngineError::SheetListNotCopied { .. })),
+        "{refused:?}"
+    );
+    assert!(dropped_by_saving(&book, &path).contains(&Unsupported::Comments));
+    let saved = parts(&path);
+    let bold = format!("<si>{BOLD_WORD}</si>");
+    assert_eq!(shared_item(&saved, EDITED_PART, "A3"), bold);
     assert_reads_the_same(&book, &path);
 }

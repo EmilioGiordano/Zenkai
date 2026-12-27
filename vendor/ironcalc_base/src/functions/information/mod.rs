@@ -3,13 +3,14 @@ mod isomitted;
 use crate::{
     arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES},
     calc_result::CalcResult,
+    cast::calc_result_to_array_node,
     expressions::{
         parser::{ArrayNode, Node},
         token::Error,
         types::CellReferenceIndex,
         utils::number_to_column,
     },
-    functions::lift::ElementError,
+    functions::{lift::ElementError, lookup_and_reference::array_node_to_calc_result},
     get_all_timezones,
     model::{Model, ParsedDefinedName},
     types::Cell,
@@ -532,7 +533,32 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        let type_text = match self.get_string(&args[0], cell) {
+        let type_text = match self.evaluate_node_in_context(&args[0], cell) {
+            CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+            type_text => type_text,
+        };
+        if type_text.is_range_or_array() {
+            return self.lift_values(vec![type_text], cell, |model, types| {
+                let type_text = array_node_to_calc_result(types[0], cell);
+                Ok(calc_result_to_array_node(model.info(type_text, cell)))
+            });
+        }
+        if matches!(&type_text, CalcResult::String(text) if text.eq_ignore_ascii_case("TIMEZONES"))
+        {
+            let mut tzs = get_all_timezones();
+            tzs.sort();
+            let list: Vec<Vec<ArrayNode>> = tzs
+                .into_iter()
+                .map(|name| vec![ArrayNode::String(name.to_string())])
+                .collect();
+            return CalcResult::Array(list);
+        }
+        self.info(type_text, cell)
+    }
+
+    // The types that give one value, all but the list of timezones.
+    fn info(&mut self, type_text: CalcResult, cell: CellReferenceIndex) -> CalcResult {
+        let type_text = match self.cast_to_string(type_text, cell) {
             Ok(s) => s.to_uppercase(),
             Err(e) => return e,
         };
@@ -554,15 +580,6 @@ impl<'a> Model<'a> {
             "RELEASE" => CalcResult::String(release.to_string()),
             "SYSTEM" => CalcResult::String(get_system()),
             "TIMEZONE" => CalcResult::String(self.get_timezone()),
-            "TIMEZONES" => {
-                let mut tzs = get_all_timezones();
-                tzs.sort();
-                let list: Vec<Vec<ArrayNode>> = tzs
-                    .into_iter()
-                    .map(|name| vec![ArrayNode::String(name.to_string())])
-                    .collect();
-                CalcResult::Array(list)
-            }
             _ => CalcResult::Error {
                 error: Error::VALUE,
                 origin: cell,

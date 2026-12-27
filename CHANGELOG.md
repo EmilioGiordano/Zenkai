@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Undoing the insertion of several columns beside a very long formatted column gives back the memory their cells took. Before, Zenkai kept it until the workbook was closed.
   ([#925](https://github.com/EmilioGiordano/Zenkai/issues/925))
 
+### Rows, columns and sheets
+
+- Zenkai no longer stops for a moment after each edit on a sheet where a great many rows have their own height or are hidden: the sizes of the sheet are laid out again only when an edit changes one. Going back to a sheet already seen is faster too.
+  ([#358](https://github.com/EmilioGiordano/Zenkai/issues/358))
+
 ## [0.1.5]
 
 ### Files and saving
