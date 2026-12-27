@@ -5,7 +5,7 @@ use zenkai_engine::{Engine, Operation};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, Range};
 
-use super::paste_special_run::{CancelPaste, PasteKind, Pasting};
+use super::paste_special_run::{CancelPaste, PasteKind, Pasting, Stage};
 use super::remove_duplicates::{Duplicates, Origin};
 use super::{Severity, Workspace};
 use crate::actions::{
@@ -26,6 +26,7 @@ const TAB_STOPS_AFTER_CUT: usize = 3;
 
 pub(super) struct PasteSpecialDialog {
     pub(super) state: State,
+    origin: Origin,
     clip: Arc<InternalClip>,
     pub(super) focus: FocusHandle,
     pub(super) group_focus: FocusHandle,
@@ -39,12 +40,14 @@ pub(super) struct PasteSpecialDialog {
 impl PasteSpecialDialog {
     pub(super) fn new(
         state: State,
+        origin: Origin,
         clip: Arc<InternalClip>,
         cx: &mut Context<Workspace>,
     ) -> PasteSpecialDialog {
         let cut = state.is_cut();
         PasteSpecialDialog {
             state,
+            origin,
             focus: cx.focus_handle(),
             group_focus: cx.focus_handle().tab_stop(true),
             operation_focus: cx.focus_handle().tab_stop(!cut),
@@ -93,7 +96,11 @@ impl Workspace {
             self.notify(Severity::Info, t!("notice.paste_special_empty"), cx);
             return;
         };
-        let dialog = PasteSpecialDialog::new(State::new(clip.cut), clip, cx);
+        let Some(document) = self.documents.active() else {
+            return;
+        };
+        let origin = Origin::of(document, self.grid.read(cx).selection());
+        let dialog = PasteSpecialDialog::new(State::new(clip.cut), origin, clip, cx);
         window.focus(&dialog.group_focus, cx);
         self.paste_special = Some(dialog);
         cx.notify();
@@ -204,15 +211,42 @@ impl Workspace {
     // The dialog as it was, for a warning that was cancelled: the choices kept, the ring on OK.
     pub(super) fn reopen_paste_special(
         &mut self,
-        state: State,
-        clip: Arc<InternalClip>,
+        pasting: Pasting,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dialog = PasteSpecialDialog::new(state, clip, cx);
+        let Pasting {
+            state,
+            origin,
+            clip,
+            ..
+        } = pasting;
+        let dialog = PasteSpecialDialog::new(state, origin, clip, cx);
         window.focus(&dialog.ok_focus, cx);
         self.paste_special = Some(dialog);
         cx.notify();
+    }
+
+    // Where the dialog, or the warning that took its place, was opened.
+    pub(super) fn paste_special_window_origin(&self) -> Option<&Origin> {
+        match (&self.paste_special, &self.paste_run) {
+            (Some(dialog), _) => Some(&dialog.origin),
+            (None, Some(run)) if matches!(run.stage, Stage::Alert(_)) => Some(&run.pasting.origin),
+            _ => None,
+        }
+    }
+
+    // They belong to the sheet they were opened on. A paste already running goes on, or stops
+    // with a notice of its own.
+    pub(super) fn drop_paste_special_windows(&mut self) {
+        self.paste_special = None;
+        if self
+            .paste_run
+            .as_ref()
+            .is_some_and(|run| matches!(run.stage, Stage::Alert(_)))
+        {
+            self.paste_run = None;
+        }
     }
 
     fn change_paste_special(&mut self, change: impl FnOnce(&mut State), cx: &mut Context<Self>) {

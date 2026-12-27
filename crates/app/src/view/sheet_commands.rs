@@ -104,8 +104,8 @@ impl Workspace {
         self.active_sheet() == Some(sheet)
     }
 
-    // What the Tab color card and the Unhide dialog chose from a sheet list that has changed
-    // since cannot be applied, as the sheets they name may have moved: they close with no change.
+    // What was opened over a sheet list that has changed since cannot be applied, as the sheets
+    // it names may have moved: it closes with no change.
     pub(super) fn close_sheet_dialogs_gone_stale(&mut self, generation: u64, version: u64) {
         let stale = self
             .tab_color
@@ -126,7 +126,13 @@ impl Workspace {
         if move_copy_stale {
             self.move_copy = None;
         }
-        self.refocus_grid |= stale || unhide_stale || move_copy_stale;
+        let paste_stale = self
+            .paste_special_window_origin()
+            .is_some_and(|origin| origin.sheets_changed(generation, version));
+        if paste_stale {
+            self.drop_paste_special_windows();
+        }
+        self.refocus_grid |= stale || unhide_stale || move_copy_stale || paste_stale;
     }
 
     // A sheet that would be the last visible one is never deleted, as in Excel.

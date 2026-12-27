@@ -3348,6 +3348,7 @@ impl Workspace {
         self.tab_color = None;
         self.unhide = None;
         self.move_copy = None;
+        self.drop_paste_special_windows();
         self.duplicates = remove_duplicates::Duplicates::Idle;
         self.reset_text_columns();
         self.reset_goal_seek(window, cx);
