@@ -82,6 +82,7 @@ use crate::parallel::{Job, Open, ReadPlan, SheetStreams, SheetTask};
 use crate::sheet_stream::{StreamedSheet, Tuning, stream_config, stream_worksheet};
 use crate::stream::{
     Budgets, CHUNK_BYTES, CompressedMeter, Counted, PartUse, read_part_if_checked,
+    read_sheet_to_inspect,
 };
 
 pub use stream::{has_checked_element, start_tag_names};
@@ -667,7 +668,7 @@ fn scan_archive<R: Read + Seek>(
         } else {
             PartUse::of(&entry_name, &part_loads)
         };
-        let (_, part, usage) = read_part_if_checked(
+        let (_, mut part, usage) = read_part_if_checked(
             archive,
             index,
             meter,
@@ -680,6 +681,11 @@ fn scan_archive<R: Read + Seek>(
         )?;
         if let Some(loads) = loads {
             budgets.check_importer_usage(usage.repeated(loads))?;
+        }
+        // What a save drops from a sheet can be a mere attribute, which no element name tells.
+        // Without a package that names its sheets the importer fails, so nothing is saved.
+        if part.is_empty() && count_cells && package_sheets.is_some() {
+            part = read_sheet_to_inspect(archive, index, meter, budgets)?;
         }
         inspect(&entry_name, &part)?;
     }
