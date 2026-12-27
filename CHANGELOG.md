@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A formula that builds an array larger than 1 GB now gives `#VALUE!`. That is about 40 whole columns of numbers, and the limit is the same on every computer. It also holds for what `CORREL` and other functions that pair two ranges, and regressions such as `LINEST`, read from a range.
   ([#233](https://github.com/EmilioGiordano/Zenkai/issues/233))
+- The limit of 1 GB is now for all the arrays that a formula holds at the same time, with the variables of `LET` and the values that wait for the rest of the formula, and not for each array alone. A formula that needs more gives `#VALUE!`. Each cell has its own limit, so its value does not depend on the cells that read it.
+  ([#810](https://github.com/EmilioGiordano/Zenkai/issues/810))
 
 ## [0.1.5]
 

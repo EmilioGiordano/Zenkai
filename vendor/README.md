@@ -1273,6 +1273,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   at their size (`Model::evaluate_range`, `src/arithmetic.rs`, `src/functions/macros.rs`), as
   one that grows reserves four elements for a single one. Stands on its own. Tests:
   `src/test/test_array_room.rs`.
+- The 1 GiB is for the arrays that a formula holds at once, and not for each one: `live_bytes` in
+  `src/model.rs` counts them, the arrays of LET variables, waiting operands and the result being
+  built included. `Model::evaluate_node_in_context` leaves only the value of a node counted once
+  it ends (`leave_only` in `src/array_room.rs`), and `Model::evaluate_formula_node` starts each
+  cell from 0, so a value does not depend on which formula evaluated the cell. What a node takes
+  is counted until it ends, so a function that is done with an argument before the next one (SUM,
+  MAX, AND, CONCAT and the like), with a step (REDUCE, SCAN, MAP, BYROW, BYCOL, MAKEARRAY,
+  CHOOSE) or with an element (`Model::lift_values`) must set `live_bytes` back, or formulas that
+  fit are refused. MULTINOMIAL and XIRR count one number for each cell of a range, blank or not.
+  A single text is not counted, nor what other limits cover: the values of names that are kept,
+  the indexes and the bodies of LAMBDAs. Neither are the cells that wait for each other, each
+  with its own limit. Needs the patch above. Tests: `src/test/test_live_bytes.rs`.
+- MAP, REDUCE, SCAN and MAKEARRAY move their values into the parameters of the LAMBDA instead of
+  copying them (`src/functions/logical/lambda.rs`). Stands on its own. Test: the steps of REDUCE
+  in `src/test/test_live_bytes.rs`.
 - The `errors` test of `src/test/user_model/test_to_from_bytes.rs` checks only IronCalc's
   `Error parsing workbook: ` prefix, since bitcode replaces its reason with `bitcode error`
   without debug assertions, so the test failed under `cargo test --release`. Stands on its own.
