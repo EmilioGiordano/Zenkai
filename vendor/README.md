@@ -2332,8 +2332,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`evaluate_argument` in `src/reference_operand.rs`; the choices and XLOOKUP take how to read what
   they give, in `src/functions/logical`, `src/functions/lookup_and_reference/mod.rs` and
   `src/functions/xlookup.rs`). Tests: `src/test/test_aggregates_over_arrays.rs`.
-- AVERAGE, AND, OR and XOR leave out the text of a cell that a name, a variable of LET, INDEX, XLOOKUP
-  or a choice such as IF or CHOOSE gives, as Excel does, and AVERAGE its boolean too
+- AVERAGE, AND, OR and XOR leave out the text of a cell that a name of one cell, a variable of LET, INDEX,
+  XLOOKUP or a choice such as IF or CHOOSE gives, as Excel does, and AVERAGE its boolean too
   (`evaluate_to_noted_cell` in `src/functions/logical/let.rs`). Needs the patch that notes the cell of
   a variable. Test: `src/test/test_text_of_a_given_cell.rs`.
 - A plain formula typed while a name pointed at one cell takes the cell of its row or column once the

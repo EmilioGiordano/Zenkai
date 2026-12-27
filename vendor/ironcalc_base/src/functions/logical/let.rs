@@ -114,6 +114,7 @@ impl<'a> Model<'a> {
             Function::If => self.if_reading(args, cell, Self::evaluate_noting_cell),
             Function::Ifs => self.ifs_reading(args, cell, Self::evaluate_noting_cell),
             Function::Switch => self.switch_reading(args, cell, Self::evaluate_noting_cell),
+            Function::Choose => self.choose_reading(args, cell, Self::evaluate_chosen),
             Function::Index => {
                 let picked = self.index_reading(args, cell);
                 self.value_noting_cell(picked)
@@ -126,6 +127,17 @@ impl<'a> Model<'a> {
         };
         self.count_work_of(&value);
         value
+    }
+
+    // CHOOSE gives the reference of a cell or range it is given; this adds the cell that a name, a
+    // variable or a function gives.
+    fn evaluate_chosen(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        match node.without_parentheses() {
+            Node::DefinedNameKind(_)
+            | Node::NamedVariableKind { .. }
+            | Node::FunctionKind { .. } => self.evaluate_to_noted_cell(node, cell),
+            _ => self.evaluate_node_with_reference(node, cell),
+        }
     }
 
     // The cell instead of its value where there is one, and the same value anywhere else.
