@@ -148,6 +148,8 @@ mod paste_fill_paths;
 mod paste_special_alert;
 mod paste_special_check;
 mod paste_special_dialog;
+#[cfg(test)]
+mod paste_special_letter_paths;
 mod paste_special_render;
 mod paste_special_run;
 mod paste_special_warning;
