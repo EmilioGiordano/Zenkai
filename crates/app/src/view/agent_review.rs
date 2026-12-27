@@ -119,10 +119,10 @@ impl Workspace {
         sheet: SheetId,
         window: &mut Window,
         cx: &mut Context<Self>,
-        edit: impl FnOnce(&mut Workbook) -> Result<Vec<Range>, EngineError> + Send + 'static,
+        edit: impl FnOnce(&mut Workbook, SheetId) -> Result<Vec<Range>, EngineError> + Send + 'static,
     ) -> bool {
-        self.edit(window, cx, move |workbook| {
-            let written = edit(workbook)?;
+        self.edit_on(sheet, window, cx, move |workbook, sheet| {
+            let written = edit(workbook, sheet)?;
             workbook.log_overwritten(sheet, written);
             Ok(())
         })

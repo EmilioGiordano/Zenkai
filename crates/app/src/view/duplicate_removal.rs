@@ -43,7 +43,7 @@ impl Workspace {
         let sheet = origin.sheet;
         let slot = Slot::new();
         let left_by_edit = slot.clone();
-        let queued = self.edit(window, cx, move |workbook| {
+        let queued = self.edit_on(sheet, window, cx, move |workbook, sheet| {
             match workbook.remove_duplicate_rows(sheet, range, headers, &columns) {
                 Ok(rows) => {
                     left_by_edit.fill(Outcome::Done(rows));

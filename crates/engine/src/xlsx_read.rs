@@ -30,6 +30,7 @@ use crate::preflight::run_with_engine_stack;
 use crate::saved::OpenedParts;
 use crate::sheet_elements::ElementBudget;
 use crate::sheet_settings::{self, SheetSettings};
+use crate::text_runs::TextRuns;
 use crate::workbook::{read_book, read_book_fast, read_book_streaming};
 
 // The sheets of a workbook that is not open, read from its package metadata alone.
@@ -72,6 +73,7 @@ pub(crate) struct ReadBeside {
     pub(crate) tables: Vec<Option<Vec<SheetTablePart>>>,
     pub(crate) links: CarriedLinks,
     pub(crate) details: DocumentDetails,
+    pub(crate) text_runs: TextRuns,
 }
 
 pub(crate) struct FileRead {
@@ -141,6 +143,7 @@ pub(crate) fn read_xlsx_file(
                 tables: Vec::new(),
                 links,
                 details: read_details(Cursor::new(bytes)),
+                text_runs: TextRuns::default(),
             },
             parts: None,
         })
@@ -277,7 +280,7 @@ fn read_streaming(
 ) -> Result<FileRead, ReadError> {
     let found: Found = Mutex::new(Vec::new());
     let inspect = |part: &str, data: &[u8]| inspect_part(&found, part, data);
-    let opened = tracing::info_span!("open_read_streaming")
+    let mut opened = tracing::info_span!("open_read_streaming")
         .in_scope(|| {
             run_with_engine_stack(|| Ok(read_book_streaming(path, name, &inspect, cancel)))
         })
@@ -326,6 +329,7 @@ fn read_streaming(
             DocumentDetails::default()
         }
     };
+    let text_runs = TextRuns::new(std::mem::take(&mut opened.layout.text_runs));
     Ok(FileRead {
         read: ReadBook {
             book: opened.book,
@@ -337,6 +341,7 @@ fn read_streaming(
             tables: opened.sheet_tables,
             links,
             details,
+            text_runs,
         },
         parts: Some(OpenedParts {
             layout: opened.layout,

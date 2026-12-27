@@ -1865,7 +1865,8 @@ impl Workbook {
             tracing::info_span!("open_engine_model").in_scope(|| engine_model(book, cancel))?;
         let carried = carried_by_position(&model, beside.settings, beside.tables)
             .with_links(beside.links)
-            .with_details(beside.details);
+            .with_details(beside.details)
+            .with_text_runs(beside.text_runs);
         let saved = SavedSlot::default();
         saved.set_known(known);
         if let Some(file) = file {

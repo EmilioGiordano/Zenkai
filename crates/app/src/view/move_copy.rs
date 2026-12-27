@@ -187,7 +187,7 @@ impl Workspace {
         let (from, row) = (dialog.sheet, dialog.selected);
         if dialog.copy {
             let to = sheet_tabs::copy_slot(&listed, sheets, row);
-            if self.edit(window, cx, move |wb| {
+            if self.edit_on(from, window, cx, move |wb, from| {
                 wb.as_one_undo_step(|wb| {
                     wb.duplicate_sheet(from)?;
                     wb.move_sheet(SheetId(from.0 + 1), to)
@@ -200,7 +200,7 @@ impl Workspace {
             let Some(to) = sheet_tabs::move_slot(&listed, from, sheets, row) else {
                 return;
             };
-            if self.edit(window, cx, move |wb| wb.move_sheet(from, to))
+            if self.edit_on(from, window, cx, move |wb, from| wb.move_sheet(from, to))
                 && let Some(document) = self.documents.active_mut()
             {
                 document.show_sheet_after_edit(SheetId(to));

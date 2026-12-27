@@ -33,6 +33,7 @@ use crate::sheet_elements::{
 use crate::sheet_zoom::zoom_of;
 use crate::table_columns::lost_columns;
 use crate::table_shift::{SheetTables, move_other_sheet, move_same_sheet};
+use crate::text_runs::TextRuns;
 
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COLUMN: u32 = 16_384;
@@ -541,9 +542,18 @@ pub struct Carried {
     links: CarriedLinks,
     // For a save that copies no part, even when the file they came from is gone.
     details: Arc<DocumentDetails>,
+    text_runs: TextRuns,
 }
 
 impl Carried {
+    pub(crate) fn with_text_runs(self, text_runs: TextRuns) -> Carried {
+        Carried { text_runs, ..self }
+    }
+
+    pub(crate) fn text_runs(&self) -> &TextRuns {
+        &self.text_runs
+    }
+
     pub(crate) fn with_links(self, links: CarriedLinks) -> Carried {
         Carried { links, ..self }
     }
@@ -591,6 +601,7 @@ impl Carried {
             moves: HashMap::new(),
             links: CarriedLinks::default(),
             details: Arc::default(),
+            text_runs: TextRuns::default(),
         }
     }
 

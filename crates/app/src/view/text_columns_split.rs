@@ -106,7 +106,7 @@ impl Workspace {
         let slot = SplitSlot::new();
         let filled = slot.clone();
         let mut session = std::mem::take(&mut self.text_columns);
-        let queued = self.edit(window, cx, move |workbook| {
+        let queued = self.edit_on(sheet, window, cx, move |workbook, sheet| {
             run_split(workbook, sheet, &job, &stop, &filled)
         });
         if !queued {
