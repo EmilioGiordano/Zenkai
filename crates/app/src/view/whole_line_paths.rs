@@ -501,4 +501,6 @@ fn the_visible_cells_of_a_column_paste_at_any_row(cx: &mut TestAppContext) {
     app.press("ctrl-v");
     let pasted = ["C7", "C8", "C9", "C10"].map(|cell| app.input(cell));
     assert_eq!(pasted, ["one", "two", "five", ""]);
+    let selected = app.update(|workspace, cx| workspace.selected_areas(cx));
+    assert_eq!(selected, [range("C7:C9")]);
 }

@@ -3042,9 +3042,12 @@ impl Workspace {
                 (height, width)
             }
         };
+        let (rows, cols) = internal
+            .as_ref()
+            .map_or((height, width), |clip| clip.pasted_extent());
         let end = CellPos::new(
-            origin.row.offset(i64::from(height.saturating_sub(1))),
-            origin.col.offset(i64::from(width.saturating_sub(1))),
+            origin.row.offset(i64::from(rows.saturating_sub(1))),
+            origin.col.offset(i64::from(cols.saturating_sub(1))),
         );
         let cut = internal.as_ref().is_some_and(|clip| clip.cut);
         let action = if cut {

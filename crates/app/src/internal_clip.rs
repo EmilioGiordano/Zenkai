@@ -149,10 +149,9 @@ impl InternalClip {
         }
     }
 
-    // Blocks past the sheet edge would clamp onto the same cells. A single block keeps
-    // the engine's own handling of the edge. Whole lines are as long as the sheet, as Excel
-    // pastes them only from row 1 or column A; without their hidden cells they paste anywhere.
-    pub fn runs_past_the_edge_at(&self, origin: CellPos) -> bool {
+    // The rows and columns a paste takes up. Whole lines that leave hidden cells out are no longer
+    // as long as the sheet: they end where their values do.
+    pub fn pasted_extent(&self) -> (u32, u16) {
         let (mut rows, mut cols) = (self.shape.row_count(), self.shape.col_count());
         if self.range.rows() == MAX_ROWS && rows < MAX_ROWS {
             rows = self.cells.row_count();
@@ -160,6 +159,14 @@ impl InternalClip {
         if self.range.cols() == MAX_COLS && cols < MAX_COLS {
             cols = self.cells.col_count();
         }
+        (rows, cols)
+    }
+
+    // Blocks past the sheet edge would clamp onto the same cells. A single block keeps
+    // the engine's own handling of the edge. Whole lines are as long as the sheet, as Excel
+    // pastes them only from row 1 or column A; without their hidden cells they paste anywhere.
+    pub fn runs_past_the_edge_at(&self, origin: CellPos) -> bool {
+        let (rows, cols) = self.pasted_extent();
         let whole_lines_off_the_edge = is_whole_line(self.range)
             && (origin.row.get() + rows > MAX_ROWS
                 || u32::from(origin.col.get()) + u32::from(cols) > u32::from(MAX_COLS));
