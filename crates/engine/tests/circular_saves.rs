@@ -736,3 +736,39 @@ fn an_array_formula_that_shows_the_error_is_saved_as_0() {
         assert_shown(&open(&path, reader), &shown, "array");
     }
 }
+
+#[test]
+fn an_array_over_the_cell_that_sizes_it_shows_the_same_once_reopened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_with(dir.path(), BARE);
+    let mut cells = vec![(MAIN, "B1".to_string(), "3".to_string())];
+    cells.extend((3..=8).map(|row| {
+        let sum = format!("=SUM(B$1,E{})", row + 2);
+        (MAIN, format!("C{row}"), sum)
+    }));
+    for row in 5..=8 {
+        cells.push((MAIN, format!("D{row}"), "=SEQUENCE(B$8)".to_string()));
+        cells.push((MAIN, format!("E{row}"), "=SEQUENCE(C$8)".to_string()));
+    }
+    let shown = [
+        (MAIN, "C6", "#CIRC!"),
+        (MAIN, "C7", "3"),
+        (MAIN, "C8", "3"),
+        (MAIN, "E8", "#CIRC!"),
+        (MAIN, "E9", ""),
+        (MAIN, "E10", ""),
+    ];
+    for is_reversed in [false, true] {
+        let mut book = open(&path, XlsxReader::Fast);
+        for (sheet, cell, text) in &cells {
+            book.set_input(*sheet, at(cell), text).unwrap();
+        }
+        cells.reverse();
+        assert_shown(&book, &shown, &format!("typed, reversed {is_reversed}"));
+        let saved = dir.path().join(format!("saved-{is_reversed}.xlsx"));
+        save(&book, &saved, SaveTarget::Copy);
+        for reader in READERS {
+            assert_shown(&open(&saved, reader), &shown, &format!("{reader:?}"));
+        }
+    }
+}
