@@ -401,25 +401,53 @@ mod tests {
         assert!(matches!(link_references("nothing here"), Cow::Borrowed(_)));
     }
 
+    // Eight times the size takes a linear scan about 8 times as long and a quadratic one about
+    // 64, however slow the machine is; the fastest of several runs leaves out its pauses.
+    fn grows_linearly(small: usize, make: impl Fn(usize) -> String, scan: impl Fn(&str)) -> bool {
+        let (short, long) = (make(small), make(small * 8));
+        let time = |input: &str| {
+            let started = std::time::Instant::now();
+            scan(input);
+            started.elapsed()
+        };
+        let fastest = |input: &str| time(input).min(time(input));
+        (0..3).any(|_| fastest(&long) < fastest(&short) * 24)
+    }
+
     #[test]
     fn long_hostile_input_is_scanned_in_linear_time() {
-        let size = 200_000;
-        let inputs = [
-            "<".repeat(size),
-            " ".repeat(size),
-            "' ".repeat(size / 2),
-            format!("'{}", "a".repeat(size)),
-            format!(" '{}", "a b ".repeat(size / 4)),
-            "`` ` ".repeat(size / 4),
-            "](".repeat(size / 2),
-            "Sales!B4 ".repeat(size / 9),
+        let inputs: [fn(usize) -> String; 8] = [
+            |size| "<".repeat(size),
+            |size| " ".repeat(size),
+            |size| "' ".repeat(size / 2),
+            |size| format!("'{}", "a".repeat(size)),
+            |size| format!(" '{}", "a b ".repeat(size / 4)),
+            |size| "`` ` ".repeat(size / 4),
+            |size| "](".repeat(size / 2),
+            |size| "Sales!B4 ".repeat(size / 9),
         ];
-        let started = std::time::Instant::now();
-        for input in &inputs {
-            let _ = link_references(input);
-            let _ = split(input);
+        for make in inputs {
+            let start = make(20);
+            let links = |input: &str| {
+                let _ = link_references(input);
+            };
+            let pieces = |input: &str| {
+                let _ = split(input);
+            };
+            assert!(grows_linearly(12_500, make, links), "links of {start}");
+            assert!(grows_linearly(12_500, make, pieces), "pieces of {start}");
         }
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_quadratic_scan_is_told_from_a_linear_one() {
+        let quadratic = |input: &str| {
+            let pairs = input
+                .bytes()
+                .flat_map(|first| input.bytes().filter(move |second| *second == first));
+            std::hint::black_box(pairs.count());
+        };
+        assert!(!grows_linearly(500, |size| "a".repeat(size), quadratic));
     }
 
     #[test]
