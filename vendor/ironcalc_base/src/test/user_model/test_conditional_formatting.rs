@@ -586,7 +586,7 @@ fn cut_paste_cf_range_outside_moved_area_unchanged() {
 }
 
 #[test]
-fn cut_paste_cf_range_partial_overlap_unchanged() {
+fn cut_paste_takes_the_cut_part_of_a_cf_range() {
     let mut model = new_empty_user_model();
     // CF rule covers A1:A5, but we only cut A1:A3 (partial overlap)
     model
@@ -601,10 +601,9 @@ fn cut_paste_cf_range_partial_overlap_unchanged() {
         .paste_from_clipboard(0, (1, 1, 3, 1), &cp.data, true)
         .unwrap();
 
-    // CF range should be unchanged (partial overlap → no update)
     let list = model.get_conditional_formatting_list(0).unwrap();
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0].range, "A1:A5");
+    assert_eq!(list[0].range, "A4:A5 F11:F13");
 }
 
 #[test]

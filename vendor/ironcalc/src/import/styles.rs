@@ -171,13 +171,13 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
                     };
                 }
                 "b" => {
-                    b = true;
+                    b = get_bool(feature, "val");
                 }
                 "i" => {
-                    i = true;
+                    i = get_bool(feature, "val");
                 }
                 "strike" => {
-                    strike = true;
+                    strike = get_bool(feature, "val");
                 }
                 // ECMA-376 §18.8.29 (`name`): the `val` attribute is the font's typeface.
                 "name" => {
@@ -559,16 +559,16 @@ pub(super) fn parse_dxf(
                             f.color = get_color_indexed(feat, theme, indexed)?;
                         }
                         "b" => {
-                            f.b = Some(true);
+                            f.b = Some(get_bool(feat, "val"));
                         }
                         "i" => {
-                            f.i = Some(true);
+                            f.i = Some(get_bool(feat, "val"));
                         }
                         "u" => {
-                            f.u = Some(true);
+                            f.u = Some(feat.attribute("val") != Some("none"));
                         }
                         "strike" => {
-                            f.strike = Some(true);
+                            f.strike = Some(get_bool(feat, "val"));
                         }
                         "sz" => {
                             f.sz = Some(

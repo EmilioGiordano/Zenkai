@@ -459,6 +459,11 @@ impl Workspace {
             window.activate_window();
             return;
         }
+        // Nobody would see the notice of a refused text, so the text stops the close.
+        if !self.commit_open_edit(window, cx) && self.can_enter_text() {
+            window.activate_window();
+            return;
+        }
         if !goal.keeps_running() {
             self.park_active(window, cx);
         }

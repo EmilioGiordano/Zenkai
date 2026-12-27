@@ -1013,6 +1013,62 @@ fn test_underline_kinds_survive_a_round_trip() {
     assert_eq!(kinds, expected);
 }
 
+fn saved_and_read(workbook: ironcalc_base::types::Workbook) -> ironcalc_base::types::Workbook {
+    let mut model = Model::from_workbook(workbook, "en").unwrap();
+    model.evaluate();
+    let saved = ironcalc::export::save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    load_from_xlsx_bytes(&saved, "home", "en", "UTC").unwrap()
+}
+
+// `<b val="0"/>` says the text is not bold, as LibreOffice and others write it.
+#[test]
+fn test_a_font_says_what_it_is_not() {
+    let fonts = r#"<fonts count="5"><font><b val="0"/><i val="false"/><strike val="0"/></font><font><b val="1"/></font><font><i/></font><font><strike val="true"/></font><font/></fonts>"#;
+    let edited = example_with_style_list_replaced("fonts", fonts);
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let expected = [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (false, false, false),
+    ];
+    let of = |workbook: &ironcalc_base::types::Workbook| -> Vec<(bool, bool, bool)> {
+        let fonts = workbook.styles.fonts.iter();
+        fonts.map(|font| (font.b, font.i, font.strike)).collect()
+    };
+    assert_eq!(of(&workbook), expected);
+    assert_eq!(of(&saved_and_read(workbook)), expected);
+}
+
+// The Regular font style of a rule: it takes away what the cell has.
+#[test]
+fn test_the_font_of_a_rule_says_what_it_is_not() {
+    let dxfs = r#"<dxfs count="4"><dxf><font><b val="0"/><i val="0"/><strike val="0"/><u val="none"/></font></dxf><dxf><font><b/><i val="0"/><u/></font></dxf><dxf><font><strike/><u val="double"/></font></dxf><dxf><font><color rgb="FFFF0000"/></font></dxf></dxfs>"#;
+    let edited = example_with_part_edited("xl/styles.xml", |text| {
+        assert!(text.contains(r#"<dxfs count="0"/>"#));
+        text.replace(r#"<dxfs count="0"/>"#, dxfs)
+    });
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let expected = [
+        [Some(false); 4],
+        [Some(true), Some(false), None, Some(true)],
+        [None, None, Some(true), Some(true)],
+        [None; 4],
+    ];
+    let of = |workbook: &ironcalc_base::types::Workbook| -> Vec<[Option<bool>; 4]> {
+        let fonts = workbook.styles.dxfs.iter();
+        fonts
+            .map(|dxf| dxf.font.clone().unwrap())
+            .map(|font| [font.b, font.i, font.strike, font.u])
+            .collect()
+    };
+    assert_eq!(of(&workbook), expected);
+    assert_eq!(of(&saved_and_read(workbook)), expected);
+}
+
 #[test]
 fn test_fractional_font_sizes_survive_a_round_trip() {
     let fonts = r#"<fonts count="5"><font><sz val="10.5"/></font><font><sz val="NaN"/></font><font><sz val="-3"/></font><font><sz val="inf"/></font><font><sz val="0"/></font></fonts>"#;
@@ -1046,7 +1102,9 @@ fn test_row_heights_outside_excels_range_are_bounded() {
         let mut inserted = String::new();
         for (index, ht) in heights.iter().enumerate() {
             let row = 1_048_570 + index as i32;
-            inserted.push_str(&format!("<row r=\"{row}\" ht=\"{ht}\" customHeight=\"1\"/>"));
+            inserted.push_str(&format!(
+                "<row r=\"{row}\" ht=\"{ht}\" customHeight=\"1\"/>"
+            ));
         }
         format!("{}{}{}", &text[..end], inserted, &text[end..])
     });
