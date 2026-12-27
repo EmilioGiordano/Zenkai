@@ -117,12 +117,6 @@ fn a_fraction_alone_has_a_largest_numerator() {
 }
 
 #[test]
-fn a_digit_that_is_no_place_is_text() {
-    assert_eq!(shown(3.0, "0 5"), "3 5");
-    assert_eq!(shown(3.0, "0;1;0"), "3");
-}
-
-#[test]
 fn a_format_that_is_no_fraction_is_refused() {
     for format in [
         "# ?/?/?",
@@ -131,6 +125,9 @@ fn a_format_that_is_no_fraction_is_refused() {
         "m/5",
         "# ?/8 0",
         "0.0 ?/8",
+        "# 1/2",
+        "0.5",
+        "0E+5",
     ] {
         assert_eq!(shown(1.5, format), "#VALUE!", "{format}");
     }

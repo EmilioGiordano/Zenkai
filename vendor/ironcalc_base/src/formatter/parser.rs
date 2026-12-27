@@ -191,7 +191,6 @@ impl Parser {
         let mut is_time = false;
         let mut sub_second_digits = 0_u8;
         let mut slash = None;
-        let mut has_written_number = false;
         let mut denominator = None;
         let mut is_malformed = false;
 
@@ -296,10 +295,10 @@ impl Parser {
                     tokens.push(TextToken::Literal(value));
                 }
                 Token::Number(value) => {
-                    has_written_number = true;
+                    // Only the denominator of a fraction is written with its number.
                     if slash.is_some_and(|slash| slash + 1 == tokens.len()) {
                         denominator = Some(value);
-                    } else if last_token_is_digit {
+                    } else {
                         is_malformed = true;
                     }
                     tokens.push(TextToken::Text(value.to_string()));
@@ -463,7 +462,7 @@ impl Parser {
             return ParsePart::Error(ErrorPart {});
         }
         if is_date {
-            if is_number || has_written_number {
+            if is_number {
                 return ParsePart::Error(ErrorPart {});
             }
             ParsePart::Date(DatePart {
