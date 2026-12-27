@@ -826,9 +826,7 @@ impl Model<'_> {
             // CELL reads one cell of the reference, which its value would no longer name.
             if *kind == Function::Cell {
                 let reference = self.evaluate_reference_operand(&args[index], cell);
-                if let Some(node) = value_node(reference) {
-                    nodes[index] = node;
-                }
+                nodes[index] = value_node(reference).unwrap_or(Node::ErrorKind(Error::VALUE));
                 continue;
             }
             let value = self.evaluate_node_in_context(&args[index], cell);
