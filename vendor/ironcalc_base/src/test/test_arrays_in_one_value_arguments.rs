@@ -234,6 +234,87 @@ fn a_choice_gives_the_several_positions_it_holds() {
         ("SUM(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),B1:B2))", "30"),
         ("COUNT(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),{1,2}))", "2"),
         ("SUM(IF(TRUE,IF(TRUE,OFFSET(B1,ROW(B1:B3),0))))", "90"),
+        (
+            "ROUND(NPV(0.1,IF(TRUE,OFFSET(B1,ROW(B1:B3),0))),6)",
+            "73.027799",
+        ),
+        ("AND(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "#N/A"),
+        ("OR(CHOOSE(1,OFFSET(B1,ROW(B1:B3),0)))", "#N/A"),
+        ("SUMPRODUCT(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "0"),
+        ("SUMPRODUCT(B1:B3,IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "0"),
+        ("XOR(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "#N/A"),
+        // IFERROR finds an error in each position.
+        ("AND(IFERROR(OFFSET(B1,ROW(B1:B3),0),0))", "FALSE"),
+        ("SUMPRODUCT(IFERROR(OFFSET(B1,ROW(B1:B3),0),1))", "3"),
+        ("NPV(0.1,IFERROR(OFFSET(B1,ROW(B1:B3),0),0))", "0"),
+        ("COUNT(IFERROR(OFFSET(B1,ROW(B1:B3),0),0))", "3"),
+        ("SUM(IFERROR(OFFSET(B1,ROW(B1:B3),0),0))", "0"),
+        ("SUM(IFNA(OFFSET(B1,ROW(B1:B3),0),0))", "#VALUE!"),
+        ("COUNTA(IFNA(OFFSET(B1,ROW(B1:B3),0),0))", "3"),
+    ]);
+}
+
+#[test]
+fn a_choice_that_gives_no_positions_reads_as_without_them() {
+    let mut cases = Vec::new();
+    for (total, other) in [
+        ("AND(#,TRUE)", "C1"),
+        ("AND(#)", "{TRUE,TRUE}"),
+        ("OR(#,TRUE)", "C1"),
+        ("SUMPRODUCT(#)", "B1:B3"),
+        ("SUMPRODUCT(B1:B3,#)", "B1:B3"),
+        ("NPV(0.1,#,B1:B3)", "C1"),
+        ("NPV(0.1,#,B1:B3)", "INDEX(C1:C3,1)"),
+        ("NPV(0.1,#)", "B1:B3"),
+        ("SUM(#)", "INDEX(B1:B6,{1;2;3})"),
+        ("MAX(#)", "INDEX(B1:B6,ROW(1:3))"),
+        ("SUM(#)", "INDEX(A1:B5,{1},0)"),
+        ("ROWS(#)", "INDEX(B1:B6,{1;2;3})"),
+        ("SUM(#)", "Picked"),
+        ("COUNT(#,1)", "C1"),
+        ("COUNTA(#)", "B1:B3"),
+    ] {
+        let with = |argument: &str| total.replace('#', argument);
+        cases.push((
+            with(&format!("IF(FALSE,OFFSET(B1,ROW(B1:B3),0),{other})")),
+            with(&format!("IF(FALSE,B1,{other})")),
+        ));
+    }
+    check(&[
+        ("SUM(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),C1),1)", "1"),
+        ("AND(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),C1),TRUE)", "TRUE"),
+        ("SUMPRODUCT(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),B1:B3))", "60"),
+    ]);
+    let mut model = model_with_cells();
+    model
+        .new_defined_name("Picked", None, "INDEX(Sheet1!$B$1:$B$6,{1;2;3})")
+        .unwrap();
+    for (row, (mixed, plain)) in (1..).zip(&cases) {
+        model._set(&format!("K{row}"), &format!("={mixed}"));
+        model._set(&format!("L{row}"), &format!("={plain}"));
+    }
+    model.evaluate();
+    for (row, (mixed, _)) in (1..).zip(&cases) {
+        let plain = model._get_text(&format!("L{row}"));
+        assert_eq!(model._get_text(&format!("K{row}")), plain, "{mixed}");
+    }
+}
+
+#[test]
+fn rows_counts_the_positions_of_an_offset() {
+    check(&[
+        ("ROWS(OFFSET(B1,ROW(B1:B3),0))", "3"),
+        ("ROWS(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "3"),
+        ("ROWS(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),B1:B5))", "5"),
+        ("ROWS(OFFSET(B1,{1,2},0,2))", "1"),
+        ("ROWS(OFFSET(B1,{1},0,2))", "1"),
+        ("ROWS(OFFSET(B1,ROW(B1:B3),NA()))", "3"),
+        ("ROWS(OFFSET(B1,{1,99999999},0))", "1"),
+        ("COLUMNS(OFFSET(B1,ROW(B1:B3),0))", "1"),
+        ("COLUMNS(OFFSET(B1,{0,1,2},0))", "3"),
+        ("ROWS(OFFSET(B1,1,0,2))", "2"),
+        ("COLUMNS(OFFSET(B1,1,0,2,3))", "3"),
+        ("ROWS(OFFSET(B1,A2-1,0,2))", "2"),
     ]);
 }
 
@@ -246,6 +327,13 @@ fn a_list_of_one_position_is_a_list() {
         ("COUNTA(OFFSET(B1,{1},0,2))", "1"),
         ("SUM(INDEX(A1:B5,{1},0))", "1"),
         ("SUBTOTAL(9,OFFSET(B1,{1},0,2))", "50"),
+        ("OFFSET(B1,{1},0)", "#VALUE!"),
+        ("INDIRECT({\"B1\"})", "#VALUE!"),
+        ("ABS(OFFSET(B1,{1},0))", "#VALUE!"),
+        ("MEDIAN(OFFSET(B1,{1},0))", "#VALUE!"),
+        ("MEDIAN(OFFSET(B1,{1},0),1)", "#VALUE!"),
+        ("LARGE(OFFSET(B1,{1},0),1)", "#VALUE!"),
+        ("CONCAT(OFFSET(B1,{1},0))", "#VALUE!"),
         // What is computed from one cell is no list.
         ("SUM(OFFSET(B1,INDIRECT(\"A2\")-1,0,2))", "50"),
         ("SUM(INDEX(A1:B5,INDIRECT(\"A1\")*1,0))", "11"),
@@ -373,6 +461,16 @@ fn a_call_that_gives_several_values_is_lifted_whatever_is_around_it() {
         ("ROUND(ROUND(F2,0),0)", "#N/A"),
         ("REPT(LEFT(C1:C2,1),2)", "{\"xx\";\"yy\"}"),
         ("REPT(LEFT(F1,3),2)", "\"saysay\""),
+    ]);
+}
+
+#[test]
+fn a_percentile_gives_the_error_of_its_values() {
+    check(&[
+        ("PERCENTILE(1/0,0.5)", "#DIV/0!"),
+        ("QUARTILE(1/0,1)", "#DIV/0!"),
+        ("TRIMMEAN(1/0,0.5)", "#DIV/0!"),
+        ("PERCENTILE(\"x\",0.5)", "#VALUE!"),
     ]);
 }
 
