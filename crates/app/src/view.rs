@@ -293,7 +293,7 @@ use crate::space_appearance::SpaceAppearance;
 use crate::spaces::Neighbour;
 use crate::stale_view::StaleRequest;
 use crate::start_view;
-use crate::stats::{self, SelectionStats, StatsJob};
+use crate::stats::{self, SelectionStats, StatsJobs};
 use crate::tab_color_card::TabColorCard;
 use crate::theme;
 use crate::toolbar;
@@ -433,9 +433,8 @@ pub struct Workspace {
     stats_request: u64,
     // The request `stats` answers, which is an earlier one while newer totals are being made.
     stats_answered: u64,
-    stats_cancel: Arc<AtomicBool>,
+    stats_jobs: StatsJobs,
     trace_requests: u64,
-    stats_job: StatsJob,
     active_input: SharedString,
     active_style: CellStyle,
     notices: Notices,
@@ -751,9 +750,8 @@ impl Workspace {
             stats: None,
             stats_request: 0,
             stats_answered: 0,
-            stats_cancel: Arc::default(),
+            stats_jobs: StatsJobs::default(),
             trace_requests: 0,
-            stats_job: StatsJob::default(),
             active_input: SharedString::default(),
             active_style: CellStyle::default(),
             notices: Notices::default(),
@@ -1322,9 +1320,23 @@ impl Workspace {
         .detach();
     }
 
+    // The grid leaves the screen: the bar shows no totals and none are made.
+    fn clear_stats(&mut self) {
+        self.stats_request += 1;
+        self.stats_jobs.cancel();
+        self.stats = None;
+    }
+
+    // Ends what `StatsJobs::hold` began.
+    fn release_stats(&mut self, cx: &mut Context<Self>) {
+        if self.stats_jobs.release() {
+            self.refresh_stats(cx);
+        }
+    }
+
     fn refresh_stats(&mut self, cx: &mut Context<Self>) {
         self.stats_request += 1;
-        self.stats_cancel.store(true, Ordering::Relaxed);
+        self.stats_jobs.cancel();
         let selection = self.grid.read(cx).selection();
         let Some(document) = self.documents.active() else {
             self.stats = None;
@@ -1364,9 +1376,7 @@ impl Workspace {
         }
         if !small {
             self.drop_stats_if_late(cx);
-            if self.stats_job.request() {
-                self.start_stats_job(cx);
-            }
+            self.start_stats_job(areas, cx);
         }
         cx.notify();
     }
@@ -1391,38 +1401,36 @@ impl Workspace {
         .detach();
     }
 
-    // A result is dropped when the selection or the document changed while it ran; a
-    // queued request then reruns on the selection as it is at that point. After an edit the
-    // end of its batch asks for the totals again.
-    fn start_stats_job(&mut self, cx: &mut Context<Self>) {
-        let areas = self.grid.read(cx).selected_areas();
+    // A result is dropped when the selection or the document changed while it ran. After an
+    // edit the end of its batch asks for the totals again.
+    fn start_stats_job(&mut self, areas: Vec<Range>, cx: &mut Context<Self>) {
         let Some(document) = self.documents.active() else {
-            self.stats_job = StatsJob::Idle;
             return;
         };
         let sheet = document.sheet;
-        let shared = document.begin_read();
-        let Some(shared) = shared.filter(|_| !stats::is_small(&areas)) else {
-            self.stats_job = StatsJob::Idle;
+        let (request, generation) = (self.stats_request, document.generation());
+        let Some(shared) = document.begin_read() else {
             return;
         };
-        let (request, generation) = (self.stats_request, document.generation());
+        let Some(reading) = self.stats_jobs.start() else {
+            return;
+        };
         let filter = self.filter_bar.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.stats_cancel = Arc::clone(&cancel);
         cx.spawn(async move |this, cx| {
             let stats = cx
                 .background_executor()
                 .spawn(async move {
-                    stats::compute(
+                    let stats = stats::compute(
                         &shared,
                         sheet,
                         &areas,
                         crate::filter::visible::filtered_out(
                             filter.as_deref().map(|bar| &bar.view),
                         ),
-                        &cancel,
-                    )
+                        &reading.cancel,
+                    );
+                    drop(reading);
+                    stats
                 })
                 .await;
             let update = this.update(cx, |this, cx| {
@@ -1433,9 +1441,6 @@ impl Workspace {
                     this.stats = stats;
                     this.stats_answered = request;
                     cx.notify();
-                }
-                if this.stats_job.finish() {
-                    this.start_stats_job(cx);
                 }
             });
             if let Err(error) = update {
@@ -1782,7 +1787,7 @@ impl Workspace {
         };
         if shown {
             // The totals would mix values from before and after the edit.
-            self.stats_cancel.store(true, Ordering::Relaxed);
+            self.stats_jobs.cancel();
         }
         let mut layouts = document.take_layouts_before_batch();
         let generation = document.generation();

@@ -1,10 +1,9 @@
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use proptest::prelude::*;
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, ColIdx, Contents, Range, RowIdx, SheetId, StyleChange};
+use zenkai_types::{CellPos, ColIdx, Contents, MAX_ROWS, Range, RowIdx, SheetId, StyleChange};
 
 use super::{
     PARALLEL_CELLS, STEPS_PER_READ, SelectionStats, bands_of, cells_in, compute, compute_on,
@@ -151,7 +150,7 @@ proptest! {
         let shared = RwLock::new(workbook);
         for workers in [1, 2, 7, 16] {
             let running = AtomicBool::new(false);
-            let made = compute_on(workers, &shared, SHEET, &areas, &skipped, &running).unwrap();
+            let made = compute_on(workers, &shared, SHEET, &areas, &skipped, &running, &|| {}).unwrap();
             let expected = as_before(&shared.read().unwrap(), &areas, &skipped, workers);
             assert_same_bits(made, expected);
         }
@@ -183,29 +182,51 @@ fn a_read_stops_after_its_steps_and_says_where_to_go_on() {
     assert_eq!((stats.count, stats.sum), (1, 1.0));
 }
 
+// How many times one thread locks the workbook to read a column with two cells in it.
+fn reads_of_a_column() -> usize {
+    (MAX_ROWS as usize + 2).div_ceil(STEPS_PER_READ)
+}
+
 #[test]
-fn an_edit_gets_in_while_the_totals_are_made_and_a_cancel_ends_them() {
+fn the_workbook_is_free_for_an_edit_before_every_read() {
+    let shared = RwLock::new(reaching_the_last_row());
+    let running = AtomicBool::new(false);
+    let edits = AtomicUsize::new(0);
+    let edit = || {
+        let value = edits.fetch_add(1, Ordering::Relaxed).to_string();
+        let mut workbook = shared
+            .try_write()
+            .expect("the totals let go of the workbook between two reads");
+        workbook.set_input(SHEET, pos(5, 1), &value).unwrap();
+    };
+    let column = [whole_column()];
+    let stats = compute_on(1, &shared, SHEET, &column, &[], &running, &edit).unwrap();
+    assert_eq!((stats.count, stats.sum), (2, 3.0));
+    assert_eq!(edits.into_inner(), reads_of_a_column());
+}
+
+#[test]
+fn a_cancel_ends_the_totals_before_the_next_read() {
     let shared = RwLock::new(reaching_the_last_row());
     let cancel = AtomicBool::new(false);
-    thread::scope(|scope| {
-        let totals = scope.spawn(|| {
-            let mut made = 0;
-            while compute(&shared, SHEET, &[whole_column()], &[], &cancel).is_some() {
-                made += 1;
-            }
-            made
-        });
-        for value in 0..20 {
-            shared
-                .write()
-                .unwrap()
-                .set_input(SHEET, pos(5, 0), &value.to_string())
-                .unwrap();
+    let reads = AtomicUsize::new(0);
+    let cancel_the_third = || {
+        if reads.fetch_add(1, Ordering::Relaxed) == 2 {
+            cancel.store(true, Ordering::Relaxed);
         }
-        cancel.store(true, Ordering::Relaxed);
-        totals.join().unwrap();
-    });
-    let running = AtomicBool::new(false);
-    let stats = compute(&shared, SHEET, &[whole_column()], &[], &running).unwrap();
-    assert_eq!((stats.count, stats.sum), (3, 22.0));
+    };
+    let column = [whole_column()];
+    let stats = compute_on(1, &shared, SHEET, &column, &[], &cancel, &cancel_the_third);
+    assert_eq!(stats, None);
+    assert_eq!(reads.into_inner(), 3);
+}
+
+#[test]
+fn a_cancel_ends_every_thread() {
+    let shared = RwLock::new(reaching_the_last_row());
+    let cancel = AtomicBool::new(true);
+    assert_eq!(
+        compute(&shared, SHEET, &[whole_column()], &[], &cancel),
+        None
+    );
 }

@@ -454,7 +454,7 @@ impl Workspace {
     }
 
     fn show_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.stats = None;
+        self.clear_stats();
         self.filter_list = None;
         self.filter_bar = None;
         self.forget_find_results();

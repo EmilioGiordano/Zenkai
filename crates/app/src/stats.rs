@@ -1,8 +1,10 @@
 use std::num::NonZero;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::Duration;
+
+use async_channel::{Receiver, Sender};
 
 use crate::document::read_shared;
 use zenkai_agent::status_summary::SummaryItem;
@@ -11,40 +13,75 @@ use zenkai_types::{CellPos, Contents, Range, RowIdx, SheetId};
 
 // Below this many cells the threads cost more than the scan, which the UI thread can do.
 const PARALLEL_CELLS: u64 = 5_000;
-// Rows and cells read each time the workbook is locked: about a millisecond.
+// Rows and cells looked at each time the workbook is locked: about a millisecond.
 const STEPS_PER_READ: usize = 16 * 1024;
 // The totals of the selection before stay this long while the new ones are made, so those that
 // take a moment do not blink.
 pub const OUTDATED_SHOWN: Duration = Duration::from_millis(100);
 
-// At most one background job runs; requests that arrive meanwhile collapse into one rerun
-// on the latest selection.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum StatsJob {
-    #[default]
-    Idle,
-    Running,
-    Queued,
+// The background jobs that make the totals: the last one asked for, and those cancelled that
+// have not let go of the workbook yet.
+#[derive(Default)]
+pub struct StatsJobs {
+    cancel: Arc<AtomicBool>,
+    reading: Vec<Receiver<()>>,
+    commands_waiting: usize,
 }
 
-impl StatsJob {
-    pub fn request(&mut self) -> bool {
-        match self {
-            Self::Idle => {
-                *self = Self::Running;
-                true
-            }
-            Self::Running | Self::Queued => {
-                *self = Self::Queued;
-                false
-            }
-        }
+// Dropped by its job once it no longer reads the workbook.
+pub struct Reading {
+    pub cancel: Arc<AtomicBool>,
+    _done: Sender<()>,
+}
+
+pub struct Readers(Vec<Receiver<()>>);
+
+impl StatsJobs {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
     }
 
-    pub fn finish(&mut self) -> bool {
-        let rerun = *self == Self::Queued;
-        *self = if rerun { Self::Running } else { Self::Idle };
-        rerun
+    // The job before is cancelled. `None` while a command waits for the workbook.
+    pub fn start(&mut self) -> Option<Reading> {
+        self.cancel();
+        self.reading.retain(|job| !job.is_closed());
+        if self.commands_waiting > 0 {
+            return None;
+        }
+        self.cancel = Arc::default();
+        let (done, job) = async_channel::bounded(1);
+        self.reading.push(job);
+        Some(Reading {
+            cancel: Arc::clone(&self.cancel),
+            _done: done,
+        })
+    }
+
+    // For a command that writes to the workbook on the UI thread, which cannot wait there. With
+    // `Some` it runs once they have left and then calls `release`; no job starts until then.
+    pub fn hold(&mut self) -> Option<Readers> {
+        self.reading.retain(|job| !job.is_closed());
+        if self.reading.is_empty() {
+            return None;
+        }
+        self.cancel();
+        self.commands_waiting += 1;
+        Some(Readers(self.reading.clone()))
+    }
+
+    // Whether the totals can be made again.
+    pub fn release(&mut self) -> bool {
+        self.commands_waiting -= 1;
+        self.commands_waiting == 0
+    }
+}
+
+impl Readers {
+    // Nothing is ever sent: the channel ends when its job drops the other side.
+    pub async fn left(self) {
+        for job in self.0 {
+            while job.recv().await.is_ok() {}
+        }
     }
 }
 
@@ -143,9 +180,10 @@ pub fn compute(
     cancel: &AtomicBool,
 ) -> Option<SelectionStats> {
     let workers = thread::available_parallelism().map_or(1, NonZero::get) as u32;
-    compute_on(workers, shared, sheet, areas, skipped, cancel)
+    compute_on(workers, shared, sheet, areas, skipped, cancel, &|| {})
 }
 
+// `before_read` is called each time a thread is about to lock the workbook and holds no lock.
 fn compute_on(
     workers: u32,
     shared: &RwLock<Workbook>,
@@ -153,13 +191,14 @@ fn compute_on(
     areas: &[Range],
     skipped: &[(RowIdx, RowIdx)],
     cancel: &AtomicBool,
+    before_read: &(impl Fn() + Sync),
 ) -> Option<SelectionStats> {
     let end = read_shared(shared).used_end(sheet);
     let clipped: Vec<Range> = areas.iter().filter_map(|area| area.clip_to(end)).collect();
     let tally_all = |bands: &[Range]| {
         bands
             .iter()
-            .map(|band| tally_in_steps(shared, sheet, *band, skipped, cancel))
+            .map(|band| tally_in_steps(shared, sheet, *band, skipped, cancel, before_read))
             .try_fold(SelectionStats::default(), |sum, stats| {
                 Some(sum.merge(stats?))
             })
@@ -222,21 +261,27 @@ fn tally_in_steps(
     band: Range,
     skipped: &[(RowIdx, RowIdx)],
     cancel: &AtomicBool,
+    before_read: &(impl Fn() + Sync),
 ) -> Option<SelectionStats> {
     let mut stats = SelectionStats::default();
     let mut left = Some(band);
     while let Some(area) = left {
+        before_read();
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
         let workbook = read_shared(shared);
+        // An edit may have held the workbook meanwhile, and it cancels.
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let rows = rows_of(&workbook, sheet)?;
         left = tally(&rows, area, skipped, STEPS_PER_READ, &mut stats);
     }
     Some(stats)
 }
 
-// Adds the cells of `area` to `stats` row by row until `steps` rows and cells were read, and
+// Adds the cells of `area` to `stats` row by row until it looked at `steps` rows and cells, and
 // gives the rows it did not reach.
 fn tally(
     rows: &StoredRows<'_>,
@@ -259,10 +304,10 @@ fn tally(
             row = last.get() + 1;
             continue;
         }
-        rows.visit(at, area.start.col..=area.end.col, |contents| {
-            steps = steps.saturating_sub(1);
+        let looked_at = rows.visit(at, area.start.col..=area.end.col, |contents| {
             stats.add(contents);
         });
+        steps = steps.saturating_sub(looked_at);
         row += 1;
     }
     None
@@ -282,15 +327,28 @@ mod tests {
     }
 
     #[test]
-    fn requests_during_a_job_collapse_into_one_rerun() {
-        let mut job = StatsJob::default();
-        assert!(job.request());
-        assert!(!job.request());
-        assert!(!job.request());
-        assert!(job.finish());
-        assert!(!job.finish());
-        assert_eq!(job, StatsJob::Idle);
-        assert!(job.request());
+    fn a_new_job_starts_at_once_and_cancels_the_one_before() {
+        let mut jobs = StatsJobs::default();
+        let first = jobs.start().unwrap();
+        let second = jobs.start().unwrap();
+        assert!(first.cancel.load(Ordering::Relaxed));
+        assert!(!second.cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_command_waits_for_every_job_that_still_reads() {
+        let mut jobs = StatsJobs::default();
+        assert!(jobs.hold().is_none(), "nothing reads the workbook");
+        let (first, second) = (jobs.start().unwrap(), jobs.start().unwrap());
+        let readers = jobs.hold().unwrap();
+        assert!(second.cancel.load(Ordering::Relaxed));
+        assert!(jobs.start().is_none(), "the command goes first");
+        assert!(readers.0.iter().all(|job| !job.is_closed()));
+        drop((first, second));
+        assert!(readers.0.iter().all(Receiver::is_closed));
+        assert!(jobs.hold().is_none(), "the command can run");
+        assert!(jobs.release());
+        assert!(jobs.start().is_some());
     }
 
     #[test]
