@@ -54,7 +54,7 @@ fn non_reference() {
     model._set("A1", "=FORMULATEXT(42)");
     model.evaluate();
 
-    assert_eq!(model._get_text("A1"), *"#ERROR!");
+    assert_eq!(model._get_text("A1"), *"#VALUE!");
 }
 
 #[test]

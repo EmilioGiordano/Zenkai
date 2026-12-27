@@ -145,6 +145,7 @@ mod test_geomean;
 mod test_get_cell_content;
 mod test_hidden_rows_recalculation;
 mod test_implicit_intersection;
+mod test_intersection_in_functions;
 mod test_incremental;
 mod test_incremental_cycles;
 mod test_issue_155;
