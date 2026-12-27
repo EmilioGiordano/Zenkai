@@ -103,8 +103,7 @@ impl Grid {
         }
     }
 
-    // Exactly `size`, below the drag minimum too: a line goes back to what the file says.
-    fn restore_edge_size(&mut self, edge: Edge, size: f32) {
+    fn set_edge_size(&mut self, edge: Edge, size: f32) {
         let layout = Rc::make_mut(&mut self.layout);
         match edge {
             Edge::Column(col) => {
@@ -121,10 +120,15 @@ impl Grid {
             Edge::Column(_) => MIN_COLUMN_WIDTH,
             Edge::Row(_) => MIN_ROW_HEIGHT,
         };
-        let size = (drag.start_size + pointer - drag.start)
-            .round()
-            .max(minimum);
-        self.restore_edge_size(drag.edge, size);
+        let moved = pointer - drag.start;
+        // Windows also reports a move when the pointer stays where it was pressed, and that must
+        // not bring a narrower line up to the minimum.
+        let size = if moved.abs() < 0.5 {
+            drag.start_size
+        } else {
+            (drag.start_size + moved).round().max(minimum)
+        };
+        self.set_edge_size(drag.edge, size);
         self.recompute_viewport(cx);
         cx.notify();
     }
@@ -152,7 +156,8 @@ impl Grid {
         let size = self.edge_size(drag.edge);
         // A click without movement is not an edit.
         if (size - drag.start_size).abs() < 0.5 {
-            self.restore_edge_size(drag.edge, drag.start_size);
+            // Below the drag minimum too: the line goes back to what the file says.
+            self.set_edge_size(drag.edge, drag.start_size);
         } else {
             cx.emit(GridEvent::LinesResized {
                 resize: LineResize {
@@ -168,7 +173,7 @@ impl Grid {
 
     // The app could not write the size, so the sheet must not keep showing it.
     pub fn revert_resize(&mut self, resize: LineResize, cx: &mut Context<Self>) {
-        self.restore_edge_size(resize.edge, resize.from);
+        self.set_edge_size(resize.edge, resize.from);
         self.viewport_changed(cx);
     }
 
