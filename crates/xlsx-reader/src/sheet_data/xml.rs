@@ -245,7 +245,8 @@ impl<'a> Scanner<'a, '_> {
                 Event::Start(start) => {
                     self.check_element(&start)?;
                     if start.local_name().as_ref() == b"t" {
-                        let text = decode_xlsx_escapes(&self.text()?.unwrap_or_default());
+                        let text = self.text()?.unwrap_or_default();
+                        let text = decode_xlsx_escapes(&text);
                         joined.push_str(&text);
                         runs = runs.and_then(|runs| runs.text(&text));
                     } else {

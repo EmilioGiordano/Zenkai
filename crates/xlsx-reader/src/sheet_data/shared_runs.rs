@@ -99,7 +99,7 @@ fn read_text(reader: &mut Reader<&[u8]>) -> Option<String> {
                 text.push_str(&with_line_feeds(piece.into()));
             }
             Event::GeneralRef(reference) => text.push(resolve_reference(&reference).ok()?),
-            Event::End(_) => return Some(decode_xlsx_escapes(&text)),
+            Event::End(_) => return Some(decode_xlsx_escapes(&text).into_owned()),
             Event::Start(inner) => {
                 reader.read_to_end(inner.name()).ok()?;
             }

@@ -68,7 +68,7 @@ impl Scanner<'_, '_> {
                 value,
                 metadata,
             ),
-            "str" => FormulaValue::Text(decode_xlsx_escapes(value.unwrap_or(""))),
+            "str" => FormulaValue::Text(decode_xlsx_escapes(value.unwrap_or("")).into_owned()),
             "inlineStr" => {
                 FormulaValue::Text(inline.map_or_else(String::new, |inline| inline.text))
             }
@@ -121,7 +121,7 @@ impl Scanner<'_, '_> {
             },
             // IronCalc adds the text to the shared strings even when the cell is a spill.
             ("str", anchor) => {
-                let text = decode_xlsx_escapes(value.unwrap_or(""));
+                let text = decode_xlsx_escapes(value.unwrap_or("")).into_owned();
                 match anchor {
                     Some(a) => {
                         self.intern(text.clone());
