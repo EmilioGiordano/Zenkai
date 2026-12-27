@@ -747,8 +747,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   exact match patch above. Tests: `src/test/lookup_and_reference/test_neighbour_lookups.rs`.
 - VLOOKUP, HLOOKUP, LOOKUP and MATCH (match types 1 and -1) search sorted values passing over
   blanks, errors and values of another type than the one searched, as Excel does. They
-  find the last of equal values, and MATCH -1 the first. A blank searched counts as 0, but MATCH
-  answers `#N/A` to it (#1089). Upstream compared a blank as 0, "" or FALSE, so a range longer than
+  find the last of equal values, and MATCH -1 the first. A blank searched counts as 0
+  (#1089). Upstream compared a blank as 0, "" or FALSE, so a range longer than
   its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
   match patch above. Tests in
   `src/test/lookup_and_reference/test_sorted_lookups.rs`.

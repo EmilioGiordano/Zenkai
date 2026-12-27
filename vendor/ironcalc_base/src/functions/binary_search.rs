@@ -225,7 +225,7 @@ impl SearchedVector {
     pub(crate) fn find_sorted(&mut self, target: &CalcResult, order: Order) -> Option<usize> {
         let zero = CalcResult::Number(0.0);
         let target = match target {
-            CalcResult::EmptyCell => &zero,
+            CalcResult::EmptyCell | CalcResult::EmptyArg => &zero,
             _ => target,
         };
         let positions = self
