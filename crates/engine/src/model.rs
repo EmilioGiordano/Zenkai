@@ -243,7 +243,8 @@ impl CachedModel {
         // No other model is kept in sync with this one, and the queue would hold every undo
         // step a second time for the life of the workbook.
         model.disable_send_queue();
-        model.limit_history(UNDO_HISTORY_BYTES);
+        // A woken workbook comes with its history, and only an edit drops steps.
+        model.limit_next_edits(UNDO_HISTORY_BYTES);
         CachedModel {
             model,
             extents: Mutex::new(HashMap::new()),
