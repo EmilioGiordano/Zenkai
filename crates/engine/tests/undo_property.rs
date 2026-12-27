@@ -516,6 +516,19 @@ proptest! {
         }
         prop_assert_eq!(snapshot(&book), end);
     }
+
+    // The app takes a refused edit that left neither as one that wrote nothing.
+    #[test]
+    fn an_edit_without_an_undo_step_or_a_logged_change_writes_nothing(ops in prop::collection::vec(op(), 1..12)) {
+        let mut book = seeded();
+        for op in &ops {
+            let (before, depth, edits) = (snapshot(&book), book.undo_depth(), book.format_edits());
+            apply(&mut book, op);
+            if book.undo_depth() == depth && book.format_edits() == edits {
+                prop_assert_eq!(snapshot(&book), before, "{:?}", op);
+            }
+        }
+    }
 }
 
 #[test]

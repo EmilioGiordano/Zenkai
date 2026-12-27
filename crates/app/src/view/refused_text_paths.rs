@@ -188,3 +188,51 @@ fn a_text_refused_after_other_edits_is_in_a_notice(cx: &mut TestAppContext) {
     assert_eq!(app.input("A1"), "6");
     assert!(kept_in_a_notice(&mut app, &too_long()));
 }
+
+fn is_dirty(app: &mut Harness<'_>) -> bool {
+    app.update(|workspace, _| workspace.documents.active().unwrap().dirty)
+}
+
+#[gpui_kit::test]
+fn a_refused_edit_leaves_a_clean_workbook_unmodified(cx: &mut TestAppContext) {
+    let mut app = open_with_5(cx);
+    type_in_the_cell(&mut app, &too_long());
+    app.press("enter");
+    assert_eq!(app.notice_texts().len(), 1);
+    assert!(!is_dirty(&mut app));
+
+    let mut app = Harness::open(cx, book_with_an_array());
+    app.select("B1:C1");
+    app.type_text("7");
+    app.press("ctrl-enter");
+    assert_eq!(app.notice_texts().len(), 1);
+    assert!(!is_dirty(&mut app));
+    app.press("escape");
+    app.select("B1");
+    app.type_text("7");
+    app.press("enter");
+    assert!(is_dirty(&mut app));
+}
+
+#[gpui_kit::test]
+fn a_refused_edit_keeps_the_edits_before_it_unsaved(cx: &mut TestAppContext) {
+    let write = |app: &mut Harness<'_>, texts: Vec<String>| {
+        app.update_in_window(|workspace, window, cx| {
+            for text in texts {
+                workspace.commit_text(SheetId(0), CellPos::default(), text, window, cx);
+            }
+        });
+    };
+    for batches in [
+        vec![vec!["6".to_string(), too_long()]],
+        vec![vec![too_long(), "6".to_string()]],
+        vec![vec!["6".to_string()], vec![too_long()]],
+    ] {
+        let mut app = open_with_5(cx);
+        for texts in batches {
+            write(&mut app, texts);
+        }
+        assert_eq!(app.input("A1"), "6");
+        assert!(is_dirty(&mut app));
+    }
+}
