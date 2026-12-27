@@ -234,6 +234,57 @@ fn a_choice_gives_the_several_positions_it_holds() {
         ("SUM(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),B1:B2))", "30"),
         ("COUNT(IF(FALSE,OFFSET(B1,ROW(B1:B3),0),{1,2}))", "2"),
         ("SUM(IF(TRUE,IF(TRUE,OFFSET(B1,ROW(B1:B3),0))))", "90"),
+        (
+            "ROUND(NPV(0.1,IF(TRUE,OFFSET(B1,ROW(B1:B3),0))),6)",
+            "73.027799",
+        ),
+        ("AND(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "#N/A"),
+        ("OR(CHOOSE(1,OFFSET(B1,ROW(B1:B3),0)))", "#N/A"),
+        ("SUMPRODUCT(IF(TRUE,OFFSET(B1,ROW(B1:B3),0)))", "0"),
+    ]);
+}
+
+#[test]
+fn a_choice_that_gives_no_positions_reads_as_without_them() {
+    let mut cases = Vec::new();
+    for (total, other) in [
+        ("AND(#,TRUE)", "C1"),
+        ("AND(#)", "{TRUE,TRUE}"),
+        ("OR(#,TRUE)", "C1"),
+        ("SUMPRODUCT(#)", "B1:B3"),
+        ("SUMPRODUCT(B1:B3,#)", "B1:B3"),
+        ("NPV(0.1,#,B1:B3)", "C1"),
+        ("NPV(0.1,#)", "B1:B3"),
+        ("SUM(#,1)", "C1"),
+        ("COUNT(#,1)", "C1"),
+        ("COUNTA(#)", "B1:B3"),
+        ("MAX(#,1)", "C1"),
+    ] {
+        let with = |argument: &str| total.replace('#', argument);
+        cases.push((
+            with(&format!("IF(FALSE,OFFSET(B1,ROW(B1:B3),0),{other})")),
+            with(&format!("IF(FALSE,B1,{other})")),
+        ));
+    }
+    let mut model = model_with_cells();
+    for (row, (mixed, plain)) in (1..).zip(&cases) {
+        model._set(&format!("K{row}"), &format!("={mixed}"));
+        model._set(&format!("L{row}"), &format!("={plain}"));
+    }
+    model.evaluate();
+    for (row, (mixed, _)) in (1..).zip(&cases) {
+        let plain = model._get_text(&format!("L{row}"));
+        assert_eq!(model._get_text(&format!("K{row}")), plain, "{mixed}");
+    }
+}
+
+#[test]
+fn rows_counts_the_positions_of_an_offset() {
+    check(&[
+        ("ROWS(OFFSET(B1,ROW(B1:B3),0))", "3"),
+        ("ROWS(OFFSET(B1,1,0,2))", "2"),
+        ("COLUMNS(OFFSET(B1,1,0,2,3))", "3"),
+        ("ROWS(OFFSET(B1,A2-1,0,2))", "2"),
     ]);
 }
 
