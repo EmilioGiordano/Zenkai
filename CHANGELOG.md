@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.5]
+
 ### Files and saving
 
 - Excel opens the files Zenkai saves with a conditional format that sets a fill and a number format, or a border and an alignment, or with a rule that has no format. Before, it said that the file had a problem. A rule with no format no longer shows the format of another one.
