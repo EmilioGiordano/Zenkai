@@ -1043,6 +1043,15 @@ fn static_analysis_indirect(args: &[Node]) -> StaticResult {
     }
 }
 
+// Unknown over a range, so that a plain formula takes its `@` on the whole call, as in Excel.
+fn static_analysis_formulatext(args: &[Node]) -> StaticResult {
+    if scalar_arguments(args).may_spill() {
+        StaticResult::Unknown
+    } else {
+        StaticResult::Scalar
+    }
+}
+
 // INFO gives a single value; only this engine's "TIMEZONES", which Excel lacks, gives a list.
 fn static_analysis_info(args: &[Node]) -> StaticResult {
     match args.first().map(Node::without_parentheses) {
@@ -2217,7 +2226,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Subtotal => args_signature_npv(arg_count),
         Function::Rand => args_signature_no_args(arg_count),
         Function::Randbetween => args_signature_scalars(arg_count, 2, 0),
-        Function::Formulatext => args_signature_scalars(arg_count, 1, 0),
+        Function::Formulatext => args_signature_one_vector(arg_count),
         Function::Unicode => args_signature_scalars(arg_count, 1, 0),
         Function::Unichar => args_signature_scalars(arg_count, 1, 0),
         Function::Char => args_signature_scalars(arg_count, 1, 0),
@@ -2889,7 +2898,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Rand => not_implemented(args),
         Function::Randbetween => one_value_arguments(kind, args),
         Function::Eomonth => one_value_arguments(kind, args),
-        Function::Formulatext => not_implemented(args),
+        Function::Formulatext => static_analysis_formulatext(args),
         Function::Geomean => not_implemented(args),
         Function::Networkdays => one_value_arguments(kind, args),
         Function::NetworkdaysIntl => one_value_arguments(kind, args),
