@@ -8,12 +8,16 @@ use std::{collections::HashMap, io::Read, num::ParseIntError};
 use ironcalc_base::{
     cell_store::CellStore,
     expressions::{
-        parser::{stringify::to_rc_format, DefinedNameS},
+        parser::{stringify::to_rc_format, DefinedNameS, Node as FormulaNode},
+        shifted_text::shifted_text,
         token::Error,
         types::CellReferenceRC,
         utils::{column_to_number, is_valid_row, parse_reference_a1},
     },
-    open_budget::{ArrayCells, ARRAY_CAP_REFUSAL_PREFIX, MAX_ARRAY_CELLS_PER_SHEET},
+    has_parse_error,
+    open_budget::{
+        ArrayCells, ARRAY_CAP_REFUSAL_PREFIX, MAX_ARRAY_CELLS_PER_SHEET, MAX_SHARED_TEXT_BYTES,
+    },
     types::{
         ArrayKind, CalculationSettings, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf,
         FormulaValue, Row, SheetState, SpillValue, StoredKind, Table, Theme, Worksheet,
@@ -343,15 +347,34 @@ fn from_a1_to_rc(
     defined_names: Vec<DefinedNameS>,
     is_array_formula: bool,
 ) -> Result<String, XlsxError> {
+    parse_at_cell(
+        &formula,
+        worksheets,
+        &context,
+        tables,
+        defined_names,
+        is_array_formula,
+    )
+    .map(|node| to_rc_format(&node))
+}
+
+fn parse_at_cell(
+    formula: &str,
+    worksheets: &[String],
+    context: &str,
+    tables: HashMap<String, Table>,
+    defined_names: Vec<DefinedNameS>,
+    is_array_formula: bool,
+) -> Result<FormulaNode, XlsxError> {
     let mut parser = new_parser_english(worksheets.to_owned(), defined_names, tables);
     let cell_reference =
-        parse_reference(&context).map_err(|error| XlsxError::Xml(error.to_string()))?;
-    let mut t = parser.parse(&formula, &cell_reference);
+        parse_reference(context).map_err(|error| XlsxError::Xml(error.to_string()))?;
+    let mut t = parser.parse(formula, &cell_reference);
     if !is_array_formula {
         add_implicit_intersection(&mut t, true);
     }
 
-    Ok(to_rc_format(&t))
+    Ok(t)
 }
 
 fn get_formula_index(formula: &str, shared_formulas: &[String]) -> Option<i32> {
@@ -835,6 +858,9 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
 
     // Map from the formula index in Excel to the index in IronCalc
     let mut index_map = HashMap::new();
+    // By their number, the shared formulas that do not parse, with the cell that holds each.
+    let mut shared_texts: HashMap<i32, (String, i32, i32)> = HashMap::new();
+    let mut shared_text_bytes = 0;
 
     // Cells part of an array formula
     let mut array_cell = HashMap::new();
@@ -1057,14 +1083,18 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                                 // It's the anchor cell. We do not use the ref attribute in IronCalc
                                 let formula = formula_node.text().unwrap_or("").to_string();
                                 let context = format!("{sheet_name}!{cell_ref}");
-                                let formula = from_a1_to_rc(
-                                    formula,
+                                let node = parse_at_cell(
+                                    &formula,
                                     worksheets,
-                                    context,
+                                    &context,
                                     tables.clone(),
                                     defined_names.clone(),
                                     false,
                                 )?;
+                                if has_parse_error(&node) {
+                                    shared_texts.insert(si, (formula, r_index, column_index));
+                                }
+                                let formula = to_rc_format(&node);
                                 match index_map.get(&si) {
                                     Some(index) => {
                                         // The index for that formula already exists meaning we bumped into a daughter cell first
@@ -1090,11 +1120,39 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                             }
                             None => {
                                 // It's a daughter cell
-                                match index_map.get(&si) {
-                                    Some(index) => {
+                                match (index_map.get(&si), shared_texts.get(&si)) {
+                                    (Some(_), Some((text, row, column))) => {
+                                        let text = shifted_text(
+                                            text,
+                                            r_index - row,
+                                            column_index - column,
+                                        );
+                                        shared_text_bytes += text.len();
+                                        if shared_text_bytes > MAX_SHARED_TEXT_BYTES {
+                                            return Err(XlsxError::Xml(format!(
+                                                "the shared formulas of sheet {sheet_name} take more than {MAX_SHARED_TEXT_BYTES} bytes"
+                                            )));
+                                        }
+                                        let formula = from_a1_to_rc(
+                                            text,
+                                            worksheets,
+                                            format!("{sheet_name}!{cell_ref}"),
+                                            tables.clone(),
+                                            defined_names.clone(),
+                                            false,
+                                        )?;
+                                        match get_formula_index(&formula, &shared_formulas) {
+                                            Some(index) => formula_index = index,
+                                            None => {
+                                                shared_formulas.push(formula);
+                                                formula_index = shared_formulas.len() as i32 - 1;
+                                            }
+                                        }
+                                    }
+                                    (Some(index), None) => {
                                         formula_index = *index;
                                     }
-                                    None => {
+                                    (None, _) => {
                                         // Haven't bumped into the anchor cell yet. We insert a placeholder.
                                         // Note that it is perfectly possible that the formula of the anchor cell
                                         // is already in the set of array formulas. This will lead to the above mention duplicity.
