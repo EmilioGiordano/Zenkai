@@ -178,7 +178,7 @@ impl Session {
     }
 }
 
-const ALL_UNSUPPORTED: [Unsupported; 29] = [
+const ALL_UNSUPPORTED: [Unsupported; 32] = [
     Unsupported::Charts,
     Unsupported::Images,
     Unsupported::PivotTables,
