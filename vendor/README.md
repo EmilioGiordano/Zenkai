@@ -2373,10 +2373,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `recalculation.rs`). Needs the patch above. Tests: `src/test/user_model/test_cut_formulas.rs`.
 - A cut to another sheet is followed by the formulas and names that read its cells, and the formulas
   it moves keep reading the other cells of the sheet they left (`src/cut_paste.rs`,
-  `src/user_model/clipboard.rs`, `src/expressions/parser/move_formula.rs`). Conditional formats still
-  stay on the source sheet. Needs the two patches above. Tests: `a_cut_to_another_sheet_*` and
+  `src/user_model/clipboard.rs`, `src/expressions/parser/move_formula.rs`). Needs the two patches
+  above. Tests: `a_cut_to_another_sheet_*` and
   `a_cut_to_the_same_cell_of_another_sheet_is_followed` in
   `src/test/user_model/test_cut_formulas.rs`.
+- The cells a cut moves take their part of a conditional format with them, also to another sheet,
+  and its formulas read what is as far from their new place, as in Excel. In one sheet it stays one
+  rule. The part that stays, and the rules of the other sheets, follow the cells that their first
+  cell reads. The rules of the target leave the cells where a rule lands (`src/cut_rules.rs`,
+  `UserModel::cut_rules` in `src/user_model/clipboard.rs`). Needs the patches of the cut above and
+  `rule_formulas` of the row and column edits. Tests: `src/test/user_model/test_cut_rules.rs`.
 - A cut moves an array formula whole, with its kind and size, also onto itself, with the cells it
   reads and to another sheet. `UserModel::check_arrays_stay_whole` refuses a cut of part of one, and
   a paste over part of one, before anything is written. The arrays a cut moves are cleared first and
