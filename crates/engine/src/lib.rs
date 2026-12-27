@@ -50,6 +50,7 @@ mod model;
 mod name_fill_tests;
 #[cfg(test)]
 mod name_recalculation_tests;
+mod new_columns;
 mod note_drawing;
 mod number_text;
 #[cfg(test)]

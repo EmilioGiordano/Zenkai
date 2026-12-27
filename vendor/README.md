@@ -1093,6 +1093,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/user_model/test_whole_column_formats.rs`,
   `undoing_a_row_format_leaves_a_style_the_file_does_not_apply_unapplied` in
   `src/test/test_row_entries.rs`.
+- A format or a border on whole rows starts from the default style when the row has one with
+  `customFormat="0"`, as Excel does: `Model::get_row_style` returned the style the file does not
+  apply (`src/model.rs`). Test: `a_row_format_does_not_start_from_a_style_the_file_does_not_apply`
+  in `crates/engine/tests/undo_line_formats.rs` of Zenkai.
+- `UserModel::set_widths_in_newest_step` gives columns a width in the undo step of the edit just
+  made, without an evaluation (`src/user_model/common.rs`). Needs the bulk row and column entry
+  edits above. Tests: `crates/engine/tests/undo_line_formats.rs` of Zenkai.
 - `Worksheet::rows` is kept sorted by row, the entries of a row in the order the file gave
   them, so `Worksheet::row_entry` finds the first one, the entry IronCalc reads, by binary
   search, without walking the others however many times a file repeats the row, and
