@@ -629,32 +629,27 @@ fn shared_array(change: &CellChange) -> Option<(SheetId, CellPos)> {
     Some((change.cell.sheet, start))
 }
 
+// Each pass adds what the groups of the last one touch: one or two do, unless arrays and spills
+// overlap in a chain.
 fn cells_together(changes: &[Arc<CellChange>], chosen: CellRef) -> HashSet<CellRef> {
-    let mut groups: HashMap<CellRef, Vec<CellRef>> = HashMap::new();
-    let mut groups_of: HashMap<CellRef, Vec<CellRef>> = HashMap::new();
-    let written: HashSet<CellRef> = changes.iter().map(|change| change.cell).collect();
-    for change in changes {
-        let array = shared_array(change).map(|(sheet, pos)| CellRef { sheet, pos });
-        // The formula of the user may spill where the agent only cleared the cells.
-        let formula = change
-            .after
-            .spill()
-            .map(|(pos, _)| CellRef { pos, ..change.cell })
-            .filter(|formula| written.contains(formula));
-        for start in array.into_iter().chain(formula) {
-            for cell in [start, change.cell] {
-                groups.entry(start).or_default().push(cell);
-                groups_of.entry(cell).or_default().push(start);
-            }
-        }
-    }
+    let is_written = |cell: CellRef| changes.iter().any(|change| change.cell == cell);
     let mut together = HashSet::from([chosen]);
-    let mut pending = vec![chosen];
-    while let Some(cell) = pending.pop() {
-        for start in groups_of.remove(&cell).unwrap_or_default() {
-            for other in groups.remove(&start).unwrap_or_default() {
-                if together.insert(other) {
-                    pending.push(other);
+    let mut before = 0;
+    while before != together.len() {
+        before = together.len();
+        for change in changes {
+            let cell = change.cell;
+            if let Some((sheet, pos)) = shared_array(change) {
+                let start = CellRef { sheet, pos };
+                if together.contains(&start) || together.contains(&cell) {
+                    together.extend([start, cell]);
+                }
+            }
+            if let Some((pos, _)) = change.after.spill() {
+                let formula = CellRef { pos, ..cell };
+                // The formula of the user may spill where the agent only cleared the cells.
+                if together.contains(&formula) || together.contains(&cell) && is_written(formula) {
+                    together.extend([formula, cell]);
                 }
             }
         }
