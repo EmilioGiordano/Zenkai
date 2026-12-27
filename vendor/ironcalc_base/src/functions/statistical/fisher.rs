@@ -304,13 +304,13 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
 
-        let values1_opts = match self.evaluate_node_in_context(&args[0], cell) {
-            CalcResult::Range { left, right } => match self.values_from_range(left, right, cell) {
+        let values1: Vec<f64> = match self.evaluate_node_in_context(&args[0], cell) {
+            CalcResult::Range { left, right } => match self.numbers_from_range(left, right, cell) {
                 Ok(v) => v,
                 Err(error) => return error,
             },
             CalcResult::Array(a) => match self.values_from_array(a) {
-                Ok(v) => v,
+                Ok(v) => v.into_iter().flatten().collect(),
                 Err(error) => {
                     return CalcResult::new_error(
                         Error::VALUE,
@@ -328,14 +328,13 @@ impl<'a> Model<'a> {
             }
         };
 
-        // Get second sample as Vec<Option<f64>>
-        let values2_opts = match self.evaluate_node_in_context(&args[1], cell) {
-            CalcResult::Range { left, right } => match self.values_from_range(left, right, cell) {
+        let values2: Vec<f64> = match self.evaluate_node_in_context(&args[1], cell) {
+            CalcResult::Range { left, right } => match self.numbers_from_range(left, right, cell) {
                 Ok(v) => v,
                 Err(error) => return error,
             },
             CalcResult::Array(a) => match self.values_from_array(a) {
-                Ok(v) => v,
+                Ok(v) => v.into_iter().flatten().collect(),
                 Err(error) => {
                     return CalcResult::new_error(
                         Error::VALUE,
@@ -352,9 +351,6 @@ impl<'a> Model<'a> {
                 );
             }
         };
-
-        let values1: Vec<f64> = values1_opts.into_iter().flatten().collect();
-        let values2: Vec<f64> = values2_opts.into_iter().flatten().collect();
 
         let n1 = values1.len();
         let n2 = values2.len();

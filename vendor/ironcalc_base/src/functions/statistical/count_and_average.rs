@@ -945,20 +945,20 @@ impl<'a> Model<'a> {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let values = match self.evaluate_node_in_context(&args[0], cell) {
+        let mut numbers: Vec<f64> = match self.evaluate_node_in_context(&args[0], cell) {
             CalcResult::Array(array) => match self.values_from_array(array) {
-                Ok(v) => v,
+                Ok(v) => v.into_iter().flatten().collect(),
                 Err(error) => {
                     return CalcResult::new_error(error, cell, "Error in array".to_string())
                 }
             },
-            CalcResult::Range { left, right } => match self.values_from_range(left, right, cell) {
+            CalcResult::Range { left, right } => match self.numbers_from_range(left, right, cell) {
                 Ok(v) => v,
                 Err(e) => return e,
             },
             CalcResult::Boolean(value) => {
                 if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
-                    vec![Some(if value { 1.0 } else { 0.0 })]
+                    vec![if value { 1.0 } else { 0.0 }]
                 } else {
                     return CalcResult::Error {
                         error: Error::NUM,
@@ -969,7 +969,7 @@ impl<'a> Model<'a> {
             }
             CalcResult::Number(value) => {
                 if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
-                    vec![Some(value)]
+                    vec![value]
                 } else {
                     return CalcResult::Error {
                         error: Error::NUM,
@@ -981,7 +981,7 @@ impl<'a> Model<'a> {
             CalcResult::String(value) => {
                 if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
                     if let Some(parsed) = self.cast_number(&value) {
-                        vec![Some(parsed)]
+                        vec![parsed]
                     } else {
                         return CalcResult::Error {
                             error: Error::VALUE,
@@ -1006,7 +1006,6 @@ impl<'a> Model<'a> {
                 }
             }
         };
-        let mut numbers: Vec<f64> = values.into_iter().flatten().collect();
         numbers.sort_by(compare);
         self.lift(&args[1..], cell, |model, elements| {
             let k = model.element_to_number(elements[0])?.trunc();

@@ -3,6 +3,7 @@ use statrs::distribution::{ChiSquared, Continuous, ContinuousCDF};
 use crate::array_room::reference_size;
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
+use crate::range_cells::{RangeCells, RangeWalk};
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
@@ -288,6 +289,26 @@ impl<'a> Model<'a> {
             }
         }
         Ok(values)
+    }
+
+    /// The numbers of the reference, row by row, or its first error: what `values_from_range` gives
+    /// without the `None`s, for a function that does not need to know where they were.
+    pub(crate) fn numbers_from_range(
+        &mut self,
+        left: CellReferenceIndex,
+        right: CellReferenceIndex,
+        cell: CellReferenceIndex,
+    ) -> Result<Vec<f64>, CalcResult> {
+        let mut numbers = Vec::new();
+        let mut cells = RangeCells::new(self, left, right, cell)?;
+        while let Some(reference) = cells.next(self, RangeWalk::Occupied) {
+            match self.evaluate_cell(reference) {
+                CalcResult::Number(number) => numbers.push(number),
+                error @ CalcResult::Error { .. } => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(numbers)
     }
 
     pub(crate) fn values_from_array(
