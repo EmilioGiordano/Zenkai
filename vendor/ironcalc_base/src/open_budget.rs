@@ -49,6 +49,10 @@ pub const ARRAY_CAP_REFUSAL_PREFIX: &str = "too many array formula cells";
 // the formula costs none, and a column of formulas that give one value has a million of them.
 pub const MAX_ARRAY_CELLS_PER_SHEET: u64 = 4_000_000;
 
+/// The bytes the texts of shared formulas that do not parse may take in a sheet, as each cell gets
+/// its own: a million cells could share one of eight thousand characters.
+pub const MAX_SHARED_TEXT_BYTES: usize = 1 << 30;
+
 /// The cells the array formulas of a sheet reach beyond their own, as they are read.
 #[derive(Default)]
 pub struct ArrayCells(u64);
