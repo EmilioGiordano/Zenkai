@@ -9,7 +9,10 @@ use crate::base::{
     BasePackage, CONTENT_TYPES_PART, MAIN_NAMESPACE, WORKBOOK_PART, WORKBOOK_RELS_PART, main_child,
 };
 use crate::external_links::OFFICE_RELATIONSHIPS;
-use crate::links::{MAX_RELATIONSHIPS_BYTES, resolve};
+use crate::links::{
+    MAX_DRAWING_BYTES, MAX_RELATIONSHIPS_BYTES, MAX_WORKBOOK_DRAWING_BYTES, resolve,
+};
+use crate::lost_references::without_lost_references;
 use crate::shared_strings::SHARED_STRINGS_PART;
 use crate::sheet_list::{
     attribute_edit, by_place, check_names_follow, check_workbook_follows, edited, parsed,
@@ -30,7 +33,7 @@ pub struct RemovedSheet {
 #[derive(Debug)]
 pub enum Removal {
     Done {
-        // The lists of the package without the sheets.
+        // The lists of the package without the sheets, and the charts and drawings that read them.
         rewritten: Vec<(String, Vec<u8>)>,
         // The entries that go with them.
         dropped: Vec<String>,
@@ -309,8 +312,8 @@ impl BasePackage {
     // Takes `removed` out of the lists, as `rewritten` holds them or as they are. A part that
     // reads one of them may be there too, as it is written without it. An error
     // `is_cannot_splice` tells means what the sheets leave behind is not certain, or that a part
-    // that stays reads one of them. The model writes the rows of `worksheets`, and all of
-    // `written_whole`.
+    // that stays reads one of them where `#REF!` cannot take its place. The model writes the rows
+    // of `worksheets`, and all of `written_whole`.
     pub fn without_sheets(
         &mut self,
         removed: &[RemovedSheet],
@@ -408,6 +411,9 @@ impl BasePackage {
         let names = |parts: Vec<(bool, String)>| parts.into_iter().map(|(_, name)| name);
         let (dropped, stay) = (names(dropped).collect(), names(stay));
 
+        let lost = SheetRenames::lost(removed.iter().map(|sheet| &*sheet.name));
+        let mut left_without = Vec::new();
+        let mut bytes_left = MAX_WORKBOOK_DRAWING_BYTES;
         let mut read_by = Vec::new();
         for name in stay {
             if name == workbook_name || written_whole.contains(name.as_str()) {
@@ -422,7 +428,13 @@ impl BasePackage {
                         None => true,
                     };
                 if reads {
-                    return Err(cannot_splice("a part reads a deleted sheet"));
+                    if rewritten.contains_key(&name) {
+                        return Err(cannot_splice("a part reads a deleted sheet"));
+                    }
+                    let part = self.read_up_to(&name, bytes_left.min(MAX_DRAWING_BYTES))?;
+                    bytes_left -= part.len();
+                    let part = without_lost_references(&part, &lost, &self.renames)?;
+                    left_without.push((name, part));
                 }
                 continue;
             }
@@ -449,12 +461,13 @@ impl BasePackage {
             })
             .map(|node| node.range());
         let types = without(&types, overrides)?;
+        left_without.extend([
+            (workbook_name, workbook.into_bytes()),
+            (relationships_name, lists.into_bytes()),
+            (types_name, types.into_bytes()),
+        ]);
         Ok(Removal::Done {
-            rewritten: vec![
-                (workbook_name, workbook.into_bytes()),
-                (relationships_name, lists.into_bytes()),
-                (types_name, types.into_bytes()),
-            ],
+            rewritten: left_without,
             dropped,
         })
     }
