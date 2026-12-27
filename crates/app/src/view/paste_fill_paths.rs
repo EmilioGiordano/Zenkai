@@ -180,9 +180,10 @@ fn values_pasted_over_filtered_rows_and_refused_by_an_array_change_nothing(
     let before = steps(&mut app);
     app.select("A2");
     app.dispatch(actions::Copy);
-    app.select("C2:C4");
+    app.select("A2:C4");
     app.dispatch(actions::PasteValues);
-    assert_eq!(app.input("C2"), "");
+    assert!(!app.notice_texts().is_empty());
+    assert_eq!(inputs(&mut app, &["B2", "C2"]), ["", ""]);
     assert_eq!(steps(&mut app), before);
 }
 
