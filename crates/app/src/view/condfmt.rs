@@ -247,7 +247,8 @@ impl Workspace {
         self.request_condfmt_preview(cx);
     }
 
-    // Esc in the grid and the palette command: the rule being added or cleared is rolled back.
+    // Esc in the grid and the palette command: the rule being added or cleared is rolled back,
+    // unless it was already written.
     pub(super) fn cancel_condfmt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.condfmt {
             CondFmt::Working(working) => working.cancel.store(true, Ordering::Relaxed),
