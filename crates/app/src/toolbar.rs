@@ -801,6 +801,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::init(cx);
+            crate::focus_ring::init(cx);
         });
     }
 
