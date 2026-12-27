@@ -50,6 +50,17 @@ mod tests {
             client_label("opencode", "1.18.32").as_deref(),
             Some("OpenCode 1.18.32")
         );
+        assert_eq!(
+            client_label("codex-mcp-client", "0.9").as_deref(),
+            Some("Codex 0.9")
+        );
+    }
+
+    #[test]
+    fn a_name_that_only_contains_a_known_one_is_shown_as_it_is() {
+        for name in ["not-claude-code", "claude-code-helper", "my codex tool"] {
+            assert_eq!(client_label(name, "").as_deref(), Some(name));
+        }
     }
 
     #[test]

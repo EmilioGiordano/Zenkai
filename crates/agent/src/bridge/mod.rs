@@ -267,6 +267,8 @@ impl Drop for Bridge {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::AsyncWriteExt;
+
     use super::*;
 
     #[test]
@@ -295,5 +297,64 @@ mod tests {
         assert_ne!(first.pipe, second.pipe);
         assert_ne!(first.token, second.token);
         assert_eq!(first.token.len(), TOKEN_BYTES * 2);
+    }
+
+    async fn connected(address: &BridgeAddress) -> LocalSocketStream {
+        let name = address.pipe.as_str().to_ns_name::<GenericNamespaced>();
+        let mut stream = LocalSocketStream::connect(name.unwrap()).await.unwrap();
+        let token = format!("{}\n", address.token);
+        // A client that is turned away can be gone before it reads this.
+        if let Err(error) = stream.write_all(token.as_bytes()).await {
+            tracing::debug!(%error, "the bridge closed the pipe first");
+        }
+        stream
+    }
+
+    async fn is_closed_within(stream: &mut LocalSocketStream, wait: Duration) -> bool {
+        let read = tokio::time::timeout(wait, stream.read_u8()).await;
+        matches!(read, Ok(Err(_)))
+    }
+
+    fn with_a_bridge<F: Future<Output = ()>>(check: impl FnOnce(BridgeAddress) -> F) {
+        let (endpoint, _calls) = crate::tools::channel();
+        let bridge = Bridge::start(endpoint, None, None, None).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(check(bridge.address().clone()));
+    }
+
+    #[test]
+    fn a_client_past_the_limit_is_turned_away_until_another_leaves() {
+        with_a_bridge(|address| async move {
+            let mut clients = Vec::new();
+            for _ in 0..32 {
+                clients.push(connected(&address).await);
+            }
+            let mut extra = connected(&address).await;
+            assert!(is_closed_within(&mut extra, Duration::from_secs(3)).await);
+            let instant = Duration::from_millis(200);
+            assert!(!is_closed_within(&mut clients[31], instant).await);
+
+            clients.pop();
+            let mut let_in = false;
+            for _ in 0..10 {
+                let mut next = connected(&address).await;
+                if !is_closed_within(&mut next, instant).await {
+                    let_in = true;
+                    break;
+                }
+            }
+            assert!(let_in);
+        });
+    }
+
+    #[test]
+    fn a_client_that_never_starts_its_session_is_let_go() {
+        with_a_bridge(|address| async move {
+            let mut silent = connected(&address).await;
+            assert!(is_closed_within(&mut silent, Duration::from_secs(20)).await);
+        });
     }
 }

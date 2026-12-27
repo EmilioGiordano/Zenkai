@@ -342,6 +342,25 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
+    fn junction(link: &Path, target: &Path) -> bool {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+
+    #[test]
+    fn nothing_is_created_through_a_junction_that_points_outside() {
+        let (temp, folder) = folder();
+        let inside = folder.resolve("later/new/deeper/x.xlsx").unwrap();
+        let outside = temp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        assert!(junction(&folder.path().join("later"), &outside));
+        assert!(matches!(
+            folder.create_parents(&inside),
+            Err(PathError::Escapes(_))
+        ));
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
     #[test]
     fn missing_folders_are_created_inside() {
         let (_temp, folder) = folder();
