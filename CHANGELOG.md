@@ -6,11 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Undo and redo
-
-- Redo no longer stops with "Cannot fill the formula again" and part of the step done when an array formula such as SEQUENCE has taken back cells the step wrote a formula in, as could happen after Ctrl+Enter over several areas.
-  ([#983](https://github.com/EmilioGiordano/Zenkai/issues/983))
-
 ### Files and saving
 
 - A text with a word in bold, or in another font or color, keeps it after an edit and a save, also in files that hold their texts in the cells, as openpyxl writes them, and when Zenkai writes the whole file. The same letters typed in another cell no longer take that font.
@@ -56,8 +51,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#959](https://github.com/EmilioGiordano/Zenkai/issues/959))
 - Shortcuts and palette commands no longer act on the cells behind an open dialog, such as Ctrl+G over the dialog that opens a CSV. The palette and the file search say in the language of the interface that nothing matches.
   ([#985](https://github.com/EmilioGiordano/Zenkai/issues/985))
-- Paste Special with Formulas, or with Skip blanks, of one cell with a formula over many rows stores the formula once instead of writing every cell, so it takes less time and memory, as the plain paste already did.
-  ([#757](https://github.com/EmilioGiordano/Zenkai/issues/757))
 - Cells that are cut take their conditional formatting with them, also to another sheet, and its formulas read what they read in Excel.
   ([#721](https://github.com/EmilioGiordano/Zenkai/issues/721))
 - A text that cannot be entered, such as one over part of an array formula, stays in the editor instead of being lost.
