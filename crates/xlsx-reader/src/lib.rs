@@ -66,7 +66,10 @@ pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NotePart
 pub use package::{ChartSheet, TextUsers};
 pub use rich_errors::importer_rich_errors;
 pub use shared_strings::{SHARED_STRINGS_PART, StringChanges};
-pub use sheet_list::{AddedSheet, RenamedSheet, SheetStates, active_sheets, with_sheets_in_order};
+pub use sheet_list::{
+    AddedSheet, RenamedSheet, SheetStates, active_sheets, with_first_window_on,
+    with_sheets_in_order,
+};
 pub use sheet_removal::{Removal, RemovedSheet};
 pub use splice::{
     AnchorKind, ReachingAnchor, RowFormulas, RowSpan, SheetRenames, TabMark, ViewEdit, ViewZoom,

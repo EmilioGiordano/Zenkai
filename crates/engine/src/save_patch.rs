@@ -15,7 +15,7 @@ use zenkai_xlsx_reader::{
     RowFormulas, SHARED_STRINGS_PART, STYLES_PART, SheetStates, StringChanges, StyleAppendix,
     TabMark, TextUsers, ViewEdit, WORKBOOK_PART, Written, active_sheets, cannot_splice,
     is_cannot_splice, normalized_part_name, relationships_part, shared_strings_part,
-    with_full_calculation, with_sheets_in_order,
+    with_first_window_on, with_full_calculation, with_sheets_in_order,
 };
 
 use crate::circular_errors::{changed_load, load_calculation};
@@ -117,6 +117,8 @@ pub(crate) struct PatchPlan {
     // The sheets it lacks.
     added: Vec<AddedSheet>,
     states: SheetStates,
+    // The sheet on screen, once it is not the one the file has in front.
+    front: Option<u32>,
     // The ids of all of them, once they are not the ones of the file with the new ones after.
     order: Option<Vec<u32>>,
 }
@@ -344,6 +346,14 @@ fn state_edits(saved: &Contents, book: &Workbook) -> SheetStates {
     }
 }
 
+// `deleted` are the ids of the sheets gone since, which a new one may have taken.
+fn front_now(on_disk: &Contents, book: &Workbook, deleted: &HashSet<u32>) -> Option<u32> {
+    let front = book.worksheets.get(selected_sheet(book))?;
+    let in_file = on_disk.sheet_ids.get(on_disk.selected);
+    let same = in_file == Some(&front.sheet_id) && !deleted.contains(&front.sheet_id);
+    (front.state == SheetState::Visible && !same).then_some(front.sheet_id)
+}
+
 // By position: a patch save has the sheets of the file in its order.
 fn renamed_sheets(saved: &Contents, names: &[String]) -> Vec<RenamedSheet> {
     let in_file = saved.sheet_ids.iter().zip(&saved.sheet_names);
@@ -426,6 +436,8 @@ pub(crate) fn patch_plan(
     let renamed = renamed_sheets(saved, &names_now);
     let certain = base.sheet_list == SheetList::Editable && saved.names_place == NamesPlace::Found;
     let states = state_edits(saved, data.book);
+    // Like a zoom, no reason to write everything.
+    let front = front_now(on_disk, data.book, &deleted).filter(|_| certain);
     if (!renamed.is_empty() || arranged.is_some() || !states.is_empty()) && !certain {
         tracing::info!("the list of sheets cannot be edited in place; the save writes everything");
         return Ok(None);
@@ -804,7 +816,10 @@ pub(crate) fn patch_plan(
         names_place: saved.names_place,
         sheets: prints.to_vec(),
         zooms: sheet_zooms(data.book, carried),
-        selected: saved.selected,
+        selected: match front {
+            Some(_) => selected_sheet(data.book),
+            None => saved.selected,
+        },
         metadata: saved.metadata,
         held,
         remains,
@@ -839,6 +854,7 @@ pub(crate) fn patch_plan(
             removed,
             added,
             states,
+            front,
             order,
         },
         contents,
@@ -1056,6 +1072,95 @@ impl Windows {
     }
 }
 
+// The workbook part of a save, before the sheets its windows open on are written in it.
+struct WrittenList<'a> {
+    before: String,
+    workbook: String,
+    // The sheets hidden or shown, once a sheet was or one was deleted.
+    states: Option<&'a SheetStates>,
+    removed: &'a HashSet<u32>,
+    // The parts of the worksheets left, by their ids.
+    in_file: &'a HashMap<u32, String>,
+    chart_sheets: &'a [ChartSheet],
+}
+
+// What a save writes for the sheets the windows open on.
+struct Fronts {
+    workbook: String,
+    // By worksheet part.
+    tabs: HashMap<String, Vec<TabMark>>,
+    chart_sheets: Vec<SheetPatch>,
+    // Of the first window.
+    active: Option<u32>,
+}
+
+impl WrittenList<'_> {
+    // `front` is the sheet the first window opens on, when it is another one.
+    fn fronts(&self, base: &mut BasePackage, front: Option<u32>) -> std::io::Result<Fronts> {
+        let mut workbook = match self.states {
+            Some(states) => states.written_in(&self.workbook)?,
+            None => self.workbook.clone(),
+        };
+        if let Some(front) = front {
+            workbook = with_first_window_on(&workbook, front)?;
+        }
+        let was_active: Vec<Option<u32>> = active_sheets(&self.before)?
+            .into_iter()
+            .map(|active| active.filter(|id| !self.removed.contains(id)))
+            .collect();
+        let windows = Windows::of(&was_active, &workbook)?;
+        let mut tabs = HashMap::new();
+        for (id, part) in self.in_file {
+            let changed = self
+                .states
+                .is_some_and(|states| states.changed.iter().any(|(changed, _)| changed == id));
+            let marks = windows.marks_in(base, *id, part, changed)?;
+            if !marks.is_empty() {
+                tabs.insert(part.clone(), marks);
+            }
+        }
+        let mut chart_sheets = Vec::new();
+        for sheet in self.chart_sheets {
+            match windows.chart_sheet(base, sheet) {
+                Ok(tabs) => chart_sheets.extend(tabs),
+                // A tab is no reason to write everything, which would lose the chart.
+                Err(error) => {
+                    tracing::warn!(%error, part = %sheet.part, "the tab of a chart sheet stays as it is");
+                }
+            }
+        }
+        Ok(Fronts {
+            active: windows.active.first().copied().flatten(),
+            workbook,
+            tabs,
+            chart_sheets,
+        })
+    }
+}
+
+// An error means a sheet that `sheets` does not write whole cannot take its marks.
+fn check_marks(
+    base: &mut BasePackage,
+    sheets: &[SheetPatch],
+    tabs: &HashMap<String, Vec<TabMark>>,
+) -> std::io::Result<()> {
+    for (part, marks) in tabs {
+        let written = sheets.iter().find(|sheet| sheet.part() == part);
+        if matches!(written, Some(SheetPatch::Whole(_))) {
+            continue;
+        }
+        let zoom = written
+            .and_then(SheetPatch::views_in_place)
+            .and_then(|(_, views)| views.zoom.clone());
+        let views = ViewEdit {
+            zoom,
+            tabs: marks.clone(),
+        };
+        base.check_views(part, &views)?;
+    }
+    Ok(())
+}
+
 // Returns what was written, part by part, for the verification.
 pub(crate) fn write_patch<W: Write + Seek>(
     mut plan: PatchPlan,
@@ -1208,44 +1313,49 @@ pub(crate) fn write_patch<W: Write + Seek>(
         .collect();
     let mut active = None;
     let mut tabs: HashMap<String, Vec<TabMark>> = HashMap::new();
-    if !plan.states.is_empty() || !plan.removed.is_empty() {
+    let relisted = !plan.states.is_empty() || !plan.removed.is_empty();
+    let mut fronts = None;
+    if relisted || plan.front.is_some() {
         let (_, before) = base
             .text_of(WORKBOOK_PART, &HashMap::new())
             .map_err(read_failed)?;
         let (name, workbook) = base
             .text_of(WORKBOOK_PART, &rewritten)
             .map_err(read_failed)?;
-        let written = plan
-            .states
-            .written_in(&workbook)
-            .map_err(|error| list_failed(saved, refused, &error))?;
-        let was_active: Vec<Option<u32>> = active_sheets(&before)
-            .map_err(|error| list_failed(saved, refused, &error))?
-            .into_iter()
-            .map(|active| active.filter(|id| !removed_ids.contains(id)))
-            .collect();
-        let windows = Windows::of(&was_active, &written)
-            .map_err(|error| list_failed(saved, refused, &error))?;
-        for (id, part) in &in_file {
-            let changed = plan.states.changed.iter().any(|(changed, _)| changed == id);
-            let marks = windows
-                .marks_in(&mut base, *id, part, changed)
-                .map_err(|error| list_failed(saved, refused, &error))?;
-            if !marks.is_empty() {
-                tabs.insert(part.clone(), marks);
-            }
-        }
-        for sheet in &facts.chart_sheets {
-            match windows.chart_sheet(&mut base, sheet) {
-                Ok(tabs) => plan.sheets.extend(tabs),
-                // A tab is no reason to write everything, which would lose the chart.
-                Err(error) => {
-                    tracing::warn!(%error, part = %sheet.part, "the tab of a chart sheet stays as it is");
+        let list = WrittenList {
+            before,
+            workbook,
+            states: relisted.then_some(&plan.states),
+            removed: &removed_ids,
+            in_file: &in_file,
+            chart_sheets: &facts.chart_sheets,
+        };
+        if plan.front.is_some() {
+            let written = list.fronts(&mut base, plan.front).and_then(|fronts| {
+                check_marks(&mut base, &plan.sheets, &fronts.tabs)?;
+                Ok(fronts)
+            });
+            match written {
+                Ok(written) => fronts = Some((name.clone(), written)),
+                // Which sheet is in front is no reason to fail a save or to write everything.
+                Err(error) if is_cannot_splice(&error) => {
+                    tracing::warn!(%error, "the sheet on screen is not saved as the one in front");
                 }
+                Err(error) => return Err(list_failed(saved, refused, &error)),
             }
         }
-        active = windows.active.first().copied().flatten();
-        rewritten.insert(name, written.into_bytes());
+        if fronts.is_none() && relisted {
+            let written = list
+                .fronts(&mut base, None)
+                .map_err(|error| list_failed(saved, refused, &error))?;
+            fronts = Some((name, written));
+        }
+    }
+    if let Some((name, fronts)) = fronts {
+        active = fronts.active;
+        tabs = fronts.tabs;
+        plan.sheets.extend(fronts.chart_sheets);
+        rewritten.insert(name, fronts.workbook.into_bytes());
     } else if plan
         .sheets
         .iter()
