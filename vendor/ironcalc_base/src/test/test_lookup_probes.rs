@@ -117,7 +117,7 @@ mod whole {
     fn sorted(value: &CalcResult, list: &List, descends: bool) -> Option<usize> {
         let zero = CalcResult::Number(0.0);
         let value = match value {
-            CalcResult::EmptyCell => &zero,
+            CalcResult::EmptyCell | CalcResult::EmptyArg => &zero,
             _ => value,
         };
         let is_comparable = |index: &usize| {
@@ -506,7 +506,7 @@ impl Lookups {
             self.add(
                 format!("=MATCH({value},{searched},{match_type})"),
                 Box::new(move |value: &CalcResult, list: &List| {
-                    if matches!(value, CalcResult::EmptyCell) {
+                    if match_type == 0 && matches!(value, CalcResult::EmptyCell) {
                         position(Found::Nothing)
                     } else {
                         position(find(value, list))

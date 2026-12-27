@@ -44,6 +44,7 @@ fn a_range_longer_than_its_data_gives_the_last_match() {
             ("VLOOKUP(50,A1:B19,2)", "1000"),
             ("VLOOKUP(0,A1:B19,2)", "#N/A"),
             ("HLOOKUP(5,A20:Y21,2)", "500"),
+            ("HLOOKUP(5,{1,2,\"x\",5,TRUE,6;10,20,30,50,55,60},2)", "50"),
             ("HLOOKUP(50,A20:Y21,2)", "1000"),
             ("LOOKUP(5,A1:A19,B1:B19)", "500"),
             ("LOOKUP(50,A1:A19,B1:B19)", "1000"),
@@ -144,6 +145,8 @@ fn a_value_matches_only_its_own_type() {
             ("MATCH(\"c\",{\"a\",\"b\",5,\"d\"})", "2"),
             ("MATCH(TRUE,{1,\"a\",FALSE,TRUE})", "4"),
             ("MATCH(FALSE,{1,\"a\",TRUE})", "#N/A"),
+            ("MATCH(3,{1,3,\"x\",3,\"y\",\"z\",5})", "4"),
+            ("MATCH(3,{5,\"x\",3,\"y\",\"z\",3,1},-1)", "3"),
         ],
     );
 }
@@ -157,6 +160,10 @@ fn a_blank_searched_counts_as_zero() {
             ("VLOOKUP(Y1,A1:A3,1)", "0"),
             ("VLOOKUP(Y1,A1:A40,1)", "0"),
             ("LOOKUP(Y1,A1:A40)", "0"),
+            ("MATCH(Y1,A1:A3)", "2"),
+            ("MATCH(Y1,{-1,0,1})", "2"),
+            ("MATCH(Y1,{5,2,0,-1},-1)", "3"),
+            ("MATCH(,A1:A40)", "2"),
         ],
     );
 }

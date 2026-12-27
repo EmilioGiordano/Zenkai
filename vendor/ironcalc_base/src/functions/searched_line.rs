@@ -113,7 +113,7 @@ impl SearchedLine {
     ) -> Option<usize> {
         let zero = CalcResult::Number(0.0);
         let target = match target {
-            CalcResult::EmptyCell => &zero,
+            CalcResult::EmptyCell | CalcResult::EmptyArg => &zero,
             _ => target,
         };
         let kind = ValueRef::from(target).kind()?;

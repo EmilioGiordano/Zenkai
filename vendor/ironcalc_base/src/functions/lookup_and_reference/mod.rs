@@ -593,14 +593,14 @@ impl<'a> Model<'a> {
         if target.is_error() {
             return Err(target.clone());
         }
-        if matches!(target, CalcResult::EmptyCell) {
+        let match_type = self.cast_to_number(match_type.clone(), cell)? as i32;
+        if match_type == 0 && matches!(target, CalcResult::EmptyCell) {
             return Err(CalcResult::new_error(
                 Error::NA,
                 cell,
                 "Cannot match empty cell".to_string(),
             ));
         }
-        let match_type = self.cast_to_number(match_type.clone(), cell)? as i32;
         if let (0, CalcResult::Range { left, right }) = (match_type, match_range) {
             let indexed = Vector::from_range(*left, *right).and_then(|vector| {
                 self.indexed_position(vector, Wildcards::Apply, target, SearchFrom::First)
