@@ -158,6 +158,8 @@ fn a_text_refused_from_the_bar_goes_on_in_the_cell(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_right_click_with_a_refused_text_in_the_bar_opens_no_menu(cx: &mut TestAppContext) {
     let mut app = open_with_5(cx);
+    // Only an active window tells the bar that it lost the focus.
+    app.update_in_window(|_, window, _| window.activate_window());
     type_in_the_bar(&mut app, &too_long());
     app.press_grid(MouseButton::Right, 1);
     let typed = app.update(|workspace, cx| typed_in(workspace, cx));
