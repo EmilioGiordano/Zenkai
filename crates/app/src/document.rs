@@ -1132,6 +1132,20 @@ pub fn read_shared(shared: &RwLock<Workbook>) -> RwLockReadGuard<'_, Workbook> {
     shared.read().unwrap_or_else(PoisonError::into_inner)
 }
 
+const WRITE_RETRY: Duration = Duration::from_millis(2);
+
+// For jobs in the background. A writer waiting in `RwLock::write` keeps new readers out, so the
+// window could read nothing until a long copy ends; asking again leaves it reading.
+pub fn write_after_readers(shared: &RwLock<Workbook>) -> RwLockWriteGuard<'_, Workbook> {
+    loop {
+        match shared.try_write() {
+            Ok(guard) => return guard,
+            Err(TryLockError::Poisoned(poisoned)) => return poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(WRITE_RETRY),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangedFile {
     // A save stops when the file it would replace cannot be copied from, so the user decides.
@@ -1398,7 +1412,7 @@ pub fn run_batch_serving(
         request.publish_from(&read_shared(shared), request.slot.copy_time());
     }
     let waited = Instant::now();
-    let mut guard = shared.write().unwrap_or_else(PoisonError::into_inner);
+    let mut guard = write_after_readers(shared);
     let started = Instant::now();
     let workbook: &mut Workbook = &mut guard;
     let count = edits.len();
@@ -1788,6 +1802,26 @@ mod tests {
         assert!(document.workbook().is_some());
         assert!(document.begin_read().is_some());
         drop(job_guard);
+    }
+
+    #[test]
+    fn the_ui_reads_while_a_batch_waits_for_another_reader() {
+        let mut document = document();
+        document.queue(noop());
+        let (shared, edits) = document.take_batch().unwrap();
+        let reading = read_shared(&shared);
+        let batch = {
+            let shared = Arc::clone(&shared);
+            std::thread::spawn(move || run_batch_serving(&shared, edits, None).len())
+        };
+        let read_until = Instant::now() + Duration::from_millis(100);
+        while Instant::now() < read_until {
+            assert!(document.workbook().is_some());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!batch.is_finished());
+        drop(reading);
+        assert_eq!(batch.join().unwrap(), 0);
     }
 
     #[test]

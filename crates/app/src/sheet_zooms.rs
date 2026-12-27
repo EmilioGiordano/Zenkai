@@ -3,6 +3,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{SheetId, SheetZoom};
 
+use crate::document::write_after_readers;
+
 // The zooms chosen while a job held the workbook, by sheet key. Whoever gets the workbook for
 // writing first takes them all: the window, or the job that is about to save it.
 #[derive(Clone, Debug, Default)]
@@ -33,7 +35,7 @@ impl WaitingZooms {
     // For a job in the background: it waits for whoever is reading the workbook.
     pub fn settle(&self, shared: &RwLock<Workbook>) {
         if !self.is_empty() {
-            self.give_to(&mut shared.write().unwrap_or_else(PoisonError::into_inner));
+            self.give_to(&mut write_after_readers(shared));
         }
     }
 }
@@ -120,6 +122,7 @@ pub fn put_back(workbook: &mut Workbook, zooms: &[SheetZoom]) {
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, RwLock};
+    use std::time::{Duration, Instant};
 
     use zenkai_engine::{Engine, Workbook};
     use zenkai_types::{SheetId, SheetZoom};
@@ -161,6 +164,11 @@ mod tests {
             std::thread::spawn(move || waiting.settle(&shared))
         };
         zooms.set(SheetId(0), zoom(80));
+        let read_until = Instant::now() + Duration::from_millis(100);
+        while Instant::now() < read_until {
+            assert!(shared.try_read().is_ok(), "the job keeps other readers out");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(reading.zoom(SheetId(0)), zoom(100));
         drop(reading);
         job.join().unwrap();
