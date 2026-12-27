@@ -1107,7 +1107,13 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .map(SheetPatch::part)
             .collect();
         let removal = base
-            .without_sheets(&plan.removed, &worksheets, &written_whole, &rewritten)
+            .without_sheets(
+                &plan.removed,
+                &plan.states,
+                &worksheets,
+                &written_whole,
+                &rewritten,
+            )
             .map_err(|error| list_failed(saved, refused, &error))?;
         match removal {
             Removal::Done {
