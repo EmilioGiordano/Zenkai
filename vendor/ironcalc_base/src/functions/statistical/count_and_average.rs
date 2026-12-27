@@ -226,12 +226,7 @@ impl<'a> Model<'a> {
         let mut count = 0.0;
         let mut sum = 0.0;
         for arg in args {
-            let value = match self.evaluate_node_in_context(arg, cell) {
-                value @ (CalcResult::String(_) | CalcResult::Boolean(_)) => {
-                    self.with_its_cell(value, arg, cell)
-                }
-                value => value,
-            };
+            let value = self.evaluate_to_noted_cell(arg, cell);
             if let CalcResult::Range { left, right } = value {
                 // Ranges over several sheets are refused below.
                 if left.sheet == right.sheet {

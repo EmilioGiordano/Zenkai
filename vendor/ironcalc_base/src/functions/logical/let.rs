@@ -129,7 +129,11 @@ impl<'a> Model<'a> {
     }
 
     // The cell instead of its value where there is one, and the same value anywhere else.
-    fn evaluate_to_noted_cell(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+    pub(crate) fn evaluate_to_noted_cell(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
         let value = self.evaluate_noting_cell(node, cell);
         match self.noted_cell.take() {
             Some(reference) => self.reference_range(reference, reference),

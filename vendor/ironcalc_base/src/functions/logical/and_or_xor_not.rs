@@ -76,11 +76,7 @@ impl<'a> Model<'a> {
 
         let mut result = None;
         for arg in args {
-            let value = match self.evaluate_node_in_context(arg, cell) {
-                text @ CalcResult::String(_) => self.with_its_cell(text, arg, cell),
-                value => value,
-            };
-            match value {
+            match self.evaluate_to_noted_cell(arg, cell) {
                 CalcResult::Boolean(value) => result = Some(fold_fn(result, value)),
                 CalcResult::Number(value) => result = Some(fold_fn(result, value != 0.0)),
                 CalcResult::Range { left, right } => {
@@ -129,11 +125,10 @@ impl<'a> Model<'a> {
                 CalcResult::EmptyArg => result = Some(result.unwrap_or(false)),
                 // Strings are ignored unless they are "TRUE" or "FALSE" (case insensitive). EXCEPT if the string value
                 // comes from a reference, in which case it is always ignored regardless of its value.
-                CalcResult::String(..) => {
-                    if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) {
-                        if let Ok(f) = self.get_boolean(arg, cell) {
-                            result = Some(fold_fn(result, f));
-                        }
+                // That one is a range here.
+                text @ CalcResult::String(_) => {
+                    if let Ok(f) = self.cast_to_bool(text, cell) {
+                        result = Some(fold_fn(result, f));
                     }
                 }
                 // References to empty cells are ignored. If all args are ignored the result is #VALUE!

@@ -2333,9 +2333,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   they give, in `src/functions/logical`, `src/functions/lookup_and_reference/mod.rs` and
   `src/functions/xlookup.rs`). Tests: `src/test/test_aggregates_over_arrays.rs`.
 - AVERAGE, AND, OR and XOR leave out the text of a cell that a name, a variable of LET, INDEX, XLOOKUP
-  or a choice such as IF or CHOOSE gives, as NPV does, and AVERAGE its boolean too
-  (`evaluate_argument`). There INDEX with several positions gives its values and an `@` over a name of
-  an array the first one, also for NPV. Needs that patch. Test: `src/test/test_text_of_a_given_cell.rs`.
+  or a choice such as IF or CHOOSE gives, as Excel does, and AVERAGE its boolean too
+  (`evaluate_to_noted_cell` in `src/functions/logical/let.rs`). Needs the patch that notes the cell of
+  a variable. Test: `src/test/test_text_of_a_given_cell.rs`.
 - A plain formula typed while a name pointed at one cell takes the cell of its row or column once the
   name points at a range, as Excel does, and stays plain and written without an `@`; it gave an array
   its cell could not hold. Filling it keeps it plain (`src/name_cuts.rs`, `cut_range_names` in
