@@ -1468,6 +1468,7 @@ mod tests {
     use super::{
         ElementBudget, Elements, MAX_ELEMENT_BYTES, MAX_WORKBOOK_ELEMENT_BYTES, Place,
         Relationships, Unbuildable, attribute_entity, cell_position, is_literal, push_escaped,
+        sheet_named,
     };
     use crate::data_validations::{
         ChangedElement, SheetChange, SheetChangeHistory, SheetEdit, VALIDATIONS,
@@ -2478,7 +2479,7 @@ mod tests {
         assert_ne!(sheet.notes().unwrap().print(), read);
         assert_eq!(written(&sheet), NOTES_AND_TABLES);
         assert_eq!(
-            sheet.moved_elsewhere_with_tables(true, &table_ids(&["rId2", "rId3"])),
+            sheet.moved_elsewhere_with_tables("Moved", true, &table_ids(&["rId2", "rId3"])),
             None
         );
         assert!(sheet.notes().is_some());
@@ -2511,7 +2512,7 @@ mod tests {
             let mut elsewhere = noted_beside_tables();
             let before = elsewhere.clone();
             assert_eq!(
-                elsewhere.moved_elsewhere_with_tables(false, &left),
+                elsewhere.moved_elsewhere_with_tables("Moved", false, &left),
                 Some(before)
             );
             assert_eq!(written(&elsewhere), body);
