@@ -1,4 +1,5 @@
 use gpui_kit::*;
+use zenkai_engine::EngineError;
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId};
 
@@ -29,6 +30,7 @@ impl Workspace {
         let Some(started) = self.copy_stamp() else {
             return;
         };
+        self.running_copy.start(started.document);
         let cancel = self.running_copy.cancel();
         self.start_long_job(LongJob::Calculating, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -41,8 +43,14 @@ impl Workspace {
                 .await;
             let update = this.update_in(cx, |this, _, cx| {
                 this.end_long_job(LongJob::Calculating, cx);
+                if this.running_copy.request() != started.request {
+                    return;
+                }
+                this.running_copy.end();
                 if copy_still_current(started, this.copy_stamp()) {
                     this.finish_copy(Some(outcome), sheet, &marquee, cx);
+                } else {
+                    this.finish_copy_left_behind(outcome, sheet, cx);
                 }
             });
             if let Err(error) = update {
@@ -50,6 +58,24 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    // Its workbook is closed or off screen, so only its text is left, as after a copy that
+    // ended before the user went to another workbook.
+    fn finish_copy_left_behind(
+        &mut self,
+        outcome: Result<CopyOutcome, EngineError>,
+        sheet: SheetId,
+        cx: &mut Context<Self>,
+    ) {
+        match outcome {
+            Ok(CopyOutcome::Copied(clip)) => {
+                self.left_copy = Some(clip.left_copy());
+                self.clipboard_source = None;
+                cx.write_to_clipboard(ClipboardItem::new_string(clip.text));
+            }
+            refused => self.finish_copy(Some(refused), sheet, &[], cx),
+        }
     }
 
     fn copy_stamp(&self) -> Option<CopyStamp> {
