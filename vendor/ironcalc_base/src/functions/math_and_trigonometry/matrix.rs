@@ -1,11 +1,15 @@
 use crate::{
     calc_result::CalcResult,
+    cast::calc_result_to_array_node,
     expressions::{
         parser::{ArrayNode, Node},
         token::Error,
         types::CellReferenceIndex,
     },
-    functions::math_and_trigonometry::array_size::check_array_size,
+    functions::{
+        lookup_and_reference::array_node_to_calc_result,
+        math_and_trigonometry::array_size::check_array_size,
+    },
     model::Model,
 };
 
@@ -194,26 +198,29 @@ impl<'a> Model<'a> {
 
     /// `=MUNIT(dimension)`
     ///
-    /// Returns the identity matrix of the given size.
+    /// Returns the identity matrix of the given size, or the first cell of each one over
+    /// several sizes.
     pub(crate) fn fn_munit(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        let n = match self.get_number(&args[0], cell) {
-            Ok(v) => v.trunc() as i64,
-            Err(e) => return e,
+        let size = match self.evaluate_node_in_context(&args[0], cell) {
+            CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+            size => size,
         };
-        if n <= 0 {
-            return CalcResult::new_error(
-                Error::VALUE,
-                cell,
-                "MUNIT requires a positive integer".to_string(),
-            );
+        if size.is_range_or_array() {
+            return self.lift_values(vec![size], cell, |model, sizes| {
+                let size = array_node_to_calc_result(sizes[0], cell);
+                Ok(match model.identity_size(size, cell) {
+                    Ok(_) => ArrayNode::Number(1.0),
+                    Err(error) => calc_result_to_array_node(error),
+                })
+            });
         }
-        let n = n as usize;
-        if let Some((error, message)) = check_array_size(n, n) {
-            return CalcResult::new_error(error, cell, message);
-        }
+        let n = match self.identity_size(size, cell) {
+            Ok(n) => n,
+            Err(error) => return error,
+        };
         let result: Vec<Vec<ArrayNode>> = (0..n)
             .map(|i| {
                 (0..n)
@@ -222,5 +229,25 @@ impl<'a> Model<'a> {
             })
             .collect();
         CalcResult::Array(result)
+    }
+
+    fn identity_size(
+        &mut self,
+        size: CalcResult,
+        cell: CellReferenceIndex,
+    ) -> Result<usize, CalcResult> {
+        let n = self.cast_to_number(size, cell)?.trunc() as i64;
+        if n <= 0 {
+            return Err(CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                "MUNIT requires a positive integer".to_string(),
+            ));
+        }
+        let n = n as usize;
+        match check_array_size(n, n) {
+            Some((error, message)) => Err(CalcResult::new_error(error, cell, message)),
+            None => Ok(n),
+        }
     }
 }

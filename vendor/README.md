@@ -60,6 +60,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   refuses the file for, keep one without seconds, and escape the creator
   (`src/export/doc_props.rs`). Test:
   `core_xml_holds_no_date_excel_cannot_read_and_escapes_the_creator` in that file.
+- The theme part escapes the theme's name (`src/export/theme.rs`): a name with `&` or `<` gave
+  a file nothing opens. Test: `a_theme_name_with_marks_of_xml_gives_a_file_that_opens` in
+  `crates/engine/tests/full_save_details.rs`.
 - The xlsx export writes an `@` in an array or dynamic array formula as `_xlfn.SINGLE`
   instead of dropping it where a plain formula's import would add it again, which the import
   of an array formula never does, so `=B1:B3+@C1:E1` reopened as `=B1:B3+C1:E1`
@@ -424,6 +427,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `load_from_xlsx_bytes_reporting` tells which sheets lack rules (`src/import/mod.rs`). Stands on
   its own. Tests: `rules_past_the_room_left_are_not_read_and_the_sheet_says_so` and those after it
   in `src/import/conditional_formatting.rs`.
+- `load_from_xlsx_bytes_reporting` takes the error each value metadata index stands for, as the
+  caller read them from the rich values: the index only counts them, and the import took 1 as
+  `#CALC!` and 2 as `#SPILL!`, which it still does when given none (`src/import/rich_errors.rs`,
+  `src/import/mod.rs`, `src/import/worksheets.rs`). Needs the patch above. Test:
+  `an_index_stands_for_the_error_of_its_rich_value` in `src/import/rich_errors.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -1990,6 +1998,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   taken for one of this one (`src/line_edit/lost_columns.rs`). Needs the patch above. Tests:
   `references_to_a_lost_table_become_errors` in that file and Zenkai's
   `crates/engine/tests/deleted_sheet_tables.rs`.
+- `LostColumns::replaced` hands out the text of each such reference, to write something else than
+  `#REF!` in its place and leave the rest of the formula as it is (`src/line_edit/lost_columns.rs`).
+  Needs the patch above. Tests: `each_reference_to_a_lost_table_is_written_apart` in that file and
+  Zenkai's `crates/engine/tests/dropped_table_columns.rs`.
 - Deleting a sheet also turns its tables into `#REF!` in the defined names that read them, and undo
   gives the names back (`lose_sheet_in_names` in `src/sheet_references.rs`). Needs the patch above.
   Test: Zenkai's `names_lose_the_tables_of_a_deleted_sheet` in
@@ -2582,6 +2594,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   both suffixes. In a plain formula they read one cell of a range they compute on, as SUM does,
   which needs the reference arguments (`is_reference_argument`) of the plain formulas above. Tests:
   `src/test/engineering/test_complex.rs`, `src/test/test_arrays_in_one_value_arguments.rs`.
+- FORMULATEXT, MUNIT, INFO, the first argument of CELL and the field of the D functions give one
+  answer for each element, as in Excel, which refuses a range as the field; FORMULATEXT takes the
+  `@` of a plain formula on the whole call (`static_analysis_formulatext` in
+  `src/expressions/parser/static_analysis.rs`, `src/functions/one_value.rs`). LEFTB, RIGHTB and
+  MIDB are known to spill. Tests: `src/test/test_functions_over_ranges.rs`.
 
 Zenkai-only, not for upstream:
 

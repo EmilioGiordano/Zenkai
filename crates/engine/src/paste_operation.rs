@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use zenkai_types::{CellPos, Contents, Range, SheetId, ValueKind};
 
 use crate::error::EngineError;
+use crate::inputs_plan::holds_array_cells;
 use crate::paste_special::{Blanks, Orientation};
 use crate::range_set::RangeSet;
 use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook};
@@ -235,6 +236,16 @@ pub(crate) fn plan(
     }
     if target.cell_count() > MAX_FILL_CELLS {
         return Err(EngineError::FillTooManyCells);
+    }
+    if math.operation != Operation::None {
+        let worksheet = book.model.get_model().workbook.worksheet(sheet.0);
+        let sheet_data = &worksheet
+            .map_err(|_| EngineError::UnknownSheet(sheet))?
+            .sheet_data;
+        // As Excel: also over the whole of the array, and where a skipped blank writes nothing.
+        if holds_array_cells(sheet_data, target) {
+            return Err(EngineError::ArrayCellsKept);
+        }
     }
     let (height, width) = match math.orientation {
         Orientation::AsCopied => (rows, cols),

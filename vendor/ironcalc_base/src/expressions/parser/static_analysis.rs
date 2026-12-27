@@ -1043,6 +1043,15 @@ fn static_analysis_indirect(args: &[Node]) -> StaticResult {
     }
 }
 
+// Unknown over a range, so that a plain formula takes its `@` on the whole call, as in Excel.
+fn static_analysis_formulatext(args: &[Node]) -> StaticResult {
+    if scalar_arguments(args).may_spill() {
+        StaticResult::Unknown
+    } else {
+        StaticResult::Scalar
+    }
+}
+
 // INFO gives a single value; only this engine's "TIMEZONES", which Excel lacks, gives a list.
 fn static_analysis_info(args: &[Node]) -> StaticResult {
     match args.first().map(Node::without_parentheses) {
@@ -2217,7 +2226,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Subtotal => args_signature_npv(arg_count),
         Function::Rand => args_signature_no_args(arg_count),
         Function::Randbetween => args_signature_scalars(arg_count, 2, 0),
-        Function::Formulatext => args_signature_scalars(arg_count, 1, 0),
+        Function::Formulatext => args_signature_one_vector(arg_count),
         Function::Unicode => args_signature_scalars(arg_count, 1, 0),
         Function::Unichar => args_signature_scalars(arg_count, 1, 0),
         Function::Char => args_signature_scalars(arg_count, 1, 0),
@@ -2729,14 +2738,14 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Dollar => one_value_arguments(kind, args),
         Function::Findb => scalar_arguments(args),
         Function::Fixed => one_value_arguments(kind, args),
-        Function::Leftb => not_implemented(args),
+        Function::Leftb => scalar_arguments(args),
         Function::Lenb => scalar_arguments(args),
-        Function::Midb => not_implemented(args),
+        Function::Midb => scalar_arguments(args),
         Function::Numbervalue => one_value_arguments(kind, args),
         Function::Proper => one_value_arguments(kind, args),
         Function::Replace => one_value_arguments(kind, args),
         Function::Replaceb => one_value_arguments(kind, args),
-        Function::Rightb => not_implemented(args),
+        Function::Rightb => scalar_arguments(args),
         Function::Searchb => scalar_arguments(args),
         Function::Upper => scalar_arguments(args),
         Function::Value => scalar_arguments(args),
@@ -2889,7 +2898,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Rand => not_implemented(args),
         Function::Randbetween => one_value_arguments(kind, args),
         Function::Eomonth => one_value_arguments(kind, args),
-        Function::Formulatext => not_implemented(args),
+        Function::Formulatext => static_analysis_formulatext(args),
         Function::Geomean => not_implemented(args),
         Function::Networkdays => one_value_arguments(kind, args),
         Function::NetworkdaysIntl => one_value_arguments(kind, args),
@@ -2939,21 +2948,21 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Percentof => StaticResult::Scalar,
         Function::N => first_cells_or_elements(args),
         Function::Sheets => StaticResult::Scalar,
-        // CELL reads only the first cell of a reference, so it gives a single value.
-        Function::Cell => StaticResult::Scalar,
+        // CELL reads only the first cell of a reference, so it gives a value for each question.
+        Function::Cell => one_value_arguments(kind, args),
         Function::Info => static_analysis_info(args),
-        Function::Dget => not_implemented(args),
-        Function::Dmax => not_implemented(args),
-        Function::Dmin => not_implemented(args),
-        Function::Dcount => not_implemented(args),
-        Function::Daverage => not_implemented(args),
-        Function::Dsum => not_implemented(args),
-        Function::Dcounta => not_implemented(args),
-        Function::Dproduct => not_implemented(args),
-        Function::Dstdev => not_implemented(args),
-        Function::Dvar => not_implemented(args),
-        Function::Dvarp => not_implemented(args),
-        Function::Dstdevp => not_implemented(args),
+        Function::Dget => one_value_arguments(kind, args),
+        Function::Dmax => one_value_arguments(kind, args),
+        Function::Dmin => one_value_arguments(kind, args),
+        Function::Dcount => one_value_arguments(kind, args),
+        Function::Daverage => one_value_arguments(kind, args),
+        Function::Dsum => one_value_arguments(kind, args),
+        Function::Dcounta => one_value_arguments(kind, args),
+        Function::Dproduct => one_value_arguments(kind, args),
+        Function::Dstdev => one_value_arguments(kind, args),
+        Function::Dvar => one_value_arguments(kind, args),
+        Function::Dvarp => one_value_arguments(kind, args),
+        Function::Dstdevp => one_value_arguments(kind, args),
         Function::BetaDist => one_value_arguments(kind, args),
         Function::BetaInv => one_value_arguments(kind, args),
         Function::BinomDist => one_value_arguments(kind, args),

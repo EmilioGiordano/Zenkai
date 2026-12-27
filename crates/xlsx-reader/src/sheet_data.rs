@@ -8,6 +8,7 @@ use ironcalc::base::expressions::utils::{
 };
 use ironcalc::base::open_budget::{ArrayCells, cell_text_bytes};
 use ironcalc::base::types::{Cell, Row};
+use ironcalc::import::RichErrors;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use zenkai_types::MAX_ROW_POINTS;
@@ -221,6 +222,7 @@ pub(crate) fn scan_rows_into(
         reader,
         prefixes,
         sheet_name: names.sheet,
+        rich_errors: names.rich_errors,
         shapes: ShapeReader::new(names),
         array_cells: HashMap::new(),
         array_cells_claimed: ArrayCells::default(),
@@ -248,6 +250,7 @@ struct Scanner<'a, 's> {
     reader: Reader<&'a [u8]>,
     prefixes: &'s [Vec<u8>],
     sheet_name: &'s str,
+    rich_errors: Option<&'s RichErrors>,
     shapes: ShapeReader<'s>,
     array_cells: HashMap<(i32, i32), (i32, i32)>,
     array_cells_claimed: ArrayCells,

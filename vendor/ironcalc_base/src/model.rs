@@ -455,7 +455,7 @@ impl<'a> Model<'a> {
             Node::ImplicitIntersection {
                 automatic: _,
                 child,
-            } => match self.first_row_or_column(child, cell) {
+            } => match self.first_of_reference(child, cell) {
                 Some(first) => first,
                 None => self.evaluate_node_with_reference(child, cell),
             },
@@ -976,7 +976,7 @@ impl<'a> Model<'a> {
                 automatic: _,
                 child,
             } => {
-                if let Some(first) = self.first_row_or_column(child, cell) {
+                if let Some(first) = self.first_of_reference(child, cell) {
                     return first;
                 }
                 match self.evaluate_node_with_reference(child, cell) {

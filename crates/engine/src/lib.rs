@@ -90,6 +90,7 @@ mod streamed_write;
 mod style_growth;
 #[cfg(test)]
 mod subtotal_tables_tests;
+mod table_cells;
 mod table_columns;
 mod table_fill;
 mod table_formula;

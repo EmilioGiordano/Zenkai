@@ -1,11 +1,13 @@
 use std::fs::File;
-use std::io::{BufReader, Cursor};
+use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ironcalc::base::types::Workbook as Book;
-use zenkai_xlsx_reader::{ReadError, SheetTablePart, list_sheets, workbook_differences};
+use zenkai_xlsx_reader::{
+    DocumentDetails, ReadError, SheetTablePart, document_details, list_sheets, workbook_differences,
+};
 
 pub use zenkai_xlsx_reader::ListedSheet;
 
@@ -70,6 +72,7 @@ pub(crate) struct ReadBeside {
     pub(crate) settings: Vec<SheetSettings>,
     pub(crate) tables: Vec<Option<Vec<SheetTablePart>>>,
     pub(crate) links: CarriedLinks,
+    pub(crate) details: DocumentDetails,
     pub(crate) text_runs: TextRuns,
 }
 
@@ -139,6 +142,7 @@ pub(crate) fn read_xlsx_file(
                 settings: read_settings(bytes)?,
                 tables: Vec::new(),
                 links,
+                details: read_details(Cursor::new(bytes)),
                 text_runs: TextRuns::default(),
             },
             parts: None,
@@ -255,6 +259,13 @@ fn with_rules_cut(mut unsupported: Vec<Unsupported>, sheets: &[usize]) -> Vec<Un
     unsupported
 }
 
+fn read_details<R: Read + Seek>(source: R) -> DocumentDetails {
+    document_details(source).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the properties of the document could not be read");
+        DocumentDetails::default()
+    })
+}
+
 fn take_unsupported(found: Found) -> Result<Vec<Unsupported>, EngineError> {
     let found = found
         .into_inner()
@@ -311,6 +322,13 @@ fn read_streaming(
         }
         false => CarriedLinks::default(),
     };
+    let details = match File::open(path) {
+        Ok(file) => read_details(BufReader::new(file)),
+        Err(error) => {
+            tracing::warn!(%error, "the properties of the document could not be read");
+            DocumentDetails::default()
+        }
+    };
     let text_runs = TextRuns::new(std::mem::take(&mut opened.layout.text_runs));
     Ok(FileRead {
         read: ReadBook {
@@ -322,6 +340,7 @@ fn read_streaming(
             settings,
             tables: opened.sheet_tables,
             links,
+            details,
             text_runs,
         },
         parts: Some(OpenedParts {

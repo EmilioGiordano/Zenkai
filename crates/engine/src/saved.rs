@@ -22,7 +22,7 @@ use crate::held::Held;
 use crate::replaced_errors::{ReplacedErrors, StoredErrors};
 use crate::save::ModelData;
 use crate::sheet_elements::Relationships;
-use crate::sheet_settings::Carried;
+use crate::sheet_settings::{Carried, CopySource};
 use crate::sheet_zoom::sheet_zooms;
 use crate::style_growth::StylesBase;
 use crate::table_headers::tables_on;
@@ -186,7 +186,7 @@ pub(crate) struct Contents {
     pub(crate) sheet_ids: Vec<u32>,
     // `Carried::copy_sources` when the file was written: the save that wrote it said what those
     // copies lack.
-    pub(crate) copy_sources: HashMap<u32, u32>,
+    pub(crate) copy_sources: HashMap<u32, CopySource>,
     // By position, as `worksheets`.
     pub(crate) sheet_names: Vec<String>,
     // By position, as `worksheets`.
@@ -303,10 +303,14 @@ impl Contents {
         let made_since = carried
             .copy_sources()
             .iter()
-            .filter(|(copy, source)| self.copy_sources.get(copy) != Some(source));
+            .filter(|(copy, source)| self.copy_sources.get(copy) != Some(source))
+            .filter(|(_, source)| carried.copied_from_file(source, self.deletion));
         made_since
             .filter_map(|(copy, source)| {
-                let source = self.sheet_ids.iter().position(|id| id == source)?;
+                let source = self
+                    .sheet_ids
+                    .iter()
+                    .position(|id| *id == source.sheet_id)?;
                 let written = carried.kinds_written_whole(*copy);
                 Some(&self.held.of_sheet(source) - &written)
             })
