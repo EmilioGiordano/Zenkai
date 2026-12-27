@@ -80,7 +80,7 @@ impl UserModel<'_> {
         }
         let source = self.model.workbook.worksheet(moved.sheet)?;
         if moved.width == LAST_COLUMN {
-            let rows = source.row_entries(moved.row, moved.height);
+            let rows = source.row_entries_among(moved.row, moved.height);
             self.give_rows((moved.sheet, moved.row, moved.height), &[], diff_list)?;
             self.give_rows(
                 (landing.sheet, landing.row, landing.height),

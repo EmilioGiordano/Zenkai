@@ -461,7 +461,7 @@ impl Worksheet {
     }
 
     // The entries of the `count` rows from `first`, each with its place among them.
-    pub(crate) fn row_entries(&self, first: i32, count: i32) -> Vec<(i32, Row)> {
+    pub(crate) fn row_entries_among(&self, first: i32, count: i32) -> Vec<(i32, Row)> {
         RowIndex::of(&self.rows)
             .first
             .into_iter()
