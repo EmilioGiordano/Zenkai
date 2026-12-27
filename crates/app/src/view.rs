@@ -321,6 +321,7 @@ mod title_bar;
 mod title_bar_paths;
 #[cfg(test)]
 mod undo_limit_paths;
+mod waiting_paste;
 #[cfg(test)]
 mod whole_line_edit_paths;
 #[cfg(test)]
@@ -456,6 +457,7 @@ pub struct Workspace {
     pending_paints: Vec<format_painter::PendingPaint>,
     visible_mark: VisibleMark,
     running_copy: RunningCopy,
+    waiting_paste: Option<waiting_paste::WaitingPaste>,
     // The AutoFilter of the sheet on screen, as the grid last drew it.
     filter_bar: Option<Arc<FilterBar>>,
     filter_list: Option<filters::FilterSession>,
@@ -772,6 +774,7 @@ impl Workspace {
             pending_paints: Vec::new(),
             visible_mark: VisibleMark::default(),
             running_copy: RunningCopy::default(),
+            waiting_paste: None,
             filter_bar: None,
             filter_list: None,
             filter_job: None,
@@ -2951,6 +2954,7 @@ impl Workspace {
         self.disarm_format_painter(crate::format_painter::Input::CopyOrCut, cx);
         // A copy still running in the background must not land over this newer one.
         self.running_copy.supersede();
+        self.drop_waiting_paste(cx);
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -3051,6 +3055,9 @@ impl Workspace {
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paste_waits(waiting_paste::PasteCommand::Paste, cx) {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
@@ -3228,6 +3235,9 @@ impl Workspace {
     // Excel's Paste Values: the values shown in the copied cells, without formulas or
     // formats; works for copies from Zenkai and from other programs alike.
     fn paste_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paste_waits(waiting_paste::PasteCommand::Values, cx) {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
@@ -3338,6 +3348,7 @@ impl Workspace {
             return;
         };
         document.sheet = sheet;
+        self.drop_waiting_paste(cx);
         self.tab_color = None;
         self.unhide = None;
         self.move_copy = None;
@@ -4816,6 +4827,7 @@ impl Render for Workspace {
         let root = Self::with_goal_seek_actions(root, cx);
         let root = Self::with_fill_series_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
+        let root = Self::with_waiting_paste_actions(root, cx);
         let root = Self::with_find_actions(root, cx);
         let theme = cx.theme();
         root.relative()

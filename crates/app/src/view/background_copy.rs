@@ -41,17 +41,19 @@ impl Workspace {
                     InternalClip::copy(&workbook, sheet, range, shape, cut, &cancel)
                 })
                 .await;
-            let update = this.update_in(cx, |this, _, cx| {
+            let update = this.update_in(cx, |this, window, cx| {
                 this.end_long_job(LongJob::Calculating, cx);
                 if this.running_copy.request() != started.request {
                     return;
                 }
                 this.running_copy.end();
+                let copied = matches!(outcome, Ok(CopyOutcome::Copied(_)));
                 if copy_still_current(started, this.copy_stamp()) {
                     this.finish_copy(Some(outcome), sheet, &marquee, cx);
                 } else {
                     this.finish_copy_left_behind(outcome, sheet, cx);
                 }
+                this.run_waiting_paste(copied, window, cx);
             });
             if let Err(error) = update {
                 tracing::debug!(%error, "workspace closed during a copy");
@@ -65,6 +67,7 @@ impl Workspace {
     pub(super) fn cancel_copy_of(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
         if self.running_copy.reads(id) {
             self.running_copy.supersede();
+            self.waiting_paste = None;
             self.notify(Severity::Warning, t!("notice.copy_cancelled"), cx);
         }
     }

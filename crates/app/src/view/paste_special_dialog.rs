@@ -7,6 +7,7 @@ use zenkai_types::{CellPos, Range};
 
 use super::paste_special_run::{CancelPaste, PasteKind, Pasting};
 use super::remove_duplicates::{Duplicates, Origin};
+use super::waiting_paste::PasteCommand;
 use super::{Severity, Workspace};
 use crate::actions::{
     ApplyPasteSpecial, CancelPasteSpecial, ClosePasteSpecial, ClosePasteSpecialWarning,
@@ -87,6 +88,9 @@ impl Workspace {
             return;
         }
         if self.refuse_read_only(cx) || self.refuse_several_areas(cx) {
+            return;
+        }
+        if self.paste_waits(PasteCommand::Special, cx) {
             return;
         }
         let Some(clip) = self.current_clip(cx) else {
