@@ -4,7 +4,6 @@ use std::time::Duration;
 pub enum RecalcMode {
     Full,
     Incremental,
-    // The step needed no evaluation.
     Nothing,
 }
 

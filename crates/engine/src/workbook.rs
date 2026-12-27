@@ -2431,7 +2431,7 @@ impl Workbook {
         self.history_replayed(moved, result.is_ok(), step);
         // Evaluated only now: the replay leaves the tables SUBTOTAL reads where they were.
         let started = Instant::now();
-        self.model.finish_step(taken);
+        let evaluated = self.model.finish_step(taken);
         let recalculation = started.elapsed();
         // The step is on the other side now, and what it holds changed places with the sheets.
         self.weigh_step(match step {
@@ -2452,7 +2452,11 @@ impl Workbook {
         Ok(EditProfile {
             edit,
             recalculation,
-            mode: recalc_mode(&self.model),
+            mode: if evaluated {
+                recalc_mode(&self.model)
+            } else {
+                RecalcMode::Nothing
+            },
             warm_used_areas: Duration::ZERO,
         })
     }
