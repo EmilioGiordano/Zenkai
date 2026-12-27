@@ -310,7 +310,7 @@ fn a_save_that_waited_does_not_write_the_preview(cx: &mut TestAppContext) {
     assert!((stored - 4.0).abs() < 1e-6, "the next save writes {stored}");
 }
 
-fn assert_save_refused(app: &mut Harness<'_>, case: &str) {
+fn assert_refused_until_closed(app: &mut Harness<'_>, case: &str) {
     assert!(in_status(app), "{case}");
     assert!(
         app.notice_texts()
@@ -356,7 +356,7 @@ fn a_file_dialog_answered_over_the_preview_writes_no_file(cx: &mut TestAppContex
         app.choose_new_path(&target);
         assert_eq!(target.exists(), target == path, "{name}");
         assert_eq!(stored_a1(&path), "2", "{name}");
-        assert_save_refused(&mut app, name);
+        assert_refused_until_closed(&mut app, name);
     }
 }
 
@@ -372,7 +372,7 @@ fn replacing_an_existing_file_over_the_preview_keeps_that_file(cx: &mut TestAppC
     app.choose_new_path(&directory.path().join("other"));
     app.answer_prompt(t!("button.replace"));
     assert_eq!(stored_a1(&other), "2");
-    assert_save_refused(&mut app, "replace");
+    assert_refused_until_closed(&mut app, "replace");
 }
 
 #[gpui_kit::test]
@@ -387,7 +387,7 @@ fn replacing_a_changed_file_over_the_preview_keeps_that_file(cx: &mut TestAppCon
     });
     app.answer_prompt(t!("button.replace"));
     assert_eq!(stored_a1(&path), "2");
-    assert_save_refused(&mut app, "changed file");
+    assert_refused_until_closed(&mut app, "changed file");
 }
 
 #[gpui_kit::test]
@@ -406,7 +406,7 @@ fn saving_a_csv_over_the_preview_is_refused(cx: &mut TestAppContext) {
         workspace.save_csv(id, target, binding, ChangedFile::Replace, window, cx);
     });
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "2,6\n");
-    assert_save_refused(&mut app, "csv");
+    assert_refused_until_closed(&mut app, "csv");
 }
 
 fn autosave_after_a_pause(app: &mut Harness<'_>, recovery_directory: &Path) -> PathBuf {
@@ -438,8 +438,6 @@ fn an_autosave_writes_no_copy_of_the_preview(cx: &mut TestAppContext) {
     assert!((stored - 4.0).abs() < 1e-6, "the copy holds {stored}");
 }
 
-// Convert to number and Ignore error search many cells first and write after; until they end no
-// solution is shown, so what they found is never refused.
 #[gpui_kit::test]
 fn a_solution_found_while_numbers_are_searched_is_not_shown_and_says_so(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, tripled());
@@ -454,5 +452,25 @@ fn a_solution_found_while_numbers_are_searched_is_not_shown_and_says_so(cx: &mut
         app.notice_texts()
             .contains(&t!("goal.not_shown").to_string())
     );
-    assert!(app.update(|workspace, _| workspace.conversion.is_some()));
+}
+
+// The palette opens over the status dialog, and with it any command. The second selection is
+// large enough to be searched in the background.
+#[gpui_kit::test]
+fn numbers_converted_over_the_solution_are_refused_and_the_user_is_told(cx: &mut TestAppContext) {
+    for cells in ["C1:C2", "C1:C10001"] {
+        let mut book = tripled();
+        book.set_input(SHEET, at("C1"), "'5").unwrap();
+        let mut app = Harness::open(cx, book);
+        let is_text = |app: &mut Harness<'_>| {
+            app.with_workbook(|workbook, sheet| workbook.cell(sheet, at("C1")).number.is_none())
+        };
+        solve_b1_to_twelve(&mut app);
+        app.select(cells);
+        app.dispatch(actions::ConvertToNumber);
+        assert!(is_text(&mut app), "{cells}");
+        assert_refused_until_closed(&mut app, cells);
+        app.dispatch(actions::ConvertToNumber);
+        assert!(!is_text(&mut app), "{cells}: after Cancel it converts");
+    }
 }
