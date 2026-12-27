@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use gpui_kit::{ClipboardItem, Context, TestAppContext, Window};
+use gpui_kit::{Action, ClipboardItem, Context, TestAppContext, Window};
 use zenkai_agent::tools::{self, ToolCall, ToolRequest, WriteCells, WriteRequest, plan_write};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
@@ -21,9 +21,9 @@ use super::{Severity, Workspace};
 use crate::actions::{
     ApplyFillSeries, ApplyGoalSeek, ApplyPasteSpecial, ApplyRemoveDuplicates, CloseGoalSeek,
     ConfirmFillSeries, Copy, Cut, DeleteRows, DeleteSheet, DuplicateSheet, FillDown, FillSeries,
-    GoalSeek, InsertColumns, InsertRows, KeepAgentChange, MoveSheetRight, NewSheet, Paste,
-    PasteSpecial, Redo, RejectAgentChange, RejectAllAgentChanges, RemoveDuplicates, RenameSheet,
-    SortDescending, TextToColumnsFinish,
+    GoalSeek, InsertColumns, InsertRows, KeepAgentChange, MoveSheetRight, NewSheet,
+    NextAgentChange, Paste, PasteSpecial, Redo, RejectAgentChange, RejectAllAgentChanges,
+    RemoveDuplicates, RenameSheet, SortDescending, TextToColumnsFinish,
 };
 use crate::agent_review::Review;
 
@@ -531,6 +531,28 @@ fn keeping_a_formula_keeps_what_it_spills_when_the_rest_is_rejected(cx: &mut Tes
         .map(|a1| app.with_workbook(|book, _| book.cell(SHEET, at(a1)).text));
     assert_eq!(shown, ["5", "6", "7", ""]);
     assert!(marked(&mut app).is_empty());
+}
+
+fn assert_the_next_change_follows_the_group(cx: &mut TestAppContext, leave: impl Action) {
+    let (mut app, mut calls) = opened(cx, one_two_three(), 1);
+    let written = ["=SEQUENCE(3,1,5)", "", "", "x", "y", "z"];
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &written);
+    app.select("A3");
+    app.dispatch(leave);
+    assert_eq!(marked(&mut app), ["A4", "A5", "A6"]);
+    app.dispatch(NextAgentChange);
+    let active = app.update(|workspace, cx| workspace.grid.read(cx).selection().active);
+    assert_eq!(active, at("A4"));
+}
+
+#[gpui_kit::test]
+fn after_a_formula_is_kept_the_next_change_is_the_one_below_its_cells(cx: &mut TestAppContext) {
+    assert_the_next_change_follows_the_group(cx, KeepAgentChange);
+}
+
+#[gpui_kit::test]
+fn after_a_formula_is_rejected_the_next_change_is_the_one_below_its_cells(cx: &mut TestAppContext) {
+    assert_the_next_change_follows_the_group(cx, RejectAgentChange);
 }
 
 #[gpui_kit::test]
