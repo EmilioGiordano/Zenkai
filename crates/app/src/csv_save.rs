@@ -536,6 +536,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn dates_with_a_time_open_in_the_order_of_the_file_and_are_saved_as_it_had_them() {
+        for (original, dated) in [
+            (
+                "n;f\n1,5;25/10/2026 10:30\na;8/10/2026 10:30\n",
+                [46_320.4375, 46_303.4375],
+            ),
+            (
+                "n,f\n1.5,10/25/2026 10:30\na,8/10/2026 10:30:00\n",
+                [46_320.4375, 46_244.4375],
+            ),
+        ] {
+            assert_unchanged("moments.csv", original.as_bytes());
+
+            let dir = tempfile::tempdir().unwrap();
+            let (path, mut load) = opened_csv(dir.path(), "edited.csv", original.as_bytes());
+            let csv = load.csv.take().unwrap();
+            for (row, serial) in [(1, dated[0]), (2, dated[1])] {
+                assert_eq!(value_at(&load.workbook, at(row, 1)), Some(serial));
+            }
+            load.workbook.set_input(SheetId(0), at(2, 0), "b").unwrap();
+            let (saved, bytes) = save(&path, load.workbook, &csv);
+            assert!(matches!(saved, CsvSave::Written(..)));
+            let expected = original.replace("\na", "\nb");
+            assert_eq!(String::from_utf8(bytes).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn a_month_first_date_with_a_time_stays_text_in_a_day_first_file() {
+        let original = "n;f\n1,5;8/10/2026 10:30\n2,5;10/25/2026 10:30\n";
+        let options = CsvOptions {
+            decimal_mark: zenkai_formats::DecimalMark::Comma,
+            date_order: zenkai_formats::DateOrder::DayFirst,
+            ..CsvOptions::exported_as(zenkai_formats::Delimiter::Semicolon)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("moments.csv");
+        std::fs::write(&path, original).unwrap();
+        let load = csv_io::load_csv(&path, Some(options)).unwrap();
+        assert_eq!(value_at(&load.workbook, at(1, 1)), Some(46_303.4375));
+        assert_eq!(value_at(&load.workbook, at(2, 1)), None);
+    }
+
+    #[test]
     fn decimal_comma_numbers_are_saved_as_the_file_had_them() {
         assert_unchanged(
             "comas.csv",

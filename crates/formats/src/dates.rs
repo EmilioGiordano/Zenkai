@@ -161,6 +161,15 @@ mod tests {
             Some(DateOrder::MonthFirst)
         );
         assert_eq!(detect_date_order(&rows(&["08/10/2026", "x"])), None);
+        for dated in [
+            "25/10/2026 9:05",
+            "25/10/2026 10:30 PM",
+            "10:30:15  25/10/2026",
+        ] {
+            let order = detect_date_order(&rows(&["08/10/2026 10:30", dated]));
+            assert_eq!(order, Some(DateOrder::DayFirst), "{dated}");
+        }
+        assert_eq!(detect_date_order(&rows(&["25/10/2026 at 9:05"])), None);
         assert_eq!(
             detect_date_order(&rows(&["25/10/2026", "10/25/2026"])),
             None
