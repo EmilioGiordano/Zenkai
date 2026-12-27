@@ -38,7 +38,8 @@ fn control_of(key: &str, letters: &str) -> Option<Control> {
 }
 
 impl Workspace {
-    // The letters Excel underlines in this dialog, which work with Alt and without it.
+    // The letters Excel underlines in this dialog. With Alt they are shortcuts of the workspace, and
+    // the V still held from Ctrl+Alt+V is no choice.
     pub(super) fn press_paste_special_letter(
         &mut self,
         event: &KeyDownEvent,
@@ -46,7 +47,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let held = event.keystroke.modifiers;
-        if held.control || held.platform || held.function {
+        if event.is_held || held.alt || held.control || held.platform || held.function {
             return;
         }
         let Some(state) = self.paste_special.as_ref().map(|dialog| dialog.state) else {

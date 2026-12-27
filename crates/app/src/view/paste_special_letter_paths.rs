@@ -33,6 +33,8 @@ fn a_letter_picks_what_paste_special_pastes(cx: &mut TestAppContext) {
     assert_eq!(app.input("D1"), "2");
     pasted_with(&mut app, "A1", "D2", &["v", "f"]);
     assert_eq!(app.input("D2"), "=1+1");
+    pasted_with(&mut app, "A1", "D5", &["alt-v"]);
+    assert_eq!(app.input("D5"), "=1+1");
     pasted_with(&mut app, "A1", "D3", &["t"]);
     assert_eq!(app.input("D3"), "");
     pasted_with(&mut app, "A1", "D4", &["t", "a"]);
