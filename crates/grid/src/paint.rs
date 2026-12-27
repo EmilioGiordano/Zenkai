@@ -679,7 +679,7 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
             );
         }
         if let Some(editor) = &frame.editor {
-            paint_editor(frame, editor, &columns, &rows, origin, window, cx);
+            paint_editor(frame, editor, &columns, &rows, bounds, window, cx);
         }
     });
 }
@@ -1783,19 +1783,26 @@ fn paint_editor(
     editor: &Editor,
     columns: &Columns,
     rows: &Rows,
-    origin: Point<Pixels>,
+    bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let c = frame.colors;
-    let Some(area) = range_rect(Range::single(editor.pos), columns, rows, origin) else {
+    let Some(area) = range_rect(Range::single(editor.pos), columns, rows, bounds.origin) else {
         return;
     };
     let font_size = px(BASE_FONT_SIZE * frame.zoom);
     let line_height = font_size * 1.3;
+    let margin = px(2.0 * frame.zoom);
+    let room = bounds.origin.y + bounds.size.height - area.origin.y - margin * 2.0;
+    let total = editor.text.split('\n').count();
+    let caret_line = editor_lines::line_index(&editor.text, editor.caret);
+    let shown = editor_lines::shown_lines(total, caret_line, (room / line_height) as usize);
     let lines: Vec<ShapedLine> = editor
         .text
         .split('\n')
+        .skip(shown.start)
+        .take(shown.len())
         .map(|text| {
             let run = TextRun {
                 len: text.len(),
@@ -1819,8 +1826,13 @@ fn paint_editor(
         .map(|line| line.width)
         .fold(px(0.0), |widest, width| widest.max(width));
     let width = (text_width + padding * 3.0).max(area.size.width);
-    let margin = px(2.0 * frame.zoom);
-    let height = (line_height * lines.len() as f32 + margin * 2.0).max(area.size.height);
+    let text_height = line_height * lines.len() as f32 + margin * 2.0;
+    // A cell taller than the grid would push the last lines, and the caret, out of sight.
+    let height = if lines.len() < total {
+        text_height
+    } else {
+        text_height.max(area.size.height)
+    };
     let editor_area = Bounds::new(area.origin, size(width, height));
     window.paint_quad(quad(
         editor_area,
@@ -1842,7 +1854,7 @@ fn paint_editor(
             tracing::warn!(%error, "failed to paint editor text");
         }
     }
-    let caret_line = editor_lines::line_index(&editor.text, editor.caret).min(lines.len() - 1);
+    let caret_line = caret_line - shown.start;
     let caret_in_line = editor.caret - editor_lines::line_start(&editor.text, editor.caret);
     let caret_x = editor_area.origin.x + padding + lines[caret_line].x_for_index(caret_in_line);
     let caret_color = match editor.mode {
