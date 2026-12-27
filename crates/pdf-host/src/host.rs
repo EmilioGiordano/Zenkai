@@ -9,6 +9,7 @@ use crate::wire::{Job, OpenError, Reply};
 
 mod document;
 mod library;
+pub mod memory;
 mod outline;
 mod page_text;
 #[cfg(test)]
