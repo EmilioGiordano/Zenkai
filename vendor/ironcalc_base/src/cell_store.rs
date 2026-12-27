@@ -66,6 +66,16 @@ impl Row {
         !self.columns.is_empty()
     }
 
+    fn insert_empty_run(&mut self, columns: &RangeInclusive<i32>, s: i32) {
+        let at = self.columns.partition_point(|c| c < columns.start());
+        let cells = columns.clone().map(|_| Cell::EmptyCell { s });
+        let count = cells.clone().count();
+        self.columns.reserve_exact(count);
+        self.cells.reserve_exact(count);
+        self.cells.splice(at..at, cells);
+        self.columns.splice(at..at, columns.clone());
+    }
+
     fn spare(&self) -> usize {
         self.cells.capacity() - self.cells.len()
     }
@@ -337,16 +347,21 @@ impl CellStore {
         }
     }
 
-    /// Writes empty cells of one style in `columns` of a row, none of which it has.
-    pub(crate) fn insert_empty_run(&mut self, row: i32, columns: RangeInclusive<i32>, s: i32) {
-        let row = self.row_or_insert(row);
-        let at = row.columns.partition_point(|c| c < columns.start());
-        let cells = columns.clone().map(|_| Cell::EmptyCell { s });
-        let count = cells.clone().count();
-        row.columns.reserve_exact(count);
-        row.cells.reserve_exact(count);
-        row.cells.splice(at..at, cells);
-        row.columns.splice(at..at, columns);
+    /// Writes empty cells in `columns` of each row of `runs`, given in order with the style of
+    /// its cells. The rows are there already and have no cell in those columns.
+    pub(crate) fn insert_empty_runs(&mut self, columns: &RangeInclusive<i32>, runs: &[(i32, i32)]) {
+        over_blocks(&mut self.blocks, |block| {
+            let (Some(first), Some(last)) = (block.numbers.first(), block.numbers.last()) else {
+                return;
+            };
+            let from = runs.partition_point(|(row, _)| row < first);
+            let to = runs.partition_point(|(row, _)| row <= last);
+            for (row, s) in &runs[from..to] {
+                if let Ok(index) = block.position(*row) {
+                    block.rows[index].insert_empty_run(columns, *s);
+                }
+            }
+        });
     }
 
     /// Removes the cell. A row left without cells is removed too.
@@ -678,8 +693,9 @@ mod tests {
         let mut store = CellStore::new();
         for row in 1..=rows {
             store.insert_row(row, [(1, cell(row))]);
-            store.insert_empty_run(row, 2..=columns + 1, 7);
         }
+        let runs: Vec<_> = (1..=rows).map(|row| (row, 7)).collect();
+        store.insert_empty_runs(&(2..=columns + 1), &runs);
         assert_eq!(store.spare_cells(), 0);
         store
     }
@@ -707,7 +723,7 @@ mod tests {
     fn a_wide_row_that_lost_few_cells_gives_their_room_back() {
         let mut store = store_with_run(1024, 1104);
         store.insert_row(1, (1..=80).map(|column| (column, cell(column))));
-        store.insert_empty_run(1, 81..=90, 7);
+        store.insert_empty_runs(&(81..=90), &[(1, 7)]);
         store.move_columns(|column| (column <= 80).then_some(column));
         store.give_room_back();
         assert_eq!(store.row_len(1), 80);
@@ -743,7 +759,7 @@ mod tests {
             store.insert(2, 5, cell(7));
             store.move_columns(|column| (column < 6).then_some(column));
             store.give_room_back();
-            store.insert_empty_run(2, 6..=10, 7);
+            store.insert_empty_runs(&(6..=10), &[(1, 7), (2, 7), (3, 7)]);
             assert_eq!(room(&store), before);
         }
     }
@@ -911,6 +927,26 @@ mod tests {
             store.rows_sorted(),
             rows.filter(|row| row % 2 == 0).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn empty_runs_reach_the_rows_they_name_in_every_block() {
+        let rows = 1..=100 * BLOCK_ROWS as i32;
+        let mut store = CellStore::new();
+        for row in rows.clone() {
+            store.insert(row, 1, cell(row));
+            store.insert(row, 9, cell(-row));
+        }
+        let runs: Vec<_> = rows.clone().step_by(3).map(|row| (row, row + 5)).collect();
+        store.insert_empty_runs(&(4..=6), &runs);
+        for row in rows {
+            let mut expected = vec![(1, cell(row)), (9, cell(-row))];
+            if row % 3 == 1 {
+                expected.splice(1..1, (4..=6).map(|column| (column, cell(row + 5))));
+            }
+            let expected: Vec<_> = expected.iter().map(|(at, cell)| (*at, cell)).collect();
+            assert_eq!(store.row_cells_sorted(row), expected);
+        }
     }
 
     #[test]
