@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui_kit::{
     Bounds, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, TestAppContext, VisualTestContext, point, px, size,
@@ -296,4 +298,30 @@ fn selecting_several_whole_lines_by_range_does_not_scroll_along_their_axis(
         grid.update_in(cx, |grid, _, _| grid.left),
         ColIdx::clamped(5)
     );
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_border_without_movement_leaves_the_layout_shared(cx: &mut TestAppContext) {
+    let (grid, cx) = open(cx);
+    let view = SheetView::default();
+    let shared = Arc::clone(&view.layout);
+    grid.update_in(cx, |grid, _, cx| grid.reset(view, cx));
+    let column_border = at(&grid, cx, |grid| {
+        let col = ColIdx::clamped(1);
+        point(px(grid.col_right(col).unwrap()), px(HEADER_HEIGHT / 2.0))
+    });
+    let row_border = at(&grid, cx, |grid| {
+        let bottom = grid.row_bottom(RowIdx::clamped(1)).unwrap();
+        point(px(grid.row_header() / 2.0), px(bottom))
+    });
+    for border in [column_border, row_border] {
+        press(&grid, cx, border, Modifiers::default());
+        assert!(grid.update_in(cx, |grid, _, _| grid.edge_drag.is_some()));
+        drag_to(&grid, cx, border);
+        release(&grid, cx);
+        grid.update_in(cx, |grid, _, _| {
+            assert!(grid.edge_drag.is_none());
+            assert!(Arc::ptr_eq(&grid.layout, &shared));
+        });
+    }
 }

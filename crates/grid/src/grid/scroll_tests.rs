@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui_kit::{AppContext, Bounds, Entity, TestAppContext, point, px, size};
 use zenkai_types::{CellPos, ColIdx, RowIdx};
 
@@ -29,7 +31,7 @@ fn filtered_view(frozen_rows: u32, frozen_cols: u16) -> SheetView {
     }
     SheetView {
         used_end: CellPos::new(row(ROWS - 1), col(9)),
-        layout,
+        layout: Arc::new(layout),
         frozen_rows,
         frozen_cols,
         ..SheetView::default()
@@ -140,8 +142,9 @@ fn the_horizontal_bar_skips_hidden_columns_without_frozen_ones(cx: &mut TestAppC
 #[gpui_kit::test]
 fn a_sheet_hidden_past_its_frozen_rows_has_nothing_to_scroll(cx: &mut TestAppContext) {
     let mut view = filtered_view(2, 0);
+    let layout = Arc::make_mut(&mut view.layout);
     for index in 2..ROWS {
-        view.layout.set_row_height(row(index), 0.0);
+        layout.set_row_height(row(index), 0.0);
     }
     let grid = open(cx, view);
     let scroll = scroll_of(&grid, cx, Axis::Vertical);

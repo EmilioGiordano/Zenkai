@@ -1,5 +1,6 @@
-use ironcalc::base::expressions::token::{Error, get_error_by_english_name};
+use ironcalc::base::expressions::token::Error;
 use ironcalc::base::types::{ArrayKind, Cell, FormulaValue, SpillValue, StoredKind};
+use ironcalc::import::{ErrorOf, stored_error};
 
 use super::{CellArray, InlineText, Scanner, Slot};
 use crate::text::decode_xlsx_escapes;
@@ -48,7 +49,7 @@ impl Scanner<'_, '_> {
             "n" => FormulaValue::Number(value.unwrap_or("0").parse::<f64>().unwrap_or(0.0)),
             "e" => FormulaValue::read_as_error(
                 StoredKind::Error,
-                get_error_by_english_name(error_name(value, metadata)).unwrap_or(Error::ERROR),
+                stored_error(value, metadata, ErrorOf::Formula, self.rich_errors),
                 origin(),
                 value,
                 metadata,
@@ -103,11 +104,15 @@ impl Scanner<'_, '_> {
                 s,
             },
             ("e", anchor) => {
-                let ei =
-                    get_error_by_english_name(error_name(value, metadata)).unwrap_or(Error::ERROR);
+                let stored = |of| stored_error(value, metadata, of, self.rich_errors);
                 match anchor {
-                    Some(a) => Cell::new_spill_cell(s, a, SpillValue::Error(ei)),
-                    None => Cell::ErrorCell { ei, s },
+                    Some(a) => {
+                        Cell::new_spill_cell(s, a, SpillValue::Error(stored(ErrorOf::Formula)))
+                    }
+                    None => Cell::ErrorCell {
+                        ei: stored(ErrorOf::Cell),
+                        s,
+                    },
                 }
             }
             ("s", _) => Cell::SharedString {
@@ -156,14 +161,4 @@ pub(super) fn formula_cell(f: i32, s: i32, array: CellArray, v: FormulaValue) ->
 
 pub(super) fn number(value: Option<&str>) -> f64 {
     value.unwrap_or("0").parse::<f64>().unwrap_or(0.0)
-}
-
-// Excel stores #SPILL! and #CALC! as #VALUE! plus value metadata, for older readers.
-pub(super) fn error_name<'v>(value: Option<&'v str>, metadata: Option<&str>) -> &'v str {
-    let name = value.unwrap_or("#ERROR!");
-    match (name, metadata) {
-        ("#VALUE!", Some("1")) => "#CALC!",
-        ("#VALUE!", Some("2")) => "#SPILL!",
-        _ => name,
-    }
 }

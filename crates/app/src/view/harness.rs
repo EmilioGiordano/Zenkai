@@ -475,6 +475,10 @@ impl<'a> Harness<'a> {
         self.settle();
     }
 
+    pub(super) fn asks_for_a_path(&self) -> bool {
+        self.cx.did_prompt_for_new_path()
+    }
+
     pub(super) fn choose_new_path(&mut self, path: &std::path::Path) {
         self.settle();
         let path = path.to_path_buf();
