@@ -194,10 +194,11 @@ fn load_link(link: &Link, reader: XlsxReader, cancel: &Arc<AtomicBool>) -> Optio
     let mut recovery_lost = link.recovery_lost;
     if let Some(copy) = link.recovery.as_ref().filter(|copy| copy.exists()) {
         match open_xlsx_cancellable(copy, XlsxReader::Fast, cancel) {
-            Ok(opened) => {
+            Ok(mut opened) => {
                 if cancelled() {
                     return None;
                 }
+                opened.workbook.read_links_of(link.path.as_deref());
                 return Some(LinkLoad::Loaded {
                     file: Box::new(FileLoad {
                         workbook: opened.workbook,
@@ -1292,6 +1293,37 @@ mod tests {
             assert!(dump_lost);
             assert_eq!(text(&file.workbook), "42");
         }
+    }
+
+    // The copy is in a folder of the app, where its relative links lead nowhere.
+    #[test]
+    fn the_links_of_a_recovery_copy_are_those_of_its_file() {
+        let mut setup = hibernated();
+        let folder = setup._dir.path().join("x");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        let file = folder.join("from.xlsx");
+        let mut book = rust_xlsxwriter::Workbook::new();
+        let url = rust_xlsxwriter::Url::new("file:///Book.xlsx");
+        book.add_worksheet().write_url(0, 0, url).unwrap();
+        book.save(&file).unwrap();
+        let book = zenkai_engine::open_xlsx(&file).unwrap().workbook;
+        recovery::write(book.save_snapshot(&setup.copy, SaveTarget::Copy).unwrap()).unwrap();
+        setup.link.path = Some(file);
+        setup.link.rested = None;
+
+        let (restored, provenance, _) = loaded(read(&setup.link));
+        assert_eq!(provenance, Provenance::Recovery);
+        let moved = folder.join("sub").join("to.xlsx");
+        let snapshot = restored
+            .workbook
+            .save_snapshot(&moved, SaveTarget::Document);
+        zenkai_engine::save_xlsx(snapshot.unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&moved).unwrap()).unwrap();
+        let mut links = archive
+            .by_name("xl/worksheets/_rels/sheet1.xml.rels")
+            .unwrap();
+        let links = std::io::read_to_string(&mut links).unwrap();
+        assert!(links.contains(r#"Target="../Book.xlsx""#), "{links}");
     }
 
     #[test]

@@ -481,6 +481,8 @@ fn full_contents(
         stored_errors,
         links,
         load,
+        // Set by `choose` too.
+        links_of: None,
     })
 }
 
@@ -606,6 +608,12 @@ fn choose(
     };
     if let Some(file) = &source {
         contents.taken_out = file.contents.taken_out_by(data, carried);
+        // A save that writes every part leaves the links it keeps as they were.
+        let links_of = file.contents.links_of.clone();
+        contents.links_of = match chosen {
+            Chosen::Patch(_) => links_of.map(|_| path.to_path_buf()),
+            Chosen::Full(..) => links_of,
+        };
     }
     Ok(Choice {
         chosen,

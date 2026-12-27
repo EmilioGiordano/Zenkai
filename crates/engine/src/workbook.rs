@@ -2474,6 +2474,12 @@ impl Workbook {
         self.saved.current().map(|file| file.stamp)
     }
 
+    // For a workbook just opened from a copy for recovery of `file`, None when the file is not
+    // known: the relative links of the copy are still those of that file.
+    pub fn read_links_of(&mut self, file: Option<&std::path::Path>) {
+        self.saved.read_links_of(file);
+    }
+
     pub fn format_edits(&self) -> crate::model::FormatEdits {
         self.model.format_edits()
     }

@@ -63,7 +63,7 @@ fn a_copy_in_another_folder_links_to_the_same_files() {
         ("", ["x/Book.xlsx", "x/sub/Other.xlsx"]),
     ] {
         let copy = dir.path().join(folder).join("copy.xlsx");
-        save(&book, &copy, SaveTarget::Copy);
+        save(&book, &copy, SaveTarget::Document);
         assert_eq!(targets(&copy), expected, "{folder}");
     }
 }
@@ -98,7 +98,7 @@ fn only_relative_links_change() {
         "file:///Book.xlsx",
     ]);
     let copy = dir.path().join("x/sub/copy.xlsx");
-    save(&book, &copy, SaveTarget::Copy);
+    save(&book, &copy, SaveTarget::Document);
     let written = targets(&copy);
     assert_eq!(
         written[..2],
@@ -116,7 +116,7 @@ fn a_folder_whose_name_needs_escaping_is_written_as_an_address() {
     linked_book(&file, &["file:///Book.xlsx"]);
     let book = open_xlsx(&file).unwrap().workbook;
     let copy = dir.path().join("y/copy.xlsx");
-    save(&book, &copy, SaveTarget::Copy);
+    save(&book, &copy, SaveTarget::Document);
     assert_eq!(
         targets(&copy),
         ["../50%25%20of%20%231%20&amp;%20co/Book.xlsx"]
@@ -126,15 +126,38 @@ fn a_folder_whose_name_needs_escaping_is_written_as_an_address() {
     assert_eq!(targets(&file), ["Book.xlsx"]);
 }
 
-// The work kept in the recovery folder is opened from there and saved where the workbook was.
+// Copies for recovery go to a folder of the app. Restored and saved where the workbook was, or
+// anywhere else, the links are those of the workbook, not of the copy.
 #[test]
-fn work_recovered_from_another_folder_links_to_the_same_files() {
+fn recovered_work_links_to_the_files_of_the_workbook() {
+    let links = ["Book.xlsx", "sub/Other.xlsx"];
     let (dir, file, book) = opened(&["file:///Book.xlsx", "file:///sub/Other.xlsx"]);
     let kept = dir.path().join("app/recovery/kept.xlsx");
     save(&book, &kept, SaveTarget::Copy);
-    let recovered = open_xlsx(&kept).unwrap().workbook;
+    assert_eq!(targets(&kept), links);
+    let mut recovered = open_xlsx(&kept).unwrap().workbook;
+    recovered.read_links_of(Some(&file));
+    save(&recovered, &kept, SaveTarget::Copy);
+    assert_eq!(targets(&kept), links);
     save(&recovered, &file, SaveTarget::Document);
-    assert_eq!(targets(&file), ["Book.xlsx", "sub/Other.xlsx"]);
+    assert_eq!(targets(&file), links);
+    let moved = dir.path().join("y/moved.xlsx");
+    save(&recovered, &moved, SaveTarget::Document);
+    assert_eq!(targets(&moved), ["../x/Book.xlsx", "../x/sub/Other.xlsx"]);
+}
+
+#[test]
+fn recovered_work_of_an_unknown_file_keeps_its_links() {
+    let (dir, _, book) = opened(&["file:///Book.xlsx"]);
+    let kept = dir.path().join("app/recovery/kept.xlsx");
+    save(&book, &kept, SaveTarget::Copy);
+    let mut recovered = open_xlsx(&kept).unwrap().workbook;
+    recovered.read_links_of(None);
+    for name in ["y/once.xlsx", "twice.xlsx"] {
+        let copy = dir.path().join(name);
+        save(&recovered, &copy, SaveTarget::Document);
+        assert_eq!(targets(&copy), ["Book.xlsx"]);
+    }
 }
 
 // With a base for its links, a workbook reads them from there wherever it is.
@@ -150,7 +173,7 @@ fn links_read_from_the_base_of_the_workbook_do_not_change() {
     book.save(&file).unwrap();
     let copy = dir.path().join("x/sub/copy.xlsx");
     let book = open_xlsx(&file).unwrap().workbook;
-    save(&book, &copy, SaveTarget::Copy);
+    save(&book, &copy, SaveTarget::Document);
     assert_eq!(targets(&copy), ["Book.xlsx"]);
 }
 
@@ -167,7 +190,7 @@ fn book_reading_another(path: &Path, base: &str, target: &str) {
     let bytes = book.save_to_buffer().unwrap();
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let mut written = zip::ZipWriter::new(File::create(path).unwrap());
-    let options = zip::write::SimpleFileOptions::default();
+    let options = zip::write::FileOptions::default();
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).unwrap();
         let mut text = String::new();
@@ -212,7 +235,7 @@ fn a_formula_of_a_copy_reads_the_same_workbook() {
         book_reading_another(&file, base, "Book.xlsx");
         let book = open_xlsx(&file).unwrap().workbook;
         let copy = dir.path().join("x/sub/copy.xlsx");
-        save(&book, &copy, SaveTarget::Copy);
+        save(&book, &copy, SaveTarget::Document);
         let written = part(&copy, LINK_RELS);
         assert!(written.contains(r#"Target="../Book.xlsx""#), "{written}");
         assert_eq!(part(&copy, LINK), part(&file, LINK));

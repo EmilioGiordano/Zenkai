@@ -808,10 +808,17 @@ pub(crate) fn patch_plan(
         stored_errors,
         links: saved.links.saturating_add(links.len()),
         load: load_now,
+        // `choose` sets it, as it knows the target.
+        links_of: None,
+    };
+    // Only Zenkai reads a copy for recovery, and it knows which file the copy is of.
+    let moved_links = match (asked.target, &saved.links_of) {
+        (SaveTarget::Document, Some(from)) => MovedLinks::between(from, asked.path),
+        _ => None,
     };
     Ok(Some(Patched {
         plan: PatchPlan {
-            moved_links: MovedLinks::between(&base.path, asked.path),
+            moved_links,
             base,
             sheets,
             strings: strings.patch,
@@ -1019,6 +1026,36 @@ impl Tabs {
 }
 
 // Returns what was written, part by part, for the verification.
+// The relationships parts, by the names the package keeps, whose relative links are read from the
+// folder of the file.
+fn linking_parts(
+    base: &mut BasePackage,
+    names: &[String],
+    worksheets: &HashSet<&str>,
+) -> Vec<String> {
+    let has_base = base.has_link_base().unwrap_or_else(|error| {
+        tracing::warn!(%error, "the base of the links is not known; those of the cells are copied");
+        true
+    });
+    let of_sheets: HashSet<String> = match has_base {
+        true => HashSet::new(),
+        false => worksheets
+            .iter()
+            .map(|part| normalized_part_name(&relationships_part(part)))
+            .collect(),
+    };
+    names
+        .iter()
+        .filter(|name| {
+            let name = normalized_part_name(name);
+            // Excel reads the workbooks of formulas from the folder of the file even when there
+            // is a base for the links of the cells.
+            name.starts_with(EXTERNAL_LINK_RELATIONSHIPS) || of_sheets.contains(&name)
+        })
+        .cloned()
+        .collect()
+}
+
 pub(crate) fn write_patch<W: Write + Seek>(
     mut plan: PatchPlan,
     writer: W,
@@ -1255,37 +1292,16 @@ pub(crate) fn write_patch<W: Write + Seek>(
         rewritten.insert(exact, bytes);
     }
     if let Some(links) = &plan.moved_links {
-        // Excel reads the workbooks that formulas name from the folder of the file even when its
-        // cells have a base for their links.
-        let mut linking: Vec<String> = names
-            .iter()
-            .filter(|name| {
-                name.to_ascii_lowercase()
-                    .starts_with(EXTERNAL_LINK_RELATIONSHIPS)
-            })
-            .cloned()
-            .collect();
-        let has_base = base.has_link_base().unwrap_or_else(|error| {
-            tracing::warn!(%error, "whether the links have a base is not known; those of the cells are copied as they are");
-            true
-        });
-        if !has_base {
-            for part in &worksheets {
-                let name = base
-                    .entry_name(&relationships_part(part))
-                    .map_err(read_failed)?;
-                linking.push(name);
-            }
-        }
-        let not_written: HashSet<String> = rels
+        let left_out: HashSet<String> = rels
             .iter()
             .chain(&dropped)
             .map(|name| name.to_ascii_lowercase())
             .collect();
+        let linking: Vec<String> = linking_parts(&mut base, &names, &worksheets)
+            .into_iter()
+            .filter(|name| !left_out.contains(&name.to_ascii_lowercase()))
+            .collect();
         for name in linking {
-            if !names.contains(&name) || not_written.contains(&name.to_ascii_lowercase()) {
-                continue;
-            }
             match base.relationships_with_moved_links(&name, links, &rewritten) {
                 Ok(moved) => rewritten.extend(moved),
                 Err(error) => {
@@ -1549,6 +1565,7 @@ mod tests {
                 stored_errors: Vec::new(),
                 links: 0,
                 load: ironcalc::export::LoadCalculation::AsSet,
+                links_of: None,
             },
             unspliceable: Vec::new(),
             sheet_list: SheetList::Editable,

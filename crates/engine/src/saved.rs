@@ -212,6 +212,9 @@ pub(crate) struct Contents {
     // `AsSet` for a file just read, whose settings hold what it asks for, unless it asks because
     // of its circles (`SavedSlot::asks_for_circles`).
     pub(crate) load: LoadCalculation,
+    // The file whose folder its relative links are read from, None when it is not known. A
+    // copy for recovery keeps those of the file it was made from.
+    pub(crate) links_of: Option<PathBuf>,
 }
 
 impl Contents {
@@ -549,6 +552,16 @@ impl SavedSlot {
         }
     }
 
+    // Nothing else holds the file yet.
+    pub(crate) fn read_links_of(&self, file: Option<&Path>) {
+        let mut held = self.lock();
+        match held.file.as_mut().map(Arc::get_mut) {
+            Some(Some(saved)) => saved.contents.links_of = file.map(Path::to_path_buf),
+            Some(None) => tracing::warn!("the links are read from the folder of the copy"),
+            None => {}
+        }
+    }
+
     pub(crate) fn known(&self) -> Option<Arc<KnownFile>> {
         self.lock().known.clone()
     }
@@ -711,6 +724,7 @@ pub(crate) fn opened(
             path: path.to_path_buf(),
             stamp,
             contents: Contents {
+                links_of: Some(path.to_path_buf()),
                 remains: vec![Remains::All; layout.worksheets.len()],
                 sheet_ids: sheet_ids(data.book),
                 copy_sources: carried.copy_sources().clone(),
