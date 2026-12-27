@@ -96,7 +96,7 @@ fn what_excel_opens_as_text_stays_text() {
     assert_eq!(opened("8/10/2026 10:30", true).kind, ValueKind::Text);
 }
 
-// Excel makes numbers of some of these, without a format a date or a time shows in.
+// Excel makes numbers of some of these, most without a format a date or a time shows in.
 #[test]
 fn other_clock_forms_stay_text() {
     for field in [
@@ -106,6 +106,7 @@ fn other_clock_forms_stay_text() {
         "8/10/2026 10:60",
         "2026-08-10 10:30:15.250",
         "8/10 10:30",
+        "1900-01-01 08:30:00",
     ] {
         let view = opened(field, false);
         assert_eq!(view.kind, ValueKind::Text, "{field}");

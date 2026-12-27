@@ -11,6 +11,8 @@ use crate::text_numbers::{CalendarDate, read_typed_date};
 use crate::yearless_date::{YearlessDates, read_yearless_date};
 
 const DAY_MILLISECONDS: f64 = 86_400_000.0;
+// 1 March 1900. A csv save has no text for a date before it, so such a field stays as it is.
+const FIRST_WRITTEN_DATE: f64 = 61.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TypedTime {
@@ -70,6 +72,7 @@ pub(crate) fn read_csv_time(field: &str, dates: Language, days: DateSystem) -> O
         return None;
     }
     on_date(full_date(date, dates, days)?, clock, dates, days)
+        .filter(|time| time.value >= FIRST_WRITTEN_DATE)
 }
 
 fn full_date(text: &str, language: Language, days: DateSystem) -> Option<CalendarDate> {
