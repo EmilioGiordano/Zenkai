@@ -596,7 +596,8 @@ pub(super) fn parse_dxf(
                         _ => {}
                     }
                 }
-                font = Some(f);
+                // The export writes no font for an empty one, so it must read back the same.
+                font = (f != DxfFont::default()).then_some(f);
             }
             "fill" => {
                 let pattern_fill_nodes = child

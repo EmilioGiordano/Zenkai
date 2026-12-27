@@ -998,6 +998,31 @@ mod tests {
     }
 
     #[test]
+    fn a_format_with_an_empty_font_is_the_empty_one() {
+        let doc = parse_ws(
+            r#"<worksheet xmlns:x14="urn:x14" xmlns:xm="urn:xm"><extLst><ext>
+            <x14:conditionalFormattings><x14:conditionalFormatting>
+            <x14:cfRule type="expression" priority="1"><xm:f>A1</xm:f>
+            <x14:dxf><font/></x14:dxf></x14:cfRule>
+            <x14:cfRule type="expression" priority="2"><xm:f>A2</xm:f></x14:cfRule>
+            <xm:sqref>A1</xm:sqref>
+            </x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>"#,
+        );
+        let mut dxfs = Vec::new();
+        let rules = load_conditional_formatting(
+            doc.root_element(),
+            &dummy_theme(),
+            &mut RuleFormats::new(&mut dxfs, Default::default()),
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
+        let ids: Vec<Option<u32>> = rules.iter().map(|cf| cf.cf_rule.dxf_id()).collect();
+        assert_eq!(ids, [Some(0), Some(0)]);
+        assert_eq!(dxfs, [Dxf::default()]);
+    }
+
+    #[test]
     fn a_rule_that_is_not_kept_adds_no_format() {
         let doc = parse_ws(
             r#"<worksheet><conditionalFormatting sqref="A1:A3">
