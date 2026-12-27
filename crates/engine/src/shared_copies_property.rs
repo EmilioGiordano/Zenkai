@@ -709,6 +709,111 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
     }
 }
 
+const CROWDED_ROWS: i64 = 6;
+const CROWDED_COLS: i64 = 5;
+
+fn crowded_cell() -> impl Strategy<Value = CellPos> {
+    (0..CROWDED_ROWS, 0..CROWDED_COLS).prop_map(|(row, col)| pos(row, col))
+}
+
+fn crowded_cells() -> impl Strategy<Value = Range> {
+    (crowded_cell(), 0..5i64, 0..3i64).prop_map(|(at, rows, cols)| {
+        Range::new(at, CellPos::new(at.row.offset(rows), at.col.offset(cols)))
+    })
+}
+
+fn crowded_value() -> impl Strategy<Value = String> {
+    (crowded_cell(), crowded_cell(), 0..8usize).prop_map(|(a, b, kind)| match kind {
+        0 | 1 => format!("=SEQUENCE({a})"),
+        2 | 3 => format!("=SEQUENCE(1,MAX(1,MIN(3,{a})))"),
+        4 => format!("={a}+{b}"),
+        5 => format!("=IF({a}>1,{b},2)"),
+        6 => "3".to_string(),
+        _ => "1".to_string(),
+    })
+}
+
+type Inputs = Vec<(CellPos, String)>;
+type Areas = Vec<(Range, String)>;
+
+fn crowded_step() -> impl Strategy<Value = (Inputs, Areas)> {
+    (
+        prop::collection::vec((crowded_cell(), crowded_value()), 3..12),
+        prop::collection::vec((crowded_cells(), crowded_value()), 1..4),
+    )
+}
+
+// An array that covers a second cell while a cell is 1, or once the first cell of the area that
+// the step writes over that second one is a number. The step writes over the 1 too, so whether the
+// array is in the way of the area follows from the evaluation between the two writes.
+fn step_over_a_held_array() -> impl Strategy<Value = (Inputs, Areas)> {
+    let shared = || crowded_cell().prop_map(|at| format!("=0*{at}"));
+    (
+        prop::collection::vec((crowded_cell(), crowded_value()), 0..4),
+        (crowded_cell(), crowded_cells(), any::<bool>()),
+        (1..3i64, 0..3i64, 0..3i64),
+        (shared(), shared(), any::<bool>()),
+    )
+        .prop_map(
+            |(mut inputs, (at, ones, is_row), (before, rows, cols), texts)| {
+                let at = CellPos::new(at.row.offset(2), at.col.offset(2));
+                let (first, second, one_row) = if is_row {
+                    let second = CellPos::new(at.row, at.col.offset(1));
+                    (
+                        CellPos::new(at.row.offset(-before), second.col),
+                        second,
+                        "1,",
+                    )
+                } else {
+                    let second = CellPos::new(at.row.offset(1), at.col);
+                    (CellPos::new(second.row, at.col.offset(-before)), second, "")
+                };
+                let one = ones.start;
+                let array = format!("=SEQUENCE({one_row}IF(OR({one}=1,ISNUMBER({first})),2,1))");
+                inputs.extend([(one, "1".to_string()), (at, array)]);
+                let end = CellPos::new(second.row.offset(rows), second.col.offset(cols));
+                let (over_ones, over_second, is_reversed) = texts;
+                let mut areas = vec![(ones, over_ones), (Range::new(first, end), over_second)];
+                if is_reversed {
+                    areas.reverse();
+                }
+                (inputs, areas)
+            },
+        )
+}
+
+// Few cells, so that arrays take part in circles and want what the step writes, which is several
+// areas evaluated one after the other, as Ctrl+Enter does.
+#[test]
+fn a_step_over_arrays_in_circles_is_undone_and_done_again() {
+    let in_circles = Cell::new(0);
+    let cases = 768;
+    let config = Config {
+        cases,
+        source_file: Some(file!()),
+        ..Config::default()
+    };
+    TestRunner::new(config)
+        .run(
+            &prop_oneof![crowded_step(), step_over_a_held_array()],
+            |(cells, areas)| {
+                let setups: Vec<Setup> = cells
+                    .into_iter()
+                    .map(|(at, text)| Setup::Set(SHEET, at, text))
+                    .collect();
+                let writes: Vec<(Written, Range)> = areas
+                    .into_iter()
+                    .map(|(area, text)| (Written::Typed(area.start, text), area))
+                    .collect();
+                add(&in_circles, has_cycle_with_an_array(&prepared(&setups)));
+                check(&setups, &writes, Steps::OneOpen, &Counts::default())
+            },
+        )
+        .unwrap();
+    let in_circles = in_circles.get();
+    assert!(in_circles > cases / 8, "only {in_circles} in circles");
+}
+
 fn at(a1: &str) -> CellPos {
     CellPos::parse_a1(a1).unwrap()
 }
@@ -922,4 +1027,36 @@ fn undoing_a_spill_over_formatted_cells_may_end_the_used_range_earlier() {
         (Written::Pasted(SHEET, at("A12")), area("A1:A2")),
     ];
     assert_eq!(undone_whole(&setups, &writes), (2, 0));
+}
+
+// D4:E4 is under what C3 spills by the time the step is done again, as undoing it leaves the
+// circle of A1 with another value.
+#[test]
+fn a_step_that_shares_a_formula_where_a_circle_makes_an_array_spill_is_done_again() {
+    let setups = [
+        set("A1", "=IF(D3>3,A1,\"no\")"),
+        set("B1", "0"),
+        set("E1", "=SEQUENCE(C7)"),
+        set("A3", "0"),
+        set("C3", "=SEQUENCE(1,MAX(1,MIN(3,A1)))"),
+        set("A4", "0"),
+        Setup::Bold(area("A1:A2")),
+        Setup::IgnoreNumberText(at("C7")),
+    ];
+    let writes = [typed_at_a1("=A1*2", "D4:E4"), typed_at_a1("=A1*2", "A1")];
+    check(&setups, &writes, Steps::OneOpen, &Counts::default()).unwrap();
+}
+
+// Ctrl+Enter over E1:E5 and K1:K2. D2 gives E2 up when K1 is written, and takes it again when
+// the step is undone.
+#[test]
+fn ctrl_enter_over_two_areas_an_array_moves_between_is_done_again() {
+    let setups = [
+        set("K1", "1"),
+        set("D2", "=SEQUENCE(1,IF(OR(K1=1,ISNUMBER(E1)),2,1))"),
+    ];
+    for areas in [["E1:E5", "K1:K2"], ["K1:K2", "E1:E5"]] {
+        let writes = areas.map(|over| typed_at_a1("=$A1*0", over));
+        check(&setups, &writes, Steps::OneOpen, &Counts::default()).unwrap();
+    }
 }

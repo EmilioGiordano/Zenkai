@@ -207,17 +207,20 @@ impl Workspace {
             sheet: document.sheet,
             pos: active,
         };
+        let Some(changes) = document.review.change_at(cell) else {
+            return;
+        };
+        // Several cells can leave at once, and the next one is the first after them.
+        if let Some(first) = changes.cells().first() {
+            document.review.follow(first.cell);
+        }
         match resolution {
             Resolution::Keep => {
                 document.review.keep(cell);
                 self.sync_review_marks(cx);
                 self.release_review_focus(window, cx);
             }
-            Resolution::Reject => {
-                if let Some(changes) = document.review.change_at(cell) {
-                    self.reject_changes(changes, window, cx);
-                }
-            }
+            Resolution::Reject => self.reject_changes(changes, window, cx),
         }
     }
 

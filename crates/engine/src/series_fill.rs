@@ -102,22 +102,25 @@ fn blocker(merge: Option<Range>, sheet_data: &CellStore, run: Range) -> Option<S
     array_split_by(sheet_data, run).map(SeriesRefusal::Array)
 }
 
-// Returns the filled cells the runs would replace. A run weighs its cells on the watch:
-// checking one reads them all.
-fn occupied_by<'a>(
-    merges: Vec<Range>,
+// A run weighs its cells on the watch: checking one reads them all.
+fn occupied_by(
+    mut merges: Vec<Range>,
     sheet_data: &CellStore,
-    runs: impl Iterator<Item = &'a Range>,
+    runs: impl Iterator<Item = Range> + Clone,
     watch: &mut Watch,
 ) -> Result<u64, EngineError> {
+    let Some(filled) = bounding(runs.clone()) else {
+        return Ok(0);
+    };
+    merges.retain(|merge| merge.intersects(&filled));
     let merges = MergeIndex::new(merges);
     let mut occupied = 0;
     for run in runs {
         watch.tick(run.cell_count())?;
-        if let Some(refusal) = blocker(merges.first_intersecting(*run), sheet_data, *run) {
+        if let Some(refusal) = blocker(merges.first_intersecting(run), sheet_data, run) {
             return Err(refused(refusal));
         }
-        occupied += content_cells_within(sheet_data, *run).len() as u64;
+        occupied += content_cells_within(sheet_data, run).len() as u64;
     }
     Ok(occupied)
 }

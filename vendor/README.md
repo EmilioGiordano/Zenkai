@@ -838,10 +838,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `copies_that_share_a_formula_match_each_copy_entered` and
   `copies_that_are_stored_apart_do_not_share_a_formula` in
   `src/test/user_model/test_fill_formula_random.rs`.
-- Redoing a group evaluated between its edits evaluates before a fill whose area a spill
-  still takes, as that evaluation had moved it away; the redo failed there with part of the
-  step done (`src/user_model/undo_redo.rs`). Depends on the `fill_formula` patch above.
-  Test: `a_fill_over_cells_an_edit_of_its_group_freed_is_done_again` in
+- Redoing a fill never fails for what an array covers or a formula gives at that moment, as
+  neither is part of the step: an array in the area gives up its cells as when something is typed
+  over them. In a group evaluated between its edits the redo failed there with part of the step
+  done (`fill_formula_again` in `src/user_model/fill_formula.rs`, `src/user_model/undo_redo.rs`).
+  Depends on the `fill_formula` patch above. Tests:
+  `a_fill_over_cells_an_edit_of_its_group_freed_is_done_again`,
+  `a_fill_over_cells_an_array_wants_back_is_done_again` and
+  `a_fill_from_a_formula_that_shows_the_error_of_a_blocked_array_is_done_again` in
   `src/test/user_model/test_fill_formula.rs`.
 - A filled area is recalculated as one: the pending edits keep it as an area, the dependency
   index holds its formula once with what it reads by offset (`FormulaRun`) instead of an
