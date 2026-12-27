@@ -1330,7 +1330,9 @@ impl Workspace {
 
     // Ends what `StatsJobs::hold` began.
     fn release_stats(&mut self, cx: &mut Context<Self>) {
-        if self.stats_jobs.release() {
+        // With an edit queued the workbook may still be as it was; its end refreshes them.
+        let edited = self.documents.active().is_some_and(Document::has_pending);
+        if self.stats_jobs.release() && !edited {
             self.refresh_stats(cx);
         }
     }

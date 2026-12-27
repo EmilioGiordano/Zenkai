@@ -202,3 +202,23 @@ fn a_rule_changed_while_the_totals_are_made_is_previewed(cx: &mut TestAppContext
     assert!(previewed);
     assert_eq!(count(&mut app), Some(3), "the totals are made after it");
 }
+
+#[gpui_kit::test]
+fn a_rule_check_that_waited_reads_nothing_of_an_edit_queued_meanwhile(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers_under_a_formula_rule());
+    app.select(COLUMN_A);
+    let before = rules_state(&mut app);
+    app.dispatch(actions::CondGreaterThan);
+    reading_totals(&mut app);
+    app.dispatch_unsettled(actions::ApplyCondFmt);
+    // Queued and not begun, as while its batch waits for the workbook.
+    app.update(|workspace, _| {
+        let document = workspace.documents.active_mut().unwrap();
+        document.queue_in_test(Box::new(|_| Ok(())));
+    });
+    let asked = app.update(|workspace, _| workspace.stats_request);
+    app.settle();
+    assert_eq!(app.update(|workspace, _| workspace.stats_request), asked);
+    assert!(idle(&mut app), "the rule was for the cells before the edit");
+    assert_eq!(rules_state(&mut app), before);
+}
