@@ -1,0 +1,502 @@
+#![allow(clippy::unwrap_used)]
+
+use std::mem::size_of;
+
+use crate::expressions::parser::ArrayNode;
+use crate::incremental::Recalculation;
+use crate::test::util::{edits_of, new_empty_model};
+use crate::Model;
+
+const ROW: usize = size_of::<Vec<ArrayNode>>() + 16;
+
+const fn numbers(rows: usize, columns: usize) -> usize {
+    rows * (ROW + columns * size_of::<ArrayNode>())
+}
+
+fn text_of(expression: &str, limit: Option<usize>) -> String {
+    let mut model = new_empty_model();
+    if let Some(limit) = limit {
+        model.max_array_bytes = limit;
+    }
+    for row in 1..=4 {
+        for (column, name) in (1..).zip(["A", "B", "C"]) {
+            model._set(&format!("{name}{row}"), &(row * 3 - column).to_string());
+        }
+    }
+    model._set("H1", &format!("={expression}"));
+    model.evaluate();
+    model._get_text("H1")
+}
+
+// `most` is what the formula holds when it holds the most.
+fn check(cases: &[(&str, usize)]) {
+    for (expression, most) in cases {
+        let value = text_of(expression, None);
+        assert!(!value.starts_with('#'), "{expression} gives {value}");
+        assert_eq!(text_of(expression, Some(*most)), value, "{expression}");
+        let refused = text_of(expression, Some(most - 1));
+        assert_eq!(refused, "#VALUE!", "{expression}");
+    }
+}
+
+#[test]
+fn the_variables_of_a_let_are_held_together() {
+    let column = numbers(3, 1);
+    check(&[
+        (
+            "LET(a,{1;2;3},b,{4;5;6},SUM(a)+SUM(b))",
+            // Both, and the copy that is added.
+            3 * column,
+        ),
+        ("LET(a,{1;2;3},b,{4;5;6},d,{7;8;9},SUM(d))", 4 * column),
+        (
+            "LET(a,IF(TRUE,{1;2;3}),b,IF(TRUE,{4;5;6}),SUM(a)+SUM(b))",
+            3 * column,
+        ),
+        // The first LET holds nothing once it ends.
+        ("LET(a,{1;2;3},SUM(a))+LET(b,{4;5;6},SUM(b))", 2 * column),
+    ]);
+}
+
+#[test]
+fn the_operands_that_wait_are_held_together() {
+    let column = numbers(3, 1);
+    check(&[
+        ("SUM({1;2;3}+({4;5;6}+({7;8;9}+{1;1;1})))", 5 * column),
+        ("SUM((({1;2;3}+{4;5;6})+{7;8;9})+{1;1;1})", 3 * column),
+        (
+            "SUM(HSTACK({1;2;3},{4;5;6},{7;8;9}))",
+            3 * column + numbers(3, 3),
+        ),
+        ("SUM(VSTACK({1;2;3},{4;5;6},{7;8;9}))", numbers(9, 1)),
+    ]);
+}
+
+#[test]
+fn a_lambda_gives_back_what_each_step_takes() {
+    // The elements, the value accumulated, and the larger one made of it.
+    let steps = numbers(1, 200);
+    let sum = numbers(200, 1) + numbers(201, 1);
+    check(&[
+        (
+            "SUM(REDUCE(0,SEQUENCE(1,200),LAMBDA(all,x,VSTACK(all,x))))",
+            steps + sum,
+        ),
+        (
+            "SUM(MAP(SEQUENCE(1000),LAMBDA(x,x+SUM({1,2,3}))))",
+            2 * numbers(1000, 1) + numbers(1, 3),
+        ),
+        (
+            "SUM(BYROW(SEQUENCE(1000,2),LAMBDA(r,SUM(r)+SUM({1,2,3}))))",
+            numbers(1000, 2) + numbers(1000, 1) + numbers(1, 2) + numbers(1, 3),
+        ),
+        (
+            "SUM(SCAN(0,SEQUENCE(1000),LAMBDA(all,x,all+x+SUM({1,2,3}))))",
+            2 * numbers(1000, 1) + numbers(1, 3),
+        ),
+        (
+            "SUM(MAKEARRAY(1000,1,LAMBDA(r,c,r+SUM({1,2,3}))))",
+            numbers(1000, 1) + numbers(1, 3),
+        ),
+        (
+            "SUM(CHOOSE(SEQUENCE(1000,1,1,0),SUM({1,2,3}),2))",
+            2 * numbers(1000, 1) + numbers(1, 3),
+        ),
+    ]);
+}
+
+// Ten arguments with room for less than three of them.
+#[test]
+fn a_function_that_reads_its_arguments_one_by_one_holds_one() {
+    let array = "{1;2;3;4;5;6;7;8;9;9;9;9;9;9;9;9;9;9;9;9}";
+    let list = [array; 10].join(",");
+    let kept = 10 * 20 * size_of::<f64>();
+    let limit = numbers(20, 1) + kept;
+    assert!(limit < 3 * numbers(20, 1));
+    let mut numeric = 0;
+    for name in [
+        "SUM",
+        "AVERAGE",
+        "AVERAGEA",
+        "COUNT",
+        "COUNTA",
+        "MAX",
+        "MAXA",
+        "MIN",
+        "MINA",
+        "PRODUCT",
+        "SUMSQ",
+        "AND",
+        "OR",
+        "XOR",
+        "GCD",
+        "LCM",
+        "CONCAT",
+        "STDEV.S",
+        "STDEV.P",
+        "STDEVA",
+        "STDEVPA",
+        "VAR.S",
+        "VAR.P",
+        "VARA",
+        "VARPA",
+        "DEVSQ",
+        "AVEDEV",
+        "GEOMEAN",
+        "HARMEAN",
+        "KURT",
+        "SKEW",
+        "SKEW.P",
+        "MEDIAN",
+        "MODE.SNGL",
+        "MULTINOMIAL",
+        "IMSUM",
+        "NPV",
+        "TEXTJOIN",
+    ] {
+        let first = match name {
+            "NPV" => "0.1,",
+            "TEXTJOIN" => "\"-\",TRUE,",
+            _ => "",
+        };
+        let expression = format!("{name}({first}{list})");
+        let value = text_of(&expression, None);
+        assert_eq!(text_of(&expression, Some(limit)), value, "{name}");
+        numeric += usize::from(!value.starts_with('#'));
+    }
+    assert!(numeric > 20, "only {numeric} give a value");
+}
+
+#[test]
+fn an_entry_for_each_blank_is_held() {
+    let entries = |count: usize| ROW + count * size_of::<f64>();
+    check(&[
+        ("MULTINOMIAL(F1:F100,2)", entries(100)),
+        (
+            "MULTINOMIAL({1,2},F1:F100)",
+            entries(100) + 2 * size_of::<f64>(),
+        ),
+        ("MODE.SNGL(A1:C4,2)", entries(12)),
+    ]);
+    let mut model = new_empty_model();
+    let set_up = |model: &mut Model| {
+        for (cell, value) in [
+            ("A1", "-100"),
+            ("A2", "120"),
+            ("B1", "45000"),
+            ("B2", "45365"),
+        ] {
+            model._set(cell, value);
+        }
+        model._set("D1", "=XIRR(A1:A2,B1:B2)");
+        model.evaluate();
+    };
+    model.max_array_bytes = 2 * entries(2);
+    set_up(&mut model);
+    assert!(!model._get_text("D1").starts_with('#'));
+    let mut model = new_empty_model();
+    model.max_array_bytes = 2 * entries(2) - 1;
+    set_up(&mut model);
+    assert_eq!(model._get_text("D1"), "#VALUE!");
+}
+
+#[test]
+fn the_error_of_what_takes_too_much_can_be_handled() {
+    let limit = Some(2 * numbers(3, 1));
+    let too_large = "LET(a,{1;2;3},b,{4;5;6},SUM(a)+SUM(b))";
+    assert_eq!(text_of(&format!("IFERROR({too_large},1)"), limit), "1");
+    // What was refused is not held after it.
+    let next = format!("IFERROR({too_large},SUM({{1;2;3}}+1))");
+    assert_eq!(text_of(&next, limit), "9");
+}
+
+// Each formula fits, and not the two together: what a cell gives does not depend on which other
+// one it is calculated for.
+#[test]
+fn a_formula_does_not_count_what_the_one_that_reads_it_holds() {
+    let heavy = "=SUM({1;2;3}+{4;5;6})";
+    let reader = |cell: &str| format!("=SUM({{1;2;3}}*{cell})");
+    let mut model = new_empty_model();
+    model.max_array_bytes = 3 * numbers(3, 1);
+    model._set("A1", &reader("B5"));
+    model._set("B5", heavy);
+    model._set("A9", &reader("B5"));
+    model._set("C5", "=B5+SUM({1;2;3}+{1;1;1})+E1");
+    model.evaluate_indexed();
+    let values = |model: &Model| ["A1", "B5", "A9", "C5"].map(|cell| model._get_text(cell));
+    assert_eq!(values(&model), ["126", "21", "126", "30"]);
+    model._set("E1", "1");
+    model.evaluate_incremental(&edits_of(&[(0, 1, 5)]));
+    assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+    assert_eq!(values(&model), ["126", "21", "126", "31"]);
+}
+
+// A cell that gives a range makes an array of it, which is not of the formula that reads it.
+#[test]
+fn the_cells_that_spill_a_range_leave_nothing_behind() {
+    let mut model = new_empty_model();
+    model.max_array_bytes = 4 * numbers(3, 1);
+    model._set("A1", "=LET(v,{1;2;3},SUM(E1:N3)+SUM(v))");
+    for (column, value) in [("C1", "1"), ("C2", "2"), ("C3", "3")] {
+        model._set(column, value);
+    }
+    for column in ["E", "F", "G", "H", "I", "J", "K", "L", "M", "N"] {
+        model._set(&format!("{column}1"), "=$C$1:$C$3");
+    }
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), "66");
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % bound as u64) as usize
+    }
+}
+
+// A formula and what it should take: worked out here from its parts, and not from the count.
+#[derive(Clone)]
+struct Part {
+    text: String,
+    rows: usize,
+    columns: usize,
+    // While it is evaluated, its value included.
+    most: usize,
+}
+
+impl Part {
+    fn held(&self) -> usize {
+        numbers(self.rows, self.columns)
+    }
+}
+
+struct Formulas {
+    random: Random,
+    rows: usize,
+    columns: usize,
+    variables: Vec<Part>,
+    named: usize,
+}
+
+impl Formulas {
+    fn name(&mut self) -> String {
+        self.named += 1;
+        format!("v_{}", self.named)
+    }
+
+    fn leaf(&mut self) -> Part {
+        if !self.variables.is_empty() && self.random.below(2) == 0 {
+            let index = self.random.below(self.variables.len());
+            return self.variables[index].clone();
+        }
+        let (rows, columns) = match self.random.below(4) {
+            0 => (self.rows, 1),
+            1 => (1, self.columns),
+            _ => (self.rows, self.columns),
+        };
+        let text = if self.random.below(3) == 0 {
+            let last = ["A", "B", "C"][columns - 1];
+            format!("(A1:{last}{rows}+0)")
+        } else {
+            let row = |random: &mut Random| {
+                let cells: Vec<String> = (0..columns)
+                    .map(|_| (random.below(9) + 1).to_string())
+                    .collect();
+                cells.join(",")
+            };
+            let rows: Vec<String> = (0..rows).map(|_| row(&mut self.random)).collect();
+            format!("{{{}}}", rows.join(";"))
+        };
+        Part {
+            text,
+            rows,
+            columns,
+            most: numbers(rows, columns),
+        }
+    }
+
+    fn array(&mut self, depth: usize) -> Part {
+        if depth == 0 {
+            return self.leaf();
+        }
+        let depth = depth - 1;
+        match self.random.below(8) {
+            0 | 1 => {
+                let left = self.array(depth);
+                let right = self.array(depth);
+                let rows = left.rows.max(right.rows);
+                let columns = left.columns.max(right.columns);
+                let both = left.held() + right.held();
+                let sign = ["+", "-", "*"][self.random.below(3)];
+                Part {
+                    text: format!("({}{sign}{})", left.text, right.text),
+                    rows,
+                    columns,
+                    most: left
+                        .most
+                        .max(left.held() + right.most)
+                        .max(both + numbers(rows, columns)),
+                }
+            }
+            2 => {
+                let array = self.array(depth);
+                let (one, one_most) = self.one(depth);
+                Part {
+                    text: format!("({}+{one})", array.text),
+                    most: array.most.max(array.held() + one_most),
+                    ..array
+                }
+            }
+            3 => {
+                let array = self.array(depth);
+                Part {
+                    text: format!("(-{})", array.text),
+                    ..array
+                }
+            }
+            4 => {
+                let condition = self.array(depth);
+                let yes = self.array(depth);
+                let no = self.array(depth);
+                let rows = condition.rows.max(yes.rows).max(no.rows);
+                let columns = condition.columns.max(yes.columns).max(no.columns);
+                let read = condition.held() + yes.held();
+                Part {
+                    text: format!("IF({}>2,{},{})", condition.text, yes.text, no.text),
+                    rows,
+                    columns,
+                    most: condition
+                        .most
+                        .max(condition.held() + yes.most)
+                        .max(read + no.most)
+                        .max(read + no.held() + numbers(rows, columns)),
+                }
+            }
+            5 => {
+                let value = self.array(depth);
+                let name = self.name();
+                self.variables.push(Part {
+                    text: name.clone(),
+                    most: value.held(),
+                    ..value.clone()
+                });
+                let body = self.array(depth);
+                self.variables.pop();
+                Part {
+                    text: format!("LET({name},{},{})", value.text, body.text),
+                    rows: body.rows,
+                    columns: body.columns,
+                    most: value.most.max(value.held() + body.most),
+                }
+            }
+            6 => {
+                let value = self.array(depth);
+                Part {
+                    text: format!("IF(TRUE,{},0)", value.text),
+                    ..value
+                }
+            }
+            _ => {
+                let elements = self.array(depth);
+                let (one, one_most) = self.one(depth);
+                let name = self.name();
+                Part {
+                    text: format!("MAP({},LAMBDA({name},{name}+{one}))", elements.text),
+                    most: elements.most.max(2 * elements.held() + one_most),
+                    ..elements
+                }
+            }
+        }
+    }
+
+    // One number, and what is held while it is worked out.
+    fn one(&mut self, depth: usize) -> (String, usize) {
+        let first = self.array(depth);
+        match self.random.below(7) {
+            0 => {
+                let second = self.array(depth);
+                let text = format!("SUM({},{})", first.text, second.text);
+                (text, first.most.max(second.most))
+            }
+            1 => {
+                let second = Part {
+                    text: format!("({}*2)", first.text),
+                    ..first.clone()
+                };
+                let kept = first.rows * (ROW + first.columns * size_of::<f64>());
+                let text = format!("SUMPRODUCT({},{})", first.text, second.text);
+                let most = first.most.max(first.held() + kept);
+                (text, most.max(kept + most))
+            }
+            2 => {
+                let most = first.most.max(first.held() + first.most);
+                let stacked = numbers(first.rows, 2 * first.columns);
+                let text = format!("SUM(HSTACK({0},{0}))", first.text);
+                (text, most.max(2 * first.held() + stacked))
+            }
+            3 => {
+                let most = first.held() + first.most;
+                let stacked = numbers(2 * first.rows, first.columns);
+                (
+                    format!("SUM(VSTACK({0},{0}))", first.text),
+                    most.max(stacked),
+                )
+            }
+            4 => {
+                let (all, x) = (self.name(), self.name());
+                let elements = first.rows * first.columns;
+                let text = format!(
+                    "SUM(REDUCE(0,{},LAMBDA({all},{x},VSTACK({all},{x}))))",
+                    first.text
+                );
+                let last = numbers(elements, 1) + numbers(elements + 1, 1);
+                (text, first.most.max(first.held() + last))
+            }
+            5 => {
+                let row = self.name();
+                let (one, one_most) = self.one(0);
+                let text = format!("SUM(BYROW({},LAMBDA({row},SUM({row})+{one})))", first.text);
+                let read = numbers(1, first.columns);
+                let body = read + read.max(one_most);
+                let most = first.held() + numbers(first.rows, 1) + body;
+                (text, first.most.max(most))
+            }
+            _ => (format!("SUM({})", first.text), first.most),
+        }
+    }
+}
+
+// With just the room it takes a formula gives what it gives without a limit: nothing is counted
+// after it is let go, which would refuse formulas that fit.
+#[test]
+fn random_formulas_take_what_their_parts_take() {
+    let mut formulas = Formulas {
+        random: Random(0x9E37_79B9_7F4A_7C15),
+        rows: 0,
+        columns: 0,
+        variables: Vec::new(),
+        named: 0,
+    };
+    let mut refusals = 0;
+    for _ in 0..400 {
+        formulas.rows = 2 + formulas.random.below(3);
+        formulas.columns = 2 + formulas.random.below(2);
+        let (expression, most) = formulas.one(2);
+        let value = text_of(&expression, None);
+        assert!(!value.starts_with('#'), "{expression} gives {value}");
+        assert_eq!(text_of(&expression, Some(most)), value, "{expression}");
+        // The part refused can be a variable or a branch that nothing reads.
+        let refused = text_of(&expression, Some(most - 1));
+        assert!(
+            refused == "#VALUE!" || refused == value,
+            "{expression} within {} gives {refused}",
+            most - 1
+        );
+        refusals += usize::from(refused == "#VALUE!");
+    }
+    assert!(refusals > 200, "only {refusals} are refused");
+}

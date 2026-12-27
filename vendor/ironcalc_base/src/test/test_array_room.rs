@@ -15,7 +15,12 @@ const ROW: usize = size_of::<Vec<ArrayNode>>() + 16;
 const TEXT: usize = size_of::<ArrayNode>() + 16;
 const NUMBER: usize = size_of::<ArrayNode>();
 
-// An expression, what its array takes, and the same one with an array a little larger.
+const fn numbers(rows: usize, columns: usize) -> usize {
+    rows * (ROW + columns * NUMBER)
+}
+
+// An expression, what its array takes with the arrays it is made from, and the same one with an
+// array a little larger.
 type Case = (&'static str, usize, &'static str);
 
 fn array_of(expression: &str, limit: Option<usize>) -> Result<Array, Error> {
@@ -44,7 +49,7 @@ fn check(cases: &[Case]) {
 
 #[test]
 fn an_operator_builds_no_more_than_an_array_may_take() {
-    let three_by_two = 3 * (ROW + 2 * NUMBER);
+    let three_by_two = numbers(3, 1) + numbers(1, 2) + numbers(3, 2);
     check(&[
         ("{1;2;3}+{1,2}", three_by_two, "{1;2;3;4}+{1,2}"),
         ("{1;2;3}+{1,2}", three_by_two, "{1;2;3}+{1,2,3}"),
@@ -57,8 +62,8 @@ fn an_operator_builds_no_more_than_an_array_may_take() {
 
 #[test]
 fn a_function_that_broadcasts_builds_no_more_than_an_array_may_take() {
-    let three_by_two = 3 * (ROW + 2 * NUMBER);
-    let three_texts = 3 * (ROW + TEXT + 2);
+    let three_by_two = numbers(3, 1) + numbers(1, 2) + numbers(3, 2);
+    let three_texts = numbers(3, 1) + 3 * (ROW + TEXT + 2);
     check(&[
         (
             "IF({TRUE;FALSE;TRUE},{1,2},0)",
@@ -101,8 +106,16 @@ fn a_function_that_shapes_an_array_builds_no_more_than_one_may_take() {
     let two_by_three = 2 * (ROW + 3 * NUMBER);
     let three_by_two = 3 * (ROW + 2 * NUMBER);
     check(&[
-        ("EXPAND({1,2},3,2,0)", three_by_two, "EXPAND({1,2},4,2,0)"),
-        ("EXPAND({1,2},3)", three_by_two, "EXPAND({1,2},3,3)"),
+        (
+            "EXPAND({1,2},3,2,0)",
+            numbers(1, 2) + three_by_two,
+            "EXPAND({1,2},4,2,0)",
+        ),
+        (
+            "EXPAND({1,2},3)",
+            numbers(1, 2) + three_by_two,
+            "EXPAND({1,2},3,3)",
+        ),
         (
             "EXPAND(1,3,1,\"ab\")",
             column + 2 * 18,
@@ -110,30 +123,34 @@ fn a_function_that_shapes_an_array_builds_no_more_than_one_may_take() {
         ),
         (
             "WRAPROWS({1,2,3},2,0)",
-            two_by_two,
+            numbers(1, 3) + two_by_two,
             "WRAPROWS({1,2,3,4,5},2,0)",
         ),
         (
             "WRAPCOLS({1,2,3},2,0)",
-            two_by_two,
+            numbers(1, 3) + two_by_two,
             "WRAPCOLS({1,2,3,4,5},2,0)",
         ),
         (
             "WRAPROWS({1,2,3},2,\"ab\")",
-            two_by_two + 18,
+            numbers(1, 3) + two_by_two + 18,
             "WRAPROWS({1,2,3},2,\"abc\")",
         ),
         (
             "WRAPCOLS({1,2,3},2,\"ab\")",
-            two_by_two + 18,
+            numbers(1, 3) + two_by_two + 18,
             "WRAPCOLS({1,2,3},2,\"abc\")",
         ),
         (
             "HSTACK({1;2},{3;4})",
-            two_by_two,
+            2 * numbers(2, 1) + two_by_two,
             "HSTACK({1;2},{3;4},{5;6})",
         ),
-        ("HSTACK({1;2},3)", two_by_two, "HSTACK({1;2},{3,4})"),
+        (
+            "HSTACK({1;2},3)",
+            numbers(2, 1) + two_by_two,
+            "HSTACK({1;2},{3,4})",
+        ),
         (
             "HSTACK(\"ab\",\"cd\")",
             ROW + 2 * (TEXT + 2),
@@ -152,26 +169,30 @@ fn a_function_that_shapes_an_array_builds_no_more_than_one_may_take() {
         ),
         (
             "CHOOSECOLS({1,2;3,4},1,1,2)",
-            two_by_three,
+            numbers(2, 2) + two_by_three,
             "CHOOSECOLS({1,2;3,4},1,1,2,2)",
         ),
         (
             "CHOOSEROWS({1,2;3,4},1,1,2)",
-            three_by_two,
+            numbers(2, 2) + three_by_two,
             "CHOOSEROWS({1,2;3,4},1,1,2,2)",
         ),
         (
             "CHOOSECOLS({\"ab\",\"abc\"},1,1)",
-            ROW + 2 * (TEXT + 2),
+            ROW + 2 * TEXT + 5 + ROW + 2 * (TEXT + 2),
             "CHOOSECOLS({\"ab\",\"abc\"},1,2)",
         ),
         (
             "CHOOSEROWS({\"ab\";\"abc\"},1,1)",
-            2 * (ROW + TEXT + 2),
+            2 * (ROW + TEXT) + 5 + 2 * (ROW + TEXT + 2),
             "CHOOSEROWS({\"ab\";\"abc\"},1,2)",
         ),
-        ("TOCOL({1,2,3})", column, "TOCOL({1,2,3,4})"),
-        ("TRANSPOSE({1,2,3})", column, "TRANSPOSE({1,2,3,4})"),
+        ("TOCOL({1,2,3})", numbers(1, 3) + column, "TOCOL({1,2,3,4})"),
+        (
+            "TRANSPOSE({1,2,3})",
+            numbers(1, 3) + column,
+            "TRANSPOSE({1,2,3,4})",
+        ),
     ]);
 }
 
@@ -190,12 +211,12 @@ fn a_text_function_builds_no_more_than_an_array_may_take() {
         ),
         (
             "TEXT({1;2;3},\"00\")",
-            3 * (ROW + TEXT + 2),
+            numbers(3, 1) + 3 * (ROW + TEXT + 2),
             "TEXT({1;2;3},\"000\")",
         ),
         (
             "UPPER({\"ab\";\"cd\"})",
-            2 * (ROW + TEXT + 2),
+            2 * 2 * (ROW + TEXT + 2),
             "UPPER({\"ab\";\"cde\"})",
         ),
     ]);
@@ -207,18 +228,18 @@ fn a_function_that_calls_a_lambda_builds_no_more_than_an_array_may_take() {
     check(&[
         (
             "MAP({1;2},LAMBDA(x,REPT(\"a\",x)))",
-            texts,
+            numbers(2, 1) + texts,
             "MAP({1;3},LAMBDA(x,REPT(\"a\",x)))",
         ),
         (
-            "BYROW({1;2},LAMBDA(r,REPT(\"a\",SUM(r))))",
-            texts,
-            "BYROW({1;3},LAMBDA(r,REPT(\"a\",SUM(r))))",
+            "BYROW({1;2},LAMBDA(r,REPT(\"a\",100*SUM(r))))",
+            numbers(2, 1) + 2 * (ROW + TEXT) + 100 + 200,
+            "BYROW({1;3},LAMBDA(r,REPT(\"a\",100*SUM(r))))",
         ),
         (
-            "BYCOL({1,2},LAMBDA(c,REPT(\"a\",SUM(c))))",
-            ROW + 2 * TEXT + 1 + 2,
-            "BYCOL({1,3},LAMBDA(c,REPT(\"a\",SUM(c))))",
+            "BYCOL({1,2},LAMBDA(c,REPT(\"a\",100*SUM(c))))",
+            numbers(1, 2) + ROW + 2 * TEXT + 100 + 200,
+            "BYCOL({1,3},LAMBDA(c,REPT(\"a\",100*SUM(c))))",
         ),
         (
             "MAKEARRAY(2,1,LAMBDA(r,c,REPT(\"a\",r)))",
@@ -227,12 +248,12 @@ fn a_function_that_calls_a_lambda_builds_no_more_than_an_array_may_take() {
         ),
         (
             "SCAN(\"\",{\"a\";\"b\"},LAMBDA(all,x,all&x))",
-            texts,
+            2 * (ROW + TEXT + 1) + texts,
             "SCAN(\"\",{\"a\";\"bc\"},LAMBDA(all,x,all&x))",
         ),
         (
             "SCAN({\"a\";\"b\"},LAMBDA(all,x,all&x))",
-            texts,
+            2 * (ROW + TEXT + 1) + texts,
             "SCAN({\"aa\";\"b\"},LAMBDA(all,x,all&x))",
         ),
     ]);
@@ -365,21 +386,21 @@ fn check_over_cells(cases: &[Case]) {
 
 #[test]
 fn values_read_by_position_take_no_more_than_an_array_may() {
-    let five = ROW + 5 * size_of::<Option<f64>>();
+    let both = 2 * (ROW + 5 * size_of::<Option<f64>>());
     check_over_cells(&[
         (
             "COVARIANCE.P(A1:A5,B1:B5)",
-            five,
+            both,
             "COVARIANCE.P(A1:A6,B1:B6)",
         ),
         (
             "COVARIANCE.S(A1:A5,B1:B5)",
-            five,
+            both,
             "COVARIANCE.S(A1:A6,B1:B6)",
         ),
-        ("T.TEST(A1:A5,B1:B5,2,2)", five, "T.TEST(A1:A5,B1:B6,2,2)"),
-        ("SUMX2MY2(A1:A5,B1:B5)", five, "SUMX2MY2(A1:A6,B1:B6)"),
-        ("CORREL(A1:A5,B1:B5)", five, "CORREL(A1:A6,B1:B6)"),
+        ("T.TEST(A1:A5,B1:B5,2,2)", both, "T.TEST(A1:A5,B1:B6,2,2)"),
+        ("SUMX2MY2(A1:A5,B1:B5)", both, "SUMX2MY2(A1:A6,B1:B6)"),
+        ("CORREL(A1:A5,B1:B5)", both, "CORREL(A1:A6,B1:B6)"),
     ]);
 }
 
@@ -388,21 +409,25 @@ fn the_matrix_of_a_regression_takes_no_more_than_an_array_may() {
     let number = size_of::<f64>();
     let five = 5 * (ROW + number);
     check_over_cells(&[
-        ("SUM(LINEST(D1:D5))", five, "SUM(LINEST(D1:D6))"),
-        ("SUM(LOGEST(D1:D5))", five, "SUM(LOGEST(D1:D6))"),
-        ("SUM(TREND(D1:D5))", five, "SUM(TREND(D1:D6))"),
-        ("SUM(GROWTH(D1:D5))", five, "SUM(GROWTH(D1:D6))"),
+        ("SUM(LINEST(D1:D5))", 2 * five, "SUM(LINEST(D1:D6))"),
+        ("SUM(LOGEST(D1:D5))", 2 * five, "SUM(LOGEST(D1:D6))"),
+        ("SUM(TREND(D1:D5))", 2 * five, "SUM(TREND(D1:D6))"),
+        ("SUM(GROWTH(D1:D5))", 2 * five, "SUM(GROWTH(D1:D6))"),
         (
             "SUM(LINEST(D1:D5,A1:B5))",
-            5 * (ROW + 2 * number),
+            five + 5 * (ROW + 2 * number),
             "SUM(LINEST(D1:D6,A1:B6))",
         ),
         (
             "SUM(TREND(D1:D2,A1:A2,A1:A5))",
-            five,
+            4 * (ROW + number) + five,
             "SUM(TREND(D1:D2,A1:A2,A1:A6))",
         ),
         // The numbers counted up when no x is given are a row for each y.
-        ("SUM(TREND(D1:E2))", 4 * (ROW + number), "SUM(TREND(D1:E3))"),
+        (
+            "SUM(TREND(D1:E2))",
+            2 * (ROW + 2 * number) + 4 * (ROW + number),
+            "SUM(TREND(D1:E3))",
+        ),
     ]);
 }
