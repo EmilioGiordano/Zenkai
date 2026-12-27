@@ -319,8 +319,13 @@ fn read_streaming(
         }
         false => CarriedLinks::default(),
     };
-    let file = File::open(path).map_err(|e| ReadError::Unreadable(e.to_string()))?;
-    let details = read_details(BufReader::new(file));
+    let details = match File::open(path) {
+        Ok(file) => read_details(BufReader::new(file)),
+        Err(error) => {
+            tracing::warn!(%error, "the properties of the document could not be read");
+            DocumentDetails::default()
+        }
+    };
     Ok(FileRead {
         read: ReadBook {
             book: opened.book,

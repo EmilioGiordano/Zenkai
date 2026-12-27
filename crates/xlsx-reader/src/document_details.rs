@@ -1,4 +1,3 @@
-use std::fmt::Write;
 use std::io::{Read, Seek};
 
 use ironcalc::import::relationship_part_name;
@@ -12,6 +11,8 @@ use crate::{ReadError, WORKBOOK_PART};
 
 const PACKAGE_RELS_PART: &str = "_rels/.rels";
 const CORE_PART: &str = "docProps/core.xml";
+const CUSTOM_PROPERTIES: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties";
 const THEME_PART: &str = "xl/theme/theme1.xml";
 const CUSTOM_PART: &str = "docProps/custom.xml";
 const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -72,7 +73,6 @@ fn part_text<R: Read + Seek>(
         .transpose()
 }
 
-// The part the first relationship of that kind names.
 fn related_part(
     relationships: &str,
     source: &str,
@@ -89,6 +89,19 @@ fn related_part(
         }))
 }
 
+fn package_part<R: Read + Seek>(
+    package: &mut Package<R>,
+    kind: &str,
+) -> Result<Option<String>, ReadError> {
+    let Some(relationships) = part_text(package, PACKAGE_RELS_PART)? else {
+        return Ok(None);
+    };
+    match related_part(&relationships, "", kind)? {
+        Some(part) => part_text(package, &part),
+        None => Ok(None),
+    }
+}
+
 fn fonts<R: Read + Seek>(package: &mut Package<R>) -> Result<Option<String>, ReadError> {
     let Some(relationships) = part_text(package, WORKBOOK_RELS_PART)? else {
         return Ok(None);
@@ -100,53 +113,70 @@ fn fonts<R: Read + Seek>(package: &mut Package<R>) -> Result<Option<String>, Rea
         return Ok(None);
     };
     let theme = Document::parse(&theme).map_err(unreadable)?;
-    Ok(theme
+    theme
         .descendants()
         .find(|node| node.has_tag_name((DRAWING, "fontScheme")))
-        .and_then(font_scheme))
+        .map(font_scheme)
+        .transpose()
 }
 
 // Written again from its names: the text of the file may lean on what is outside the element.
-fn font_scheme(scheme: Node<'_, '_>) -> Option<String> {
-    let mut xml = format!(
-        "<a:fontScheme name=\"{}\">",
-        escaped(scheme.attribute("name").unwrap_or("Office"))
-    );
+fn font_scheme(scheme: Node<'_, '_>) -> Result<String, ReadError> {
+    let mut xml = String::from("<a:fontScheme");
+    add_attributes(&mut xml, scheme, &["name"], &[])?;
+    xml.push('>');
     for group in ["majorFont", "minorFont"] {
         let fonts = child(scheme, group)?;
-        write!(xml, "<a:{group}>").ok()?;
+        xml.push_str(&format!("<a:{group}>"));
         for name in ["latin", "ea", "cs"] {
-            let typeface = child(fonts, name)?.attribute("typeface")?;
-            write!(xml, "<a:{name} typeface=\"{}\"/>", escaped(typeface)).ok()?;
+            xml.push_str(&format!("<a:{name}"));
+            let hints = ["panose", "pitchFamily", "charset"];
+            add_attributes(&mut xml, child(fonts, name)?, &["typeface"], &hints)?;
+            xml.push_str("/>");
         }
         for font in fonts
             .children()
             .filter(|node| node.has_tag_name((DRAWING, "font")))
         {
-            let (script, typeface) = (font.attribute("script")?, font.attribute("typeface")?);
-            write!(
-                xml,
-                "<a:font script=\"{}\" typeface=\"{}\"/>",
-                escaped(script),
-                escaped(typeface)
-            )
-            .ok()?;
+            xml.push_str("<a:font");
+            add_attributes(&mut xml, font, &["script", "typeface"], &[])?;
+            xml.push_str("/>");
         }
-        write!(xml, "</a:{group}>").ok()?;
+        xml.push_str(&format!("</a:{group}>"));
     }
     xml.push_str("</a:fontScheme>");
-    Some(xml)
+    Ok(xml)
 }
 
-fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
+fn add_attributes(
+    xml: &mut String,
+    node: Node<'_, '_>,
+    required: &[&str],
+    optional: &[&str],
+) -> Result<(), ReadError> {
+    for name in required {
+        if node.attribute(*name).is_none() {
+            return Err(unreadable(format!("a font misses its {name}")));
+        }
+    }
+    for name in required.iter().chain(optional) {
+        if let Some(value) = node.attribute(*name) {
+            xml.push_str(&format!(" {name}=\"{}\"", escaped(value)));
+        }
+    }
+    Ok(())
+}
+
+fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Result<Node<'a, 'input>, ReadError> {
     node.children()
         .find(|child| child.has_tag_name((DRAWING, name)))
+        .ok_or_else(|| unreadable(format!("the fonts miss their {name}")))
 }
 
 fn properties<R: Read + Seek>(
     package: &mut Package<R>,
 ) -> Result<Option<[Option<String>; PROPERTIES.len()]>, ReadError> {
-    let Some(core) = part_text(package, CORE_PART)? else {
+    let Some(core) = package_part(package, "/core-properties")? else {
         return Ok(None);
     };
     let core = Document::parse(&core).map_err(unreadable)?;
@@ -161,12 +191,17 @@ fn properties<R: Read + Seek>(
 }
 
 fn custom<R: Read + Seek>(package: &mut Package<R>) -> Result<Option<String>, ReadError> {
-    let Some(relationships) = part_text(package, PACKAGE_RELS_PART)? else {
+    let Some(custom) = package_part(package, "/custom-properties")? else {
         return Ok(None);
     };
-    match related_part(&relationships, "", "/custom-properties")? {
-        Some(part) => part_text(package, &part),
-        None => Ok(None),
+    // The part is copied as it is, so it must be one Excel can read.
+    let is_custom = Document::parse(&custom)
+        .map_err(unreadable)?
+        .root_element()
+        .has_tag_name((CUSTOM_PROPERTIES, "Properties"));
+    match is_custom {
+        true => Ok(Some(custom)),
+        false => Err(unreadable("the part holds something else")),
     }
 }
 
