@@ -204,7 +204,8 @@ impl Workspace {
     ) {
         if !self.start_condfmt_job(
             Command::Clear,
-            clear_rules_write(sheet, selection),
+            sheet,
+            move |sheet| clear_rules_write(sheet, selection),
             window,
             cx,
         ) {
