@@ -13,9 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas and functions
 
-- A formula whose result would be too large for the memory of the computer gives `#VALUE!`, and the rest of the workbook opens and calculates. Before, a single one could keep the file from opening, or close Zenkai. The limit is 1 GB for each array that a formula builds, which is about 40 whole columns of numbers, and it is the same on every computer. Excel has no fixed limit.
-  ([#233](https://github.com/EmilioGiordano/Zenkai/issues/233))
-- Formulas that calculate on a whole column, such as `=SUM(A:A*2)`, take less memory.
+- A formula that builds an array larger than 1 GB now gives `#VALUE!`. That is about 40 whole columns of numbers, and the limit is the same on every computer. It also holds for the values that functions such as `LARGE`, `PERCENTILE` and `LINEST` read from a range.
   ([#233](https://github.com/EmilioGiordano/Zenkai/issues/233))
 
 ## [0.1.5]
