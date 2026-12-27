@@ -704,15 +704,29 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_row_that_lost_few_cells_gives_their_room_back() {
+        let mut store = store_with_run(1024, 1104);
+        store.insert_row(1, (1..=80).map(|column| (column, cell(column))));
+        store.insert_empty_run(1, 81..=90, 7);
+        store.move_columns(|column| (column <= 80).then_some(column));
+        assert_eq!(store.row_len(1), 80);
+        assert_eq!(store.spare_cells(), 0);
+    }
+
+    #[test]
     fn removing_cells_one_by_one_gives_their_room_back_too() {
-        let mut store = store_with_run(1024, 3000);
+        let mut store = store_with_run(1024, 2048);
+        let mut gone = 0;
         for row in 1..=1024 {
-            for column in 2..=3001 {
+            for column in (2..=2049).rev() {
                 store.remove(row, column);
+                gone += 1;
             }
-            // The room is looked at each time as many cells as a full column are gone.
-            assert!(store.spare_cells() <= 2 * FULL_COLUMN);
+            // It counts again from 0 each time it reaches a full column.
+            assert_eq!(store.removed, gone % FULL_COLUMN);
+            assert!(store.spare_cells() < 2 * FULL_COLUMN);
         }
+        assert_eq!((store.removed, store.spare_cells()), (0, 0));
         assert_eq!(store.iter().count(), 1024);
         assert!((1..=1024).all(|row| store.get(row, 1) == Some(&cell(row))));
     }
