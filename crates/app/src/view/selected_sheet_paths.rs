@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use gpui_kit::TestAppContext;
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::Workbook;
 use zenkai_types::SheetId;
 
 use super::harness::Harness;
