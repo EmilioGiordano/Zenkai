@@ -402,14 +402,16 @@ fn a_fill_over_cells_an_edit_of_its_group_freed_is_done_again() {
 
 // D2 gives E2 up when K1 is written, holds it again once the step is undone, and wants it as soon
 // as E1 is written again.
-#[test]
-fn a_fill_over_cells_an_array_wants_back_is_done_again() {
+fn with_an_array_that_wants_cells_back() -> UserModel<'static> {
     let mut model = model_with("1");
     model.set_user_input(0, 1, 11, "1").unwrap();
     model
         .set_user_input(0, 2, 4, "=SEQUENCE(1,IF(OR(K1=1,ISNUMBER(E1)),2,1))")
         .unwrap();
-    let before = content(&model);
+    model
+}
+
+fn fill_the_cells_it_wants(model: &mut UserModel) {
     model.begin_edit_group().unwrap();
     model.resume_evaluation();
     model.set_user_input(0, 1, 11, "=$A1*0").unwrap();
@@ -419,6 +421,18 @@ fn a_fill_over_cells_an_array_wants_back_is_done_again() {
     model.resume_evaluation();
     model.evaluate();
     model.end_edit_group().unwrap();
+}
+
+fn size_of_array(model: &UserModel, row: i32, column: i32) -> Option<(i32, i32)> {
+    let worksheet = model.model.workbook.worksheet(0).unwrap();
+    worksheet.cell(row, column).and_then(Cell::dynamic_range)
+}
+
+#[test]
+fn a_fill_over_cells_an_array_wants_back_is_done_again() {
+    let mut model = with_an_array_that_wants_cells_back();
+    let before = content(&model);
+    fill_the_cells_it_wants(&mut model);
     let after = snapshot(&model);
     assert_eq!(model.get_formatted_cell_value(0, 2, 4).unwrap(), "#SPILL!");
 
@@ -428,6 +442,17 @@ fn a_fill_over_cells_an_array_wants_back_is_done_again() {
         model.redo().unwrap();
         assert_eq!(snapshot(&model), after);
     }
+}
+
+#[test]
+fn an_array_gives_up_its_cells_before_a_fill_is_done_again() {
+    let mut model = with_an_array_that_wants_cells_back();
+    fill_the_cells_it_wants(&mut model);
+    model.undo().unwrap();
+    assert_eq!(size_of_array(&model, 2, 4), Some((2, 1)));
+    model.pause_evaluation();
+    model.redo().unwrap();
+    assert_eq!(size_of_array(&model, 2, 4), Some((1, 1)));
 }
 
 #[test]
