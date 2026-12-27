@@ -669,8 +669,8 @@ enum SheetData {
 
 // The prefix, colon included, of the root of a sheet that names its elements with one, when the
 // root binds it (or the lack of one) to the main namespace.
-fn root_prefix(root: &[u8]) -> Option<Vec<u8>> {
-    let prefix = tag_name(root).strip_suffix(b"worksheet")?;
+fn root_prefix(root: &[u8], element: &[u8]) -> Option<Vec<u8>> {
+    let prefix = tag_name(root).strip_suffix(element)?;
     let declaration = match prefix.strip_suffix(b":") {
         Some(name) => [&b"xmlns:"[..], name].concat(),
         None if prefix.is_empty() => b"xmlns".to_vec(),
@@ -718,7 +718,7 @@ fn head<R: Read>(
                 depth -= 1;
             }
             Markup::Start | Markup::Empty if depth == 0 => {
-                prefix = root_prefix(&scan.tag)
+                prefix = root_prefix(&scan.tag, b"worksheet")
                     .filter(|prefix| prefix.is_empty() || dimension.is_none())
                     .filter(|_| kind == Markup::Start)
                     .ok_or_else(|| cannot_splice("the sheet's root is not a plain worksheet"))?;

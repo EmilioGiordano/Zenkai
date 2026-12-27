@@ -49,6 +49,9 @@ pub struct BasePackage {
 // MAX_TOTAL_BYTES.
 const MAX_SCANNED_BYTES: u64 = 2 * limits::MAX_TOTAL_BYTES;
 
+// A chart sheet holds little more than its views and page setup; its chart is another part.
+const MAX_CHART_SHEET_BYTES: u64 = 4 * 1024 * 1024;
+
 // Past `left` the part is not copied, and the save writes the whole file from the model.
 struct Capped<'l, R> {
     inner: R,
@@ -921,7 +924,12 @@ impl BasePackage {
     ) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream(entry, &self.meter, part);
-        with_renames(GuardRead(&mut guard), &self.renames, |part| {
+        let mut left = MAX_CHART_SHEET_BYTES;
+        let part = Capped {
+            inner: GuardRead(&mut guard),
+            left: &mut left,
+        };
+        with_renames(part, &self.renames, |part| {
             copy_chart_sheet_with_views(part, views, out)
         })
     }
@@ -1559,6 +1567,72 @@ mod tests {
             place(&format!("{names}<mc:Choice>{names}</mc:Choice>")),
             NamesPlace::Uncertain
         );
+    }
+
+    #[test]
+    fn a_part_counts_once_as_a_chart_sheet_and_never_when_it_is_a_worksheet() {
+        let dir = tempfile::tempdir().unwrap();
+        let kinds = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let sheets: String = (1..=4)
+            .map(|id| format!(r#"<sheet name="S{id}" sheetId="{id}" r:id="rId{id}"/>"#))
+            .collect();
+        let workbook = format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:r="{kinds}"><sheets>{sheets}</sheets></workbook>"#
+        );
+        let targets = [
+            ("chartsheet", "worksheets/sheet1.xml"),
+            ("worksheet", "worksheets/sheet1.xml"),
+            ("chartsheet", "chartsheets/sheet1.xml"),
+            ("chartsheet", "chartsheets/sheet1.xml"),
+        ];
+        let relationships: String = targets
+            .iter()
+            .zip(1..)
+            .map(|((kind, target), id)| {
+                format!(r#"<Relationship Id="rId{id}" Type="{kinds}/{kind}" Target="{target}"/>"#)
+            })
+            .collect();
+        let relationships = format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{relationships}</Relationships>"#
+        );
+        let styles = format!(r#"<styleSheet xmlns="{MAIN}"/>"#);
+        let mut base = package(
+            dir.path(),
+            &[
+                (WORKBOOK_PART, workbook.as_bytes()),
+                (WORKBOOK_RELS_PART, relationships.as_bytes()),
+                (STYLES_PART, styles.as_bytes()),
+                ("xl/worksheets/sheet1.xml", b"<worksheet/>"),
+                ("xl/chartsheets/sheet1.xml", b"<chartsheet/>"),
+            ],
+        );
+        let facts = base.facts().unwrap();
+        assert_eq!(facts.worksheets, ["xl/worksheets/sheet1.xml"]);
+        let found = facts.chart_sheets.iter();
+        let found: Vec<_> = found
+            .map(|sheet| (sheet.sheet_id, sheet.part.as_str()))
+            .collect();
+        assert_eq!(found, [(3, "xl/chartsheets/sheet1.xml")]);
+    }
+
+    #[test]
+    fn a_chart_sheet_larger_than_any_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let sheet = |filler: usize| {
+            let filler = " ".repeat(filler);
+            format!(
+                r#"<chartsheet xmlns="{MAIN}"><sheetViews><sheetView workbookViewId="0"/></sheetViews>{filler}</chartsheet>"#
+            )
+        };
+        let room = MAX_CHART_SHEET_BYTES as usize - sheet(0).len();
+        let part = "xl/chartsheets/sheet1.xml";
+        for (filler, fits) in [(room, true), (room + 1, false)] {
+            let mut base = package(dir.path(), &[(part, sheet(filler).as_bytes())]);
+            let copied =
+                base.copy_chart_sheet_with_views(part, &ViewEdit::default(), &mut io::sink());
+            assert_eq!(copied.is_ok(), fits);
+            assert!(copied.is_ok() || is_cannot_splice(&copied.unwrap_err()));
+        }
     }
 
     #[test]

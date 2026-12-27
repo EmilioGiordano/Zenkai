@@ -287,6 +287,8 @@ pub(crate) fn read_package<R: Read + Seek>(
             path,
         });
     }
+    // A save writes the cells of a worksheet, which a copy with other marks must not take the place of.
+    chart_sheets.retain(|sheet: &ChartSheet| !seen_paths.contains(&sheet.part));
     let shared_strings = targets
         .values()
         .find(|(kind, _)| kind.ends_with("/sharedStrings"))

@@ -198,10 +198,7 @@ pub(crate) fn copy_chart_sheet_with_views<R: Read, W: Write>(
             Markup::Other if name == b"?xml" => check_encoding(&scan.tag)?,
             Markup::Other => {}
             Markup::Start if depth == 0 => {
-                prefix = root_prefix(&scan.tag)
-                    .filter(|prefix| {
-                        name.strip_prefix(prefix.as_slice()) == Some(&b"chartsheet"[..])
-                    })
+                prefix = root_prefix(&scan.tag, b"chartsheet")
                     .ok_or_else(|| cannot_splice("the part is not a chart sheet"))?;
                 depth = 1;
             }
