@@ -81,6 +81,11 @@ fn sheet_part(path: &Path) -> String {
 }
 
 fn source(dir: &Path) -> PathBuf {
+    source_with_format(dir, "<sheetFormatPr")
+}
+
+// `sheet_format` starts the tag with the default sizes of the sheet.
+fn source_with_format(dir: &Path, sheet_format: &str) -> PathBuf {
     let plain = dir.join("plain.xlsx");
     let mut book = Source::new();
     let sheet = book.add_worksheet();
@@ -106,7 +111,9 @@ fn source(dir: &Path) -> PathBuf {
         if entry.name() == SHEET_PART {
             let text = String::from_utf8(bytes).unwrap();
             assert!(text.contains("<sheetData>") && !text.contains("<cols>"));
+            assert!(text.contains("<sheetFormatPr") && !text.contains("defaultColWidth"));
             bytes = text
+                .replace("<sheetFormatPr", sheet_format)
                 .replace("<sheetData>", &format!("{COLUMNS}<sheetData>"))
                 .replace("</sheetData>", &format!("{ROWS}</sheetData>"))
                 .into_bytes();
@@ -303,7 +310,10 @@ fn col_entries(book: &Workbook, dir: &Path) -> Vec<String> {
 #[test]
 fn a_format_on_a_whole_column_saves_the_default_width_of_the_sheet() {
     let dir = tempfile::tempdir().unwrap();
-    for (name, edit) in &EDITS[..3] {
+    let wrap: Edit = ("wrap", |book, range| {
+        book.apply_style(SHEET, range, StyleChange::Wrap(true))
+    });
+    for (name, edit) in EDITS[..3].iter().chain([&wrap]) {
         for (pixels, width) in [(None, "9.140625"), (Some(145.0), "20.7109375")] {
             let mut book = Workbook::new_empty().unwrap();
             let a1 = CellPos::default();
@@ -346,6 +356,41 @@ fn a_format_on_a_whole_column_keeps_the_width_its_entry_has() {
         let min = format!("min=\"{at}\"");
         let entry = saved.iter().find(|entry| entry.contains(&min)).unwrap();
         assert!(entry.contains(&format!("width=\"{width}\"")), "{saved:?}");
+    }
+}
+
+#[test]
+fn a_format_painted_on_a_whole_column_saves_the_default_width_of_the_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_default_column_width(SHEET, 145.0).unwrap();
+    let a1 = Range::single(CellPos::default());
+    book.apply_style(SHEET, a1, StyleChange::Bold(true))
+        .unwrap();
+    book.paint_format(SHEET, a1, SHEET, columns(1, 1)).unwrap();
+    let painted = col_entries(&book, dir.path());
+    assert_eq!(painted.len(), 1, "{painted:?}");
+    assert!(painted[0].contains("width=\"20.7109375\""), "{painted:?}");
+    book.undo().unwrap();
+    assert!(col_entries(&book, dir.path()).is_empty());
+}
+
+// 15.13 is one of the widths that change when multiplied and divided by 9; 1e308 is no width.
+#[test]
+fn a_formatted_column_takes_the_default_width_of_the_file_to_the_last_digit() {
+    let dir = tempfile::tempdir().unwrap();
+    for (written, width) in [("15.13", "15.13"), ("1e308", "9.140625")] {
+        let tag = format!("<sheetFormatPr defaultColWidth=\"{written}\"");
+        let mut book = open_xlsx(&source_with_format(dir.path(), &tag))
+            .unwrap()
+            .workbook;
+        book.apply_style(SHEET, columns(6, 6), StyleChange::Bold(true))
+            .unwrap();
+        let saved = col_entries(&book, dir.path());
+        let entry = saved.iter().find(|entry| entry.contains("min=\"7\""));
+        let entry = entry.unwrap();
+        assert!(entry.contains(&format!("width=\"{width}\"")), "{saved:?}");
+        assert_eq!(widths(&book)[6], None, "{written}");
     }
 }
 

@@ -75,7 +75,7 @@ pub(crate) const LANGUAGE: &str = "en";
 // Stored heights are in points, which give Excel's pixels; widths are in `column_units`.
 const PIXELS_PER_POINT: f64 = 4.0 / 3.0;
 // IronCalc's setter takes its own pixels: the stored width times this factor.
-pub(crate) const COLUMN_WIDTH_FACTOR: f64 = 9.0;
+const COLUMN_WIDTH_FACTOR: f64 = 9.0;
 // And its row height setter takes points times this factor.
 const ROW_HEIGHT_FACTOR: f64 = 1.5625;
 // Excel's own limit for a number format code.

@@ -3,7 +3,7 @@ use zenkai_types::{ColIdx, Range, RowIdx, SheetId};
 
 use crate::column_units;
 use crate::error::EngineError;
-use crate::workbook::{COLUMN_WIDTH_FACTOR, Workbook, col_i32, rejected};
+use crate::workbook::{Workbook, col_i32, rejected};
 
 impl Workbook {
     // IronCalc gives a column its own fixed width when a format makes the first entry of it.
@@ -28,7 +28,7 @@ impl Workbook {
             .workbook
             .worksheet(sheet.0)
             .map_err(rejected)?;
-        let width = self.stored_default_width(worksheet) * COLUMN_WIDTH_FACTOR;
+        let width = self.stored_default_width(worksheet);
         let mut runs: Vec<(i32, i32, f64)> = Vec::new();
         for (column, (had, fixed)) in (1..).zip(had_entry.iter().zip(&at_fixed_width)) {
             if *had || !*fixed {

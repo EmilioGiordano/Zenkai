@@ -3120,7 +3120,8 @@ impl<'a> UserModel<'a> {
     }
 
     /// As [UserModel::set_column_widths_by_default], in the step of the edit just made instead
-    /// of one of its own. No value depends on a width, so nothing is evaluated.
+    /// of one of its own, with the widths exactly as a file stores them. No value depends on a
+    /// width, so nothing is evaluated.
     pub fn set_widths_in_newest_step(
         &mut self,
         sheet: u32,
@@ -3153,11 +3154,15 @@ impl<'a> UserModel<'a> {
         {
             return Err("Can not set a negative or infinite width".to_string());
         }
+        let stored: Vec<(i32, i32, f64)> = runs
+            .iter()
+            .map(|(first, last, width)| (*first, *last, width / COLUMN_WIDTH_FACTOR))
+            .collect();
         let planned = self
             .model
             .workbook
             .worksheet(sheet)?
-            .plan_column_widths(runs, custom);
+            .plan_column_widths(&stored, custom);
         self.apply_column_entries(sheet, planned)
     }
 
