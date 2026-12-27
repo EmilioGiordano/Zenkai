@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Selection
+
+- The status bar shows the average, count, sum and the other totals of any selection: whole columns, rows and sheets of up to 1,048,576 rows, and several areas. Before, over 500,000 cells it showed none and said that the selection was too large.
+  ([#1050](https://github.com/EmilioGiordano/Zenkai/issues/1050))
+
 ### Rows, columns and sheets
 
 - Zenkai no longer stops for a moment after each edit on a sheet where a great many rows have their own height or are hidden: the sizes of the sheet are laid out again only when an edit changes one. Going back to a sheet already seen is faster too.
