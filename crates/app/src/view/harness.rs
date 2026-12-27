@@ -259,6 +259,25 @@ impl<'a> Harness<'a> {
         self.settle();
     }
 
+    pub(super) fn press_grid(&mut self, button: MouseButton, click_count: usize) {
+        let position = self.drawn_bounds("grid").expect("grid is drawn").center();
+        let mut window = VisualTestContext::from_window(self.window, self.cx);
+        window.simulate_event(MouseDownEvent {
+            position,
+            modifiers: Modifiers::default(),
+            button,
+            click_count,
+            first_mouse: false,
+        });
+        window.simulate_event(MouseUpEvent {
+            position,
+            modifiers: Modifiers::default(),
+            button,
+            click_count,
+        });
+        self.settle();
+    }
+
     // One notch of the wheel down for each line, over the middle of what `selector` drew.
     pub(super) fn wheel_down_over(&mut self, selector: &'static str, lines: f32) {
         let center = self

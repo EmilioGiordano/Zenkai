@@ -11,9 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     cell::CellValue,
     cf_types::{CfRule, ConditionalFormatting},
-    cut_paste::{
-        check_formula_length, check_rule_length, check_stored_length, map_cf_sqref_to_target,
-    },
+    cut_paste::{check_formula_length, check_stored_length, map_cf_sqref_to_target},
     expressions::types::{Area, CellReferenceIndex},
     model::{CellStructure, KnownFormulas},
     name_rename::RenamedTexts,
@@ -597,37 +595,7 @@ impl<'a> UserModel<'a> {
                     renamed: RenamedTexts::default(),
                 });
             }
-            // Update conditional formatting ranges and formula references.
-            let cf_updates = self.model.get_conditional_formatting_updates_for_cut(
-                &source_area,
-                selected_row,
-                selected_column,
-            )?;
-            for (cf_sheet, cf_idx, new_range, new_rule) in cf_updates {
-                check_rule_length(&new_rule)?;
-                let old_cf = self
-                    .model
-                    .workbook
-                    .worksheet(cf_sheet)?
-                    .conditional_formatting
-                    .get(cf_idx)
-                    .ok_or_else(|| format!("CF index {cf_idx} not found"))?
-                    .clone();
-                {
-                    let ws = self.model.workbook.worksheet_mut(cf_sheet)?;
-                    ws.conditional_formatting[cf_idx].range = new_range.clone();
-                    ws.conditional_formatting[cf_idx].cf_rule = new_rule.clone();
-                }
-                diff_list.push(Diff::UpdateConditionalFormatting {
-                    sheet: cf_sheet,
-                    index: cf_idx as u32,
-                    old_range: old_cf.range,
-                    old_rule: Box::new(old_cf.cf_rule),
-                    old_priority: old_cf.priority,
-                    new_range,
-                    new_rule: Box::new(new_rule),
-                });
-            }
+            self.cut_rules(&source_area, target_area, diff_list)?;
         } else {
             // Copy-paste: duplicate CF rules from the source area to the target.
             for (range, rule) in conditional_formats {
@@ -649,30 +617,90 @@ impl<'a> UserModel<'a> {
                 {
                     continue;
                 }
-                let new_rule = rule.clone();
-                let priority = existing
-                    .iter()
-                    .map(|cf| cf.priority)
-                    .max()
-                    .map(|m| m + 1)
-                    .unwrap_or(1);
-                self.model
-                    .workbook
-                    .worksheet_mut(sheet)?
-                    .conditional_formatting
-                    .push(ConditionalFormatting {
-                        range: new_range.clone(),
-                        cf_rule: new_rule.clone(),
-                        priority,
-                    });
-                diff_list.push(Diff::AddConditionalFormatting {
-                    sheet,
-                    range: new_range,
-                    rule: Box::new(new_rule),
-                    priority,
-                });
+                self.push_rule(sheet, new_range, rule.clone(), diff_list)?;
             }
         }
+        Ok(())
+    }
+
+    fn cut_rules(
+        &mut self,
+        source: &Area,
+        target: &Area,
+        diff_list: &mut Vec<Diff>,
+    ) -> Result<(), String> {
+        let mut changes = self.model.rules_after_cut(source, target)?;
+        // The rules that land win over the ones of the sheet, in the order they had. The highest
+        // number wins.
+        changes.sort_by_key(|change| change.priority);
+        let mut gone = Vec::new();
+        for change in changes {
+            match change.stays {
+                Some((new_range, new_rule)) => {
+                    let sheet = self.model.workbook.worksheet_mut(change.sheet)?;
+                    let rule = sheet
+                        .conditional_formatting
+                        .get_mut(change.index)
+                        .ok_or_else(|| format!("CF index {} not found", change.index))?;
+                    diff_list.push(Diff::UpdateConditionalFormatting {
+                        sheet: change.sheet,
+                        index: change.index as u32,
+                        old_range: std::mem::replace(&mut rule.range, new_range.clone()),
+                        old_rule: Box::new(std::mem::replace(&mut rule.cf_rule, new_rule.clone())),
+                        old_priority: rule.priority,
+                        new_range,
+                        new_rule: Box::new(new_rule),
+                    });
+                }
+                None => gone.push((change.sheet, change.index)),
+            }
+            if let Some((range, rule)) = change.lands {
+                self.push_rule(target.sheet, range, rule, diff_list)?;
+            }
+        }
+        // From the last one, so the indexes of the others stay good.
+        gone.sort_unstable_by_key(|&place| std::cmp::Reverse(place));
+        for (sheet, index) in gone {
+            let old = self.model.delete_conditional_formatting(sheet, index)?;
+            diff_list.push(Diff::DeleteConditionalFormatting {
+                sheet,
+                index: index as u32,
+                old_range: old.range,
+                old_rule: Box::new(old.cf_rule),
+                old_priority: old.priority,
+            });
+        }
+        Ok(())
+    }
+
+    fn push_rule(
+        &mut self,
+        sheet: u32,
+        range: String,
+        rule: CfRule,
+        diff_list: &mut Vec<Diff>,
+    ) -> Result<(), String> {
+        let rules = &mut self
+            .model
+            .workbook
+            .worksheet_mut(sheet)?
+            .conditional_formatting;
+        let priority = rules
+            .iter()
+            .map(|cf| cf.priority)
+            .max()
+            .map_or(1, |m| m + 1);
+        rules.push(ConditionalFormatting {
+            range: range.clone(),
+            cf_rule: rule.clone(),
+            priority,
+        });
+        diff_list.push(Diff::AddConditionalFormatting {
+            sheet,
+            range,
+            rule: Box::new(rule),
+            priority,
+        });
         Ok(())
     }
 

@@ -4,7 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme, FocusableExt, Sizable, Theme};
+use gpui_kit::component::{ActiveTheme, FocusableExt, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_agent::preferences::InterfaceScale;
@@ -12,9 +12,11 @@ use zenkai_i18n::t;
 use zenkai_types::{CellStyle, HAlign, Rotation, Underline, VAlign};
 
 use crate::actions::*;
+use crate::calm::Calm;
 use crate::condfmt::menus::condfmt_menu;
+use crate::csv_preview::controls::focus_ring;
 use crate::document::StepsLeft;
-use crate::focus_ring::{inset_focus_ring, keyboard_in_use};
+use crate::focus_ring::{keyboard_focus, keyboard_in_use};
 use crate::interface_scale::{self, rem_px};
 use crate::keymap;
 
@@ -24,6 +26,40 @@ mod overflow;
 use more_menu::{MoreState, borders_rows, more_menu, orientation_rows};
 use overflow::{Slot, drawn, moved_controls};
 
+// The component's own ring is half transparent and does not read on the bar in every theme.
+// `focus_visible` would drop the line when the mouse only moves.
+fn bar_button(id: &'static str, cx: &App) -> Button {
+    let line = Calm::of(cx).inset_line();
+    Button::new(id)
+        .ghost()
+        .compact()
+        .focus_ring(false)
+        .when(keyboard_in_use(cx), |button| {
+            button.focus(move |style| style.shadow(line))
+        })
+}
+
+// The component draws no ring on a color picker that shows an icon, and the icon fills it, so a
+// line inside its edge would cross the drawing.
+fn color_picker(
+    state: &Entity<ColorPickerState>,
+    icon: IconName,
+    label: &'static str,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let focused = keyboard_focus(&state.focus_handle(cx), window, cx);
+    div()
+        .relative()
+        .child(
+            ColorPicker::new(state)
+                .icon(icon)
+                .accessibility_label(label)
+                .small(),
+        )
+        .when(focused, |wrap| wrap.child(focus_ring(&Calm::of(cx))))
+}
+
 fn tool(
     cx: &App,
     id: &'static str,
@@ -31,9 +67,7 @@ fn tool(
     tooltip: &'static str,
     action: impl Action + Clone,
 ) -> Button {
-    Button::new(id)
-        .ghost()
-        .compact()
+    bar_button(id, cx)
         .icon(icon)
         .accessibility_label(tooltip)
         .tooltip(keymap::labeled(cx, tooltip, &action))
@@ -164,9 +198,7 @@ fn interface_size(cx: &App) -> Option<impl IntoElement> {
         Popover::new("interface-size")
             .anchor(Anchor::TopRight)
             .trigger(
-                Button::new("interface-size-trigger")
-                    .ghost()
-                    .compact()
+                bar_button("interface-size-trigger", cx)
                     .label(t!("interface.pill", percent = percent)),
             )
             .content(move |_, _, _| {
@@ -292,9 +324,7 @@ pub fn format_painter_button(
             t!("toolbar.format_painter_stop")
         ),
     };
-    let button = Button::new("format-painter")
-        .ghost()
-        .compact()
+    let button = bar_button("format-painter", cx)
         .icon(IconName::Paintbrush)
         .accessibility_label(label)
         .tooltip(tooltip)
@@ -322,26 +352,6 @@ pub fn format_painter_button(
     })
 }
 
-// Each half of the AutoSum button sits in a wrapper that owns a handle, so the toolbar can
-// tell when the button inside holds the keyboard focus and draw the app's ring around it.
-pub struct AutoSumFocus {
-    sum: FocusHandle,
-    menu: FocusHandle,
-}
-
-impl AutoSumFocus {
-    pub fn new(cx: &App) -> AutoSumFocus {
-        AutoSumFocus {
-            sum: cx.focus_handle(),
-            menu: cx.focus_handle(),
-        }
-    }
-}
-
-fn ring_layers(theme: &Theme, focused: bool) -> Option<Vec<BoxShadow>> {
-    focused.then(|| inset_focus_ring(theme))
-}
-
 fn aggregate_rows() -> [(&'static str, Box<dyn Action>); 5] {
     [
         (t!("autosum.sum"), Box::new(AutoSum)),
@@ -363,48 +373,29 @@ pub(crate) fn menu_items() -> Vec<PopupMenuItem> {
         .collect()
 }
 
-fn autosum(focus: &AutoSumFocus, window: &Window, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    let typing = keyboard_in_use(cx);
-    let sum_ring = ring_layers(theme, typing && focus.sum.contains_focused(window, cx));
-    let menu_ring = ring_layers(theme, typing && focus.menu.contains_focused(window, cx));
+fn autosum(cx: &App) -> impl IntoElement {
     h_flex()
         .gap_0p5()
+        .child(tool(
+            cx,
+            "autosum",
+            IconName::Sigma,
+            t!("toolbar.autosum"),
+            AutoSum,
+        ))
         .child(
-            div().id("autosum-focus").track_focus(&focus.sum).child(
-                tool(
-                    cx,
-                    "autosum",
-                    IconName::Sigma,
-                    t!("toolbar.autosum"),
-                    AutoSum,
-                )
-                .focus_ring(false)
-                .when_some(sum_ring, |button, layers| button.shadow(layers)),
-            ),
-        )
-        .child(
-            div()
-                .id("autosum-menu-focus")
-                .track_focus(&focus.menu)
-                .child(
-                    Button::new("autosum-menu")
-                        .ghost()
-                        .compact()
-                        .xsmall()
-                        .icon(IconName::ChevronDown)
-                        .w(rem_px(24.0))
-                        .h(rem_px(32.0))
-                        .focus_ring(false)
-                        .when_some(menu_ring, |button, layers| button.shadow(layers))
-                        .accessibility_label(t!("toolbar.autosum_menu"))
-                        .tooltip(t!("toolbar.autosum_menu"))
-                        .dropdown_menu(|menu, _, _| {
-                            menu_items()
-                                .into_iter()
-                                .fold(menu, |menu, item| menu.item(item))
-                        }),
-                ),
+            bar_button("autosum-menu", cx)
+                .xsmall()
+                .icon(IconName::ChevronDown)
+                .w(rem_px(24.0))
+                .h(rem_px(32.0))
+                .accessibility_label(t!("toolbar.autosum_menu"))
+                .tooltip(t!("toolbar.autosum_menu"))
+                .dropdown_menu(|menu, _, _| {
+                    menu_items()
+                        .into_iter()
+                        .fold(menu, |menu, item| menu.item(item))
+                }),
         )
 }
 
@@ -445,7 +436,6 @@ pub fn render(
     state: BarState<'_>,
     colors: &ColorPickers,
     painter: impl IntoElement,
-    autosum_focus: &AutoSumFocus,
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
@@ -540,25 +530,29 @@ pub fn render(
         Control::gap("sep3", separator(cx).into_any_element()),
         Control::button(
             "font-color",
-            ColorPicker::new(&colors.font)
-                .icon(IconName::Baseline)
-                .accessibility_label(t!("toolbar.font_color"))
-                .small()
-                .into_any_element(),
+            color_picker(
+                &colors.font,
+                IconName::Baseline,
+                t!("toolbar.font_color"),
+                window,
+                cx,
+            )
+            .into_any_element(),
         ),
         Control::button(
             "fill-color",
-            ColorPicker::new(&colors.fill)
-                .icon(IconName::PaintBucket)
-                .accessibility_label(t!("toolbar.fill_color"))
-                .small()
-                .into_any_element(),
+            color_picker(
+                &colors.fill,
+                IconName::PaintBucket,
+                t!("toolbar.fill_color"),
+                window,
+                cx,
+            )
+            .into_any_element(),
         ),
         Control::button(
             "borders",
-            Button::new("borders")
-                .ghost()
-                .compact()
+            bar_button("borders", cx)
                 .icon(IconName::Grid2x2)
                 .accessibility_label(t!("toolbar.borders"))
                 .tooltip(t!("toolbar.borders"))
@@ -603,9 +597,7 @@ pub fn render(
         ),
         Control::button(
             "orientation",
-            Button::new("orientation")
-                .ghost()
-                .compact()
+            bar_button("orientation", cx)
                 .icon(IconName::ArrowUpRight)
                 .accessibility_label(t!("toolbar.orientation"))
                 .tooltip(t!("toolbar.orientation"))
@@ -694,9 +686,7 @@ pub fn render(
         Control::gap("sep7", separator(cx).into_any_element()),
         Control::button(
             "condfmt",
-            Button::new("condfmt")
-                .ghost()
-                .compact()
+            bar_button("condfmt", cx)
                 .icon(IconName::Highlighter)
                 .accessibility_label(t!("toolbar.conditional_formatting"))
                 .tooltip(t!("toolbar.conditional_formatting"))
@@ -715,10 +705,7 @@ pub fn render(
             .selected(filtered)
             .into_any_element(),
         ),
-        Control::button(
-            "autosum",
-            autosum(autosum_focus, window, cx).into_any_element(),
-        ),
+        Control::button("autosum", autosum(cx).into_any_element()),
         Control::button(
             "chart",
             tool(
@@ -787,9 +774,7 @@ pub fn render(
             painter: painter_state,
         };
         bar = bar.child(
-            Button::new("more")
-                .ghost()
-                .compact()
+            bar_button("more", cx)
                 .label("»")
                 .accessibility_label(t!("toolbar.more"))
                 .tooltip(t!("toolbar.more"))
@@ -804,16 +789,21 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use gpui_kit::base::Selectable;
-    use gpui_kit::component::Theme;
     use gpui_kit::component::button::Button;
     use gpui_kit::component::menu::PopupMenuItem;
-    use gpui_kit::{Action, TestAppContext, px};
+    use gpui_kit::{Action, TestAppContext};
     use zenkai_types::{HAlign, VAlign};
 
-    use super::{
-        aggregate_rows, horizontal_alignment, menu_items, overflow, ring_layers, vertical_alignment,
-    };
+    use super::{aggregate_rows, horizontal_alignment, menu_items, overflow, vertical_alignment};
     use crate::actions::{AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin};
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::focus_ring::init(cx);
+        });
+    }
 
     fn pressed_flags(buttons: &[Button]) -> Vec<bool> {
         buttons.iter().map(Selectable::is_selected).collect()
@@ -823,6 +813,7 @@ mod tests {
     fn the_horizontal_group_presses_only_the_button_of_the_cells_alignment(
         cx: &mut TestAppContext,
     ) {
+        init(cx);
         let pressed = |align| cx.update(|cx| pressed_flags(&horizontal_alignment(cx, align)));
         assert_eq!(pressed(HAlign::Left), [true, false, false, false]);
         assert_eq!(pressed(HAlign::Center), [false, true, false, false]);
@@ -836,6 +827,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_vertical_group_presses_only_the_button_of_the_cells_alignment(cx: &mut TestAppContext) {
+        init(cx);
         let pressed = |valign| cx.update(|cx| pressed_flags(&vertical_alignment(cx, valign)));
         assert_eq!(pressed(VAlign::Top), [true, false, false]);
         assert_eq!(pressed(VAlign::Center), [false, true, false]);
@@ -876,16 +868,6 @@ mod tests {
                 }
             ));
         }
-    }
-
-    #[test]
-    fn the_ring_is_drawn_inside_the_button_only_while_it_holds_the_focus() {
-        let theme = Theme::default();
-        assert!(ring_layers(&theme, false).is_none());
-        let layers = ring_layers(&theme, true).unwrap();
-        let spreads: Vec<_> = layers.iter().map(|layer| layer.spread_radius).collect();
-        assert_eq!(spreads, [px(1.0)]);
-        assert!(layers.iter().all(|layer| layer.inset));
     }
 
     // The ids the bar draws are only in `render`, so the list the overflow model uses is

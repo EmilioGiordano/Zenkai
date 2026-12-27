@@ -18,7 +18,7 @@ mod views;
 pub(crate) use sheet_names::{Renamed, attributes, escaped, is_utf8_after, names_renamed_sheet};
 pub use sheet_names::{RowFormulas, SheetRenames, with_sheets_renamed_in_xml};
 pub use views::{TabMark, ViewEdit, ViewZoom};
-pub(crate) use views::{check_views, copy_with_views, tab_is_selected};
+pub(crate) use views::{check_views, copy_chart_sheet_with_views, copy_with_views, tab_by_window};
 
 const MAIN_NAMESPACE: &[u8] = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 // A tag is held whole to read its name and attributes. Excel's longest are a few
@@ -669,8 +669,8 @@ enum SheetData {
 
 // The prefix, colon included, of the root of a sheet that names its elements with one, when the
 // root binds it (or the lack of one) to the main namespace.
-fn root_prefix(root: &[u8]) -> Option<Vec<u8>> {
-    let prefix = tag_name(root).strip_suffix(b"worksheet")?;
+fn root_prefix(root: &[u8], element: &[u8]) -> Option<Vec<u8>> {
+    let prefix = tag_name(root).strip_suffix(element)?;
     let declaration = match prefix.strip_suffix(b":") {
         Some(name) => [&b"xmlns:"[..], name].concat(),
         None if prefix.is_empty() => b"xmlns".to_vec(),
@@ -718,7 +718,7 @@ fn head<R: Read>(
                 depth -= 1;
             }
             Markup::Start | Markup::Empty if depth == 0 => {
-                prefix = root_prefix(&scan.tag)
+                prefix = root_prefix(&scan.tag, b"worksheet")
                     .filter(|prefix| prefix.is_empty() || dimension.is_none())
                     .filter(|_| kind == Markup::Start)
                     .ok_or_else(|| cannot_splice("the sheet's root is not a plain worksheet"))?;
