@@ -68,6 +68,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#742](https://github.com/EmilioGiordano/Zenkai/issues/742))
 - Fraction formats such as `# ?/?` and `# ?/8` show the fraction Excel shows. Before, 0.375 showed `/` and 44731 showed `447 3/1`.
   ([#765](https://github.com/EmilioGiordano/Zenkai/issues/765))
+- VLOOKUP, HLOOKUP, LOOKUP, MATCH, XLOOKUP and XMATCH are faster over long columns: a search in sorted data reads only the cells it compares, and many exact XMATCH over the same column no longer search it from the start each time.
+  ([#1085](https://github.com/EmilioGiordano/Zenkai/issues/1085))
 
 ### Agents
 
