@@ -6,6 +6,7 @@ use gpui_kit::{Action, ClipboardItem, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, SheetId};
 
+use super::agent_review_moves::{agent_asks, opened};
 use super::calm_panels_paths::focus_grid;
 use super::harness::Harness;
 use crate::actions;
@@ -15,7 +16,11 @@ use crate::document::{SharedWorkbook, read_shared};
 // Long enough for a copy of a few cells, short enough for a test that fails.
 const READS_AT_MOST: Duration = Duration::from_secs(5);
 
-const COPY_CANCELLED: &str = "The copy was cancelled because the workbook changed. Copy again.";
+const COPY_CANCELLED: &str = "The copy was cancelled because the workbook changed.";
+const CUT_CANCELLED: &str = "The cut was cancelled because the workbook changed.";
+const COPY_REPLACED: &str = "The copy was cancelled because something else was copied.";
+const NOTHING_PASTED: &str = "Nothing was pasted.";
+const STILL_COPYING: &str = "Still copying. Paste again when it ends.";
 const PASTE_CANCELLED: &str = "Paste cancelled. Nothing changed.";
 
 fn at(a1: &str) -> CellPos {
@@ -126,6 +131,10 @@ fn on_the_clipboard(app: &mut Harness<'_>) -> Option<String> {
     app.update(|_, cx| cx.read_from_clipboard()?.text())
 }
 
+fn put_on_the_clipboard(app: &mut Harness<'_>, text: &str) {
+    app.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())));
+}
+
 // Leaves the copy running, unlike `Harness::select`.
 fn move_to(app: &mut Harness<'_>, a1: &str) {
     app.update(|workspace, cx| {
@@ -138,12 +147,29 @@ fn move_to(app: &mut Harness<'_>, a1: &str) {
 // A long column on its way to the clipboard, which still holds the text of another program.
 fn copying(cx: &mut TestAppContext, command: impl Action) -> Harness<'_> {
     let mut app = Harness::open(cx, long_column());
-    app.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("older".to_string())));
-    focus_grid(&mut app);
+    start_copying(&mut app, command);
+    app
+}
+
+fn start_copying(app: &mut Harness<'_>, command: impl Action) {
+    put_on_the_clipboard(app, "older");
+    focus_grid(app);
     app.select("A1:A6000");
     app.dispatch_unsettled(command);
-    assert_eq!(on_the_clipboard(&mut app).as_deref(), Some("older"));
+    assert_eq!(on_the_clipboard(app).as_deref(), Some("older"));
+}
+
+fn paste_waiting_at_c1(cx: &mut TestAppContext, paste: impl Action) -> Harness<'_> {
+    let mut app = copying(cx, actions::Copy);
+    move_to(&mut app, "C1");
+    app.dispatch_unsettled(paste);
     app
+}
+
+fn assert_the_paste_was_dropped(app: &mut Harness<'_>) {
+    app.settle();
+    assert_eq!(app.input("C1"), "");
+    assert_eq!(app.notice_texts(), [PASTE_CANCELLED]);
 }
 
 #[gpui_kit::test]
@@ -203,7 +229,7 @@ fn paste_special_opens_with_the_new_copy_where_it_was_pressed(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn a_paste_waits_for_a_copy_of_several_areas(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, two_sheets());
-    app.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("older".to_string())));
+    put_on_the_clipboard(&mut app, "older");
     app.select_areas(&["A1:A1048576", "C1:C1048576"]);
     app.dispatch_unsettled(actions::Copy);
     move_to(&mut app, "E1");
@@ -245,7 +271,8 @@ fn an_edit_drops_the_copy_and_the_paste_that_waits(cx: &mut TestAppContext) {
     app.settle();
     assert_eq!(app.input("C1"), "");
     assert_eq!(on_the_clipboard(&mut app).as_deref(), Some("older"));
-    assert_eq!(app.notice_texts(), [COPY_CANCELLED]);
+    let both = format!("{COPY_CANCELLED} {NOTHING_PASTED}");
+    assert_eq!(app.notice_texts(), [both]);
 }
 
 #[gpui_kit::test]
@@ -265,6 +292,7 @@ fn an_edit_before_a_cut_ends_cancels_it(cx: &mut TestAppContext) {
     let mut app = copying(cx, actions::Cut);
     app.dispatch_unsettled(actions::ToggleBold);
     app.settle();
+    assert_eq!(app.notice_texts(), [CUT_CANCELLED]);
     move_to(&mut app, "C1");
     app.dispatch(actions::Paste);
     assert_eq!(["A1", "C1"].map(|a1| app.input(a1)), ["1", "older"]);
@@ -290,10 +318,26 @@ fn a_copy_ends_after_its_workbook_is_closed(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn text_is_not_pasted_in_a_field_while_a_copy_runs(cx: &mut TestAppContext) {
-    let mut app = copying(cx, actions::Copy);
+    let mut app = Harness::open(cx, long_column());
+    put_on_the_clipboard(&mut app, "older");
+    app.select("A1:A6000");
+    app.dispatch(actions::GoTo);
+    app.dispatch_unsettled(actions::Copy);
     app.dispatch_unsettled(gpui_kit::component::input::Paste);
-    let refusal = "Still copying. Paste again when it ends.";
-    assert_eq!(app.notice_texts(), [refusal]);
+    assert_eq!(name_box_text(&mut app), "");
+    assert_eq!(app.notice_texts(), [STILL_COPYING]);
+
+    app.settle();
+    put_on_the_clipboard(&mut app, "B2");
+    app.dispatch(gpui_kit::component::input::Paste);
+    assert_eq!(name_box_text(&mut app), "B2");
+}
+
+fn name_box_text(app: &mut Harness<'_>) -> String {
+    app.update(|workspace, cx| {
+        let (input, _) = workspace.go_to.as_ref().unwrap();
+        input.read(cx).value().to_string()
+    })
 }
 
 #[gpui_kit::test]
@@ -308,4 +352,99 @@ fn the_app_closes_once_the_copy_is_on_the_clipboard(cx: &mut TestAppContext) {
     assert!(!ready_to_close(&mut app));
     app.settle();
     assert!(ready_to_close(&mut app));
+}
+
+#[gpui_kit::test]
+fn a_second_paste_elsewhere_or_of_another_kind_leaves_the_first(cx: &mut TestAppContext) {
+    let mut app = paste_waiting_at_c1(cx, actions::Paste);
+    assert!(app.notice_texts().is_empty());
+    app.dispatch_unsettled(actions::PasteSpecial);
+    assert_eq!(app.notice_texts(), [STILL_COPYING]);
+    move_to(&mut app, "E1");
+    app.dispatch_unsettled(actions::Paste);
+    app.settle();
+    assert_eq!(["C1", "E1"].map(|a1| app.input(a1)), ["1", ""]);
+    assert!(app.update(|workspace, _| workspace.paste_special.is_none()));
+}
+
+#[gpui_kit::test]
+fn a_copy_never_replaces_what_was_copied_after_it_started(cx: &mut TestAppContext) {
+    let mut app = copying(cx, actions::Copy);
+    put_on_the_clipboard(&mut app, "newer");
+    app.settle();
+    assert_eq!(on_the_clipboard(&mut app).as_deref(), Some("newer"));
+    assert_eq!(copied_text(&mut app), None);
+    assert_eq!(app.notice_texts(), [COPY_REPLACED]);
+}
+
+#[gpui_kit::test]
+fn something_else_copied_drops_the_paste_that_waits(cx: &mut TestAppContext) {
+    let mut app = paste_waiting_at_c1(cx, actions::Paste);
+    put_on_the_clipboard(&mut app, "newer");
+    app.settle();
+    assert_eq!(app.input("C1"), "");
+    let both = format!("{COPY_REPLACED} {NOTHING_PASTED}");
+    assert_eq!(app.notice_texts(), [both]);
+}
+
+#[gpui_kit::test]
+fn a_newer_copy_drops_the_paste_that_waits(cx: &mut TestAppContext) {
+    let mut app = paste_waiting_at_c1(cx, actions::Paste);
+    move_to(&mut app, "A2");
+    app.dispatch_unsettled(actions::Copy);
+    assert_the_paste_was_dropped(&mut app);
+    assert_eq!(on_the_clipboard(&mut app).as_deref(), Some("2"));
+}
+
+#[gpui_kit::test]
+fn an_open_dialog_drops_the_paste_that_waits(cx: &mut TestAppContext) {
+    let mut app = paste_waiting_at_c1(cx, actions::Paste);
+    app.dispatch_unsettled(actions::RowHeight);
+    assert!(app.update(|workspace, _| workspace.size_dialog.is_some()));
+    assert_the_paste_was_dropped(&mut app);
+}
+
+#[gpui_kit::test]
+fn a_cell_being_edited_drops_the_paste_that_waits(cx: &mut TestAppContext) {
+    let mut app = paste_waiting_at_c1(cx, actions::Paste);
+    app.type_text_unsettled("9");
+    assert!(app.update(|workspace, cx| workspace.user_is_editing(cx)));
+    assert_the_paste_was_dropped(&mut app);
+}
+
+#[gpui_kit::test]
+fn paste_special_does_not_open_over_the_name_box(cx: &mut TestAppContext) {
+    let mut app = paste_waiting_at_c1(cx, actions::PasteSpecial);
+    app.dispatch_unsettled(actions::GoTo);
+    assert_the_paste_was_dropped(&mut app);
+    assert!(app.update(|workspace, _| workspace.paste_special.is_none()));
+}
+
+#[gpui_kit::test]
+fn a_copy_over_the_cell_limit_releases_the_paste_that_waits(cx: &mut TestAppContext) {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SheetId(0), at("J200000"), "far").unwrap();
+    let mut app = Harness::open(cx, book);
+    put_on_the_clipboard(&mut app, "older");
+    app.select("A1:J200000");
+    app.dispatch_unsettled(actions::Copy);
+    move_to(&mut app, "C1");
+    app.dispatch_unsettled(actions::Paste);
+    app.settle();
+    assert_eq!(app.input("C1"), "");
+    assert_eq!(app.notice_texts(), ["The selection is too large to copy."]);
+    app.dispatch(actions::Paste);
+    assert_eq!(app.input("C1"), "older");
+}
+
+#[gpui_kit::test]
+fn an_edit_of_an_agent_cancels_the_copy(cx: &mut TestAppContext) {
+    let (mut app, mut calls) = opened(cx, long_column(), 1);
+    agent_asks(&mut app, calls.remove(0), "Sheet1", "E1", &["x"]);
+    start_copying(&mut app, actions::Copy);
+    app.dispatch_unsettled(actions::AllowAgentChange);
+    app.settle();
+    assert_eq!(app.input("E1"), "x");
+    assert_eq!(on_the_clipboard(&mut app).as_deref(), Some("older"));
+    assert!(app.notice_texts().contains(&COPY_CANCELLED.to_string()));
 }
