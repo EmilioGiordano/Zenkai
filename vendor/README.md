@@ -60,6 +60,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   refuses the file for, keep one without seconds, and escape the creator
   (`src/export/doc_props.rs`). Test:
   `core_xml_holds_no_date_excel_cannot_read_and_escapes_the_creator` in that file.
+- The theme part escapes the theme's name (`src/export/theme.rs`): a name with `&` or `<` gave
+  a file nothing opens. Test: `a_theme_name_with_marks_of_xml_gives_a_file_that_opens` in
+  `crates/engine/tests/full_save_details.rs`.
 - The xlsx export writes an `@` in an array or dynamic array formula as `_xlfn.SINGLE`
   instead of dropping it where a plain formula's import would add it again, which the import
   of an array formula never does, so `=B1:B3+@C1:E1` reopened as `=B1:B3+C1:E1`
