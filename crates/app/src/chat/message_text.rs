@@ -1,8 +1,8 @@
 use std::panic::{self, AssertUnwindSafe};
 
-use gpui_kit::base::v_flex;
+use gpui_kit::base::{TextView, v_flex};
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::text::{MarkdownExtensions, TextView, TextViewState};
+use gpui_kit::component::text::{MarkdownExtensions, TextViewState};
 use gpui_kit::*;
 use zenkai_i18n::t;
 

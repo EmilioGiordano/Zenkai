@@ -85,6 +85,14 @@ impl<'a> Harness<'a> {
         self.cx.run_until_parked();
     }
 
+    // Runs what waits for the next frame, which no test window asks for by itself.
+    pub(super) fn next_frame(&mut self) {
+        self.cx
+            .update_window(self.window, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("the test window is open");
+        self.settle();
+    }
+
     // Lets the timers of the app run for that long.
     pub(super) fn advance(&mut self, time: std::time::Duration) {
         self.cx.executor().advance_clock(time);

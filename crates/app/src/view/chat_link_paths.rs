@@ -16,7 +16,7 @@ fn click_a_link_of_the_agent<'a>(cx: &'a mut TestAppContext, url: &str) -> Harne
         cx.notify();
     });
     // The answer is handed to the text view in the frame after its first one.
-    app.update_in_window(|_, window, cx| window.simulate_next_frame(cx));
+    app.next_frame();
     app.click_center("chat-answer");
     app
 }
