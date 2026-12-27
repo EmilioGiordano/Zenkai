@@ -1,7 +1,5 @@
 use std::cmp::Ordering;
 
-use crate::{calc_result::CalcResult, expressions::types::CellReferenceIndex, model::Model};
-
 // NOTE: We don't know how Excel exactly implements binary search internally.
 // This means that if the values on the lookup range are not in order our results and Excel's will differ
 
@@ -170,39 +168,4 @@ pub(crate) fn old_binary_search_descending(
         }
     }
     l.checked_sub(1)
-}
-
-impl<'a> Model<'a> {
-    /// Returns an array with the list of cell values in the range
-    pub(crate) fn prepare_array(
-        &mut self,
-        left: &CellReferenceIndex,
-        right: &CellReferenceIndex,
-        is_row_vector: bool,
-    ) -> Vec<CalcResult> {
-        let n = if is_row_vector {
-            right.row - left.row
-        } else {
-            right.column - left.column
-        } + 1;
-        let mut result = vec![];
-        for index in 0..n {
-            let row;
-            let column;
-            if is_row_vector {
-                row = left.row + index;
-                column = left.column;
-            } else {
-                column = left.column + index;
-                row = left.row;
-            }
-            let value = self.evaluate_cell(CellReferenceIndex {
-                sheet: left.sheet,
-                row,
-                column,
-            });
-            result.push(value);
-        }
-        result
-    }
 }

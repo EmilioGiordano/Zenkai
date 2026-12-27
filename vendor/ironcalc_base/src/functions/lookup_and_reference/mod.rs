@@ -173,7 +173,7 @@ struct TableSearch {
 }
 
 /// What a lookup that returns cells evaluates between its searches for `values`.
-pub(crate) fn between_searches(values: &[&CalcResult]) -> BetweenSearches {
+fn between_searches(values: &[&CalcResult]) -> BetweenSearches {
     if values.iter().any(|value| value.is_range_or_array()) {
         BetweenSearches::Results
     } else {
