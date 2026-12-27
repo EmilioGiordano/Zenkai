@@ -214,6 +214,22 @@ fn a_refused_edit_leaves_a_clean_workbook_unmodified(cx: &mut TestAppContext) {
     assert!(is_dirty(&mut app));
 }
 
+// A typed text is checked before it is queued. These commands are refused by the engine.
+#[gpui_kit::test]
+fn a_command_refused_by_the_engine_leaves_a_clean_workbook_unmodified(cx: &mut TestAppContext) {
+    let commands: [(&str, fn(&mut Harness<'_>)); 2] = [
+        ("delete", |app| app.press("delete")),
+        ("insert rows", |app| app.dispatch(actions::InsertRows)),
+    ];
+    for (name, command) in commands {
+        let mut app = Harness::open(cx, book_with_an_array());
+        app.select("C2");
+        command(&mut app);
+        assert!(!app.notice_texts().is_empty(), "{name} is refused");
+        assert!(!is_dirty(&mut app), "{name}");
+    }
+}
+
 #[gpui_kit::test]
 fn a_refused_edit_keeps_the_edits_before_it_unsaved(cx: &mut TestAppContext) {
     let write = |app: &mut Harness<'_>, texts: Vec<String>| {
