@@ -909,7 +909,7 @@ impl Workspace {
     fn load_sheet_view(&mut self, cx: &mut Context<Self>) {
         self.forget_find_results();
         self.filter_list = None;
-        let view = self.shown_sheet_view();
+        let view = self.shown_sheet_view(cx);
         self.grid.update(cx, |grid, cx| grid.reset(view, cx));
         self.sync_format_painter_grid(cx);
         self.sync_pending_highlight(cx);
@@ -918,9 +918,20 @@ impl Workspace {
     }
 
     // The view the grid is about to show; the filter in it is what the workspace answers
-    // copies, totals and pastes from until the next one.
-    fn shown_sheet_view(&mut self) -> SheetView {
+    // copies, totals and pastes from until the next one. A busy workbook gives an empty view,
+    // read again the moment it is free.
+    fn shown_sheet_view(&mut self, cx: &mut Context<Self>) -> SheetView {
         let view = self.sheet_view();
+        if let Some(document) = self.documents.active() {
+            let (id, generation) = (document.id, document.generation());
+            if view.is_ok() {
+                self.missed.view_done(generation);
+            } else {
+                self.missed.miss_view(generation);
+                self.wait_for_workbook(id, cx);
+            }
+        }
+        let view = view.unwrap_or_else(|empty| *empty);
         self.filter_bar = view.filter.clone();
         view
     }
@@ -929,9 +940,10 @@ impl Workspace {
         self.filter_bar.as_deref().map(|bar| &bar.view)
     }
 
-    fn sheet_view(&self) -> SheetView {
+    // The error is what to show while the workbook is busy.
+    fn sheet_view(&self) -> Result<SheetView, Box<SheetView>> {
         let Some(document) = self.documents.active() else {
-            return SheetView::default();
+            return Ok(SheetView::default());
         };
         let sheet = document.sheet;
         let zoom = document.zoom();
@@ -953,9 +965,11 @@ impl Workspace {
                     zoom,
                 }
             })
-            .unwrap_or_else(|| SheetView {
-                zoom,
-                ..SheetView::default()
+            .ok_or_else(|| {
+                Box::new(SheetView {
+                    zoom,
+                    ..SheetView::default()
+                })
             })
     }
 
@@ -1100,10 +1114,16 @@ impl Workspace {
             return;
         }
         let missed = self.missed.take(generation);
-        if let Some(refresh) = missed.cells {
+        if missed.view {
+            let view = self.shown_sheet_view(cx);
+            self.grid.update(cx, |grid, cx| grid.update_view(view, cx));
+        }
+        // Another view shows other cells, and the totals leave out the rows its filter hides.
+        let refresh = missed.cells.or(missed.view.then_some(CellsRefresh::Merge));
+        if let Some(refresh) = refresh {
             self.fetch_cells(refresh, cx);
         }
-        if missed.stats {
+        if missed.stats || missed.view {
             self.refresh_stats(cx);
         }
     }
@@ -1779,7 +1799,7 @@ impl Workspace {
                     } else {
                         // Edits can insert rows, resize, merge or freeze; refresh the
                         // layout without moving the selection.
-                        let view = this.shown_sheet_view();
+                        let view = this.shown_sheet_view(cx);
                         this.grid.update(cx, |grid, cx| grid.update_view(view, cx));
                     }
                     this.finish_pending_paints(id, generation, true, cx);
