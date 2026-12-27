@@ -320,7 +320,7 @@ mod tests {
             replaced: &[],
             appended: APPENDED.as_bytes(),
         };
-        changed(part, changes, expected, chunk)
+        changed(part, changes, expected, chunk).map(|(written, _)| written)
     }
 
     fn changed(
@@ -328,7 +328,7 @@ mod tests {
         changes: StringChanges<'_>,
         expected: usize,
         chunk: usize,
-    ) -> io::Result<String> {
+    ) -> io::Result<(String, TakenItems)> {
         let part = part.as_bytes();
         let (_, end) = sst_root(part).ok_or_else(|| invalid("no root"))?;
         let mut out = part[..end].to_vec();
@@ -336,8 +336,8 @@ mod tests {
         for piece in part[end..].chunks(chunk) {
             closing.push(piece, &mut out)?;
         }
-        closing.finish(expected, &mut out)?;
-        String::from_utf8(out).map_err(invalid)
+        let taken = closing.finish(expected, &mut out)?;
+        Ok((String::from_utf8(out).map_err(invalid)?, taken))
     }
 
     // Each part is split where the appended items belong.
@@ -385,16 +385,19 @@ mod tests {
             (
                 vec![empty(0), (3, Cow::from("<si><t>c</t></si>"))],
                 "<sst>\n<si><t/></si>\n<si><r><t>b</t></r></si><!-- <si> --><si/><si><t>c</t></si>\n<x/><si><t>new</t></si></sst>\n",
+                vec![],
             ),
             (
                 vec![empty(1)],
                 "<sst>\n<si><t>a</t></si>\n<si><t/></si><!-- <si> --><si/><si a=\"x\"><t>d</t></si>\n<x/><si><t>new</t></si></sst>\n",
+                vec![(1, "<si><r><t>b</t></r></si>".to_string())],
             ),
         ];
         for chunk in 1..=part.len() {
-            for (replaced, expected) in &cases {
-                let written = changed(part, changes(replaced), 4, chunk).unwrap();
+            for (replaced, expected, expected_taken) in &cases {
+                let (written, taken) = changed(part, changes(replaced), 4, chunk).unwrap();
                 assert_eq!(written, *expected, "by {chunk}");
+                assert_eq!(taken, *expected_taken, "by {chunk}");
             }
             // One that has no end tag, and one past the last.
             for refused in [empty(2), empty(4)] {

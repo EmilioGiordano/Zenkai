@@ -617,6 +617,33 @@ fn packed_within(book: &Workbook, path: &Path, limits: TextLimits) -> Packed {
     }
 }
 
+// The file holds an empty text, and the patch leaves another out.
+#[test]
+fn a_patch_counts_the_text_it_leaves_out_among_the_empty_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let two_empty = 2 * EMPTY.len() as u64;
+    let cases = [
+        (two_empty, Packed::Smaller),
+        (two_empty - 1, Packed::AsItIs),
+    ];
+    for (empty, expected) in cases {
+        let mut book = Workbook::new_empty().unwrap();
+        type_in(&mut book, "A1", "left out");
+        type_and_replace(&mut book);
+        save_within(&book, &path, 1);
+
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        type_in(&mut book, "A1", &"text ".repeat(100));
+        let part = u64::MAX;
+        let packed = packed_within(&book, &path, TextLimits { part, empty });
+        assert_eq!(packed, expected, "{empty}");
+        let written = strings_part(&path);
+        assert!(!written.contains("uniqueCount"), "not a patch: {written}");
+        assert_eq!(written.matches(EMPTY).count(), 2);
+    }
+}
+
 #[test]
 fn a_save_stores_the_texts_past_so_many_empty_ones() {
     let dir = tempfile::tempdir().unwrap();
