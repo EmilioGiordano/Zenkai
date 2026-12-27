@@ -990,15 +990,7 @@ impl<'a> Model<'a> {
                             ),
                         }
                     }
-                    // Excel takes the top left value of an array, whatever the cell's position.
-                    CalcResult::Array(array) => match array.first().and_then(|row| row.first()) {
-                        Some(value) => self.array_node_value(value, cell),
-                        None => CalcResult::new_error(
-                            Error::CALC,
-                            cell,
-                            "Implicit intersection of an empty array".to_string(),
-                        ),
-                    },
+                    CalcResult::Array(array) => self.top_left_value(&array, cell),
                     // Not evaluated again: a LAMBDA that calls itself, or a chain of names, would
                     // double it at each one.
                     value => value,
@@ -1025,7 +1017,11 @@ impl<'a> Model<'a> {
         Ok(format!("{}!{}{}", sheet.name, column, cell_reference.row))
     }
 
-    fn array_node_value(&self, node: &ArrayNode, cell: CellReferenceIndex) -> CalcResult {
+    pub(crate) fn array_node_value(
+        &self,
+        node: &ArrayNode,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
         match node {
             ArrayNode::Number(n) => CalcResult::Number(*n),
             ArrayNode::Boolean(b) => CalcResult::Boolean(*b),

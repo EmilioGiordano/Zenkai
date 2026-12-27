@@ -11,6 +11,13 @@ fn shown(formula: &str) -> String {
     model._set("C6", "=1/0");
     model.new_defined_name("Word", None, "Sheet1!$C$1").unwrap();
     model.new_defined_name("No", None, "Sheet1!$C$2").unwrap();
+    model.new_defined_name("Several", None, "{1,2,3}").unwrap();
+    model
+        .new_defined_name("Flags", None, "{TRUE,FALSE}")
+        .unwrap();
+    for (cell, value) in [("B1", "10"), ("B2", "20"), ("B3", "30")] {
+        model._set(cell, value);
+    }
     model._set("E1", formula);
     model.evaluate();
     model._get_text("E1")
@@ -48,6 +55,34 @@ fn and_or_and_xor_ignore_the_text_of_a_cell_another_function_gives() {
         ("=AND(IF(TRUE,C2))", "#VALUE!"),
         ("=OR(IF(TRUE,C6),FALSE)", "#DIV/0!"),
         ("=AND(IF(TRUE,\"FALSE\"),TRUE)", "FALSE"),
+    ] {
+        assert_eq!(shown(formula), expected, "{formula}");
+    }
+}
+
+#[test]
+fn several_positions_of_index_still_give_several_values() {
+    for (formula, expected) in [
+        ("=AVERAGE(INDEX(B1:B3,ROW(1:3)))", "20"),
+        ("=AVERAGE(INDEX(B1:B3,{1,2}))", "15"),
+        ("=AVERAGE(IF(TRUE,INDEX(B1:B3,{1,2})))", "15"),
+        ("=OR(INDEX(B1:B3>15,{1,2}))", "TRUE"),
+        ("=AND(INDEX(B1:B3>15,{1,2}))", "FALSE"),
+        ("=NPV(1,INDEX(B1:B3,{1,2}))", "10"),
+        ("=AVERAGE(INDEX(C1:C2,ROW(C1)),3)", "3"),
+    ] {
+        assert_eq!(shown(formula), expected, "{formula}");
+    }
+}
+
+#[test]
+fn an_intersection_over_a_name_of_an_array_takes_its_first_value() {
+    for (formula, expected) in [
+        ("=AVERAGE(@Several)", "1"),
+        ("=AVERAGE(Several)", "2"),
+        ("=AND(@Flags)", "TRUE"),
+        ("=AND(Flags)", "FALSE"),
+        ("=NPV(1,@Several)", "0.5"),
     ] {
         assert_eq!(shown(formula), expected, "{formula}");
     }

@@ -408,6 +408,20 @@ impl<'a> Model<'a> {
         self.index_at(args, positions, cell)
     }
 
+    // The reference for one position, as `index_reference`, and the values for several.
+    pub(crate) fn index_argument(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        if !(2..=4).contains(&args.len()) {
+            return CalcResult::new_args_number_error(cell);
+        }
+        let positions = self
+            .index_positions(args, cell)
+            .map(|position| self.single_criterion(position, cell));
+        if positions.iter().any(CalcResult::is_range_or_array) {
+            return self.index_per_position(args, positions, cell);
+        }
+        self.index_at(args, positions, cell)
+    }
+
     // The row, the column and the area, a missing one as an argument left out.
     fn index_positions(&mut self, args: &[Node], cell: CellReferenceIndex) -> [CalcResult; 3] {
         std::array::from_fn(|index| match args.get(index + 1) {
@@ -1324,8 +1338,7 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        if let CalcResult::Range { left, right } = self.evaluate_reference_operand(&args[0], cell)
-        {
+        if let CalcResult::Range { left, right } = self.evaluate_reference_operand(&args[0], cell) {
             if left.sheet != right.sheet {
                 return CalcResult::Error {
                     error: Error::ERROR,

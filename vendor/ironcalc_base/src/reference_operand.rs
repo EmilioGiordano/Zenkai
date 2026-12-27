@@ -1,6 +1,10 @@
 use crate::{
     calc_result::{CalcResult, Range},
-    expressions::{parser::Node, token::Error, types::CellReferenceIndex},
+    expressions::{
+        parser::{ArrayNode, Node},
+        token::Error,
+        types::CellReferenceIndex,
+    },
     functions::Function,
     implicit_intersection::implicit_intersection,
     model::{Model, ParsedDefinedName},
@@ -63,7 +67,7 @@ impl<'a> Model<'a> {
                 }
             }
             Node::FunctionKind { kind, args } => match kind {
-                Function::Index => self.index_reference(args, cell),
+                Function::Index => self.index_argument(args, cell),
                 Function::If => self.if_reading(args, cell, Self::evaluate_argument),
                 Function::Ifs => self.ifs_reading(args, cell, Self::evaluate_argument),
                 Function::Switch => self.switch_reading(args, cell, Self::evaluate_argument),
@@ -80,6 +84,7 @@ impl<'a> Model<'a> {
             {
                 let cells = match self.evaluate_reference_operand(child, cell) {
                     CalcResult::Range { left, right } => Range { left, right },
+                    CalcResult::Array(array) => return self.top_left_value(&array, cell),
                     value => return value,
                 };
                 match implicit_intersection(&cell, &cells) {
@@ -91,6 +96,22 @@ impl<'a> Model<'a> {
                 }
             }
             _ => self.evaluate_node_in_context(node, cell),
+        }
+    }
+
+    // Excel takes the top left value of an array with an `@`, whatever the cell's position.
+    pub(crate) fn top_left_value(
+        &self,
+        array: &[Vec<ArrayNode>],
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        match array.first().and_then(|row| row.first()) {
+            Some(value) => self.array_node_value(value, cell),
+            None => CalcResult::new_error(
+                Error::CALC,
+                cell,
+                "Implicit intersection of an empty array".to_string(),
+            ),
         }
     }
 
