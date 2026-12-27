@@ -161,7 +161,7 @@ fn a_blank_searched_counts_as_zero() {
     );
 }
 
-// The answers of Excel 16 to the cases of #1089.
+// The answers of Excel 16 to the cases of #1089, and the usual way to get the last value of a range.
 #[test]
 fn sorted_lookups_answer_as_excel_does() {
     let mut model = numbers_from_one_to_ten();
@@ -264,6 +264,7 @@ fn sorted_lookups_answer_as_excel_does() {
             ("MATCH(6,L1:L4)", "1"),
             ("MATCH(7,L1:L4)", "4"),
             ("MATCH(\"a\",L1:L4)", "3"),
+            ("LOOKUP(2,1/(D1:D9<>\"\"),D1:D9)", "9"),
         ],
     );
 }
