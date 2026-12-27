@@ -8,7 +8,7 @@ use zenkai_grid::HighContrast;
 use crate::contrast::{composite, mix, ratio, readable};
 use crate::interface_scale::rem_px;
 
-const TEXT_CONTRAST: f32 = 4.5;
+pub(crate) const TEXT_CONTRAST: f32 = 4.5;
 const MUTED_ON_WASH_CONTRAST: f32 = 4.85;
 const LINE_CONTRAST: f32 = 3.0;
 const FOCUS_CONTRAST: f32 = 7.0;
@@ -77,7 +77,7 @@ fn halo_alpha(dark: bool) -> f32 {
 
 // `color` pulled toward `toward`, surface by surface, until it reads at `minimum(surface)`.
 // Every surface pulls the same way, so a later one never undoes an earlier one.
-fn readable_on_all(
+pub(crate) fn readable_on_all(
     color: Hsla,
     surfaces: &[Hsla],
     toward: Hsla,
@@ -399,7 +399,7 @@ impl Calm {
         counted(self.inset_line())
     }
 
-    // The same line for `focus_visible`, which holds it whether or not it is drawn.
+    // The same line for a style that gpui applies only while the control has the focus.
     pub(crate) fn inset_line(&self) -> Vec<BoxShadow> {
         #[cfg(test)]
         crate::focus_ring::note_line_given();
