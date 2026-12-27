@@ -1520,7 +1520,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `UserModel::insert_rows` and `insert_columns` give the new lines the format of the row above
   or of the column on the left, as Excel does (#778), where IronCalc left them without one:
   the style of the row or column, and an empty cell where a cell has another one
-  (`src/line_edit/formats.rs`, `CellStore::insert_empty_run` in `src/cell_store.rs`). The
+  (`src/line_edit/formats.rs`, `CellStore::insert_empty_runs` in `src/cell_store.rs`). The
   quote prefix is left out, as it belongs to the text. `Diff::InsertRows` and
   `Diff::InsertColumns` keep no format: redo reads the same line again, and undo deletes the
   new ones with what they hold. `UserModel::insert_rows_with_formats` takes the columns whose
@@ -1535,13 +1535,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   as set by hand. The column entries go in a `Diff::SetColumnEntries` of the same step.
   `Model::insert_rows` and `insert_columns`, and undoing a deletion, give neither. Needs the patch above that moves cells as they are stored. Tests:
   in the module, `crates/engine/tests/line_formats.rs` and `crates/engine/tests/line_edits.rs`.
-- `CellStore` gives the room of its rows back when an edit takes cells out and more than one cell
-  for each row of a full sheet would stay empty (`SPARE_CELLS`), looked at after a deletion of
-  columns, undoing an insertion included, and every 1,048,576 cells removed one by one. Before,
-  each row kept the capacity it grew to (#925). `CellStore::move_columns` runs over up to eight
-  threads, which pays for it, and `CellStore::spare_cells` counts that room (`src/cell_store.rs`).
-  The count of removals is not encoded. Needs the patch that splits the rows into blocks. Tests:
-  in the module and `crates/engine/src/spare_room_tests.rs`.
+- `CellStore` gives the room of its rows back when an undo takes cells out and more than one cell
+  for each row of a full sheet (`SPARE_CELLS`, 38 MB) would stay empty: after undoing an insertion
+  of columns, and every 1,048,576 cells undone one by one, which can leave just under 76 MB. Both
+  come on top of the slack of rows that grew cell by cell. Before, each row kept the capacity it
+  grew to (#925). An edit that deletes cells keeps the room: its undo step holds them, and growing
+  the rows again made that undo 66 % slower. `CellStore::move_columns` and `insert_empty_runs` run
+  over up to eight threads, which pays for it, and `CellStore::spare_cells` counts that room
+  (`src/cell_store.rs`, `src/user_model/undo_redo.rs`). The count of cells undone is not encoded.
+  Needs the patches that split the rows into blocks and give inserted lines a format. Tests: in
+  the module and `crates/engine/src/spare_room_tests.rs`.
 - `ironcalc::export::get_defined_name_formulas` gives the text of a `<definedName>` element,
   split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
   workbook part can write the names that moved. Stands on its own. Test:
