@@ -91,25 +91,8 @@ impl LookupTable {
         }
     }
 
-    /// Materializes the first row of the table (the search vector for HLOOKUP).
-    pub(crate) fn first_row(&self, model: &mut Model, cell: CellReferenceIndex) -> Vec<CalcResult> {
-        (0..self.columns())
-            .map(|column| self.get(model, 0, column, cell))
-            .collect()
-    }
-
-    /// Materializes the first column of the table (the search vector for VLOOKUP).
-    pub(crate) fn first_column(
-        &self,
-        model: &mut Model,
-        cell: CellReferenceIndex,
-    ) -> Vec<CalcResult> {
-        (0..self.rows())
-            .map(|row| self.get(model, row, 0, cell))
-            .collect()
-    }
-
-    fn vector(&self, lines: Lines) -> Option<Vector> {
+    /// The cells of `searched_line`, `None` for an array.
+    pub(crate) fn vector(&self, lines: Lines) -> Option<Vector> {
         match (self, lines) {
             (LookupTable::Range { left, .. }, Lines::Rows) => {
                 Some(Vector::down(*left, self.rows()))
@@ -122,20 +105,25 @@ impl LookupTable {
     }
 
     /// The first column of the table, which finds one of its rows, or its first row.
-    fn searched_line(
+    pub(crate) fn searched_line(
         &self,
         model: &mut Model,
         lines: Lines,
         between: BetweenSearches,
         cell: CellReferenceIndex,
     ) -> SearchedLine {
-        match self.vector(lines) {
-            Some(vector) => model.searched_line(vector, between),
-            None => SearchedLine::of_values(match lines {
-                Lines::Rows => self.first_column(model, cell),
-                Lines::Columns => self.first_row(model, cell),
-            }),
+        if let Some(vector) = self.vector(lines) {
+            return model.searched_line(vector, between);
         }
+        let values = match lines {
+            Lines::Rows => (0..self.rows())
+                .map(|row| self.get(model, row, 0, cell))
+                .collect(),
+            Lines::Columns => (0..self.columns())
+                .map(|column| self.get(model, 0, column, cell))
+                .collect(),
+        };
+        SearchedLine::of_values(values)
     }
 
     /// Finds `lookup_value` in the first column of the table (VLOOKUP) or in its first

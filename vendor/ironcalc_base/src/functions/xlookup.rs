@@ -1,6 +1,6 @@
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::types::CellReferenceIndex;
-use crate::lookup_indexes::{SearchFrom, Vector, Wildcards};
+use crate::lookup_indexes::{SearchFrom, Wildcards};
 use crate::{
     calc_result::CalcResult,
     expressions::parser::{ArrayNode, Node},
@@ -14,8 +14,9 @@ use super::{
         binary_search_descending_or_greater, binary_search_descending_or_smaller,
         binary_search_or_greater, binary_search_or_smaller,
     },
-    lookup_and_reference::LookupTable,
-    util::{compare_neighbours, exact_matcher, neighbour_in_whole, wildcard_matcher},
+    lookup_and_reference::{Lines, LookupTable},
+    searched_line::{BetweenSearches, SearchedLine},
+    util::{exact_matcher, wildcard_matcher, ValueRef},
 };
 
 #[derive(PartialEq, Clone, Copy)]
@@ -34,98 +35,15 @@ enum MatchMode {
     WildcardMatch = 2,
 }
 
-// lookup_value in array, match_mode search_mode
-fn linear_search(
-    lookup_value: &CalcResult,
-    array: &[CalcResult],
-    search_mode: SearchMode,
-    match_mode: MatchMode,
-) -> Option<usize> {
-    let length = array.len();
-
-    match match_mode {
-        MatchMode::ExactMatch => {
-            let result_matches = exact_matcher(lookup_value);
-            for l in 0..length {
-                let index = if search_mode == SearchMode::StartAtFirstItem {
-                    l
-                } else {
-                    length - l - 1
-                };
-
-                if result_matches((&array[index]).into()) {
-                    return Some(index);
-                }
-            }
-            return None;
-        }
-        MatchMode::ExactMatchSmaller | MatchMode::ExactMatchLarger => {
-            // exact match, if none found return the next smaller/larger item
-            let mut found_index = 0;
-            let mut approx = None;
-            let m_mode = match_mode as i32;
-            for l in 0..length {
-                let index = if search_mode == SearchMode::StartAtFirstItem {
-                    l
-                } else {
-                    length - l - 1
-                };
-
-                let value = &array[index];
-                let c = compare_neighbours(value, lookup_value);
-                if c == 0 {
-                    return Some(index);
-                } else if c == m_mode {
-                    match approx {
-                        None => {
-                            approx = Some(value.clone());
-                            found_index = index;
-                        }
-                        Some(ref p) => {
-                            if compare_neighbours(p, value) == m_mode {
-                                approx = Some(value.clone());
-                                found_index = index;
-                            }
-                        }
-                    }
-                }
-            }
-            if approx.is_none() {
-                return None;
-            } else {
-                return Some(found_index);
-            }
-        }
-        MatchMode::WildcardMatch => {
-            let result_matches = if let CalcResult::String(s) = &lookup_value {
-                wildcard_matcher(s)
-            } else {
-                exact_matcher(lookup_value)
-            };
-            for l in 0..length {
-                let index = if search_mode == SearchMode::StartAtFirstItem {
-                    l
-                } else {
-                    length - l - 1
-                };
-                let value = &array[index];
-                if result_matches(value.into()) {
-                    return Some(index);
-                }
-            }
-        }
-    }
-    None
-}
-
 // The row or column XLOOKUP searches.
 struct Searched {
     table: LookupTable,
-    is_row_vector: bool,
+    lines: Lines,
     // Its cells before a whole column or row was cut to the used area.
     whole: usize,
-    // Its values, from the first search that reads them.
-    values: Option<Vec<CalcResult>>,
+    between: BetweenSearches,
+    // Kept from the first search that needs it.
+    line: Option<SearchedLine>,
 }
 
 impl<'a> Model<'a> {
@@ -134,14 +52,13 @@ impl<'a> Model<'a> {
     fn xlookup_result(
         &mut self,
         returned: &LookupTable,
-        is_row_vector: bool,
+        lines: Lines,
         offset: i32,
         cell: CellReferenceIndex,
     ) -> CalcResult {
-        let (row, column) = if is_row_vector {
-            (offset, 0)
-        } else {
-            (0, offset)
+        let (row, column) = match lines {
+            Lines::Rows => (offset, 0),
+            Lines::Columns => (0, offset),
         };
         match returned {
             LookupTable::Range { left, right } => {
@@ -150,16 +67,15 @@ impl<'a> Model<'a> {
                     row: left.row + row,
                     column: left.column + column,
                 };
-                let last = if is_row_vector {
-                    CellReferenceIndex {
+                let last = match lines {
+                    Lines::Rows => CellReferenceIndex {
                         row: first.row,
                         ..*right
-                    }
-                } else {
-                    CellReferenceIndex {
+                    },
+                    Lines::Columns => CellReferenceIndex {
                         column: first.column,
                         ..*right
-                    }
+                    },
                 };
                 CalcResult::Range {
                     left: first,
@@ -167,13 +83,12 @@ impl<'a> Model<'a> {
                 }
             }
             LookupTable::Array(array) => {
-                let elements: Vec<Vec<ArrayNode>> = if is_row_vector {
-                    vec![array[row as usize].clone()]
-                } else {
-                    array
+                let elements: Vec<Vec<ArrayNode>> = match lines {
+                    Lines::Rows => vec![array[row as usize].clone()],
+                    Lines::Columns => array
                         .iter()
                         .map(|line| vec![line[column as usize].clone()])
-                        .collect()
+                        .collect(),
                 };
                 if elements.len() == 1 && elements[0].len() == 1 {
                     returned.get(self, row, column, cell)
@@ -198,14 +113,9 @@ impl<'a> Model<'a> {
             SearchMode::StartAtLastItem => Some(SearchFrom::Last),
             _ => None,
         };
-        if let (Some(from), MatchMode::ExactMatch, LookupTable::Range { left, .. }) =
-            (from, match_mode, &searched.table)
+        if let (Some(from), MatchMode::ExactMatch, Some(vector)) =
+            (from, match_mode, searched.table.vector(searched.lines))
         {
-            let vector = if searched.is_row_vector {
-                Vector::down(*left, searched.table.rows())
-            } else {
-                Vector::across(*left, searched.table.columns())
-            };
             if let Some(found) =
                 self.indexed_position(vector, Wildcards::Literal, lookup_value, from)
             {
@@ -213,38 +123,38 @@ impl<'a> Model<'a> {
             }
         }
         let table = &searched.table;
-        let is_row_vector = searched.is_row_vector;
-        let values = searched.values.get_or_insert_with(|| {
-            if is_row_vector {
-                table.first_column(self, cell)
-            } else {
-                table.first_row(self, cell)
-            }
-        });
-        let array = values.as_slice();
+        let (lines, between) = (searched.lines, searched.between);
+        let line = searched
+            .line
+            .get_or_insert_with(|| table.searched_line(self, lines, between, cell));
         if let Some(from) = from {
-            let found = linear_search(lookup_value, array, search_mode, match_mode);
-            let found = match match_mode {
+            return Ok(match match_mode {
+                MatchMode::ExactMatch => line.position(self, from, &*exact_matcher(lookup_value)),
+                MatchMode::WildcardMatch => {
+                    let result_matches = match lookup_value {
+                        CalcResult::String(s) => wildcard_matcher(s),
+                        _ => exact_matcher(lookup_value),
+                    };
+                    line.position(self, from, &*result_matches)
+                }
                 MatchMode::ExactMatchSmaller | MatchMode::ExactMatchLarger => {
                     let is_larger = match_mode == MatchMode::ExactMatchLarger;
-                    neighbour_in_whole(lookup_value, array, found, searched.whole, from, is_larger)
+                    line.neighbour(self, lookup_value, searched.whole, from, is_larger)
                 }
-                MatchMode::ExactMatch | MatchMode::WildcardMatch => found,
-            };
-            return Ok(found);
+            });
         }
-        let order = |index: usize| array[index].cmp(lookup_value);
+        let order = |index: usize| (*line.value(self, index)).cmp(lookup_value);
         let found = match (search_mode, match_mode) {
             (SearchMode::BinarySearchAscending, MatchMode::ExactMatchLarger) => {
-                binary_search_or_greater(array.len(), order)
+                binary_search_or_greater(line.length(), order)
             }
             (SearchMode::BinarySearchDescending, MatchMode::ExactMatchLarger) => {
-                binary_search_descending_or_greater(array.len(), order)
+                binary_search_descending_or_greater(line.length(), order)
             }
             (SearchMode::BinarySearchDescending, _) => {
-                binary_search_descending_or_smaller(array.len(), order)
+                binary_search_descending_or_smaller(line.length(), order)
             }
-            _ => binary_search_or_smaller(array.len(), order),
+            _ => binary_search_or_smaller(line.length(), order),
         };
         match (found, match_mode) {
             (Some(_), MatchMode::WildcardMatch) => Err(CalcResult::new_error(
@@ -253,7 +163,8 @@ impl<'a> Model<'a> {
                 "Cannot use wildcard in binary search".to_string(),
             )),
             (Some(index), MatchMode::ExactMatch) => {
-                let is_equal = exact_matcher(lookup_value)((&array[index]).into());
+                let value = line.value(self, index);
+                let is_equal = exact_matcher(lookup_value)(ValueRef::from(&*value));
                 Ok(is_equal.then_some(index))
             }
             (found, _) => Ok(found),
@@ -353,12 +264,18 @@ impl<'a> Model<'a> {
             }
             values.push(mode);
         }
-        let (mut searched, returned) = match self.xlookup_arrays(&args[1], &args[2], cell) {
+        let is_one_lookup = !values.iter().any(CalcResult::is_range_or_array);
+        let between = if is_one_lookup {
+            BetweenSearches::Nothing
+        } else {
+            BetweenSearches::Results
+        };
+        let (mut searched, returned) = match self.xlookup_arrays(&args[1], &args[2], between, cell)
+        {
             Ok(arrays) => arrays,
             Err(error) => return error,
         };
 
-        let is_one_lookup = !values.iter().any(CalcResult::is_range_or_array);
         if !is_one_lookup {
             values.push(if_not_found.clone());
         }
@@ -371,12 +288,8 @@ impl<'a> Model<'a> {
                 .and_then(|modes| model.xlookup_position(&values[0], modes, &mut searched, cell));
             match found {
                 Ok(Some(offset)) => {
-                    let result = model.xlookup_result(
-                        &returned,
-                        searched.is_row_vector,
-                        offset as i32,
-                        cell,
-                    );
+                    let result =
+                        model.xlookup_result(&returned, searched.lines, offset as i32, cell);
                     if is_one_lookup {
                         result
                     } else {
@@ -396,6 +309,7 @@ impl<'a> Model<'a> {
         &mut self,
         lookup_array: &Node,
         return_array: &Node,
+        between: BetweenSearches,
         cell: CellReferenceIndex,
     ) -> Result<(Searched, LookupTable), CalcResult> {
         let table = match self.evaluate_node_in_context(lookup_array, cell) {
@@ -431,15 +345,15 @@ impl<'a> Model<'a> {
         };
         // A one-cell lookup_array is read down when return_array is one row tall, so a table
         // with one row gives that row.
-        let is_row_vector = if table.rows() == 1 && table.columns() == 1 {
+        let is_searched_down = if table.rows() == 1 && table.columns() == 1 {
             returned.rows() == 1
         } else {
             table.rows() != 1
         };
-        let same_length = if is_row_vector {
-            returned.rows() == table.rows()
+        let (lines, same_length) = if is_searched_down {
+            (Lines::Rows, returned.rows() == table.rows())
         } else {
-            returned.columns() == table.columns()
+            (Lines::Columns, returned.columns() == table.columns())
         };
         if !same_length {
             return Err(CalcResult::new_error(
@@ -473,9 +387,10 @@ impl<'a> Model<'a> {
         };
         let searched = Searched {
             table,
-            is_row_vector,
+            lines,
             whole,
-            values: None,
+            between,
+            line: None,
         };
         Ok((searched, returned))
     }

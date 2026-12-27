@@ -6,7 +6,7 @@ use crate::{
     model::Model,
 };
 
-use super::util::ValueRef;
+use super::util::{compare_neighbours, ValueRef};
 
 /// What a call evaluates between the first of its searches in a row or column and the last.
 #[derive(Clone, Copy, PartialEq)]
@@ -70,6 +70,68 @@ impl SearchedLine {
             SearchFrom::Last if ends_in_match => Some(length - 1),
             SearchFrom::Last => read.iter().rposition(|value| matches(value.into())),
         }
+    }
+
+    /// The first or last value equal to `lookup_value`, or the next smaller or larger one, in a
+    /// line of `whole` cells: those after the line, cut to the used area, are blank.
+    pub(crate) fn neighbour(
+        &self,
+        model: &Model,
+        lookup_value: &CalcResult,
+        whole: usize,
+        from: SearchFrom,
+        is_larger: bool,
+    ) -> Option<usize> {
+        let found = self.neighbour_in_line(model, lookup_value, from, is_larger);
+        let is_blank = |value: &CalcResult| matches!(value, CalcResult::EmptyCell);
+        let seeks_blank = is_blank(lookup_value);
+        if whole <= self.length() || !(is_larger || seeks_blank) {
+            return found;
+        }
+        let first_after = match from {
+            SearchFrom::First => self.length(),
+            SearchFrom::Last => whole - 1,
+        };
+        let Some(index) = found else {
+            return Some(first_after);
+        };
+        let is_blank_found = is_blank(&self.value(model, index));
+        let is_after = match from {
+            SearchFrom::First => seeks_blank && !is_blank_found,
+            SearchFrom::Last => seeks_blank || is_blank_found,
+        };
+        Some(if is_after { first_after } else { index })
+    }
+
+    fn neighbour_in_line(
+        &self,
+        model: &Model,
+        lookup_value: &CalcResult,
+        from: SearchFrom,
+        is_larger: bool,
+    ) -> Option<usize> {
+        let sought = if is_larger { 1 } else { -1 };
+        let length = self.length();
+        let mut nearest: Option<(usize, Cow<'_, CalcResult>)> = None;
+        for step in 0..length {
+            let index = match from {
+                SearchFrom::First => step,
+                SearchFrom::Last => length - 1 - step,
+            };
+            let value = self.value(model, index);
+            let order = compare_neighbours(&value, lookup_value);
+            if order == 0 {
+                return Some(index);
+            }
+            let is_nearer = order == sought
+                && nearest
+                    .as_ref()
+                    .is_none_or(|(_, nearest)| compare_neighbours(nearest, &value) == sought);
+            if is_nearer {
+                nearest = Some((index, value));
+            }
+        }
+        nearest.map(|(index, _)| index)
     }
 }
 
