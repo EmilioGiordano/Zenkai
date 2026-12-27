@@ -324,3 +324,99 @@ fn a_large_array_within_the_limit_gives_its_value() {
     assert_eq!(model._get_text("P1"), "12");
     assert_eq!(model._get_text("P2"), "1048577");
 }
+
+// Blanks in different rows, so what a function gives depends on the order of the cells and on
+// each blank keeping its place.
+const REFERENCED: &[(&str, &[&str])] = &[
+    ("A", &["1", "2", "", "2", "5", "6"]),
+    ("B", &["2", "3", "9", "", "4", "7"]),
+    ("D", &["1", "2", "4", "5", "7", "8"]),
+    ("E", &["3", "6", "9", "", "", ""]),
+];
+
+fn text_over_cells(expression: &str, limit: Option<usize>) -> String {
+    let mut model = new_empty_model();
+    if let Some(limit) = limit {
+        model.max_array_bytes = limit;
+    }
+    for (column, values) in REFERENCED {
+        for (row, value) in (1..).zip(*values) {
+            model._set(&format!("{column}{row}"), value);
+        }
+    }
+    model._set("H1", &format!("={expression}"));
+    model.evaluate();
+    model._get_text("H1")
+}
+
+fn check_over_cells(cases: &[Case]) {
+    for (fits, bytes, larger) in cases {
+        let value = text_over_cells(fits, None);
+        assert!(!value.starts_with('#'), "{fits} gives {value}");
+        assert_eq!(text_over_cells(fits, Some(*bytes)), value, "{fits}");
+        let other = text_over_cells(larger, None);
+        assert!(!other.starts_with('#'), "{larger} gives {other}");
+        for (expression, limit) in [(fits, bytes - 1), (larger, *bytes)] {
+            let refused = text_over_cells(expression, Some(limit));
+            assert_eq!(refused, "#VALUE!", "{expression} within {limit}");
+        }
+    }
+}
+
+#[test]
+fn the_values_read_from_a_reference_take_no_more_than_an_array_may() {
+    let five = ROW + 5 * size_of::<Option<f64>>();
+    check_over_cells(&[
+        ("LARGE(A1:A5,2)", five, "LARGE(A1:A6,2)"),
+        ("SMALL(A1:A5,2)", five, "SMALL(A1:A6,2)"),
+        ("MODE.SNGL(A1:A5)", five, "MODE.SNGL(A1:A6)"),
+        (
+            "PERCENTILE.INC(A1:A5,0.5)",
+            five,
+            "PERCENTILE.INC(A1:A6,0.5)",
+        ),
+        ("QUARTILE.INC(A1:A5,1)", five, "QUARTILE.INC(A1:A6,1)"),
+        ("TRIMMEAN(A1:A5,0.5)", five, "TRIMMEAN(A1:A6,0.5)"),
+        ("RANK.EQ(2,A1:A5)", five, "RANK.EQ(2,A1:A6)"),
+        ("SUM(FREQUENCY(A1:A5,3))", five, "SUM(FREQUENCY(A1:A6,3))"),
+        ("Z.TEST(A1:A5,1)", five, "Z.TEST(A1:A6,1)"),
+        (
+            "COVARIANCE.P(A1:A5,B1:B5)",
+            five,
+            "COVARIANCE.P(A1:A6,B1:B6)",
+        ),
+        (
+            "COVARIANCE.S(A1:A5,B1:B5)",
+            five,
+            "COVARIANCE.S(A1:A6,B1:B6)",
+        ),
+        ("F.TEST(A1:A5,B1:B5)", five, "F.TEST(A1:A5,B1:B6)"),
+        ("T.TEST(A1:A5,B1:B5,2,2)", five, "T.TEST(A1:A5,B1:B6,2,2)"),
+        ("SUMX2MY2(A1:A5,B1:B5)", five, "SUMX2MY2(A1:A6,B1:B6)"),
+        ("CORREL(A1:A5,B1:B5)", five, "CORREL(A1:A6,B1:B6)"),
+    ]);
+}
+
+#[test]
+fn the_matrix_of_a_regression_takes_no_more_than_an_array_may() {
+    let number = size_of::<f64>();
+    let five = 5 * (ROW + number);
+    check_over_cells(&[
+        ("SUM(LINEST(D1:D5))", five, "SUM(LINEST(D1:D6))"),
+        ("SUM(LOGEST(D1:D5))", five, "SUM(LOGEST(D1:D6))"),
+        ("SUM(TREND(D1:D5))", five, "SUM(TREND(D1:D6))"),
+        ("SUM(GROWTH(D1:D5))", five, "SUM(GROWTH(D1:D6))"),
+        (
+            "SUM(LINEST(D1:D5,A1:B5))",
+            5 * (ROW + 2 * number),
+            "SUM(LINEST(D1:D6,A1:B6))",
+        ),
+        (
+            "SUM(TREND(D1:D2,A1:A2,A1:A5))",
+            five,
+            "SUM(TREND(D1:D2,A1:A2,A1:A6))",
+        ),
+        // The numbers counted up when no x is given are a row for each y.
+        ("SUM(TREND(D1:E2))", 4 * (ROW + number), "SUM(TREND(D1:E3))"),
+    ]);
+}
