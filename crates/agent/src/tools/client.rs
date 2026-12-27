@@ -2,10 +2,13 @@ use crate::tools::approval_text::shown_text;
 
 const VERSION_CHARS: usize = 16;
 
-const KNOWN: [(&str, &str); 5] = [
+const KNOWN: [(&str, &str); 8] = [
     ("claude-code", "Claude Code"),
     ("gemini", "Gemini CLI"),
+    ("gemini-cli", "Gemini CLI"),
+    ("gemini-cli-mcp-client", "Gemini CLI"),
     ("codex", "Codex"),
+    ("codex-mcp-client", "Codex"),
     ("opencode", "OpenCode"),
     ("grok", "Grok"),
 ];
@@ -13,10 +16,10 @@ const KNOWN: [(&str, &str); 5] = [
 // The client names itself in the MCP handshake, so the text is untrusted: control and
 // format characters are escaped and the length is capped. Known clients get their usual name.
 pub fn client_label(name: &str, version: &str) -> Option<String> {
-    let lowered = name.to_lowercase().replace([' ', '_'], "-");
+    let lowered = name.trim().to_lowercase().replace([' ', '_'], "-");
     let friendly = KNOWN
         .iter()
-        .find(|(key, _)| lowered.contains(key))
+        .find(|(key, _)| lowered == *key)
         .map(|(_, friendly)| (*friendly).to_string());
     let shown_name = friendly.unwrap_or_else(|| shown_text(name.trim()));
     if shown_name.trim().is_empty() {
