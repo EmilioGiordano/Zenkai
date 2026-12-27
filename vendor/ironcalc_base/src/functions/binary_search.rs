@@ -127,45 +127,41 @@ pub(crate) fn binary_search_descending_or_greater(
     Some(n - r - 1)
 }
 
-/// Old style binary search. `order` is -1, 0 or 1. Returns the index of the matching element or the
-/// largest element smaller than the target, and None if the target is smaller than every element.
-pub(crate) fn old_binary_search(n: usize, mut order: impl FnMut(usize) -> i32) -> Option<usize> {
-    // We apply binary search leftmost for value in the array
-    let mut l: usize = 0;
-    let mut r = n;
-    while l < r {
-        let m = (l + r) / 2;
-        match order(m) {
-            -1 => {
-                l = m + 1;
-            }
-            1 => {
-                r = m;
-            }
-            _ => {
-                return Some(m);
-            }
-        }
-    }
-    // Now l points to the leftmost element
-    l.checked_sub(1)
+#[derive(Clone, Copy)]
+pub(crate) enum Order {
+    Ascending,
+    Descending,
 }
 
-/// Old style binary search in descending order. Returns the index of the last element that is not
-/// smaller than the target, and None when there is none.
-pub(crate) fn old_binary_search_descending(
+/// Binary search of VLOOKUP, HLOOKUP, LOOKUP and MATCH for the last of `n` values that is not past
+/// the target in the given order. As Excel, it passes over the values that cannot be compared with
+/// the target: `probe` gives the first one from an index and before another that can, and how it
+/// compares.
+pub(crate) fn find_sorted(
     n: usize,
-    mut order: impl FnMut(usize) -> i32,
+    order: Order,
+    mut probe: impl FnMut(usize, usize) -> Option<(usize, i32)>,
 ) -> Option<usize> {
-    let mut l: usize = 0;
+    let mut found = None;
+    let mut l = 0;
     let mut r = n;
     while l < r {
         let m = (l + r) / 2;
-        if order(m) >= 0 {
-            l = m + 1;
-        } else {
+        let Some((probed, compared)) = probe(m, r) else {
             r = m;
+            continue;
+        };
+        let is_past = match order {
+            Order::Ascending if compared == 0 => return Some(probed),
+            Order::Ascending => compared > 0,
+            Order::Descending => compared < 0,
+        };
+        if is_past {
+            r = m;
+        } else {
+            found = Some(probed);
+            l = probed + 1;
         }
     }
-    l.checked_sub(1)
+    found
 }

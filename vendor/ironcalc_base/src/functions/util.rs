@@ -340,7 +340,24 @@ impl<'v> From<&'v CalcResult> for ValueRef<'v> {
     }
 }
 
+/// The types that a sorted search compares, each only with itself.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ValueKind {
+    Number,
+    Text,
+    Boolean,
+}
+
 impl<'v> ValueRef<'v> {
+    pub(crate) fn kind(&self) -> Option<ValueKind> {
+        match self {
+            ValueRef::Number(_) => Some(ValueKind::Number),
+            ValueRef::Text(_) => Some(ValueKind::Text),
+            ValueRef::Boolean(_) => Some(ValueKind::Boolean),
+            ValueRef::Blank | ValueRef::Other => None,
+        }
+    }
+
     /// The value of a cell that needs no evaluation, as `Model::get_cell_value` gives it.
     pub(crate) fn of_cell(cell: &'v Cell, shared_strings: &'v [String]) -> ValueRef<'v> {
         match cell {

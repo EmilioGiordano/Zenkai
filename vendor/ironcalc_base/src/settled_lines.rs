@@ -144,6 +144,24 @@ impl Model<'_> {
             })
     }
 
+    /// The values of the cells there are in `vector`, which is settled, with their offsets.
+    pub(crate) fn values_in(
+        &self,
+        vector: Vector,
+    ) -> impl Iterator<Item = (usize, ValueRef<'_>)> + '_ {
+        let strings = &self.workbook.shared_strings;
+        let (first, last) = vector.corners();
+        self.workbook
+            .worksheets
+            .get(vector.sheet() as usize)
+            .into_iter()
+            .flat_map(move |worksheet| worksheet.sheet_data.iter_between(first, last))
+            .filter_map(move |(row, column, cell)| {
+                let offset = vector.offset_of((vector.sheet(), row, column))?;
+                Some((offset as usize, ValueRef::of_cell(cell, strings)))
+            })
+    }
+
     /// The offset of the first or last cell of `vector`, which is settled, that passes `matches`.
     /// The values are compared where they are stored.
     pub(crate) fn settled_position(

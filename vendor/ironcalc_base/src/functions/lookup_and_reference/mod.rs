@@ -13,10 +13,10 @@ use crate::{
     utils::ParsedReference,
 };
 
-use super::binary_search::{old_binary_search, old_binary_search_descending};
+use super::binary_search::Order;
 use super::one_value::{gives_a_list, may_give_several_areas};
 use super::searched_line::{BetweenSearches, SearchedLine};
-use super::util::{compare_lookup_values, exact_matcher, wildcard_matcher};
+use super::util::{exact_matcher, wildcard_matcher};
 
 mod address_areas;
 mod choosecols_chooserows;
@@ -189,13 +189,11 @@ fn between_searches(values: &[&CalcResult]) -> BetweenSearches {
 fn lookup_index(
     model: &Model,
     lookup_value: &CalcResult,
-    line: &SearchedLine,
+    line: &mut SearchedLine,
     is_sorted: bool,
 ) -> Option<usize> {
     if is_sorted {
-        old_binary_search(line.length(), |index| {
-            compare_lookup_values(&line.value(model, index), lookup_value)
-        })
+        line.find_sorted(model, lookup_value, Order::Ascending)
     } else {
         let result_matches = match lookup_value {
             CalcResult::String(s) => wildcard_matcher(s),
@@ -621,10 +619,9 @@ impl<'a> Model<'a> {
             Some(line) => line,
             None => line.insert(self.as_vector(match_range, BetweenSearches::Nothing, cell)?),
         };
-        let order = |index| compare_lookup_values(&line.value(self, index), target);
 
         Ok(match match_type {
-            -1 => old_binary_search_descending(line.length(), order),
+            -1 => line.find_sorted(self, target, Order::Descending),
             0 => {
                 // We apply linear search
                 let result_matches = if let CalcResult::String(s) = target {
@@ -634,7 +631,7 @@ impl<'a> Model<'a> {
                 };
                 line.position(self, SearchFrom::First, &*result_matches)
             }
-            _ => old_binary_search(line.length(), order),
+            _ => line.find_sorted(self, target, Order::Ascending),
         })
     }
 
@@ -782,7 +779,7 @@ impl<'a> Model<'a> {
             // Vector form: search the lookup vector, return from the result
             // vector at the same position.
             let value = self.evaluate_node_in_context(&args[1], cell);
-            let lookup_vector = match self.as_vector(&value, between, cell) {
+            let mut lookup_vector = match self.as_vector(&value, between, cell) {
                 Ok(line) => line,
                 Err(error) => return error,
             };
@@ -791,7 +788,8 @@ impl<'a> Model<'a> {
                 if targets[0].is_error() {
                     return targets[0].clone();
                 }
-                let Some(position) = lookup_index(model, &targets[0], &lookup_vector, true) else {
+                let Some(position) = lookup_index(model, &targets[0], &mut lookup_vector, true)
+                else {
                     return not_found();
                 };
                 if result_vector.is_none() {

@@ -113,31 +113,51 @@ mod whole {
         )
     }
 
-    // MATCH with 1, and VLOOKUP, HLOOKUP and LOOKUP.
-    pub(super) fn ascending(value: &CalcResult, list: &List) -> Found {
+    // Passes over the values of another type than the one looked up.
+    fn sorted(value: &CalcResult, list: &List, is_past: impl Fn(i32) -> bool) -> Option<usize> {
+        let zero = CalcResult::Number(0.0);
+        let value = match value {
+            CalcResult::EmptyCell => &zero,
+            _ => value,
+        };
+        let is_comparable = |index: &usize| {
+            std::mem::discriminant(list.get(*index)) == std::mem::discriminant(value)
+        };
+        let comparable: Vec<usize> = (0..list.read.len()).filter(is_comparable).collect();
+        let mut found = None;
         let (mut l, mut r) = (0_usize, list.length);
         while l < r {
             let m = (l + r) / 2;
-            match compare_lookup_values(list.get(m), value) {
-                -1 => l = m + 1,
-                1 => r = m,
-                _ => return Found::At(m),
+            let next = comparable.iter().find(|index| (m..r).contains(index));
+            let Some(probed) = next.copied() else {
+                r = m;
+                continue;
+            };
+            let order = compare_lookup_values(list.get(probed), value);
+            if is_past(order) {
+                r = m;
+                continue;
             }
+            found = Some(probed);
+            l = probed + 1;
         }
-        l.checked_sub(1).into()
+        found
+    }
+
+    // MATCH with 1, and VLOOKUP, HLOOKUP and LOOKUP.
+    pub(super) fn ascending(value: &CalcResult, list: &List) -> Found {
+        // The search ends at the first equal value it probes, not at the last of them.
+        let equal = std::cell::Cell::new(false);
+        let found = sorted(value, list, |order| {
+            let is_past = equal.get() || order > 0;
+            equal.set(equal.get() || order == 0);
+            is_past
+        });
+        found.into()
     }
 
     pub(super) fn descending(value: &CalcResult, list: &List) -> Found {
-        let (mut l, mut r) = (0_usize, list.length);
-        while l < r {
-            let m = (l + r) / 2;
-            if compare_lookup_values(list.get(m), value) >= 0 {
-                l = m + 1;
-            } else {
-                r = m;
-            }
-        }
-        l.checked_sub(1).into()
+        sorted(value, list, |order| order < 0).into()
     }
 
     // MATCH with 0, and VLOOKUP and HLOOKUP with FALSE.

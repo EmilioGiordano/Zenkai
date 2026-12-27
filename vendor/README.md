@@ -756,6 +756,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formulas that may spill are being ordered, since the results read between two searches may spill.
   Needs the lookup index, range totals, spill order and incremental recalculation patches. Tests:
   `src/test/test_lookup_probes.rs`, `src/test/test_binary_search.rs`, `src/settled_lines.rs`.
+- VLOOKUP, HLOOKUP, LOOKUP and MATCH (match types 1 and -1) search sorted values passing over
+  blanks, errors and values of another type than the one searched, as Excel does; a blank
+  searched counts as 0 (#1089). Upstream compared a blank as 0, "" or FALSE, so a range longer than
+  its data gave its last blank (`find_sorted` in `src/functions/binary_search.rs`). Tests in
+  `src/test/lookup_and_reference/test_sorted_lookups.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
   step, so a sparse selection clears only the cells it holds instead of every cell of its
   box; an array formula may span areas as long as it lies inside the given bounds
