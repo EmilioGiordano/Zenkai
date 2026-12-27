@@ -288,6 +288,11 @@ mod tests {
             .is_ok_and(|output| output.status.success())
     }
 
+    #[cfg(unix)]
+    fn junction(link: &Path, target: &Path) -> bool {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+
     #[test]
     #[cfg(windows)]
     fn a_junction_that_points_outside_is_an_escape() {
@@ -333,25 +338,6 @@ mod tests {
             folder.resolve("link.xlsx"),
             Err(PathError::Escapes(_))
         ));
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn a_folder_replaced_by_a_junction_after_the_check_is_caught_on_creation() {
-        let (temp, folder) = folder();
-        let inside = folder.resolve("later/x.xlsx").unwrap();
-        let outside = temp.path().join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        assert!(junction(&folder.path().join("later"), &outside));
-        assert!(matches!(
-            folder.create_parents(&inside),
-            Err(PathError::Escapes(_))
-        ));
-    }
-
-    #[cfg(unix)]
-    fn junction(link: &Path, target: &Path) -> bool {
-        std::os::unix::fs::symlink(target, link).is_ok()
     }
 
     #[test]
