@@ -130,6 +130,8 @@ mod move_copy;
 #[cfg(test)]
 mod move_copy_paths;
 #[cfg(test)]
+mod moved_sheet_paths;
+#[cfg(test)]
 mod multi_area_paths;
 #[cfg(test)]
 mod name_box_paths;
