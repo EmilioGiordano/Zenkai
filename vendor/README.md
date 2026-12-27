@@ -86,6 +86,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   fill, alignment, border); Excel refuses a file with them in another
   (`src/export/dxfs_styles.rs`). Test: `a_rule_format_is_written_in_the_order_excel_asks_for`
   in that file.
+- Each side of the border of a `<dxf>` is read, applied and written on its own: one it does not
+  write leaves the side of the cell, an empty one takes it away; `style="none"` is no line, in
+  cells too (`DxfBorder` in `src/types.rs` and `src/styles.rs` of `ironcalc_base`,
+  `src/import/styles.rs`, `src/export/styles_util.rs`). Test:
+  `test_each_side_of_a_rule_border_is_decided_on_its_own` in `tests/test.rs`.
 - A data bar keeps the lengths, border, direction, axis and colours of its extension, and is
   written with them (`src/import/conditional_formatting.rs`,
   `src/export/conditional_formatting.rs`). Needs `DataBarLook` in `ironcalc_base`

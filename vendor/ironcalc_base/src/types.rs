@@ -745,9 +745,29 @@ pub struct DxfFont {
 pub struct Dxf {
     pub font: Option<DxfFont>,
     pub fill: Option<Fill>,
-    pub border: Option<Border>,
+    pub border: Option<DxfBorder>,
     pub num_fmt: Option<NumFmt>,
     pub alignment: Option<Alignment>,
+}
+
+/// The border of a [Dxf]. A side that is `None` stays as it was.
+#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Clone, Default)]
+pub struct DxfBorder {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<DxfBorderSide>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right: Option<DxfBorderSide>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top: Option<DxfBorderSide>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<DxfBorderSide>,
+}
+
+#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Clone)]
+pub enum DxfBorderSide {
+    /// Written without a line: it takes away the one that was there.
+    Empty,
+    Line(BorderItem),
 }
 
 #[derive(Encode, Decode, Debug, PartialEq, Clone)]
