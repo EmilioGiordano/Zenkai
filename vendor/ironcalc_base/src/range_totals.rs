@@ -112,6 +112,7 @@ pub(crate) struct RangeTotals {
     oldest: VecDeque<Anchor>,
     last_rows: HashMap<u32, i32>,
     final_lines: FinalLines,
+    lists_pending: bool,
     // Tells a reading that a spill wrote cells while it ran.
     forgotten: u64,
     #[cfg(test)]
@@ -127,6 +128,7 @@ impl RangeTotals {
             oldest: VecDeque::new(),
             last_rows: HashMap::new(),
             final_lines: FinalLines::default(),
+            lists_pending: false,
             forgotten: 0,
             #[cfg(test)]
             row_walks: 0,
@@ -136,11 +138,19 @@ impl RangeTotals {
     pub(crate) fn start(&mut self) {
         self.forget();
         self.active = self.enabled;
+        self.lists_pending = false;
+    }
+
+    /// As [`RangeTotals::start`] when `Model::cells` has every formula left to evaluate.
+    pub(crate) fn start_incremental(&mut self) {
+        self.start();
+        self.lists_pending = self.active;
     }
 
     pub(crate) fn finish(&mut self) {
         self.forget();
         self.active = false;
+        self.lists_pending = false;
     }
 
     // A spill writes or clears cells a total may have read.
@@ -161,8 +171,8 @@ impl RangeTotals {
         self.enabled
     }
 
-    pub(crate) fn is_active(&self) -> bool {
-        self.active
+    pub(crate) fn lists_pending(&self) -> bool {
+        self.lists_pending
     }
 
     /// Changes each time a spill writes cells.

@@ -84,10 +84,10 @@ impl Model<'_> {
         is_final
     }
 
-    // Between full evaluations `cells` has every formula left to evaluate, and no array is one of
-    // them. Reading it is cheaper than reading more cells than it has.
+    // In an incremental evaluation `cells` has every formula left to evaluate, and an array among
+    // them ends in a full one. Reading it is cheaper than reading more cells than it has.
     fn lists_what_is_pending(&self, cells: i32) -> bool {
-        self.settled && self.range_totals.is_active() && self.cells.len() as i64 <= i64::from(cells)
+        self.range_totals.lists_pending() && self.cells.len() as i64 <= i64::from(cells)
     }
 
     fn has_only_final_cells(&self, vector: Vector) -> bool {
@@ -315,7 +315,7 @@ mod tests {
             model._set(&format!("A{row}"), &format!("={row}"));
         }
         model.evaluate();
-        model.range_totals.start();
+        model.range_totals.start_incremental();
         model.cells.insert((0, 7, 1), CellState::Pending);
         model.cells.insert((0, 7, 2), CellState::Pending);
         assert!(!model.holds_final_values(rows(1, 50)));
@@ -327,5 +327,16 @@ mod tests {
         // Fewer cells than are pending are read themselves.
         assert!(model.holds_final_values(rows(7, 7)));
         assert_eq!(model.range_totals.final_lines().walks, 1);
+    }
+
+    #[test]
+    fn a_formula_never_evaluated_is_found_when_none_is_listed_as_pending() {
+        let mut model = new_empty_model();
+        model._set("A1", "1");
+        model.evaluate();
+        model._set("A2", "=A1+1");
+        assert!(model.cells.is_empty() && model.settled);
+        model.range_totals.start();
+        assert!(!model.holds_final_values(rows(1, 50)));
     }
 }
