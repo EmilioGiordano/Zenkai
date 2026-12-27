@@ -1,7 +1,7 @@
 // The fonts inside a text of the shared list, which the model does not hold (#971).
 #![allow(clippy::unwrap_used)]
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::{Format, Workbook as Source};
@@ -107,4 +107,39 @@ fn a_text_typed_like_one_of_the_shared_list_with_a_word_in_bold_is_plain() {
         save(&book, &path);
         assert_eq!(item(&path, 1, "C1"), PLAIN, "written whole: {whole}");
     }
+}
+
+// Gives B1 of the first sheet the letters of A1, held by the cell itself.
+fn hold_the_letters_in_b1(path: &Path) {
+    let bytes = std::fs::read(path).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content).unwrap();
+        if entry.name() == "xl/worksheets/sheet1.xml" {
+            let cell = format!(r#"</c><c r="B1" t="inlineStr"><is><t>{LETTERS}</t></is></c>"#);
+            let sheet = String::from_utf8(content).unwrap();
+            content = sheet.replacen("</c>", &cell, 1).into_bytes();
+        }
+        writer
+            .start_file(entry.name(), zip::write::FileOptions::default())
+            .unwrap();
+        writer.write_all(&content).unwrap();
+    }
+    std::fs::write(path, writer.finish().unwrap().into_inner()).unwrap();
+}
+
+#[test]
+fn a_plain_text_held_by_its_cell_does_not_take_the_fonts_of_the_shared_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    hold_the_letters_in_b1(&path);
+    let before = item(&path, 1, "A1");
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(book.input(FIRST, at("B1")), LETTERS);
+    write_whole(&mut book, &path);
+    assert_eq!(item(&path, 1, "B1"), PLAIN);
+    assert_eq!(item(&path, 1, "A1"), before);
 }

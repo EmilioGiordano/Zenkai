@@ -464,7 +464,7 @@ fn read_phases<R: Read + Seek>(
     tracing::info_span!("open_fill")
         .in_scope(|| {
             guarded(|| {
-                let filled = assemble::fill(&mut workbook, cells, converted)?;
+                let filled = assemble::fill(&mut workbook, cells, converted, &shared.runs)?;
                 layout.shared_formulas = filled.shared_formulas;
                 layout.text_runs = shared.runs;
                 layout.text_runs.extend(filled.text_runs);

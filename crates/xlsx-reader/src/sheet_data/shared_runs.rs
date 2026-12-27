@@ -100,7 +100,12 @@ fn read_text(reader: &mut Reader<&[u8]>) -> Option<String> {
             }
             Event::GeneralRef(reference) => text.push(resolve_reference(&reference).ok()?),
             Event::End(_) => return Some(decode_xlsx_escapes(&text)),
-            _ => return None,
+            Event::Start(inner) => {
+                reader.read_to_end(inner.name()).ok()?;
+            }
+            Event::Eof => return None,
+            // What is left out here makes the letters differ if the importer reads it.
+            _ => {}
         }
     }
 }
@@ -153,7 +158,15 @@ mod tests {
             let kept = format!("<r><rPr><i/></rPr><t>{written}</t></r>");
             assert_eq!(runs(&item(text)), [(0, kept)], "{text}");
         }
-        assert_eq!(runs(&item("a<!-- cut -->b")), []);
+    }
+
+    #[test]
+    fn an_odd_item_does_not_take_the_fonts_of_the_others() {
+        for odd in ["a<![CDATA[b]]>", "a<x>b</x>c", "a<!-- cut -->b", "a<?p?>b"] {
+            let item = format!("<si><r><rPr><i/></rPr><t>{odd}</t></r></si>");
+            let xml = format!("<sst>{item}<si>{BOLD}</si></sst>");
+            assert_eq!(runs(&xml).last(), Some(&(1, BOLD.to_string())), "{odd}");
+        }
     }
 
     #[test]
