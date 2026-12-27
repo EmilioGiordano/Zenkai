@@ -236,6 +236,10 @@ impl<'a> Model<'a> {
             );
         }
 
+        if let Err(error) = self.room_for_array(rows, columns, cell) {
+            return error;
+        }
+        let held = self.live_bytes;
         // Only what the result holds counts: the arguments were limited when they were built.
         let mut bytes: usize = 0;
         let mut result = Vec::with_capacity(rows);
@@ -255,6 +259,7 @@ impl<'a> Model<'a> {
                 } else {
                     compute(self, &elements).unwrap_or_else(|failed| ArrayNode::Error(failed.error))
                 };
+                self.live_bytes = held;
                 bytes += BYTES_PER_ELEMENT;
                 if let ArrayNode::String(text) = &node {
                     bytes += text.len();

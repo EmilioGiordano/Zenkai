@@ -42,7 +42,7 @@ use crate::{
 };
 
 use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
-use crate::array_room::MAX_ARRAY_BYTES;
+use crate::array_room::{array_too_large, MAX_ARRAY_BYTES};
 use crate::cf_runs::CfSheet;
 use crate::circles::OpenedValues;
 use crate::criteria_ranges::CriteriaRanges;
@@ -251,6 +251,9 @@ pub struct Model<'a> {
     pub(crate) last_lambda_id: usize,
     pub(crate) lambda_use: LambdaUse,
     pub(crate) max_array_bytes: usize,
+    /// What the arrays of the formula being evaluated take now. A cell it reads has its own. A
+    /// function that is done with an argument before the next one, or with a step, sets it back.
+    pub(crate) live_bytes: usize,
     /// The list of cells that might spill
     pub(crate) spill_cells: Vec<CellReferenceIndex>,
     /// The cells left out of `spill_cells` that spilled all the same.
@@ -1569,6 +1572,7 @@ impl<'a> Model<'a> {
         if bytes > MAX_TEXT_ARRAY_BYTES {
             return Err(too_large());
         }
+        self.room_for_array(rows as usize, columns as usize, cell)?;
         // Within the limit above. A row that grows would reserve four elements for a single one.
         let mut result = Vec::with_capacity(rows as usize);
         for r in left.row..=right.row {
@@ -1587,7 +1591,11 @@ impl<'a> Model<'a> {
                         if bytes > MAX_TEXT_ARRAY_BYTES {
                             return Err(too_large());
                         }
-                        ArrayNode::String(s)
+                        let text = ArrayNode::String(s);
+                        if !self.has_room_for_text(&text) {
+                            return Err(array_too_large(cell));
+                        }
+                        text
                     }
                     CalcResult::Error { error, .. } => ArrayNode::Error(error),
                     CalcResult::EmptyCell | CalcResult::EmptyArg => ArrayNode::Empty,
@@ -1775,7 +1783,11 @@ impl<'a> Model<'a> {
                                 "Spill would exceed worksheet bounds".to_string(),
                             )
                         } else {
-                            match self.evaluate_range(left, right, cell_reference) {
+                            // Not of the formula that reads this cell, if one does.
+                            let outer_bytes = std::mem::take(&mut self.live_bytes);
+                            let array = self.evaluate_range(left, right, cell_reference);
+                            self.live_bytes = outer_bytes;
+                            match array {
                                 Ok(array) => CalcResult::Array(array),
                                 Err(error) => error,
                             }
@@ -2030,6 +2042,7 @@ impl<'a> Model<'a> {
             last_lambda_id: 0,
             lambda_use: LambdaUse::default(),
             max_array_bytes: MAX_ARRAY_BYTES,
+            live_bytes: 0,
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),

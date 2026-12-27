@@ -96,7 +96,9 @@ impl<'a> Model<'a> {
         mode: SubTotalMode,
     ) -> Result<Vec<f64>, CalcResult> {
         let mut result: Vec<f64> = Vec::new();
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held + size_of_val(result.as_slice());
             match arg.without_parentheses() {
                 Node::FunctionKind {
                     kind: Function::Subtotal,
@@ -350,7 +352,9 @@ impl<'a> Model<'a> {
         mode: SubTotalMode,
     ) -> CalcResult {
         let mut counta = 0;
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match arg.without_parentheses() {
                 Node::FunctionKind {
                     kind: Function::Subtotal,
@@ -426,7 +430,9 @@ impl<'a> Model<'a> {
         mode: SubTotalMode,
     ) -> CalcResult {
         let mut count = 0;
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match arg.without_parentheses() {
                 Node::FunctionKind {
                     kind: Function::Subtotal,

@@ -110,7 +110,8 @@ impl<'a> Model<'a> {
             self.noted_cell = self.cell_named_by(node, cell);
             return value;
         };
-        let value = match kind {
+        let held = self.live_bytes;
+        let mut value = match kind {
             Function::If => self.if_reading(args, cell, Self::evaluate_noting_cell),
             Function::Ifs => self.ifs_reading(args, cell, Self::evaluate_noting_cell),
             Function::Switch => self.switch_reading(args, cell, Self::evaluate_noting_cell),
@@ -124,6 +125,7 @@ impl<'a> Model<'a> {
             }
             _ => return self.evaluate_node_in_context(node, cell),
         };
+        self.leave_only(held, &mut value, cell);
         self.count_work_of(&value);
         value
     }

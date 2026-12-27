@@ -13,7 +13,9 @@ impl<'a> Model<'a> {
         cell: CellReferenceIndex,
     ) -> Result<Vec<f64>, CalcResult> {
         let mut values = Vec::new();
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held + size_of_val(values.as_slice());
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Range { left, right } => {
                     values.extend(self.numbers_from_range(left, right, cell)?)

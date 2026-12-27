@@ -282,6 +282,7 @@ impl Model<'_> {
         cell: CellReferenceIndex,
     ) -> CalcResult {
         let outer = std::mem::take(&mut self.lambda_use.formula);
+        let outer_bytes = std::mem::take(&mut self.live_bytes);
         let first_lambda = self.last_lambda_id;
         let first_variable = self.last_variable_id;
         let result = self.evaluate_node_in_context(node, cell);
@@ -289,6 +290,7 @@ impl Model<'_> {
         // A node keeps an id in 32 bits, which the calls of many cells together could pass.
         self.last_variable_id = first_variable;
         let formula = std::mem::replace(&mut self.lambda_use.formula, outer);
+        self.live_bytes = outer_bytes;
         match formula.refusal {
             Some(reason) if formula.is_definition_refused => {
                 CalcResult::new_error(Error::NUM, cell, reason.to_string())

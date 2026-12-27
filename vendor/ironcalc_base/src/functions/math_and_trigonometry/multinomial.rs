@@ -26,7 +26,9 @@ impl<'a> Model<'a> {
 
         let mut values: Vec<u64> = Vec::new();
 
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held + size_of_val(values.as_slice());
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(v) => {
                     if v < 0.0 {

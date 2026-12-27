@@ -976,16 +976,17 @@ impl<'a> Model<'a> {
             }
             Ok(NumberOrArray::Array(index_array)) => {
                 let columns = index_array.first().map_or(0, Vec::len);
-                let mut room = match self.room_for_array(index_array.len(), columns, cell) {
-                    Ok(room) => room,
-                    Err(error) => return error,
-                };
+                if let Err(error) = self.room_for_array(index_array.len(), columns, cell) {
+                    return error;
+                }
                 let mut result = Vec::with_capacity(index_array.len());
                 for index_row in &index_array {
                     let mut row = Vec::with_capacity(index_row.len());
                     for index in index_row {
+                        let held = self.live_bytes;
                         let node = self.choose_element(args, index, cell);
-                        if !room.fits(&node) {
+                        self.live_bytes = held;
+                        if !self.has_room_for_text(&node) {
                             return array_too_large(cell);
                         }
                         row.push(node);

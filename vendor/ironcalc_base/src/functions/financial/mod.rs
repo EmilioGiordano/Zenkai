@@ -814,8 +814,10 @@ impl<'a> Model<'a> {
         if rate.is_error() {
             return rate;
         }
-        let mut values = Vec::new();
+        let mut values: Vec<f64> = Vec::new();
+        let held = self.live_bytes;
         for arg in &args[1..] {
+            self.live_bytes = held + size_of_val(values.as_slice());
             match self.evaluate_argument(arg, cell) {
                 CalcResult::Number(value) => values.push(value),
                 CalcResult::Range { left, right } => {

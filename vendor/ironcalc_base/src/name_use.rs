@@ -181,7 +181,9 @@ impl Model<'_> {
         node: &Node,
         cell: CellReferenceIndex,
     ) -> CalcResult {
-        let value = self.evaluate_node_uncounted(node, cell);
+        let held = self.live_bytes;
+        let mut value = self.evaluate_node_uncounted(node, cell);
+        self.leave_only(held, &mut value, cell);
         self.count_work_of(&value);
         value
     }

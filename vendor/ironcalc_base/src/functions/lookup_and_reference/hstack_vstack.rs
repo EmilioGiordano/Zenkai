@@ -78,6 +78,7 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
 
+        let held = self.live_bytes;
         let mut arrays: Vec<Vec<Vec<ArrayNode>>> = Vec::with_capacity(args.len());
         for arg in args {
             match self.eval_to_array(arg, cell) {
@@ -97,6 +98,8 @@ impl<'a> Model<'a> {
         }
 
         let num_rows = arrays.iter().map(Vec::len).sum();
+        // The rows are moved into the result.
+        self.live_bytes = held;
         let mut room = match self.room_for_array(num_rows, max_cols, cell) {
             Ok(room) => room,
             Err(error) => return error,

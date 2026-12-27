@@ -25,6 +25,7 @@ fn text_of(expression: &str, limit: Option<usize>) -> String {
     }
     model._set("H1", &format!("={expression}"));
     model.evaluate();
+    assert_eq!(model.live_bytes, 0, "{expression} leaves bytes counted");
     model._get_text("H1")
 }
 
@@ -244,6 +245,7 @@ fn the_cells_that_spill_a_range_leave_nothing_behind() {
         model._set(&format!("{column}1"), "=$C$1:$C$3");
     }
     model.evaluate();
+    assert_eq!(model.live_bytes, 0);
     assert_eq!(model._get_text("A1"), "66");
 }
 

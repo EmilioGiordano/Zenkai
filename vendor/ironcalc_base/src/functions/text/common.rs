@@ -295,7 +295,9 @@ fn search(re: &Regex, text: &str, start: usize) -> Option<i32> {
 impl<'a> Model<'a> {
     pub(crate) fn fn_concat(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let mut result = LimitedText::default();
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::String(value) => result.push(&value),
                 // Once the text is too long only an error argument still matters.
@@ -1001,7 +1003,9 @@ impl<'a> Model<'a> {
                 RangeWalk::Every
             }
         };
+        let held = self.live_bytes;
         for arg in &args[2..] {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(_) if joined.is_too_long() => {}
                 CalcResult::Number(value) => join(&mut joined, &number_text(value)),
@@ -1130,7 +1134,9 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let mut result = LimitedText::default();
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             let text = match self.get_string(arg, cell) {
                 Ok(s) => s,
                 Err(error) => return error,

@@ -64,6 +64,11 @@ impl<'a> Model<'a> {
         let num_rows = data.len();
         let num_cols = data[0].len();
 
+        if let Err(error) = self.room_for_array(num_rows, num_cols, cell) {
+            return error;
+        }
+        // The result, and not the accumulated value, which each step replaces.
+        let mut held = self.live_bytes;
         let mut accumulator = if has_initial {
             let init = self.evaluate_node_in_context(&args[0], cell);
             if init.is_error() {
@@ -74,10 +79,6 @@ impl<'a> Model<'a> {
             array_node_to_calc_result(&data[0][0], cell)
         };
 
-        let mut room = match self.room_for_array(num_rows, num_cols, cell) {
-            Ok(room) => room,
-            Err(error) => return error,
-        };
         let mut result = vec![vec![ArrayNode::Empty; num_cols]; num_rows];
 
         // When no initial value, the first element seeds the accumulator and its
@@ -85,9 +86,10 @@ impl<'a> Model<'a> {
         let mut start_col = 0;
         if !has_initial {
             let node = calc_result_to_array_node(accumulator.clone());
-            if !room.fits(&node) {
+            if !self.has_room_for_text(&node) {
                 return array_too_large(cell);
             }
+            held = self.live_bytes;
             result[0][0] = node;
             start_col = 1;
         }
@@ -101,13 +103,16 @@ impl<'a> Model<'a> {
                     vec![accumulator, current],
                     cell,
                 );
+                self.leave_only(held, &mut accumulator, cell);
                 if accumulator.is_error() {
                     return accumulator;
                 }
                 let node = calc_result_to_array_node(accumulator.clone());
-                if !room.fits(&node) {
+                let before = self.live_bytes;
+                if !self.has_room_for_text(&node) {
                     return array_too_large(cell);
                 }
+                held += self.live_bytes - before;
                 result[i][j] = node;
             }
         }
