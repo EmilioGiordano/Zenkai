@@ -47,6 +47,8 @@ mod areas;
 #[cfg(test)]
 mod autofit_paths;
 #[cfg(test)]
+mod background_copy_paths;
+#[cfg(test)]
 mod busy_pill_paths;
 #[cfg(test)]
 mod calm_panels_paths;
