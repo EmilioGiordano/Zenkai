@@ -3,10 +3,10 @@
 #![allow(clippy::unwrap_used)]
 
 use std::fs::{File, create_dir_all};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use rust_xlsxwriter::{DocProperties, Url, Workbook as Source};
+use rust_xlsxwriter::{DocProperties, Formula, Url, Workbook as Source};
 use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, SheetId};
 
@@ -152,4 +152,69 @@ fn links_read_from_the_base_of_the_workbook_do_not_change() {
     let book = open_xlsx(&file).unwrap().workbook;
     save(&book, &copy, SaveTarget::Copy);
     assert_eq!(targets(&copy), ["Book.xlsx"]);
+}
+
+const LINK: &str = "xl/externalLinks/externalLink1.xml";
+const LINK_RELS: &str = "xl/externalLinks/_rels/externalLink1.xml.rels";
+
+// With a formula that reads the workbook `target`, which the library cannot write.
+fn book_reading_another(path: &Path, base: &str, target: &str) {
+    create_dir_all(path.parent().unwrap()).unwrap();
+    let mut book = Source::new();
+    book.set_properties(&DocProperties::new().set_hyperlink_base(base));
+    let formula = Formula::new("=[1]Sheet1!A1").set_result("5");
+    book.add_worksheet().write_formula(0, 0, formula).unwrap();
+    let bytes = book.save_to_buffer().unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut written = zip::ZipWriter::new(File::create(path).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let mut text = String::new();
+        entry.read_to_string(&mut text).unwrap();
+        for (before, added) in [
+            (
+                "</Types>",
+                r#"<Override PartName="/xl/externalLinks/externalLink1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/>"#,
+            ),
+            (
+                "<calcPr",
+                r#"<externalReferences><externalReference r:id="rId99"/></externalReferences>"#,
+            ),
+        ] {
+            text = text.replace(before, &format!("{added}{before}"));
+        }
+        if entry.name() == "xl/_rels/workbook.xml.rels" {
+            text = text.replace(
+                "</Relationships>",
+                r#"<Relationship Id="rId99" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink" Target="externalLinks/externalLink1.xml"/></Relationships>"#,
+            );
+        }
+        written.start_file(entry.name(), options).unwrap();
+        written.write_all(text.as_bytes()).unwrap();
+    }
+    let rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" Target="{target}" TargetMode="External"/></Relationships>"#
+    );
+    let link = r#"<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><externalBook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"><sheetNames><sheetName val="Sheet1"/></sheetNames></externalBook></externalLink>"#;
+    for (name, text) in [(LINK, link), (LINK_RELS, &rels)] {
+        written.start_file(name, options).unwrap();
+        written.write_all(text.as_bytes()).unwrap();
+    }
+    written.finish().unwrap();
+}
+
+#[test]
+fn a_formula_of_a_copy_reads_the_same_workbook() {
+    for base in ["", "C:/base"] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x/from.xlsx");
+        book_reading_another(&file, base, "Book.xlsx");
+        let book = open_xlsx(&file).unwrap().workbook;
+        let copy = dir.path().join("x/sub/copy.xlsx");
+        save(&book, &copy, SaveTarget::Copy);
+        let written = part(&copy, LINK_RELS);
+        assert!(written.contains(r#"Target="../Book.xlsx""#), "{written}");
+        assert_eq!(part(&copy, LINK), part(&file, LINK));
+    }
 }
