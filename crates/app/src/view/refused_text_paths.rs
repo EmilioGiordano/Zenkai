@@ -1,7 +1,7 @@
-use gpui_kit::TestAppContext;
+use gpui_kit::{MouseButton, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_grid::EditMode;
-use zenkai_types::{CellPos, SheetId};
+use zenkai_types::{CellPos, Range, SheetId};
 
 use super::Workspace;
 use super::harness::Harness;
@@ -62,11 +62,20 @@ fn kept_in_a_notice(app: &mut Harness<'_>, text: &str) -> bool {
 
 #[gpui_kit::test]
 fn a_refused_text_stays_in_the_editor(cx: &mut TestAppContext) {
-    let ways: [(&str, Way); 7] = [
+    let ways: [(&str, Way); 11] = [
         ("Enter", |app| app.press("enter")),
         ("Tab", |app| app.press("tab")),
         ("Ctrl+Enter", |app| app.press("ctrl-enter")),
         ("a click on another cell", |app| app.click_center("grid")),
+        ("a double click on another cell", |app| {
+            app.press_grid(MouseButton::Left, 1);
+            app.press_grid(MouseButton::Left, 2);
+        }),
+        ("a right click on another cell", |app| {
+            app.press_grid(MouseButton::Right, 1)
+        }),
+        ("Ctrl+Down", |app| app.press("ctrl-down")),
+        ("Quit", |app| app.dispatch(actions::Quit)),
         ("New sheet", |app| {
             app.update_in_window(|workspace, window, cx| workspace.add_sheet(window, cx))
         }),
@@ -85,12 +94,51 @@ fn a_refused_text_stays_in_the_editor(cx: &mut TestAppContext) {
         leave(&mut app);
         let typed = app.update(|workspace, cx| typed_in(workspace, cx));
         assert!(typed == Some((CellPos::default(), text.clone())), "{way}");
+        let selected = app.update(|workspace, cx| workspace.grid.read(cx).selection().range());
+        assert_eq!(selected, Range::single(CellPos::default()), "{way}");
         assert_eq!(app.input("A1"), "5", "{way}");
         assert_eq!(sheets(&mut app), 1, "{way}");
         assert!(!app.notice_texts().is_empty(), "{way}");
         app.press("escape");
         assert_eq!(app.input("A1"), "5", "{way}");
     }
+}
+
+// C1:C2 is one array formula.
+fn book_with_an_array() -> Workbook {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("array.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    source
+        .add_worksheet()
+        .write_array_formula(0, 2, 1, 2, "{=ROW(A1:A2)}")
+        .unwrap();
+    source.save(&path).unwrap();
+    zenkai_engine::open_xlsx(&path).unwrap().workbook
+}
+
+#[gpui_kit::test]
+fn ctrl_enter_that_would_split_an_array_keeps_the_text_and_the_selection(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with_an_array());
+    app.select("B1:C1");
+    app.type_text("7");
+    app.press("ctrl-enter");
+    let (typed, selected) = app.update(|workspace, cx| {
+        let selected = workspace.grid.read(cx).selection().range();
+        (typed_in(workspace, cx), selected)
+    });
+    assert_eq!(typed, Some((CellPos::parse_a1("B1").unwrap(), "7".into())));
+    assert_eq!(selected, Range::parse_a1("B1:C1").unwrap());
+    assert_eq!(app.input("B1"), "");
+}
+
+#[gpui_kit::test]
+fn ctrl_enter_over_a_whole_array_writes_over_it(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with_an_array());
+    app.select("C1:C2");
+    app.type_text("7");
+    app.press("ctrl-enter");
+    assert_eq!([app.input("C1"), app.input("C2")], ["7", "7"]);
 }
 
 #[gpui_kit::test]
