@@ -8,13 +8,14 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Write};
+use std::sync::Arc;
 
 use ironcalc::base::LostColumns;
 use ironcalc::base::types::{Color, DefaultSizes, Workbook};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
 use zenkai_types::{CellPos, Language, LineAxis, LineOp, SheetZoom};
-use zenkai_xlsx_reader::{ReadError, SheetRenames};
+use zenkai_xlsx_reader::{DocumentDetails, ReadError, SheetRenames};
 
 use crate::carried_moves::{
     DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken, drop_before,
@@ -538,6 +539,8 @@ pub struct Carried {
     losses: u64,
     moves: HashMap<u32, u64>,
     links: CarriedLinks,
+    // For a save that copies no part, even when the file they came from is gone.
+    details: Arc<DocumentDetails>,
 }
 
 impl Carried {
@@ -547,6 +550,17 @@ impl Carried {
 
     pub(crate) fn links(&self) -> &CarriedLinks {
         &self.links
+    }
+
+    pub(crate) fn with_details(self, details: DocumentDetails) -> Carried {
+        Carried {
+            details: Arc::new(details),
+            ..self
+        }
+    }
+
+    pub(crate) fn details(&self) -> &DocumentDetails {
+        &self.details
     }
 
     #[cfg(test)]
@@ -576,6 +590,7 @@ impl Carried {
             losses: 0,
             moves: HashMap::new(),
             links: CarriedLinks::default(),
+            details: Arc::default(),
         }
     }
 

@@ -1,11 +1,13 @@
 use std::fs::File;
-use std::io::{BufReader, Cursor};
+use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ironcalc::base::types::Workbook as Book;
-use zenkai_xlsx_reader::{ReadError, SheetTablePart, list_sheets, workbook_differences};
+use zenkai_xlsx_reader::{
+    DocumentDetails, ReadError, SheetTablePart, document_details, list_sheets, workbook_differences,
+};
 
 pub use zenkai_xlsx_reader::ListedSheet;
 
@@ -69,6 +71,7 @@ pub(crate) struct ReadBeside {
     pub(crate) settings: Vec<SheetSettings>,
     pub(crate) tables: Vec<Option<Vec<SheetTablePart>>>,
     pub(crate) links: CarriedLinks,
+    pub(crate) details: DocumentDetails,
 }
 
 pub(crate) struct FileRead {
@@ -137,6 +140,7 @@ pub(crate) fn read_xlsx_file(
                 settings: read_settings(bytes)?,
                 tables: Vec::new(),
                 links,
+                details: read_details(Cursor::new(bytes)),
             },
             parts: None,
         })
@@ -252,6 +256,13 @@ fn with_rules_cut(mut unsupported: Vec<Unsupported>, sheets: &[usize]) -> Vec<Un
     unsupported
 }
 
+fn read_details<R: Read + Seek>(source: R) -> DocumentDetails {
+    document_details(source).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the properties of the document could not be read");
+        DocumentDetails::default()
+    })
+}
+
 fn take_unsupported(found: Found) -> Result<Vec<Unsupported>, EngineError> {
     let found = found
         .into_inner()
@@ -308,6 +319,8 @@ fn read_streaming(
         }
         false => CarriedLinks::default(),
     };
+    let file = File::open(path).map_err(|e| ReadError::Unreadable(e.to_string()))?;
+    let details = read_details(BufReader::new(file));
     Ok(FileRead {
         read: ReadBook {
             book: opened.book,
@@ -318,6 +331,7 @@ fn read_streaming(
             settings,
             tables: opened.sheet_tables,
             links,
+            details,
         },
         parts: Some(OpenedParts {
             layout: opened.layout,
