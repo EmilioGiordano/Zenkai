@@ -5,6 +5,7 @@ mod test_de_examples;
 mod test_early_serials;
 mod test_en_examples;
 mod test_fr_examples;
+mod test_fractions;
 mod test_general;
 mod test_parse_formatted_number;
 mod test_scientific;

@@ -6,6 +6,51 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Files and saving
+
+- A text with a word in bold, or in another font or color, keeps it after an edit and a save, also in files that hold their texts in the cells, as openpyxl writes them, and when Zenkai writes the whole file. The same letters typed in another cell no longer take that font.
+  ([#960](https://github.com/EmilioGiordano/Zenkai/issues/960)), ([#971](https://github.com/EmilioGiordano/Zenkai/issues/971))
+- Saving names the form controls, embedded objects and other sheet content it cannot keep, instead of dropping them with nothing said.
+  ([#244](https://github.com/EmilioGiordano/Zenkai/issues/244))
+- Deleting a sheet that a chart or a linked text box reads keeps every chart of the workbook. What they read there becomes `#REF!`, as in Excel.
+  ([#822](https://github.com/EmilioGiordano/Zenkai/issues/822))
+- After you delete a sheet, duplicating a new one no longer warns about charts it never had, and Excel can open the saved file on a sheet you have just shown.
+  ([#892](https://github.com/EmilioGiordano/Zenkai/issues/892))
+- Data validation lists and links that name another sheet stay when rows or columns are inserted or deleted on a sheet they do not name.
+  ([#246](https://github.com/EmilioGiordano/Zenkai/issues/246))
+- When a deleted row or column drops a table, or a save leaves one out, the column and total formulas of other tables that read it are saved with its cells instead of a name the file no longer has.
+  ([#968](https://github.com/EmilioGiordano/Zenkai/issues/968))
+- Saving a workbook as another kind of file, such as an `.xlsm` as `.xlsx`, keeps the fonts of its theme, its title and other properties, and its custom properties.
+  ([#762](https://github.com/EmilioGiordano/Zenkai/issues/762))
+- A workbook made in a newer Excel shows its `#SPILL!` and `#CALC!` errors as they are, instead of one in place of the other, and a save that would lose a newer error or a picture placed in a cell asks first.
+  ([#771](https://github.com/EmilioGiordano/Zenkai/issues/771))
+- A workbook that rested to free memory keeps its undo history and is no longer said to have changed on disk when its file is the same, also for files a save cannot copy from.
+  ([#105](https://github.com/EmilioGiordano/Zenkai/issues/105))
+- A save cut short by a crash no longer leaves its temporary file beside the workbook for ever: the next save of the same file removes it once it is a day old.
+  ([#208](https://github.com/EmilioGiordano/Zenkai/issues/208))
+
+### Editing
+
+- Text entered or a command given while a sheet is being moved or deleted no longer goes to another sheet, and neither does a change of an agent approved after its sheet moved.
+  ([#969](https://github.com/EmilioGiordano/Zenkai/issues/969))
+- The visible cells of a whole column or row paste at any place, not only near the edge of the sheet.
+  ([#510](https://github.com/EmilioGiordano/Zenkai/issues/510))
+- Paste Special with Add, Subtract, Multiply or Divide over cells that an array formula fills is refused, as in Excel, instead of breaking the formula.
+  ([#796](https://github.com/EmilioGiordano/Zenkai/issues/796))
+- A value pasted from another program over filtered rows and part of an array formula no longer changes some of the rows when it is refused, and a refused date no longer leaves its format in the cell.
+  ([#725](https://github.com/EmilioGiordano/Zenkai/issues/725))
+- In Paste Special a letter picks an option, as in Excel: Ctrl+Alt+V, V, Enter pastes values. In Spanish only V works for now.
+  ([#987](https://github.com/EmilioGiordano/Zenkai/issues/987))
+- A click on the formula bar puts the cursor where the click falls, not before the text.
+  ([#959](https://github.com/EmilioGiordano/Zenkai/issues/959))
+- Shortcuts and palette commands no longer act on the cells behind an open dialog, such as Ctrl+G over the dialog that opens a CSV. The palette and the file search say in the language of the interface that nothing matches.
+  ([#985](https://github.com/EmilioGiordano/Zenkai/issues/985))
+
+### Formulas
+
+- LEFTB, RIGHTB, MIDB, FORMULATEXT, MUNIT, INFO, CELL and the field of DSUM and the other database functions answer every value of a range or a list.
+  ([#743](https://github.com/EmilioGiordano/Zenkai/issues/743))
+
 ### Rows, columns and sheets
 
 - Zenkai no longer stops for a moment after each edit on a sheet where a great many rows have their own height or are hidden: the sizes of the sheet are laid out again only when an edit changes one. Going back to a sheet already seen is faster too.

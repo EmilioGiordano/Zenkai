@@ -302,6 +302,18 @@ impl Workbook {
         self.cell_entry(sheet, pos).spill().is_some()
     }
 
+    // Whether the cell is in an array formula over several cells, which only changes whole.
+    pub(crate) fn is_part_of_array(&self, sheet: SheetId, pos: CellPos) -> bool {
+        match self.entry_content(sheet, pos, &mut SpillFormulas::new()) {
+            EntryContent::Array { size, .. } => size != (1, 1),
+            EntryContent::Stored(stored) => stored
+                .array
+                .is_some_and(|(kind, size)| kind == ArrayKind::Cse && size != (1, 1)),
+            EntryContent::ArrayPart(_) | EntryContent::StoredPart { .. } => true,
+            EntryContent::Input(_) | EntryContent::Spilled(_) => false,
+        }
+    }
+
     // The entry of each cell, reading once the formula that spills over many.
     pub fn cell_entries(
         &self,
@@ -764,6 +776,51 @@ mod tests {
         assert_eq!(book.model.undo_depth(), steps);
         book.enter_typed(SHEET, at("A4"), "3/5", dates).unwrap();
         assert_ne!(format(&book, "A4"), "general");
+    }
+
+    #[test]
+    fn a_typed_text_is_said_to_be_refused_exactly_when_it_is() {
+        let dates = YearlessDates {
+            language: Language::English,
+            this_year: 2026,
+        };
+        let too_long = format!("=1{}", "+1".repeat(5_000));
+        for text in ["7", "=B1", too_long.as_str()] {
+            // A2 is inside an array, D1 is an array of one cell, F2 is under a spill.
+            for a1 in ["A1", "A2", "A4", "B1", "D1", "F1", "F2", "G1"] {
+                let mut book = arrays();
+                book.set_input(SHEET, at("F1"), "=SEQUENCE(3)").unwrap();
+                let refusal = book.typed_refusal(SHEET, at(a1), text);
+                let written = book.enter_typed(SHEET, at(a1), text, dates);
+                assert_eq!(
+                    refusal.map(|error| error.to_string()),
+                    written.err().map(|error| error.to_string()),
+                    "{a1}: {} characters",
+                    text.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_fill_is_said_to_be_refused_exactly_when_it_is() {
+        let dates = YearlessDates {
+            language: Language::English,
+            this_year: 2026,
+        };
+        let too_long = format!("=1{}", "+1".repeat(5_000));
+        for text in ["7", "3/5", "=B1", too_long.as_str()] {
+            for a1 in [
+                "A1", "A1:A3", "A1:B4", "A2:A3", "A3:A6", "C1:D2", "F1:F2", "G1:G5",
+            ] {
+                let mut book = arrays();
+                book.set_input(SHEET, at("F1"), "=SEQUENCE(3)").unwrap();
+                let area = Range::parse_a1(a1).unwrap();
+                let refused = book.fill_refusal(SHEET, text, &[area]).is_some();
+                let written = book.fill_typed(SHEET, area.start, text, area, dates);
+                assert_eq!(refused, written.is_err(), "{a1}: {written:?}");
+            }
+        }
     }
 
     // The array now over the cells refuses the write after the formats were given.

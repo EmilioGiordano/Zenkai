@@ -1,7 +1,7 @@
 // A time typed as `10:30`, `10:30:15 PM` or `10 PM`, a number of hours, or a full date with its
 // time, read as Excel reads them. Text Excel may read in some other way is left as text.
 
-use ironcalc::base::formatter::clock::{ClockForm, read_clock, split_date_and_clock};
+use ironcalc::base::formatter::clock::{Clock, ClockForm, read_clock, split_date_and_clock};
 use zenkai_types::Language;
 
 use crate::date_system::DateSystem;
@@ -11,6 +11,8 @@ use crate::text_numbers::{CalendarDate, read_typed_date};
 use crate::yearless_date::{YearlessDates, read_yearless_date};
 
 const DAY_MILLISECONDS: f64 = 86_400_000.0;
+// 1 March 1900. A csv save has no text for a date before it, so such a field stays as it is.
+const FIRST_WRITTEN_DATE: f64 = 61.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TypedTime {
@@ -37,6 +39,15 @@ pub(crate) fn read_time(text: &str, dates: YearlessDates, days: DateSystem) -> O
     let date_first = text.starts_with(date);
     let date = full_date(date, language, days)
         .or_else(|| read_yearless_date(date, dates).filter(|date| date_first && date.fits(days)))?;
+    on_date(date, clock, language, days)
+}
+
+fn on_date(
+    date: CalendarDate,
+    clock: Clock,
+    language: Language,
+    days: DateSystem,
+) -> Option<TypedTime> {
     let value = date.serial(days)? as f64 + clock.days;
     (value < days.last_serial() + 1.0).then(|| TypedTime {
         value,
@@ -44,6 +55,24 @@ pub(crate) fn read_time(text: &str, dates: YearlessDates, days: DateSystem) -> O
         format: (clock.form != ClockForm::Elapsed)
             .then(|| format!("{} h:mm", short_date_code(language))),
     })
+}
+
+// A field of a csv whose dates are written as in `dates`, which Excel reads in fewer forms than
+// what is typed: a date with dots before a time is text.
+pub(crate) fn read_csv_time(field: &str, dates: Language, days: DateSystem) -> Option<TypedTime> {
+    if let Some(clock) = read_clock(field, '.') {
+        let is_read = matches!(clock.form, ClockForm::TimeOfDay { .. } | ClockForm::Elapsed);
+        return is_read.then(|| TypedTime {
+            value: clock.days,
+            format: clock.format().map(str::to_string),
+        });
+    }
+    let (date, clock) = split_date_and_clock(field, '.')?;
+    if date.contains('.') {
+        return None;
+    }
+    on_date(full_date(date, dates, days)?, clock, dates, days)
+        .filter(|time| time.value >= FIRST_WRITTEN_DATE)
 }
 
 fn full_date(text: &str, language: Language, days: DateSystem) -> Option<CalendarDate> {
