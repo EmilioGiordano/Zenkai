@@ -54,6 +54,38 @@ pub struct NumberPart {
     pub is_scientific: bool,
     pub scientific_minus: bool,
     pub exponent_digit_count: i32,
+    pub fraction: Option<Fraction>,
+}
+
+/// Where the tokens of a section hold the fraction of `# ??/??`.
+pub struct Fraction {
+    /// The first digit of the numerator.
+    pub start: usize,
+    pub slash: usize,
+    /// Past the last digit of the denominator.
+    pub end: usize,
+    /// The one that is written, as in `# ??/16`.
+    pub denominator: Option<u32>,
+}
+
+impl Fraction {
+    // None when more digits follow it.
+    fn around(slash: usize, denominator: Option<u32>, tokens: &[TextToken]) -> Option<Fraction> {
+        let is_digit = |token: &&TextToken| matches!(token, TextToken::Digit(_));
+        let above = tokens[..slash].iter().rev().take_while(is_digit).count();
+        let below = match denominator {
+            Some(_) => 1,
+            None => tokens[slash + 1..].iter().take_while(is_digit).count(),
+        };
+        let end = slash + 1 + below;
+        let is_last = !tokens[end..].iter().any(|token| is_digit(&token));
+        is_last.then_some(Fraction {
+            start: slash - above,
+            slash,
+            end,
+            denominator,
+        })
+    }
 }
 
 pub struct DatePart {
@@ -158,6 +190,9 @@ impl Parser {
         let mut index = 0;
         let mut is_time = false;
         let mut sub_second_digits = 0_u8;
+        let mut slash = None;
+        let mut denominator = None;
+        let mut is_malformed = false;
 
         while token != Token::EOF && token != Token::Separator {
             let mut next_token = self.lexer.next_token();
@@ -252,7 +287,21 @@ impl Parser {
                     if value == ':' {
                         is_time = true;
                     }
+                    let is_divided = next_token_is_digit || matches!(next_token, Token::Number(_));
+                    if value == '/' && last_token_is_digit && is_divided {
+                        is_malformed = is_malformed || slash.is_some();
+                        slash = Some(tokens.len());
+                    }
                     tokens.push(TextToken::Literal(value));
+                }
+                Token::Number(value) => {
+                    // Only the denominator of a fraction is written with its number.
+                    if slash.is_some_and(|slash| slash + 1 == tokens.len()) {
+                        denominator = Some(value);
+                    } else {
+                        is_malformed = true;
+                    }
+                    tokens.push(TextToken::Text(value.to_string()));
                 }
                 Token::Text(value) => {
                     tokens.push(TextToken::Text(value));
@@ -409,6 +458,9 @@ impl Parser {
             last_token_is_digit = token_is_digit;
             token = next_token;
         }
+        if is_malformed {
+            return ParsePart::Error(ErrorPart {});
+        }
         if is_date {
             if is_number {
                 return ParsePart::Error(ErrorPart {});
@@ -420,6 +472,9 @@ impl Parser {
                 tokens,
             })
         } else {
+            let fraction = slash
+                .filter(|_| !found_decimal_dot && !is_scientific)
+                .and_then(|slash| Fraction::around(slash, denominator, &tokens));
             ParsePart::Number(NumberPart {
                 color,
                 condition,
@@ -432,6 +487,7 @@ impl Parser {
                 is_scientific,
                 scientific_minus,
                 exponent_digit_count,
+                fraction,
             })
         }
     }

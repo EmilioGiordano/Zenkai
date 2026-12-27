@@ -2,6 +2,7 @@ use crate::{locale::Locale, number_format::to_precision, types::DateSystem};
 
 use super::{
     dates::{date_to_serial_number, excel_serial_to_ymd, excel_serial_weekday, split_serial},
+    fraction::fraction_text,
     parser::{ParsePart, Parser, TextToken},
 };
 
@@ -39,7 +40,11 @@ fn get_fract_part(value: f64, precision: i32, int_len: usize) -> Vec<char> {
 
 /// Return true if we need to add a separator in position digit_index
 /// It normally happens if if digit_index -1 is 3, 6, 9,... digit_index ≡ 1 mod 3
-fn use_group_separator(use_thousands: bool, digit_index: i32, group_sizes: &str) -> bool {
+pub(super) fn use_group_separator(
+    use_thousands: bool,
+    digit_index: i32,
+    group_sizes: &str,
+) -> bool {
     if use_thousands {
         if group_sizes == "#,##0.###" {
             if digit_index > 1 && (digit_index - 1) % 3 == 0 {
@@ -457,6 +462,20 @@ pub fn format_number_with_date_system(
             let tokens = &p.tokens;
             let shown_value = value;
             value = value * 100.0_f64.powi(p.percent) / (1000.0_f64.powi(p.comma));
+            if let Some(fraction) = &p.fraction {
+                return match fraction_text(value, p, fraction, locale) {
+                    Some(text) => Formatted {
+                        text,
+                        color: p.color,
+                        error: None,
+                    },
+                    None => Formatted {
+                        text: "#VALUE!".to_owned(),
+                        color: None,
+                        error: Some("The numerator is too large".to_owned()),
+                    },
+                };
+            }
             // p.precision is the number of significant digits _after_ the decimal point
             value = to_precision(
                 value,
