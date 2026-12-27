@@ -5,11 +5,12 @@
 
 use std::cell::Cell;
 use std::io::{Cursor, Read, Write};
+use std::mem::size_of;
 use std::sync::LazyLock;
 
 use ironcalc::base::UserModel;
 use ironcalc::base::cell_store::CellStore;
-use ironcalc::base::types::Cell as StoredCell;
+use ironcalc::base::types::{Cell as StoredCell, Style};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use zenkai_types::{
@@ -526,12 +527,12 @@ fn write_each(book: &mut Workbook, written: &Written, target: Range) -> Result<(
     }
 }
 
+// A special paste is counted by its undo step instead, in `check`.
 fn shares(book: &mut Workbook, written: &Written, target: Range) -> bool {
     let (from, text) = match written {
         Written::Typed(from, text) => (*from, text.clone()),
-        Written::Pasted(sheet, from) | Written::PastedSpecial(sheet, from, ..) => {
-            (*from, book.input(*sheet, *from))
-        }
+        Written::Pasted(sheet, from) => (*from, book.input(*sheet, *from)),
+        Written::PastedSpecial(..) => return false,
     };
     book.can_share_copies(SHEET, &text, from, target).unwrap()
 }
@@ -662,6 +663,7 @@ fn check(
     for writes in writes.chunks(writes_in_a_step) {
         assert_same(&once, &each, &counts.each)?;
         let (before, depth) = (State::of(&once), once.undo_depth());
+        let held = [&once, &each].map(Workbook::undo_history_bytes);
         let result = write_in_step(&mut once, writes, steps, |book, written, target| {
             let is_shared = shares(book, written, target);
             add(&counts.shared, is_shared);
@@ -672,6 +674,18 @@ fn check(
             write(book, written, target)
         });
         let expected = write_in_step(&mut each, writes, steps, write_each);
+        // Not shared, both steps hold the same; shared, at least the style of a cell is saved.
+        // Written so that nothing is subtracted, as a refused step holds nothing.
+        let is_shared = writes
+            .iter()
+            .all(|(written, _)| matches!(written, Written::PastedSpecial(..)))
+            && once.undo_history_bytes() + held[1] + size_of::<Style>()
+                <= each.undo_history_bytes() + held[0];
+        add(&counts.shared, is_shared);
+        add(
+            &counts.shared_in_open_step,
+            is_shared && steps == Steps::OneOpen,
+        );
         prop_assert_eq!(result.is_ok(), expected.is_ok());
         assert_same(&once, &each, &counts.each)?;
         prop_assert_eq!(once.undo_depth(), each.undo_depth());
@@ -703,17 +717,28 @@ fn check(
 
 #[test]
 fn a_shared_formula_leaves_what_writing_each_cell_does() {
-    compare_with_each_cell(written());
+    let cases = 768;
+    let counts = compare_with_each_cell(written(), cases);
+    let shared = counts.shared.get();
+    assert!(shared > cases / 2, "only {shared} shared");
+    let shared = counts.shared_in_open_step.get();
+    assert!(shared > cases / 4, "only {shared} shared in an open step");
 }
 
 #[test]
 fn a_formula_pasted_special_leaves_what_pasting_it_on_each_cell_does() {
-    compare_with_each_cell(written_special());
+    // Fewer, as each takes long and the ones above go over the same sheets.
+    let cases = 256;
+    let counts = compare_with_each_cell(written_special(), cases);
+    // Counted by step and only once written, and a filter refuses many of these pastes.
+    let shared = counts.shared.get();
+    assert!(shared > cases / 8, "only {shared} shared");
+    let shared = counts.shared_in_open_step.get();
+    assert!(shared > cases / 16, "only {shared} shared in an open step");
 }
 
-fn compare_with_each_cell(written: impl Strategy<Value = Written>) {
+fn compare_with_each_cell(written: impl Strategy<Value = Written>, cases: u32) -> Counts {
     let counts = Counts::default();
-    let cases = 768;
     let config = Config {
         cases,
         source_file: Some(file!()),
@@ -742,10 +767,6 @@ fn compare_with_each_cell(written: impl Strategy<Value = Written>) {
             },
         )
         .unwrap();
-    let shared = counts.shared.get();
-    assert!(shared > cases / 2, "only {shared} shared");
-    let shared = counts.shared_in_open_step.get();
-    assert!(shared > cases / 4, "only {shared} shared in an open step");
     for (what, compared) in [
         ("written", &counts.each),
         ("evaluated", &counts.evaluated),
@@ -758,6 +779,7 @@ fn compare_with_each_cell(written: impl Strategy<Value = Written>) {
             "{what}: {whole} compared, {left_out} left out"
         );
     }
+    counts
 }
 
 const CROWDED_ROWS: i64 = 6;
