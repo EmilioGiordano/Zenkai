@@ -627,6 +627,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the patch before this one. Tests:
   `src/test/dynamic_evaluation/test_spill_after_shrink.rs` and
   `only_a_spill_that_blocked_a_formula_frees_cells` in `src/spill_reads.rs`.
+- What an array that takes part in a circle gives no longer depends on what was spilled before, so
+  it is the same after an edit, after a full evaluation, reopened and in whatever order the cells
+  were typed. An array that covers a cell its own size depends on shows `#CIRC!`: a formula keeps
+  its spill until it has its result, so reading a cell of it is a circle. When a formula that
+  spills is in a circle, or could have covered a cell it read while it needed a spill that comes
+  after it, the spills are evaluated again with nothing spilled and in natural order, and each
+  later edit evaluates everything; otherwise there is no second pass. Two arrays that want the same
+  cells still leave them to the one that had them (`evaluate_cells`, `evaluate_spills`,
+  `fold_spills` and `could_spill_over_its_reads` in `src/model.rs`, `src/spill_reads.rs`,
+  `src/incremental.rs`). ROWS, COLUMNS, ROW and COLUMN only measure a range written in them, so
+  they do not count as reading it (`src/functions/lookup_and_reference/mod.rs`). Upstream has the
+  fault. Needs the two patches before this one and the incremental recalculation. Tests:
+  `src/test/dynamic_evaluation/test_spill_circles.rs`.
 - Hiding or showing rows records the sheet instead of every cell of the rows, and the next
   evaluation starts at the formulas calling SUBTOTAL over that sheet, which the dependency
   index lists with the sheets they name, as it does at volatile ones, so no formula is

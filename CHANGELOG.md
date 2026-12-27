@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Formulas and functions
+
+- An array formula such as SEQUENCE that spills over a cell its own size depends on shows `#CIRC!`, whatever the order the cells were typed in, and shows the same once the workbook is saved and opened again. Before, it gave one result after the last edit and another after a full recalculation.
+  ([#755](https://github.com/EmilioGiordano/Zenkai/issues/755))
+
 ### Undo and redo
 
 - Redo no longer stops with "Cannot fill the formula again" and part of the step done when an array formula such as SEQUENCE has taken back cells the step wrote a formula in, as could happen after Ctrl+Enter over several areas.
