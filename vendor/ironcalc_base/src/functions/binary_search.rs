@@ -135,7 +135,8 @@ pub(crate) enum Order {
 
 /// Binary search of VLOOKUP, HLOOKUP, LOOKUP and MATCH for the last of `n` values that is not past
 /// the target in the given order. As Excel, it passes over the values that cannot be compared with
-/// the target: `probe` gives the first one from an index and before another that can, and how it
+/// the target, and finds the last of equal values that ascend but the first of those that descend.
+/// `probe` gives the first one from an index and before another that can, and how it
 /// compares.
 pub(crate) fn find_sorted(
     n: usize,
@@ -143,6 +144,7 @@ pub(crate) fn find_sorted(
     mut probe: impl FnMut(usize, usize) -> Option<(usize, i32)>,
 ) -> Option<usize> {
     let mut found = None;
+    let mut first_equal = None;
     let mut l = 0;
     let mut r = n;
     while l < r {
@@ -151,17 +153,17 @@ pub(crate) fn find_sorted(
             r = m;
             continue;
         };
-        let is_past = match order {
-            Order::Ascending if compared == 0 => return Some(probed),
-            Order::Ascending => compared > 0,
-            Order::Descending => compared < 0,
-        };
-        if is_past {
-            r = m;
-        } else {
-            found = Some(probed);
-            l = probed + 1;
+        match (order, compared) {
+            (Order::Ascending, ..=0) | (Order::Descending, 1..) => {
+                found = Some(probed);
+                l = probed + 1;
+            }
+            (Order::Descending, 0) => {
+                first_equal = Some(probed);
+                r = m;
+            }
+            _ => r = m,
         }
     }
-    found
+    first_equal.or(found)
 }
