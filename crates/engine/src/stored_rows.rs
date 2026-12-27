@@ -8,7 +8,7 @@ use crate::error::EngineError;
 use crate::workbook::{Workbook, col_i32, contents_of, row_i32};
 
 // The rows of a sheet for a caller that walks many of them and lets go of the workbook on the
-// way. A row costs a search of its place and the cells it stores, never its empty columns.
+// way. Every row asked for costs a search of its place, also one that stores nothing.
 pub struct StoredRows<'a> {
     cells: &'a CellStore,
 }
@@ -21,17 +21,19 @@ impl Workbook {
 }
 
 impl StoredRows<'_> {
-    // In column order. A cell that only keeps a style is visited as empty.
+    // In column order. A cell that only keeps a style is visited as empty. Gives how many
+    // places and cells it looked at, those outside `columns` included.
     pub fn visit(
         &self,
         row: RowIdx,
         columns: RangeInclusive<ColIdx>,
         mut visit: impl FnMut(Contents),
-    ) {
+    ) -> usize {
         let row = row_i32(row);
         let width = (columns.start().get()..=columns.end().get()).len();
+        let stored = self.cells.row_len(row);
         let columns = col_i32(*columns.start())..=col_i32(*columns.end());
-        if width < self.cells.row_len(row) {
+        if width < stored {
             columns
                 .filter_map(|column| self.cells.get(row, column))
                 .for_each(|cell| visit(contents_of(cell)));
@@ -41,6 +43,7 @@ impl StoredRows<'_> {
                 .filter(|(column, _)| columns.contains(column))
                 .for_each(|(_, cell)| visit(contents_of(cell)));
         }
+        width.min(stored)
     }
 }
 
@@ -109,6 +112,21 @@ mod tests {
         book.apply_style(SHEET, styled, StyleChange::Bold(true))
             .unwrap();
         assert_eq!(visited(&book, 0, (0, 9)), [Contents::Empty; 2]);
+    }
+
+    #[test]
+    fn cells_looked_at_and_not_found_are_counted() {
+        let mut book = Workbook::new_empty().unwrap();
+        let row = vec![(1..=5).map(|n| n.to_string()).collect()];
+        book.set_inputs(SHEET, CellPos::default(), &row).unwrap();
+        let rows = book.stored_rows(SHEET).unwrap();
+        let look = |row: i64, first, last| {
+            let columns = ColIdx::clamped(first)..=ColIdx::clamped(last);
+            rows.visit(RowIdx::clamped(row), columns, |_| {})
+        };
+        assert_eq!(look(0, 10, 11), 2);
+        assert_eq!(look(0, 10, 99), 5);
+        assert_eq!(look(1, 0, 99), 0);
     }
 
     #[test]
