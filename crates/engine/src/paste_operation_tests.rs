@@ -774,10 +774,10 @@ fn values_and_operations_refused_after_their_first_cells_write_nothing() {
         for blanks in [Blanks::Paste, Blanks::Skip] {
             let source = operands(&book, source);
             let math = math(&source, operation, blanks, Orientation::AsCopied);
-            let losses = book
-                .math_losses(SHEET, range("E1:E3"), &math, &no_cancel())
-                .unwrap();
-            let pasted = book.paste_math(SHEET, range("E1:E3"), &math, &losses, &no_cancel());
+            let losses = book.math_losses(SHEET, range("E1:E3"), &math, &no_cancel());
+            let pasted = losses.and_then(|losses| {
+                book.paste_math(SHEET, range("E1:E3"), &math, &losses, &no_cancel())
+            });
             assert!(pasted.is_err(), "{operation:?} {blanks:?}");
             assert_eq!(inputs(&book, &cells), before, "{operation:?} {blanks:?}");
             assert_eq!(book.undo_depth(), depth);
@@ -836,4 +836,79 @@ fn skipping_blanks_keeps_the_ignores_of_the_cells_left_alone() {
     assert_ignored(&book, "D2");
     book.undo().unwrap();
     assert_ignored(&book, "D1:D3");
+}
+
+// C1 = 10, C2 empty, and an array formula that fills A1:A3.
+fn books_with_an_array() -> [Workbook; 2] {
+    let cells = [("B1", "1"), ("B2", "2"), ("B3", "3"), ("C1", "10")];
+    let mut spilled = book_with(&cells);
+    spilled.set_input(SHEET, pos("A1"), "=SEQUENCE(3)").unwrap();
+    let mut entered = book_with(&cells);
+    entered
+        .model
+        .set_user_array_formula(0, 1, 1, 1, 3, "=B1:B3*2")
+        .unwrap();
+    [spilled, entered]
+}
+
+// Excel: "You can't change part of an array", also over the whole of it.
+#[test]
+fn an_operation_over_cells_an_array_fills_is_refused_and_changes_nothing() {
+    let operations = [
+        Operation::Add,
+        Operation::Subtract,
+        Operation::Multiply,
+        Operation::Divide,
+    ];
+    let cells = ["A1", "A2", "A3", "A4"];
+    for mut book in books_with_an_array() {
+        let (before, held) = (shown(&book, &cells), inputs(&book, &cells));
+        let depth = book.undo_depth();
+        for source in ["C1", "C2"] {
+            let source = operands(&book, source);
+            for target in ["A1", "A2", "A1:A3", "A2:A3", "A3:A4", "A1:B4"] {
+                for operation in operations {
+                    for blanks in [Blanks::Paste, Blanks::Skip] {
+                        let math = math(&source, operation, blanks, Orientation::AsCopied);
+                        let case = format!("{target} {operation:?} {blanks:?}");
+                        let losses = book.math_losses(SHEET, range(target), &math, &no_cancel());
+                        assert!(losses.is_err(), "{case}: {losses:?}");
+                        let pasted =
+                            book.paste_math(SHEET, range(target), &math, &[], &no_cancel());
+                        assert!(pasted.is_err(), "{case}: {pasted:?}");
+                        assert_eq!(shown(&book, &cells), before, "{case}");
+                        assert_eq!(inputs(&book, &cells), held, "{case}");
+                        assert_eq!(book.undo_depth(), depth, "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_operation_beside_an_array_is_applied() {
+    for mut book in books_with_an_array() {
+        let before = shown(&book, &["A1", "A2", "A3"]);
+        apply(&mut book, "C1", "A4:A5", Operation::Add, Blanks::Paste);
+        assert_eq!(shown(&book, &["A4", "A5"]), ["10", "10"]);
+        assert_eq!(shown(&book, &["A1", "A2", "A3"]), before);
+    }
+}
+
+#[test]
+fn an_operation_over_an_array_formula_of_one_cell_still_rewrites_it() {
+    let mut book = book_with(&[("B1", "1"), ("B2", "2"), ("C1", "10")]);
+    book.model
+        .set_user_array_formula(0, 1, 1, 1, 1, "=SUM(B1:B2*2)")
+        .unwrap();
+    apply(&mut book, "C1", "A1", Operation::Add, Blanks::Paste);
+    assert_eq!(shown(&book, &["A1"]), ["16"]);
+}
+
+#[test]
+fn values_without_an_operation_are_still_written_over_a_spilled_cell() {
+    let [mut book, _] = books_with_an_array();
+    apply(&mut book, "C1", "A2", Operation::None, Blanks::Paste);
+    assert_eq!(shown(&book, &["A1", "A2", "A3"]), ["#SPILL!", "10", ""]);
 }
