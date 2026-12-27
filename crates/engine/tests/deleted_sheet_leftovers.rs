@@ -6,7 +6,7 @@
     reason = "a failed unwrap in a test is a failed test"
 )]
 
-use std::io::Read;
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use rust_xlsxwriter::{Chart, ChartType, Note, Table, Workbook as Source};
@@ -25,6 +25,24 @@ fn part(path: &Path, name: &str) -> String {
         .read_to_string(&mut text)
         .unwrap();
     text
+}
+
+// Writes the file again with each part as `edit` gives it from its name and its text.
+fn edit_parts(path: &Path, edit: impl Fn(String, String) -> (String, String)) {
+    let source = std::fs::read(path).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(source)).unwrap();
+    let mut written = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let mut text = String::new();
+        entry.read_to_string(&mut text).unwrap();
+        let (name, text) = edit(entry.name().to_string(), text);
+        written
+            .start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        written.write_all(text.as_bytes()).unwrap();
+    }
+    std::fs::write(path, written.finish().unwrap().into_inner()).unwrap();
 }
 
 fn names_of(book: &Workbook) -> Vec<String> {
@@ -178,10 +196,7 @@ fn a_whole_save_loses_nothing_of_a_deleted_sheet() {
     assert_eq!(save_whole(&book, &path), []);
 }
 
-#[test]
-fn a_whole_save_tells_the_charts_a_sheet_that_stays_loses() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("book.xlsx");
+fn both_charted(path: &Path) {
     let mut source = Source::new();
     for name in ["Stays", "Goes"] {
         let sheet = source.add_worksheet().set_name(name).unwrap();
@@ -189,10 +204,34 @@ fn a_whole_save_tells_the_charts_a_sheet_that_stays_loses() {
         chart.add_series().set_values((name, 0, 0, 2, 0));
         sheet.insert_chart(4, 1, &chart).unwrap();
     }
-    source.save(&path).unwrap();
-    let mut book = open_xlsx(&path).unwrap().workbook;
+    source.save(path).unwrap();
+}
+
+fn assert_tells_the_charts_that_stay(path: &Path) {
+    let mut book = open_xlsx(path).unwrap().workbook;
     book.delete_sheet(LAST).unwrap();
-    assert!(save_whole(&book, &path).contains(&Unsupported::Charts));
+    assert!(save_whole(&book, path).contains(&Unsupported::Charts));
+}
+
+#[test]
+fn a_whole_save_tells_the_charts_a_sheet_that_stays_loses() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    both_charted(&path);
+    assert_tells_the_charts_that_stay(&path);
+}
+
+#[test]
+fn a_whole_save_tells_the_charts_that_stay_when_two_sheets_have_one_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    both_charted(&path);
+    edit_parts(&path, |name, text| {
+        (name, text.replace("sheetId=\"2\"", "sheetId=\"1\""))
+    });
+    let sheets = part(&path, "xl/workbook.xml");
+    assert_eq!(sheets.matches("sheetId=\"1\"").count(), 2, "{sheets}");
+    assert_tells_the_charts_that_stay(&path);
 }
 
 #[test]
@@ -208,9 +247,16 @@ fn a_whole_save_tells_the_charts_a_chart_sheet_loses() {
     let alone = source.add_chartsheet().set_name("Graph").unwrap();
     alone.insert_chart(0, 0, &chart).unwrap();
     source.save(&path).unwrap();
-    let mut book = open_xlsx(&path).unwrap().workbook;
-    book.delete_sheet(LAST).unwrap();
-    assert!(save_whole(&book, &path).contains(&Unsupported::Charts));
+    assert_tells_the_charts_that_stay(&path);
+
+    // Beside the charts, where only what a worksheet shows is expected.
+    source.save(&path).unwrap();
+    edit_parts(&path, |name, text| {
+        let moved = |text: String| text.replace("chartsheets/", "charts/of/");
+        (moved(name), moved(text))
+    });
+    part(&path, "xl/charts/of/sheet1.xml");
+    assert_tells_the_charts_that_stay(&path);
 }
 
 #[test]
