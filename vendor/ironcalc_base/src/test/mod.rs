@@ -102,6 +102,7 @@ mod logical;
 mod lookup_and_reference;
 mod test_arrays;
 mod test_arrays_in_one_value_arguments;
+mod test_functions_over_ranges;
 mod test_cell_info_n_sheets;
 mod test_combin_combina;
 mod test_criteria_index;
