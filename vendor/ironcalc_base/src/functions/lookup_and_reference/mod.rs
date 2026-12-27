@@ -296,6 +296,11 @@ fn index_in(
             index_from_array(arr, row_eff, col_eff, cell)
         }
         error @ CalcResult::Error { .. } => error.clone(),
+        value @ (CalcResult::Number(_) | CalcResult::String(_) | CalcResult::Boolean(_))
+            if row_num <= 1 && col_num <= 1 =>
+        {
+            value.clone()
+        }
         _ => CalcResult::Error {
             error: Error::VALUE,
             origin: cell,
@@ -424,6 +429,14 @@ impl<'a> Model<'a> {
         })
     }
 
+    // What INDEX picks from: the reference also when it is of one cell, whose value would not do.
+    fn index_source(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        match node.without_parentheses() {
+            node @ Node::ImplicitIntersection { .. } => self.evaluate_reference_operand(node, cell),
+            node => self.evaluate_to_noted_cell(node, cell),
+        }
+    }
+
     fn index_at(
         &mut self,
         args: &[Node],
@@ -432,7 +445,7 @@ impl<'a> Model<'a> {
     ) -> CalcResult {
         match self.index_numbers(positions, args.len(), cell) {
             Ok((row_num, col_num)) => {
-                let source = self.evaluate_argument(&args[0], cell);
+                let source = self.index_source(&args[0], cell);
                 index_in(&source, row_num, col_num, args.len() == 2, cell)
             }
             Err(error) => error,
@@ -447,7 +460,7 @@ impl<'a> Model<'a> {
         positions: [CalcResult; 3],
         cell: CellReferenceIndex,
     ) -> CalcResult {
-        let source = self.evaluate_argument(&args[0], cell);
+        let source = self.index_source(&args[0], cell);
         let num_rows = match &source {
             CalcResult::Range { left, right } => (right.row - left.row + 1) as usize,
             CalcResult::Array(array) => array.len(),

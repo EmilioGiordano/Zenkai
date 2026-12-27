@@ -118,6 +118,25 @@ fn let_gives_and_takes_the_cell_and_not_only_its_value() {
 }
 
 #[test]
+fn index_takes_one_cell_or_one_value() {
+    check(&[
+        ("E2", "=INDEX(A1,1)", "1"),
+        ("E2", "=INDEX(A1,2)", "#REF!"),
+        ("E2", "=INDEX(A1,1,1)", "1"),
+        ("E2", "=INDEX(A1,0)", "1"),
+        ("E2", "=SHEET(INDEX(A1,1))", "1"),
+        ("E2", "=INDEX(5,1)", "5"),
+        ("E2", "=INDEX(IF(TRUE,A2),1)", "2"),
+    ]);
+}
+
+// Not measured in Excel: what Zenkai gave before INDEX read its first argument as a reference.
+#[test]
+fn an_index_of_several_positions_still_feeds_another() {
+    check(&[("E2", "=INDEX(INDEX(Data!A1:B5,{1,2},0),2)", "4")]);
+}
+
+#[test]
 fn sheet_reads_the_reference_choose_gives() {
     check(&[("E2", "=SHEET(CHOOSE(1,INDEX(Data!A1:A5,2)))", "2")]);
 }
