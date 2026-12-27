@@ -251,7 +251,7 @@ use crate::csv_export_size::ExportSize;
 use crate::csv_io;
 use crate::csv_preview::Format as ColumnFormat;
 use crate::decimals;
-use crate::document::{self, ChangedFile, Document, DocumentSave, EditMark, FileJob};
+use crate::document::{self, ChangedFile, Document, DocumentSave, EditMark, EditTrace, FileJob};
 use crate::documents::{Documents, Step};
 use crate::failure::{Failure, offer_another_location, offers_another_location, save_failure};
 use crate::files;
@@ -1737,12 +1737,16 @@ impl Workspace {
         }
         let started = Instant::now();
         cx.spawn(async move |this, cx| {
-            let (errors, layouts) = cx
+            let (errors, layouts, wrote_nothing) = cx
                 .background_executor()
                 .spawn(async move {
+                    let count = edits.len();
+                    let before = EditTrace::of(&document::read_shared(&shared));
                     let errors = document::run_batch_serving(&shared, edits, Some(stale));
-                    layouts.follow(&document::read_shared(&shared));
-                    (errors, layouts)
+                    let workbook = document::read_shared(&shared);
+                    let wrote_nothing = errors.len() == count && before == EditTrace::of(&workbook);
+                    layouts.follow(&workbook);
+                    (errors, layouts, wrote_nothing)
                 })
                 .await;
             let update = this.update(cx, |this, cx| {
@@ -1791,6 +1795,9 @@ impl Workspace {
                     return;
                 }
                 document.keep_layouts(layouts);
+                if wrote_nothing && document.forget_refused_batch() {
+                    this.retitle = true;
+                }
                 let lossy_changed = lossy_state(document) != lossy_before;
                 let sheets_version = document.sheets_version();
                 let left_hidden = document.take_left_hidden();
