@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use ironcalc::base::LostColumns;
 use ironcalc::base::expressions::parser::stringify::to_excel_string;
 use ironcalc::base::expressions::parser::structured_reference::{
-    any_node, columns_named, forget_structured_references, names_table,
+    columns_named, forget_structured_references,
 };
 use ironcalc::base::expressions::parser::{Node, Parser, new_parser_english};
 use ironcalc::base::expressions::types::CellReferenceRC;
@@ -107,9 +107,8 @@ impl<'g> TablesAsCells<'g> {
         }
         let first_row = table.range.start.row.get();
         let first_column = i32::from(table.range.start.col.get()) + 1;
+        let TablesAsCells { parser, gone, lost } = self;
         with_column_formulas(&table.xml, |place, formula| {
-            // Also what is left of a formula that cannot be read.
-            let without = self.lost.taken_out(formula, None)?;
             let (row, column) = match place {
                 FormulaPlace::Data(column) => (first_row + table.header_rows, column),
                 FormulaPlace::Totals(column) => (table.range.end.row.get(), column),
@@ -119,38 +118,30 @@ impl<'g> TablesAsCells<'g> {
                 row: i32::try_from(row).ok()?.checked_add(1)?,
                 column: first_column.checked_add(i32::try_from(column).ok()?)?,
             };
-            match self.as_cells(formula, &context) {
-                Read::AsCells(text) => Some(text),
-                Read::NamesNone => None,
-                Read::Unreadable => Some(without),
+            // One reference at a time: the parser does not read all a table part can hold, as
+            // `[@Item]`, and the rest of the formula keeps its text.
+            let text = lost.replaced(formula, None, &mut |reference| {
+                cells_of(parser, gone, reference, &context)
+            })?;
+            match check_formula_text(&text) {
+                Ok(()) => Some(text),
+                Err(_) => lost.taken_out(formula, None),
             }
         })
     }
-
-    fn as_cells(&mut self, formula: &str, context: &CellReferenceRC) -> Read {
-        // Checked before parsing: the parser recurses once per level of nesting.
-        if check_formula_text(formula).is_err() {
-            return Read::Unreadable;
-        }
-        let mut node = self.parser.parse(formula, context);
-        if any_node(&node, &|node| matches!(node, Node::ParseErrorKind { .. })) {
-            return Read::Unreadable;
-        }
-        if !names_table(&node, &|table| self.gone.contains(table)) {
-            return Read::NamesNone;
-        }
-        forget_structured_references(&mut node, &|table| !self.gone.contains(table));
-        let text = to_excel_string(&node, context);
-        match check_formula_text(&text) {
-            Ok(()) => Read::AsCells(text),
-            Err(_) => Read::Unreadable,
-        }
-    }
 }
 
-enum Read {
-    AsCells(String),
-    // The text of a table is there, as a variable of a LET.
-    NamesNone,
-    Unreadable,
+// What a cell at `context` reads by `reference`, which names one of the tables `gone`.
+fn cells_of(
+    parser: &mut Parser<'_>,
+    gone: &BTreeSet<String>,
+    reference: &str,
+    context: &CellReferenceRC,
+) -> String {
+    let mut node = parser.parse(reference, context);
+    if matches!(node, Node::ParseErrorKind { .. }) {
+        return "#REF!".to_string();
+    }
+    forget_structured_references(&mut node, &|table| !gone.contains(table));
+    to_excel_string(&node, context)
 }

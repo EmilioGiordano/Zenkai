@@ -6,7 +6,7 @@
     reason = "a failed unwrap in a test is a failed test"
 )]
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use rust_xlsxwriter::{Formula, Table, TableColumn, TableFunction, Workbook as Source};
@@ -211,4 +211,50 @@ fn a_dropped_table_that_no_formula_names_leaves_the_others_as_they_are() {
         [FIRST_PART, STAY_PART].map(|name| part(&path, name)),
         in_file
     );
+}
+
+// Excel writes the long form of a reference to the own table, and other programs the short one.
+#[test]
+fn a_short_reference_to_the_own_table_stays_beside_the_cells_of_the_dropped_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    opened(&path, "SUM(Second[Q2])");
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let held: Vec<(String, String)> = (0..archive.len())
+        .map(|index| {
+            let mut entry = archive.by_index(index).unwrap();
+            let mut text = String::new();
+            entry.read_to_string(&mut text).unwrap();
+            (entry.name().to_string(), text)
+        })
+        .collect();
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for (name, text) in held {
+        let text = match name.starts_with("xl/tables/") {
+            true => text.replace(">SUM(Second[Q2])<", ">[@Item]*SUM(Second[Q2])<"),
+            false => text,
+        };
+        let options = zip::write::FileOptions::default();
+        writer.start_file(name, options).unwrap();
+        writer.write_all(text.as_bytes()).unwrap();
+    }
+    writer.finish().unwrap();
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    delete_header_of_second(&mut book);
+    save(&book, &path);
+    assert_formulas(&path, FIRST_PART, "[@Item]*SUM($B$10:$B$12)");
+    assert_formulas(&path, STAY_PART, "[@Item]*SUM(Drawn!$B$10:$B$12)");
+}
+
+#[test]
+fn a_variable_with_the_name_of_the_dropped_table_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let formula = "_xlfn.LET(_xlpm.Second,2,_xlpm.Second*3)";
+    let mut book = opened(&path, formula);
+    delete_header_of_second(&mut book);
+    save(&book, &path);
+    assert_formulas(&path, FIRST_PART, formula);
+    assert_formulas(&path, STAY_PART, formula);
 }
