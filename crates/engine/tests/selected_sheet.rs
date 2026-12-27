@@ -256,6 +256,24 @@ fn a_chart_sheet_in_front_stays_there_until_another_sheet_is_chosen() {
     assert!(part(&path, CHART).contains("Data!$A$1:$A$3"));
 }
 
+#[test]
+fn a_chart_sheet_whose_tab_cannot_be_changed_stays_in_front_and_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = chart_sheet_in_front(dir.path());
+    let part_name = "xl/chartsheets/sheet1.xml";
+    edit_part(&path, part_name, |xml| {
+        xml.replace("<sheetViews>", "<sheetViews><!DOCTYPE x>")
+    });
+    let held = part(&path, part_name);
+    let mut book = open(&path, XlsxReader::Fast);
+    book.select_sheet(SheetId(1));
+    book.set_input(SheetId(0), CellPos::default(), "8").unwrap();
+    save(&book, &path);
+    assert_eq!(active(&path), [1]);
+    assert_eq!(selected(&path, 2), [0; 0]);
+    assert_eq!(part(&path, part_name), held);
+}
+
 // The views come after an element the schema puts them before, so the mark of the tab has no place.
 #[test]
 fn a_tab_with_no_place_in_the_file_fails_no_save_and_loses_nothing() {
