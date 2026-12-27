@@ -15,8 +15,8 @@ use ironcalc::export::{
     LoadCalculation, ValueMetadata, get_package_parts, get_rules_for_excel, write_worksheet_xml,
 };
 use zenkai_xlsx_reader::{
-    EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, TextUsers, Written,
-    shared_strings_part,
+    DocumentDetails, EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART,
+    TextUsers, Written, shared_strings_part,
 };
 
 use crate::carried_moves::{Counts, Restored};
@@ -347,6 +347,7 @@ fn package_plan(
     model: &Model<'_>,
     sheets: Vec<SheetJob>,
     links: Vec<ExternalLink>,
+    details: &DocumentDetails,
     limits: TextLimits,
     runs: &TextRuns,
 ) -> Result<(FullPlan, Strings), EngineError> {
@@ -365,6 +366,7 @@ fn package_plan(
     }
     let load = load_of(&sheets);
     let mut parts = get_package_parts(model, load).map_err(|e| rejected(format!("{e:?}")))?;
+    details.put_into(&mut parts).map_err(rejected)?;
     let texts = &model.workbook.shared_strings;
     let mut strings = Strings::Absent;
     let mut strings_packing = Packing::Compressed;
@@ -442,6 +444,7 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
         model,
         sheets,
         links,
+        carried.details(),
         TextLimits::OF_AN_OPEN,
         carried.text_runs(),
     )?;
@@ -655,7 +658,14 @@ pub(crate) fn snapshot(
         Chosen::Patch(plan) => Plan::Patch(plan),
         Chosen::Full(sheets, links) => {
             let (plan, strings) = tracing::info_span!("save_package_parts").in_scope(|| {
-                package_plan(model, sheets, links, asked.text_limits, carried.text_runs())
+                package_plan(
+                    model,
+                    sheets,
+                    links,
+                    carried.details(),
+                    asked.text_limits,
+                    carried.text_runs(),
+                )
             })?;
             if let Some(contents) = &mut adoption {
                 contents.strings = strings;
