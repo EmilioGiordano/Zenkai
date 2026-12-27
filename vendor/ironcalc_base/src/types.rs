@@ -1128,16 +1128,21 @@ impl Default for CellStyles {
 
 #[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Eq, PartialOrd, Clone)]
 #[serde(rename_all = "lowercase")]
+// From the lightest to the heaviest, which is the one a shared edge shows.
 pub enum BorderStyle {
+    Hair,
+    Dotted,
+    DashDotDot,
+    DashDot,
+    Dashed,
     Thin,
+    MediumDashDotDot,
+    SlantDashDot,
+    MediumDashDot,
+    MediumDashed,
     Medium,
     Thick,
     Double,
-    Dotted,
-    SlantDashDot,
-    MediumDashed,
-    MediumDashDotDot,
-    MediumDashDot,
 }
 
 impl Display for BorderStyle {
@@ -1145,13 +1150,17 @@ impl Display for BorderStyle {
         match self {
             BorderStyle::Thin => write!(formatter, "thin"),
             BorderStyle::Thick => write!(formatter, "thick"),
-            BorderStyle::SlantDashDot => write!(formatter, "slantdashdot"),
-            BorderStyle::MediumDashed => write!(formatter, "mediumdashed"),
-            BorderStyle::MediumDashDotDot => write!(formatter, "mediumdashdotdot"),
-            BorderStyle::MediumDashDot => write!(formatter, "mediumdashdot"),
+            BorderStyle::SlantDashDot => write!(formatter, "slantDashDot"),
+            BorderStyle::MediumDashed => write!(formatter, "mediumDashed"),
+            BorderStyle::MediumDashDotDot => write!(formatter, "mediumDashDotDot"),
+            BorderStyle::MediumDashDot => write!(formatter, "mediumDashDot"),
             BorderStyle::Medium => write!(formatter, "medium"),
             BorderStyle::Double => write!(formatter, "double"),
             BorderStyle::Dotted => write!(formatter, "dotted"),
+            BorderStyle::Hair => write!(formatter, "hair"),
+            BorderStyle::Dashed => write!(formatter, "dashed"),
+            BorderStyle::DashDot => write!(formatter, "dashDot"),
+            BorderStyle::DashDotDot => write!(formatter, "dashDotDot"),
         }
     }
 }
