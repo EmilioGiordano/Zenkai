@@ -102,15 +102,16 @@ pub(crate) fn rich_errors<R: Read + Seek>(
                 node.attribute("Type")
                     .is_some_and(|found| found.ends_with(kind))
             })?;
-            relationship_part_name(
-                WORKBOOK_PART,
-                relationship.attribute("Target")?,
-                relationship.attribute("TargetMode"),
-            )
+            Some(relationship.attribute("Target").and_then(|target| {
+                relationship_part_name(WORKBOOK_PART, target, relationship.attribute("TargetMode"))
+            }))
         })
     };
     let (Some(metadata), Some(values), Some(structures)) = (metadata, values, structures) else {
         return Ok(None);
+    };
+    let (Some(metadata), Some(values), Some(structures)) = (metadata, values, structures) else {
+        return Ok(Some(RichErrors::default()));
     };
     // One tree at a time.
     let mut read = || -> Result<RichErrors, ReadError> {
@@ -128,7 +129,6 @@ pub(crate) fn rich_errors<R: Read + Seek>(
     };
     match read() {
         Ok(errors) => Ok(Some(errors)),
-        Err(ReadError::Cancelled) => Err(ReadError::Cancelled),
         Err(error) => {
             tracing::warn!(%error, "the rich values of the workbook cannot be read");
             Ok(Some(RichErrors::default()))
@@ -140,7 +140,6 @@ fn unreadable(error: impl ToString) -> ReadError {
     ReadError::Unreadable(error.to_string())
 }
 
-// As `rich_errors`, for the importer to be given.
 pub fn importer_rich_errors(bytes: &[u8]) -> Result<Option<RichErrors>, ReadError> {
     let meter = CompressedMeter::new();
     let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes))).map_err(unreadable)?;

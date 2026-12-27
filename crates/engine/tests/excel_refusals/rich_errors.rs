@@ -172,6 +172,28 @@ fn a_file_with_damaged_rich_values_opens_and_its_values_are_told() {
 }
 
 #[test]
+fn an_error_an_array_formula_spills_stays_a_value_error() {
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.xlsx");
+        file_with_values(&file, &values(&[NEWER, SPILL]), 2);
+        edit_parts(&file, |parts| {
+            let (_, sheet) = parts
+                .iter_mut()
+                .find(|(name, _)| name == MAIN_PART)
+                .unwrap();
+            *sheet = sheet.replacen(
+                "<v>#VALUE!</v>",
+                r#"<f t="array" ref="B20:B21">BDQ(1)</f><v>#VALUE!</v>"#,
+                1,
+            );
+        });
+        let book = open(&file, reader);
+        assert_eq!(shown(&book, 2), ["#SPILL!", "#VALUE!"], "{reader:?}");
+    }
+}
+
+#[test]
 fn a_result_no_code_stands_for_stays_a_value_error() {
     for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
         let dir = tempfile::tempdir().unwrap();
