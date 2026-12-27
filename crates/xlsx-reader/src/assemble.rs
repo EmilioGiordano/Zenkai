@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use ironcalc::base::types::{Cell, Workbook};
@@ -15,24 +15,32 @@ fn index(value: usize) -> Result<i32, ReadError> {
     i32::try_from(value).map_err(|_| unsupported("more entries than an index can hold"))
 }
 
+pub(crate) struct Filled {
+    // By sheet, the number of each formula its part writes as a shared one.
+    pub(crate) shared_formulas: Vec<Vec<i32>>,
+    pub(crate) text_runs: BTreeMap<usize, Arc<str>>,
+}
+
 // Puts the cells into the workbook IronCalc built from the stub, numbering strings and
-// formulas in document order, sheet after sheet, exactly as its importer does. Returns, by
-// sheet, the number of each formula its part writes as a shared one.
+// formulas in document order, sheet after sheet, exactly as its importer does.
 pub(crate) fn fill(
     workbook: &mut Workbook,
     sheets: Vec<SheetCells>,
     converted: Converted,
-) -> Result<Vec<Vec<i32>>, ReadError> {
+) -> Result<Filled, ReadError> {
     let mut shared_by_sheet = Vec::with_capacity(sheets.len());
     // The workbook's own strings are only borrowed, never cloned: fresh strings are
     // collected per sheet and appended once, after every lookup is done.
     let base = index(workbook.shared_strings.len())?;
     let mut existing: HashMap<&str, i32> = HashMap::with_capacity(workbook.shared_strings.len());
     for (position, text) in workbook.shared_strings.iter().enumerate() {
-        existing.entry(text.as_str()).or_insert(index(position)?);
+        existing.insert(text.as_str(), index(position)?);
     }
     let mut fresh: HashMap<Arc<str>, i32> = HashMap::new();
     let mut fresh_order: Vec<Arc<str>> = Vec::new();
+    let mut text_runs = BTreeMap::new();
+    let mut with_fonts: HashMap<Arc<str>, i32> = HashMap::new();
+    let mut plain_twins: Vec<Arc<str>> = Vec::new();
     for ((worksheet, cells), ids) in workbook
         .worksheets
         .iter_mut()
@@ -50,8 +58,26 @@ pub(crate) fn fill(
             return Err(unsupported("a style past cellXfs"));
         }
         let mut local = Vec::with_capacity(cells.strings.len());
-        for text in &cells.strings {
-            let found: &str = text;
+        for string in &cells.strings {
+            let found: &str = &string.text;
+            if let Some(fonts) = &string.fonts {
+                if let Some(global) = with_fonts.get(&fonts.source) {
+                    local.push(*global);
+                    continue;
+                }
+                let global = base
+                    .checked_add(index(fresh_order.len())?)
+                    .ok_or_else(|| unreadable("too many strings"))?;
+                if let Some(runs) = &fonts.runs {
+                    let number = workbook.shared_strings.len() + fresh_order.len();
+                    text_runs.insert(number, Arc::clone(runs));
+                }
+                with_fonts.insert(Arc::clone(&fonts.source), global);
+                fresh_order.push(Arc::clone(&string.text));
+                plain_twins.push(Arc::clone(&string.text));
+                local.push(global);
+                continue;
+            }
             let global = match existing.get(found) {
                 Some(global) => *global,
                 None => match fresh.get(found) {
@@ -101,10 +127,19 @@ pub(crate) fn fill(
         worksheet.mark_filtered_rows();
         worksheet.shared_formulas = shared_formulas;
     }
+    // A typed text, and a plain one of a cell once the file is saved and opened again, take the
+    // last string equal to them, which must not be one with fonts.
+    let mut twinned = HashSet::new();
+    plain_twins.retain(|text| twinned.insert(Arc::clone(text)));
+    index(workbook.shared_strings.len() + fresh_order.len() + plain_twins.len())?;
+    fresh_order.append(&mut plain_twins);
     workbook
         .shared_strings
         .extend(fresh_order.into_iter().map(|text| text.to_string()));
-    Ok(shared_by_sheet)
+    Ok(Filled {
+        shared_formulas: shared_by_sheet,
+        text_runs,
+    })
 }
 
 fn written_as_shared(events: &[FormulaEvent], resolved: &[i32]) -> Vec<i32> {
