@@ -204,6 +204,17 @@ mod tests {
     }
 
     #[test]
+    fn a_drive_or_a_share_written_with_escapes_is_refused() {
+        for url in ["%43%3Aa.xlsx", "%2F%2Fhost/share/a.xlsx", "/%2Fa.xlsx"] {
+            assert_eq!(
+                classify_link(url, Some(folder())),
+                LinkTarget::Refused,
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
     fn a_relative_link_to_a_workbook_or_markdown_opens_next_to_the_document() {
         assert_eq!(
             classify_link("data/q3.xlsx", Some(folder())),

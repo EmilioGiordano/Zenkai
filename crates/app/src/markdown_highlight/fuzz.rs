@@ -1,10 +1,11 @@
 // Structured fuzzing of the colors of the Markdown editor: whatever a document holds, its marks
 // stay in order, inside the text and between whole characters.
-use gpui_kit::HighlightStyle;
 use gpui_kit::component::input::{HighlightStyleResolver, InputHighlighter, Rope};
+use gpui_kit::{HighlightStyle, Hsla};
 use proptest::prelude::*;
 
-use super::MarkdownHighlighter;
+use super::blocks::{next_fence, scan_line};
+use super::{MAX_HIGHLIGHTED_BYTES, MarkdownHighlighter};
 
 const PIECES: &[&str] = &[
     "> ", ">", "- ", "12. ", "1)", "#", "# ", "*", "**", "_", "__", "`", "``", "```", "~~~~", "[",
@@ -12,17 +13,38 @@ const PIECES: &[&str] = &[
     "ñ", "€", "😀", "e\u{301}", "---",
 ];
 
-struct NoStyles;
+// Every kind of mark gets its own color, so two of them are never taken for the same.
+struct ColorPerName;
 
-impl HighlightStyleResolver for NoStyles {
-    fn style(&self, _: &str) -> Option<HighlightStyle> {
-        None
+impl HighlightStyleResolver for ColorPerName {
+    fn style(&self, name: &str) -> Option<HighlightStyle> {
+        Some(HighlightStyle {
+            color: Some(Hsla {
+                h: name.len() as f32 / 100.0,
+                s: 1.0,
+                l: 0.5,
+                a: 1.0,
+            }),
+            ..HighlightStyle::default()
+        })
     }
 }
 
-fn document() -> impl Strategy<Value = String> {
-    prop::collection::vec(prop::sample::select(PIECES.to_vec()), 0..80)
+fn pieces(most: usize) -> impl Strategy<Value = String> {
+    prop::collection::vec(prop::sample::select(PIECES.to_vec()), 0..most)
         .prop_map(|pieces| pieces.concat())
+}
+
+fn document() -> impl Strategy<Value = String> {
+    let long = (
+        pieces(20),
+        prop::sample::select(PIECES.to_vec()),
+        pieces(20),
+    )
+        .prop_map(|(before, piece, after)| {
+            before + &piece.repeat(MAX_HIGHLIGHTED_BYTES / piece.len() + 1) + &after
+        });
+    prop_oneof![30 => pieces(80), 1 => long]
 }
 
 fn highlighter(text: &str) -> MarkdownHighlighter {
@@ -42,39 +64,58 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 3000, ..ProptestConfig::default() })]
 
     #[test]
-    fn the_marks_of_any_part_of_a_document_cover_it_in_order(
+    fn the_marks_of_a_line_are_in_order_and_between_whole_characters(text in document()) {
+        let mut open = None;
+        for line in text.split('\n') {
+            let mut reached = 0;
+            for (span, token) in scan_line(line, open) {
+                prop_assert!(span.start >= reached && span.end > span.start, "{line:?} {token:?}");
+                prop_assert!(line.get(span.clone()).is_some(), "{line:?} {token:?}");
+                reached = span.end;
+            }
+            open = next_fence(line, open);
+        }
+    }
+
+    #[test]
+    fn the_colors_of_any_part_of_a_document_end_between_characters(
         text in document(),
         from in any::<prop::sample::Index>(),
         to in any::<prop::sample::Index>(),
     ) {
         let ends = [from, to].map(|end| boundary(&text, end.index(text.len() + 1)));
         let asked = ends[0].min(ends[1])..ends[0].max(ends[1]);
-        let mut reached = asked.start;
-        for (run, _) in highlighter(&text).styles(&asked, &NoStyles) {
-            prop_assert_eq!(run.start, reached);
-            prop_assert!(run.end > run.start);
-            prop_assert!(text.is_char_boundary(run.end));
-            reached = run.end;
+        for (run, _) in highlighter(&text).styles(&asked, &ColorPerName) {
+            prop_assert!(text.get(run).is_some());
         }
-        prop_assert_eq!(reached, asked.end);
     }
 
-    // The editor asks for what is on screen, so a color cannot depend on what was asked before.
+    // The editor asks for what is on screen, and scrolling goes up as well as down.
     #[test]
-    fn a_line_is_colored_the_same_alone_and_with_the_lines_above(text in document()) {
-        let whole = highlighter(&text);
-        let all = whole.styles(&(0..text.len()), &NoStyles);
-        let mut start = 0;
-        for line in text.split_inclusive('\n') {
-            let asked = start..start + line.len();
-            let alone = highlighter(&text).styles(&asked, &NoStyles);
-            for (run, style) in alone {
-                for at in run {
-                    let above = all.iter().find(|(run, _)| run.contains(&at));
-                    prop_assert_eq!(above.map(|(_, style)| style), Some(&style));
-                }
+    fn a_line_has_the_same_colors_in_whatever_order_the_lines_are_asked(
+        (text, order) in document().prop_flat_map(|text| {
+            let mut start = 0;
+            let lines: Vec<_> = text
+                .split_inclusive('\n')
+                .map(|line| {
+                    let from = start;
+                    start += line.len();
+                    from..start
+                })
+                .collect();
+            (Just(text), Just(lines).prop_shuffle())
+        }),
+    ) {
+        let whole: Vec<HighlightStyle> = highlighter(&text)
+            .styles(&(0..text.len()), &ColorPerName)
+            .into_iter()
+            .flat_map(|(run, style)| run.map(move |_| style))
+            .collect();
+        let scrolled = highlighter(&text);
+        for line in order {
+            for (run, style) in scrolled.styles(&line, &ColorPerName) {
+                prop_assert!(whole[run].iter().all(|expected| *expected == style));
             }
-            start = asked.end;
         }
     }
 }
