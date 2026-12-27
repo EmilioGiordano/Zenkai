@@ -40,10 +40,11 @@ use crate::sheet_elements::{Elements, Relationships};
 use crate::sheet_notes::Notes;
 use crate::sheet_settings::Carried;
 use crate::sheet_zoom::{sheet_zooms, zoom_edit};
+use crate::table_cells::TablesAsCells;
 use crate::table_headers::{headers_match, tables_on};
 use crate::table_range::tables_valid_on_sheet;
 use crate::table_references::{forget_dropped_tables, kept_tables, names_any_table};
-use crate::table_shift::SheetTables;
+use crate::table_shift::{SheetTables, xml_digest};
 use crate::unused_texts::{
     EMPTY_ITEM, TextLimits, fits, named_among, packing, unused_in, without_unused,
 };
@@ -700,6 +701,18 @@ pub(crate) fn patch_plan(
         return Ok(None);
     };
     let mut tables = Vec::new();
+    let left_out: BTreeSet<String> = data
+        .book
+        .tables
+        .keys()
+        .filter(|table| !kept.contains(*table))
+        .cloned()
+        .collect();
+    let defined = match left_out.is_empty() {
+        true => HashMap::new(),
+        false => carried.defined_tables(data.book),
+    };
+    let mut cells = TablesAsCells::new(data.book, defined, &left_out);
     for (index, sheet) in data.book.worksheets.iter().enumerate() {
         let in_file = remains.get(index).copied().unwrap_or(Remains::Nothing);
         if !in_file.links_tables() {
@@ -713,9 +726,16 @@ pub(crate) fn patch_plan(
             if allowed.is_some_and(|ids| !ids.contains(&table.rel_id)) {
                 continue;
             }
-            if table_digests.get(&table.part).copied() != Some(table.digest) {
-                tables.push((table.part.clone(), table.xml.as_bytes().to_vec()));
-                table_digests.insert(table.part.clone(), table.digest);
+            let (xml, digest) = match cells.in_formulas_of(table, &sheet.name) {
+                Some(xml) => {
+                    let digest = xml_digest(&xml);
+                    (Cow::Owned(xml), digest)
+                }
+                None => (Cow::Borrowed(&*table.xml), table.digest),
+            };
+            if table_digests.get(&table.part).copied() != Some(digest) {
+                tables.push((table.part.clone(), xml.into_owned().into_bytes()));
+                table_digests.insert(table.part.clone(), digest);
             }
         }
     }
