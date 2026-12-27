@@ -1254,6 +1254,18 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   toward the same budget as they are copied, since every cell holding one shared string got
   its own copy: a million cells of one 32,767 character string took 32 GB. A range holding
   more than about 200 MiB of text is now `#VALUE!` where Excel gives a result.
+- An array that a formula builds takes at most 1 GiB, and past it the function is `#VALUE!`
+  before the array is built, a limit Excel does not have (`src/array_room.rs`,
+  `max_array_bytes` in `src/model.rs`). It counts what the array holds: 24 bytes for each
+  element, 40 more for each row, and each text with 16 more, so about 41 whole columns of
+  numbers fit. Asked by the operators over two arrays, IF, IFERROR, IFNA, DATE, MMULT, CHOOSE,
+  EXPAND, WRAPROWS, WRAPCOLS, HSTACK, VSTACK, CHOOSECOLS, CHOOSEROWS, TOCOL, TRANSPOSE,
+  TEXTSPLIT, TEXT, UPPER, LOWER, MAP, SCAN, BYROW, BYCOL and MAKEARRAY; the others give no
+  more than their arguments or have the smaller limits above. The sizes of EXPAND, WRAPROWS
+  and WRAPCOLS come from their arguments and could be past what a vector can reserve, which
+  was a panic. Rows are also reserved at their size (`Model::evaluate_range`,
+  `src/arithmetic.rs`, `src/functions/macros.rs`), as one that grows reserves four elements
+  for a single one. Stands on its own. Tests: `src/test/test_array_room.rs`.
 - The `errors` test of `src/test/user_model/test_to_from_bytes.rs` checks only IronCalc's
   `Error parsing workbook: ` prefix, since bitcode replaces its reason with `bitcode error`
   without debug assertions, so the test failed under `cargo test --release`. Stands on its own.
