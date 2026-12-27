@@ -935,9 +935,8 @@ fn shrink_for_rotation(
     })
 }
 
-// Stacked (Vertical Text): one upright character per line and a column for each line of the
-// text, from left to right, centred in the cell and clipped to it, as in Excel. A rotated cell
-// never joins a centre run, so this always paints the cell's own text.
+// As in Excel, each line of a stacked text is a column of upright characters, left to right. A
+// rotated cell never joins a centre run, so this always paints the cell's own text.
 fn paint_stacked_text(
     frame: &Frame,
     cell: &GridCell,
@@ -967,12 +966,11 @@ fn paint_stacked_text(
     });
 }
 
-// How far the centre of a column is from that of the cell, which the columns share as a whole.
 fn stacked_column_offset(index: usize, columns: usize, pitch: Pixels) -> Pixels {
     pitch * (index as f32 - (columns as f32 - 1.0) / 2.0)
 }
 
-// `bounds` is the cell moved to where the column is, which is aligned in its height on its own.
+// `bounds` is the cell moved to where the column is: each one is aligned on its own.
 fn paint_stacked_column(
     frame: &Frame,
     cell: &GridCell,
