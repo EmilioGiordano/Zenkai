@@ -384,6 +384,7 @@ fn package_plan(
             bytes: written.len() as u64,
             users: TextUsers::Worksheets,
             emptied: emptied.into(),
+            taken: Arc::default(),
         });
         *xml = written;
     }
@@ -955,6 +956,7 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
         if let Some(base) = &held {
             contents.keep_zooms_of(&base.contents, &refused.zooms);
         }
+        contents.keep_taken_items(refused.taken_items);
         adopt(&slot, &path, contents);
         restored.forget(&seen);
     }

@@ -40,7 +40,15 @@ fn shared_strings(path: &Path) -> String {
 // The first cell of the first sheet becomes a formula Zenkai cannot compute, whose value is
 // still the text the cell had.
 fn make_first_cell(path: &Path, formula: &str) {
-    const TEXT: &str = r#"<c r="A1" t="s"><v>0</v></c>"#;
+    replace_in(
+        path,
+        FIRST_SHEET,
+        r#"<c r="A1" t="s"><v>0</v></c>"#,
+        formula,
+    );
+}
+
+fn replace_in(path: &Path, part: &str, from: &str, to: &str) {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -48,10 +56,10 @@ fn make_first_cell(path: &Path, formula: &str) {
         let name = entry.name().to_string();
         let mut content = Vec::new();
         entry.read_to_end(&mut content).unwrap();
-        if name == FIRST_SHEET {
+        if name == part {
             let text = String::from_utf8(content).unwrap();
-            assert!(text.contains(TEXT), "{text}");
-            content = text.replace(TEXT, formula).into_bytes();
+            assert!(text.contains(from), "{text}");
+            content = text.replace(from, to).into_bytes();
         }
         writer
             .start_file(name, zip::write::FileOptions::default())
@@ -161,6 +169,56 @@ fn a_text_deleted_from_an_opened_file_is_not_in_its_next_save() {
         save(&book, &path);
         assert_first_column(&path, ["SECRETCELL", "kept", "last"]);
     }
+}
+
+// The model has only the letters of these texts: what else the file held comes back with them.
+#[test]
+fn a_text_brought_back_has_the_fonts_and_readings_the_file_gave_it() {
+    let fonts = "<si><r><t>SECRET</t></r><r><rPr><b/></rPr><t>CELL</t></r></si>";
+    let readings = r#"<si><t>SECRETCELL</t><rPh sb="0" eb="6"><t>reading</t></rPh></si>"#;
+    for item in [fonts, readings] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        save(&three_texts(), &path);
+        let plain = "<si><t>SECRETCELL</t></si>";
+        replace_in(&path, "xl/sharedStrings.xml", plain, item);
+
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.set_input(FIRST, at("A1"), "").unwrap();
+        save(&book, &path);
+        let strings = shared_strings(&path);
+        assert!(!strings.contains("SECRET"), "{strings}");
+        assert!(!strings.contains("reading"), "{strings}");
+        book.set_input(FIRST, at("B1"), "new").unwrap();
+        save(&book, &path);
+
+        book.undo().unwrap();
+        book.undo().unwrap();
+        save(&book, &path);
+        let strings = shared_strings(&path);
+        assert!(strings.contains(item), "{strings}");
+        assert_first_column(&path, ["SECRETCELL", "kept", "last"]);
+    }
+}
+
+// A list that lacks a text a spill shows is not the one of the file for the next open, which
+// then cannot copy its parts.
+#[test]
+fn a_deleted_text_that_a_spill_shows_is_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    save(&three_texts(), &path);
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(FIRST, at("A1"), "").unwrap();
+    save(&book, &path);
+    assert!(!shared_strings(&path).contains("SECRET"));
+    book.set_input(FIRST, at("C1"), r#"={"SECRETCELL";"SECRETCELL"}"#)
+        .unwrap();
+    assert_eq!(book.cell(FIRST, at("C2")).text, "SECRETCELL");
+    save(&book, &path);
+    let strings = shared_strings(&path);
+    assert!(strings.contains("SECRETCELL"), "{strings}");
 }
 
 #[test]

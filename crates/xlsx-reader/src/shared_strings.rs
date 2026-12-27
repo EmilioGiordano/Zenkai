@@ -16,6 +16,8 @@ pub const SHARED_STRINGS_PART: &str = "xl/sharedStrings.xml";
 pub(crate) const SST_HEAD_BYTES: usize = 4096;
 
 const ITEM_END: &str = "</si>";
+// Those of `<si><t>text</t>`.
+const PLAIN_ITEM_TAGS: usize = 3;
 
 // Where the <sst ...> start tag of an open root lies, quotes honored.
 pub(crate) fn sst_root(head: &[u8]) -> Option<(usize, usize)> {
@@ -76,6 +78,9 @@ pub struct StringChanges<'a> {
     pub appended: &'a [u8],
 }
 
+// The items a copy of the part replaced that held more than their letters, whole, by number.
+pub type TakenItems = Vec<(usize, String)>;
+
 // Writes the part on with its `changes`, `appended` in front of its closing tag, holding only
 // what `scan` has not looked at yet.
 struct Closing<'a> {
@@ -87,6 +92,8 @@ struct Closing<'a> {
     // How many items have started, and whether the last one is left out.
     items: usize,
     leaving_out: bool,
+    left_out: Vec<u8>,
+    taken: TakenItems,
     inserted: bool,
 }
 
@@ -105,6 +112,8 @@ impl<'a> Closing<'a> {
             changes,
             items: 0,
             leaving_out: false,
+            left_out: Vec::new(),
+            taken: Vec::new(),
             inserted: false,
         }
     }
@@ -121,6 +130,9 @@ impl<'a> Closing<'a> {
                 ItemMark::Start(at) => at,
                 ItemMark::End(at) => {
                     self.write_until(at, out)?;
+                    if self.leaving_out {
+                        self.keep_left_out()?;
+                    }
                     self.leaving_out = false;
                     continue;
                 }
@@ -150,6 +162,17 @@ impl<'a> Closing<'a> {
         self.write_until(self.scan.scanned_bytes(), out)
     }
 
+    fn keep_left_out(&mut self) -> io::Result<()> {
+        let mut item = std::mem::take(&mut self.left_out);
+        if item.iter().filter(|&&byte| byte == b'<').count() > PLAIN_ITEM_TAGS {
+            item.extend_from_slice(ITEM_END.as_bytes());
+            let number = self.items.saturating_sub(1);
+            self.taken
+                .push((number, String::from_utf8(item).map_err(invalid)?));
+        }
+        Ok(())
+    }
+
     fn check_none_left_out(&self) -> io::Result<()> {
         match self.leaving_out {
             true => Err(invalid("a shared string to replace has no end tag")),
@@ -159,15 +182,16 @@ impl<'a> Closing<'a> {
 
     fn write_until(&mut self, position: u64, out: &mut impl Write) -> io::Result<()> {
         let count = position.saturating_sub(self.written) as usize;
-        if !self.leaving_out {
-            out.write_all(&self.held[..count])?;
+        match self.leaving_out {
+            true => self.left_out.extend_from_slice(&self.held[..count]),
+            false => out.write_all(&self.held[..count])?,
         }
         self.held.drain(..count);
         self.written += count as u64;
         Ok(())
     }
 
-    fn finish(mut self, expected: usize, out: &mut impl Write) -> io::Result<()> {
+    fn finish(mut self, expected: usize, out: &mut impl Write) -> io::Result<TakenItems> {
         self.scan.finish();
         self.release(out)?;
         if self.scan.appendable_items() != Some(expected) || !self.changes.replaced.is_empty() {
@@ -175,7 +199,7 @@ impl<'a> Closing<'a> {
                 "the shared strings part is not the one the file was read with",
             ));
         }
-        Ok(())
+        Ok(self.taken)
     }
 }
 
@@ -198,7 +222,7 @@ impl Items<'_> {
         }
     }
 
-    fn finish(mut self, expected: usize, out: &mut impl Write) -> io::Result<()> {
+    fn finish(mut self, expected: usize, out: &mut impl Write) -> io::Result<TakenItems> {
         if let Some(marker) = self.marker.take() {
             self.marked.clear();
             marker.finish(&mut self.marked)?;
@@ -224,7 +248,7 @@ pub(crate) fn copy_changed<R: Read>(
     changes: StringChanges<'_>,
     spaces: EndSpaces,
     out: &mut impl Write,
-) -> io::Result<()> {
+) -> io::Result<TakenItems> {
     let mut reader = GuardRead(guard);
     let mut head = Vec::with_capacity(SST_HEAD_BYTES);
     (&mut reader)
