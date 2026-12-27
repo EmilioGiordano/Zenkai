@@ -364,22 +364,9 @@ fn check_over_cells(cases: &[Case]) {
 }
 
 #[test]
-fn the_values_read_from_a_reference_take_no_more_than_an_array_may() {
+fn values_read_by_position_take_no_more_than_an_array_may() {
     let five = ROW + 5 * size_of::<Option<f64>>();
     check_over_cells(&[
-        ("LARGE(A1:A5,2)", five, "LARGE(A1:A6,2)"),
-        ("SMALL(A1:A5,2)", five, "SMALL(A1:A6,2)"),
-        ("MODE.SNGL(A1:A5)", five, "MODE.SNGL(A1:A6)"),
-        (
-            "PERCENTILE.INC(A1:A5,0.5)",
-            five,
-            "PERCENTILE.INC(A1:A6,0.5)",
-        ),
-        ("QUARTILE.INC(A1:A5,1)", five, "QUARTILE.INC(A1:A6,1)"),
-        ("TRIMMEAN(A1:A5,0.5)", five, "TRIMMEAN(A1:A6,0.5)"),
-        ("RANK.EQ(2,A1:A5)", five, "RANK.EQ(2,A1:A6)"),
-        ("SUM(FREQUENCY(A1:A5,3))", five, "SUM(FREQUENCY(A1:A6,3))"),
-        ("Z.TEST(A1:A5,1)", five, "Z.TEST(A1:A6,1)"),
         (
             "COVARIANCE.P(A1:A5,B1:B5)",
             five,
@@ -390,7 +377,6 @@ fn the_values_read_from_a_reference_take_no_more_than_an_array_may() {
             five,
             "COVARIANCE.S(A1:A6,B1:B6)",
         ),
-        ("F.TEST(A1:A5,B1:B5)", five, "F.TEST(A1:A5,B1:B6)"),
         ("T.TEST(A1:A5,B1:B5,2,2)", five, "T.TEST(A1:A5,B1:B6,2,2)"),
         ("SUMX2MY2(A1:A5,B1:B5)", five, "SUMX2MY2(A1:A6,B1:B6)"),
         ("CORREL(A1:A5,B1:B5)", five, "CORREL(A1:A6,B1:B6)"),
