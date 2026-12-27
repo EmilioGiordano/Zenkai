@@ -757,13 +757,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the lookup index, range totals, spill order and incremental recalculation patches. Tests:
   `src/test/test_lookup_probes.rs`, `src/test/test_binary_search.rs`, `src/final_lines.rs`.
 - VLOOKUP, HLOOKUP, LOOKUP and MATCH (match types 1 and -1) search sorted values passing over
-  blanks, errors and values of another type than the one searched, as Excel does; a blank
-  searched counts as 0 (#1089). Upstream compared a blank as 0, "" or FALSE, so a range longer than
-  its data gave its last blank (`find_sorted` in `src/functions/binary_search.rs`). Tests in
   blanks, errors and values of another type than the one searched, as Excel does. They
   find the last of equal values, and MATCH -1 the first. A blank searched counts as 0, but MATCH
   answers `#N/A` to it (#1089). Upstream compared a blank as 0, "" or FALSE, so a range longer than
-  its data gave its last blank (`find_sorted` in `src/functions/binary_search.rs`). Needs the exact
+  its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
   match patch above. Tests in
   `src/test/lookup_and_reference/test_sorted_lookups.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
