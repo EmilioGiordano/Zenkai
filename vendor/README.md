@@ -1281,12 +1281,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   is counted until it ends, so a function that is done with an argument before the next one (SUM,
   MAX, AND, CONCAT and the like), with a step (REDUCE, SCAN, MAP, BYROW, BYCOL, MAKEARRAY,
   CHOOSE) or with an element (`Model::lift_values`) must set `live_bytes` back, or formulas that
-  fit are refused. A step or an element whose `#VALUE!` comes from a refused array refuses the whole
-  function (`Model::end_step`, `is_array_refused` in `src/model.rs`), as COUNT would skip it;
-  COUNT and COUNTA give that error too and do not count it;
-  IFERROR around the function takes it. SORT, SORTBY, UNIQUE, FILTER, TAKE, DROP and TRIMRANGE
-  move the rows they keep, and INDEX and XLOOKUP count what they copy. MULTINOMIAL and XIRR count one number for each cell of a range, blank or not.
-  Other limits hold elsewhere. Needs the patch above. Tests: `src/test/test_live_bytes.rs`.
+  fit are refused. A step or an element whose `#VALUE!` comes from a refused array refuses the
+  whole function (`Model::end_step`, `is_array_refused` in `src/model.rs`), as COUNT would skip
+  it; COUNT and COUNTA give that error too and do not count it, and IFERROR around the function
+  takes it. SORT, SORTBY, UNIQUE, FILTER, TAKE, DROP and TRIMRANGE move the rows they keep, and
+  INDEX and XLOOKUP count what they copy. MULTINOMIAL and XIRR count one number for each cell of a
+  range, blank or not. Other limits hold elsewhere. Needs the patch above. Tests:
+  `src/test/test_live_bytes.rs`.
 - MAP, REDUCE, SCAN and MAKEARRAY move their values into the parameters of the LAMBDA instead of
   copying them (`src/functions/logical/lambda.rs`). Stands on its own. Test: the steps of REDUCE
   in `src/test/test_live_bytes.rs`.
