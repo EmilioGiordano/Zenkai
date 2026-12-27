@@ -3204,7 +3204,6 @@ impl Engine for Workbook {
     // that would grow the used area. All rectangles go in one call, so one undo step. As
     // in Excel, rows a filter hides keep their contents.
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.log_bookkeeping(sheet, range);
         let skipped = self.skipped_rows(sheet, range)?;
         let mut cells = self.content_cells_in(sheet, range)?;
         cells.retain(|cell| !skipped.contains(&cell.row.get()));
@@ -3222,6 +3221,10 @@ impl Engine for Workbook {
                 model.range_clear_contents_of_areas(&area(sheet, range), &areas)
             })
             .map_err(rejected);
+        // A refused clear writes nothing, and the log would tell the app that it did.
+        if cleared.is_ok() {
+            self.log_bookkeeping(sheet, range);
+        }
         self.settled(cleared)
     }
 
