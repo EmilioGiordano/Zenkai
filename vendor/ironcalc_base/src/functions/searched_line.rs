@@ -14,7 +14,7 @@ use super::{
 
 // Past this many cells of other types, the sorted searches of a call read once where those of each
 // type are. Looking at one costs a search of its row, so this is far less than that reading.
-const MAX_PASSED: usize = if cfg!(test) { 16 } else { 1024 };
+const MAX_PASSED: usize = if cfg!(test) { 64 } else { 1024 };
 
 /// What a call evaluates between the first of its searches in a row or column and the last.
 #[derive(Clone, Copy, PartialEq)]

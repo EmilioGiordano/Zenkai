@@ -3,10 +3,11 @@
 use std::cmp::Ordering;
 
 use crate::calc_result::CalcResult;
+use crate::cf_types::CfRuleInput;
 use crate::expressions::types::CellReferenceIndex;
 use crate::functions::util::{compare_lookup_values, compare_neighbours, from_wildcard_to_regex};
-use crate::test::util::{cells_read_by, new_empty_model};
-use crate::types::Cell;
+use crate::test::util::{cells_passed_by, cells_read_by, new_empty_model};
+use crate::types::{Cell, Color, Dxf, Fill};
 use crate::{Model, Recalculation, UserModel};
 
 struct Random(u64);
@@ -667,14 +668,17 @@ fn mixed_lookup(random: &mut Random, is_calm: bool) -> String {
     let last = [ROWS, ROWS + 20, 1_048_576][random.below(3)];
     let first = [1, 1, random.row(9)][random.below(3)];
     let column = ["A", "B"][random.below(2)];
-    let searched = format!("${column}${first}:${column}${last}");
+    let searched = match random.below(5) {
+        0 => "data".to_string(),
+        _ => format!("${column}${first}:${column}${last}"),
+    };
     let returned = format!("$B${first}:$B${last}");
     let modes = format!(
         "{},{}",
         [-1, 0, 1][random.below(3)],
         [1, -1, 2, -2][random.below(4)]
     );
-    let lookup = match random.below(9) {
+    let lookup = match random.below(10) {
         0 | 1 => format!("MATCH({value},{searched},{})", random.below(3) as i32 - 1),
         2 => format!("VLOOKUP({value},$A${first}:$B${last},2,TRUE)"),
         3 => format!("VLOOKUP({value},$A${first}:$B${last},{{1,2}},FALSE)"),
@@ -682,6 +686,7 @@ fn mixed_lookup(random: &mut Random, is_calm: bool) -> String {
         5 => format!("LOOKUP({value},{searched})"),
         6 => format!("XLOOKUP({value},{searched},{returned},-1,{modes})"),
         7 => format!("HLOOKUP({value},$A$3:$G$5,2,TRUE)"),
+        8 => "IFERROR(found,1)+IFERROR(found,2)".to_string(),
         _ => format!("XMATCH({value},{searched},{modes})"),
     };
     // One value from each, or as many as it finds, which spill.
@@ -697,7 +702,12 @@ fn texts(model: &UserModel) -> Vec<String> {
         .flat_map(|row| (1..=COLUMNS + 3).map(move |column| (row, column)))
         .map(|(row, column)| {
             let text = model.get_formatted_cell_value(0, row, column).unwrap();
-            format!("R{row}C{column} {text}")
+            let fill = model
+                .get_extended_cell_style(0, row, column)
+                .unwrap()
+                .style
+                .fill;
+            format!("R{row}C{column} {text} {fill:?}")
         })
         .collect()
 }
@@ -716,13 +726,91 @@ fn assert_same([probing, whole]: &[UserModel; 2], after: &str) {
     );
 }
 
-fn set_both(models: &mut [UserModel; 2], row: i32, column: i32, value: &str) {
+// Refused over part of an array, in both alike.
+fn in_both(
+    models: &mut [UserModel<'static>; 2],
+    edit: impl Fn(&mut UserModel<'static>) -> Result<(), String>,
+) {
     let [probing, whole] = models;
-    // Refused over part of an array, in both alike.
-    assert_eq!(
-        probing.set_user_input(0, row, column, value).is_ok(),
-        whole.set_user_input(0, row, column, value).is_ok()
-    );
+    assert_eq!(edit(probing).is_ok(), edit(whole).is_ok());
+}
+
+fn set_both(models: &mut [UserModel<'static>; 2], row: i32, column: i32, value: &str) {
+    in_both(models, |model| model.set_user_input(0, row, column, value));
+}
+
+// In the second one, without what is known of the ranges, a lookup reads the whole of its own first.
+fn probing_and_whole() -> [UserModel<'static>; 2] {
+    let mut models = [(); 2].map(|_| UserModel::new_empty("model", "en", "UTC", "en").unwrap());
+    models[1].model.range_totals.set_enabled(false);
+    models
+}
+
+// Two names, one that is a range and one that searches it, and a rule that searches it too.
+fn add_names_and_rule(models: &mut [UserModel<'static>; 2]) {
+    let names = [
+        ("data", "=Sheet1!$A$1:$A$40"),
+        ("found", "=MATCH(9,Sheet1!$A$1:$A$40,1)"),
+    ];
+    for (name, formula) in names {
+        in_both(models, |model| model.new_defined_name(name, None, formula));
+    }
+    in_both(models, |model| {
+        let format = Dxf {
+            font: None,
+            fill: Some(Fill {
+                color: Color::Rgb("#FF0000".to_string()),
+            }),
+            border: None,
+            num_fmt: None,
+            alignment: None,
+        };
+        let rule = CfRuleInput::Formula {
+            formula: "=MATCH($B1,$A$1:$A$40,1)>12".to_string(),
+            format,
+            stop_if_true: false,
+        };
+        model.add_conditional_formatting(0, "A1:B30", rule)
+    });
+}
+
+fn edit_both(random: &mut Random, models: &mut [UserModel<'static>; 2], is_calm: bool) -> String {
+    let row = random.row(ROWS);
+    match random.below(12) {
+        0 | 1 => {
+            in_both(models, UserModel::undo);
+            "undo".to_string()
+        }
+        2 => {
+            in_both(models, UserModel::redo);
+            "redo".to_string()
+        }
+        3 => {
+            in_both(models, |model| model.insert_rows(0, row, 1));
+            format!("insert row {row}")
+        }
+        4 => {
+            in_both(models, |model| model.delete_rows(0, row, 1));
+            format!("delete row {row}")
+        }
+        5 if !is_calm => {
+            let formula = format!("=IFERROR(MATCH(A{row}:A{},$A$1:$A$50,1),0)", row + 1);
+            in_both(models, |model| {
+                model.set_user_array_formula(0, row, 5, 1, 2, &formula)
+            });
+            format!("array in R{row}C5: {formula}")
+        }
+        _ => {
+            let (column, value) = if random.below(4) == 0 {
+                (3, mixed_lookup(random, is_calm))
+            } else {
+                let column = random.below(2) as i32 + 1;
+                (column, mixed_data(random, is_calm, row, column))
+            };
+            set_both(models, row, column, &value);
+            format!("R{row}C{column} set to {value}")
+        }
+    }
 }
 
 #[test]
@@ -732,9 +820,8 @@ fn circles_spills_and_cells_not_calculated_yet_read_as_when_the_range_is_read_wh
     for seed in 0..80 {
         let mut random = Random(seed);
         let is_calm = seed % 2 == 1;
-        let mut models = [(); 2].map(|_| UserModel::new_empty("model", "en", "UTC", "en").unwrap());
-        // Without what is known of the ranges, a lookup reads the whole of its own first.
-        models[1].model.range_totals.set_enabled(false);
+        let mut models = probing_and_whole();
+        add_names_and_rule(&mut models);
         models.iter_mut().for_each(UserModel::pause_evaluation);
         for row in 1..=ROWS {
             for column in 1..=2 {
@@ -758,25 +845,62 @@ fn circles_spills_and_cells_not_calculated_yet_read_as_when_the_range_is_read_wh
         }
         assert_same(&models, &format!("seed {seed}"));
         circles += u32::from(models[0].model.circular_hits > 0);
-        for _ in 0..8 {
-            let row = random.row(ROWS);
-            let (column, value) = if random.below(4) == 0 {
-                (3, mixed_lookup(&mut random, is_calm))
-            } else {
-                let column = random.below(2) as i32 + 1;
-                (column, mixed_data(&mut random, is_calm, row, column))
-            };
-            set_both(&mut models, row, column, &value);
-            assert_same(
-                &models,
-                &format!("seed {seed}, R{row}C{column} set to {value}"),
-            );
+        for _ in 0..12 {
+            let edit = edit_both(&mut random, &mut models, is_calm);
+            assert_same(&models, &format!("seed {seed}, {edit}"));
             let how = models[0].get_model().last_recalculation();
             incremental += u32::from(how == Recalculation::Incremental);
         }
     }
     assert!(circles > 10, "{circles}");
     assert!(incremental > 50, "{incremental}");
+}
+
+// What each call reads after its first search, or after its range, spills into the range.
+#[test]
+fn a_spill_into_the_range_between_two_searches_reads_as_when_the_range_is_read_whole() {
+    let spill_in_results = [("C1", "1"), ("B3", "=SEQUENCE(1,2,7)"), ("B5", "5")];
+    let spill_in_looked_up = [("E1", "=SEQUENCE(4)"), ("E6", "9"), ("E7", "10")];
+    for (cells, formula, expected) in [
+        (
+            spill_in_results,
+            "=XLOOKUP({1;8},C1:C9,B3:B11,0)",
+            ["7", "5"],
+        ),
+        (
+            spill_in_results,
+            "=XLOOKUP({1;8},C1:C9,B3:B11,\"none\",1)",
+            ["7", "5"],
+        ),
+        (spill_in_results, "=LOOKUP({1;8},C1:C9,B3:B11)", ["7", "5"]),
+        (
+            spill_in_results,
+            "=VLOOKUP({1;8},C1:D9,2,FALSE)",
+            ["7", "row 3"],
+        ),
+        (spill_in_looked_up, "=XMATCH(E3:E4,E3:E9)", ["1", "2"]),
+        (spill_in_looked_up, "=XMATCH(E1:E2,E3:E9,1)", ["1", "1"]),
+        (spill_in_looked_up, "=MATCH(E3:E4,E3:E9,0)", ["1", "2"]),
+    ] {
+        // The lookup is evaluated before what spills, and again once it did.
+        let mut models = probing_and_whole();
+        models.iter_mut().for_each(UserModel::pause_evaluation);
+        set_both(&mut models, 1, 1, formula);
+        // VLOOKUP reaches the spill through the cell it returns.
+        set_both(&mut models, 1, 4, "=B3");
+        set_both(&mut models, 3, 4, "row 3");
+        for (cell, value) in cells {
+            let cell = models[0].model._parse_reference(cell);
+            set_both(&mut models, cell.row, cell.column, value);
+        }
+        for model in &mut models {
+            model.resume_evaluation();
+            model.evaluate();
+        }
+        assert_same(&models, formula);
+        let given = [1, 2].map(|row| models[0].get_formatted_cell_value(0, row, 1).unwrap());
+        assert_eq!(given, expected, "{formula}");
+    }
 }
 
 #[test]
@@ -814,11 +938,22 @@ const TALL: i32 = 5000;
 
 // A1:A5000 holds 2, 4 and so on, and what the formulas in column D look up is in C1.
 fn tall_model(formulas: &[&str]) -> UserModel<'static> {
+    let even = |row: i32| {
+        Some(Cell::NumberCell {
+            v: f64::from(row * 2),
+            s: 0,
+        })
+    };
+    model_over(even, formulas)
+}
+
+fn model_over(column_a: impl Fn(i32) -> Option<Cell>, formulas: &[&str]) -> UserModel<'static> {
     let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
     for row in 1..=TALL {
         let sheet_data = &mut model.model.workbook.worksheets[0].sheet_data;
-        let v = f64::from(row * 2);
-        sheet_data.insert(row, 1, Cell::NumberCell { v, s: 0 });
+        if let Some(cell) = column_a(row) {
+            sheet_data.insert(row, 1, cell);
+        }
         let v = f64::from(row);
         sheet_data.insert(row, 2, Cell::NumberCell { v, s: 0 });
     }
@@ -906,4 +1041,105 @@ fn the_first_exact_lookup_copies_no_cell_it_passes() {
             assert!(reads < 60, "{formula} read {reads} cells for {value}");
         }
     }
+}
+
+// How many cells an edit of E1 makes `formula` copy and how many it makes it look at where they are.
+// E1:E20 has odd numbers and A2500 a formula, so that no index answers.
+fn reads_for_several_values(formula: &str) -> (u64, u64) {
+    let mut model = tall_model(&[formula]);
+    model.pause_evaluation();
+    model.set_user_input(0, 2500, 1, "=2500*2").unwrap();
+    for row in 1..=20 {
+        let odd = (row * 401).to_string();
+        model.set_user_input(0, row, 5, &odd).unwrap();
+    }
+    model.resume_evaluation();
+    model.evaluate();
+    let mut passed = 0;
+    let read = cells_read_by(|| {
+        passed = cells_passed_by(|| model.set_user_input(0, 1, 5, "77").unwrap());
+    });
+    let how = model.get_model().last_recalculation();
+    assert_eq!(how, Recalculation::Incremental, "{formula}");
+    (read, passed)
+}
+
+#[test]
+fn a_lookup_of_several_values_goes_over_the_column_once_and_copies_it_once() {
+    for lookup in [
+        "XMATCH(E1:E20,A:A,-1)",
+        "XMATCH(E1:E20,A:A,1,-1)",
+        "XLOOKUP(E1:E20,A:A,B:B,0,1)",
+        "XLOOKUP(E1:E20,A:A,B:B,0,-1,-1)",
+        "XMATCH(E1:E20,A:A,0)",
+        "XMATCH(E1:E20,A:A,0,-1)",
+        "XLOOKUP(E1:E20,A:A,B:B,0,2,-1)",
+        "XMATCH(E1:E20&\"x\",A:A,3,-1)",
+        "MATCH(E1:E20&\"x*\",A:A,0)",
+    ] {
+        let formula = format!("=SUM(IFERROR({lookup},0))");
+        let (read, passed) = reads_for_several_values(&formula);
+        let most = TALL as u64 + 200;
+        assert!(read < most, "{formula} copied {read} cells");
+        assert!(passed < most, "{formula} passed {passed} cells");
+    }
+}
+
+#[test]
+fn a_sorted_lookup_of_several_values_copies_only_what_it_compares() {
+    let (read, passed) = reads_for_several_values("=SUM(IFERROR(MATCH(E1:E20,A:A),0))");
+    assert!(read < 400, "{read}");
+    assert!(passed < 400, "{passed}");
+}
+
+fn number(v: i32) -> Option<Cell> {
+    let v = f64::from(v);
+    Some(Cell::NumberCell { v, s: 0 })
+}
+
+// Numbers up to row 4000 with a cell of another type and a blank between each two, and only B goes on.
+#[test]
+fn a_sorted_lookup_passes_over_few_cells_among_blanks_and_other_types() {
+    let column_a = |row: i32| match row % 3 {
+        _ if row > 4000 => None,
+        0 => number(row),
+        1 => Some(Cell::BooleanCell { v: true, s: 0 }),
+        _ => None,
+    };
+    for formula in ["=MATCH(C1,A:A)", "=VLOOKUP(C1,A:B,2)", "=LOOKUP(C1,A:B)"] {
+        for (value, expected) in [
+            ("1", "#N/A"),
+            ("300", "300"),
+            ("2000", "1998"),
+            ("9999", "3999"),
+        ] {
+            let mut model = model_over(column_a, &[formula]);
+            let mut passed = 0;
+            let read = cells_read_by(|| {
+                passed = cells_passed_by(|| model.set_user_input(0, 1, 3, value).unwrap());
+            });
+            let given = model.get_formatted_cell_value(0, 1, 4).unwrap();
+            assert_eq!(given, expected, "{formula} for {value}");
+            assert!(read < 60 && passed < 100, "{formula}: {read} and {passed}");
+        }
+    }
+}
+
+// Past a long stretch of another type the positions of each type are read, once for the call.
+#[test]
+fn a_sorted_lookup_reads_the_column_once_when_it_would_pass_over_much_of_it() {
+    let column_a = |row: i32| match row {
+        ..=10 | 4990.. => number(row),
+        _ if row % 2 == 0 => Some(Cell::BooleanCell { v: true, s: 0 }),
+        _ => None,
+    };
+    let formula = "=SUM(IFERROR(MATCH(E1:E4,A:A),0))";
+    let mut model = model_over(column_a, &[formula]);
+    for (row, value) in (2..).zip(["10", "4000", "9999"]) {
+        model.set_user_input(0, row, 5, value).unwrap();
+    }
+    let passed = cells_passed_by(|| model.set_user_input(0, 1, 5, "4995.5").unwrap());
+    let given = model.get_formatted_cell_value(0, 1, 4).unwrap();
+    assert_eq!(given, (4995 + 10 + 10 + 5000).to_string());
+    assert!(passed < TALL as u64, "{passed}");
 }
