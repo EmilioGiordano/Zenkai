@@ -34,6 +34,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#811](https://github.com/EmilioGiordano/Zenkai/issues/811))
 - Hiding or deleting a sheet of a workbook with two windows, or with a chart sheet selected along with others, no longer leaves the wrong tabs selected when Excel opens the file.
   ([#880](https://github.com/EmilioGiordano/Zenkai/issues/880))
+- Deleting a sheet no longer drops the charts whose data labels take their text from it.
+  ([#822](https://github.com/EmilioGiordano/Zenkai/issues/822))
+- When a workbook has more links to other workbooks than Zenkai can keep, the message of the save says how many it has and how many fit.
+  ([#779](https://github.com/EmilioGiordano/Zenkai/issues/779))
 
 ### Editing
 
@@ -59,6 +63,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#356](https://github.com/EmilioGiordano/Zenkai/issues/356))
 - Filling a series is faster on a sheet with a great many tall merged areas and hidden rows.
   ([#527](https://github.com/EmilioGiordano/Zenkai/issues/527))
+- The size of a row or column shows as soon as its border is pressed, and a click on the border of a very narrow one no longer changes its size.
+  ([#514](https://github.com/EmilioGiordano/Zenkai/issues/514))
+- Pressing Esc just after a conditional format was added or cleared no longer takes it back.
+  ([#539](https://github.com/EmilioGiordano/Zenkai/issues/539))
+- On Windows, a link of a Markdown document that hides a drive or a system path behind escapes is refused, like the same link written plainly.
+  ([#242](https://github.com/EmilioGiordano/Zenkai/issues/242))
 
 ### Formulas
 
