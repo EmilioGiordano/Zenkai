@@ -275,6 +275,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   single underline, and the export writes the kind back (`src/import/styles.rs`,
   `src/export/styles.rs`). Needs the underline kind patch in `ironcalc_base`. Test:
   `test_underline_kinds_survive_a_round_trip` in `tests/test.rs`.
+- The xlsx import reads `<b val="0"/>`, and the same for `i`, `strike` and the `u` of a rule, as off
+  instead of on, and the export writes the ones a conditional format turns off
+  (`src/import/styles.rs`, `src/export/dxfs_styles.rs`). Tests: `test_a_font_says_what_it_is_not` and
+  `test_the_font_of_a_rule_says_what_it_is_not` in `tests/test.rs`.
 - The xlsx import reads a font without `<scheme>` as no theme font (`FontScheme::None`),
   as the schema says, instead of the minor theme font, which the export then wrote and Excel
   draws in the theme's typeface whatever the font's name (`src/import/styles.rs`). Stands on
