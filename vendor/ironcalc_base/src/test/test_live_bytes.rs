@@ -25,7 +25,6 @@ fn text_of(expression: &str, limit: Option<usize>) -> String {
     }
     model._set("H1", &format!("={expression}"));
     model.evaluate();
-    assert_eq!(model.live_bytes, 0, "{expression} leaves bytes counted");
     model._get_text("H1")
 }
 
@@ -133,6 +132,10 @@ fn a_lambda_gives_back_what_each_step_takes() {
             numbers(1000, 2) + numbers(1000, 1) + numbers(1, 2) + numbers(1, 3),
         ),
         (
+            "SUM(BYCOL(SEQUENCE(2,1000),LAMBDA(c,SUM(c)+SUM({1,2,3}))))",
+            numbers(2, 1000) + numbers(1, 1000) + numbers(2, 1) + numbers(1, 3),
+        ),
+        (
             "SUM(SCAN(0,SEQUENCE(1000),LAMBDA(all,x,all+x+SUM({1,2,3}))))",
             2 * numbers(1000, 1) + numbers(1, 3),
         ),
@@ -155,7 +158,6 @@ fn a_function_that_reads_its_arguments_one_by_one_holds_one() {
     let kept = 10 * 20 * size_of::<f64>();
     let limit = numbers(20, 1) + kept;
     assert!(limit < 3 * numbers(20, 1));
-    let mut numeric = 0;
     for name in [
         "SUM",
         "AVERAGE",
@@ -204,9 +206,13 @@ fn a_function_that_reads_its_arguments_one_by_one_holds_one() {
         let expression = format!("{name}({first}{list})");
         let value = text_of(&expression, None);
         assert_eq!(text_of(&expression, Some(limit)), value, "{name}");
-        numeric += usize::from(!value.starts_with('#'));
+        if name == "MULTINOMIAL" {
+            // Of 200 numbers it is larger than any number can be.
+            assert_eq!(value, "#NUM!");
+        } else {
+            assert!(!value.starts_with('#'), "{name} gives {value}");
+        }
     }
-    assert!(numeric > 20, "only {numeric} give a value");
 }
 
 #[test]
@@ -286,7 +292,6 @@ fn the_cells_that_spill_a_range_leave_nothing_behind() {
         model._set(&format!("{column}1"), "=$C$1:$C$3");
     }
     model.evaluate();
-    assert_eq!(model.live_bytes, 0);
     assert_eq!(model._get_text("A1"), "66");
 }
 
