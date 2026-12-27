@@ -834,6 +834,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `copies_that_share_a_formula_match_each_copy_entered` and
   `copies_that_are_stored_apart_do_not_share_a_formula` in
   `src/test/user_model/test_fill_formula_random.rs`.
+- `UserModel::fill_formula_keeping_styles` fills a formula and leaves each cell the format it
+  has, as Excel's Paste Special does with formulas, instead of the number format the cell would
+  take from what the formula reads (`FilledStyle::Kept` in `src/user_model/history.rs`,
+  `UnquotedStyles` in `src/formula_styles.rs`, `src/user_model/fill_formula.rs`). Depends on the
+  `fill_formula` and `fill_formula_and_style` patches above. Test:
+  `a_fill_that_keeps_the_formats_matches_giving_each_cell_its_own_back` in
+  `src/test/user_model/test_fill_formula_random.rs`.
 - Redoing a fill never fails for what an array covers or a formula gives at that moment, as
   neither is part of the step: an array in the area gives up its cells as when something is typed
   over them. In a group evaluated between its edits the redo failed there with part of the step
