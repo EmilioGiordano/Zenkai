@@ -1,4 +1,5 @@
 use crate::{
+    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{
         parser::{ArrayNode, Node},
@@ -45,6 +46,10 @@ impl<'a> Model<'a> {
         }
 
         let num_cols = data[0].len();
+        let mut room = match self.room_for_array(1, num_cols, cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
         let mut results = Vec::with_capacity(num_cols);
 
         for j in 0..num_cols {
@@ -53,7 +58,11 @@ impl<'a> Model<'a> {
             if let Some(error) = self.refused_lambda_call(cell) {
                 return error;
             }
-            results.push(calc_result_to_array_node(result));
+            let node = calc_result_to_array_node(result);
+            if !room.fits(&node) {
+                return array_too_large(cell);
+            }
+            results.push(node);
         }
 
         CalcResult::Array(vec![results])
@@ -82,6 +91,10 @@ impl<'a> Model<'a> {
             return lambda_result;
         }
 
+        let mut room = match self.room_for_array(data.len(), 1, cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
         let mut results = Vec::with_capacity(data.len());
 
         for row in &data {
@@ -93,7 +106,11 @@ impl<'a> Model<'a> {
             if let Some(error) = self.refused_lambda_call(cell) {
                 return error;
             }
-            results.push(vec![calc_result_to_array_node(result)]);
+            let node = calc_result_to_array_node(result);
+            if !room.fits(&node) {
+                return array_too_large(cell);
+            }
+            results.push(vec![node]);
         }
 
         CalcResult::Array(results)
@@ -146,6 +163,10 @@ impl<'a> Model<'a> {
             return lambda_result;
         }
 
+        let mut room = match self.room_for_array(rows, cols, cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
         let mut result = Vec::with_capacity(rows);
         for r in 1..=rows {
             let mut row = Vec::with_capacity(cols);
@@ -158,7 +179,11 @@ impl<'a> Model<'a> {
                 if let Some(error) = self.refused_lambda_call(cell) {
                     return error;
                 }
-                row.push(calc_result_to_array_node(cell_result));
+                let node = calc_result_to_array_node(cell_result);
+                if !room.fits(&node) {
+                    return array_too_large(cell);
+                }
+                row.push(node);
             }
             result.push(row);
         }

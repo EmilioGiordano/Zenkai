@@ -1,4 +1,5 @@
 use crate::{
+    array_room::array_too_large,
     calc_result::CalcResult,
     expressions::{parser::ArrayNode, parser::Node, token::Error, types::CellReferenceIndex},
     model::Model,
@@ -73,13 +74,21 @@ impl<'a> Model<'a> {
             array_node_to_calc_result(&data[0][0], cell)
         };
 
+        let mut room = match self.room_for_array(num_rows, num_cols, cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
         let mut result = vec![vec![ArrayNode::Empty; num_cols]; num_rows];
 
         // When no initial value, the first element seeds the accumulator and its
         // slot in the output is that seed value itself (not the result of calling lambda).
         let mut start_col = 0;
         if !has_initial {
-            result[0][0] = calc_result_to_array_node(accumulator.clone());
+            let node = calc_result_to_array_node(accumulator.clone());
+            if !room.fits(&node) {
+                return array_too_large(cell);
+            }
+            result[0][0] = node;
             start_col = 1;
         }
 
@@ -95,7 +104,11 @@ impl<'a> Model<'a> {
                 if accumulator.is_error() {
                     return accumulator;
                 }
-                result[i][j] = calc_result_to_array_node(accumulator.clone());
+                let node = calc_result_to_array_node(accumulator.clone());
+                if !room.fits(&node) {
+                    return array_too_large(cell);
+                }
+                result[i][j] = node;
             }
         }
 
