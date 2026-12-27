@@ -75,6 +75,13 @@ fn part(path: &Path, name: &str) -> String {
     xml
 }
 
+fn hyperlinks(path: &Path) -> String {
+    let sheet = part(path, "xl/worksheets/sheet1.xml");
+    let start = sheet.find("<hyperlinks>").unwrap();
+    let end = sheet.find("</hyperlinks>").unwrap();
+    sheet[start..end].to_string()
+}
+
 #[test]
 fn formulas_pasted_over_a_calculated_column_are_those_of_each_cell_pasted_alone() {
     let dir = tempfile::tempdir().unwrap();
@@ -97,15 +104,17 @@ fn formulas_pasted_over_a_calculated_column_are_those_of_each_cell_pasted_alone(
     assert_eq!(once.input(SHEET, at("C21")), PASTED);
     assert_eq!(once.cell(SHEET, at("C21")).text, "200.00");
 
-    let saved = [(&once, "once.xlsx"), (&each, "each.xlsx")].map(|(book, name)| {
-        let path = dir.path().join(name);
-        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
-        assert_eq!(shown(&open_xlsx(&path).unwrap().workbook), after, "{name}");
-        let sheet = part(&path, "xl/worksheets/sheet1.xml");
-        assert!(part(&path, "xl/comments1.xml").contains("checked"));
-        sheet.contains("<hyperlink ")
-    });
-    assert_eq!(saved, [true; 2]);
+    let [saved_once, saved_each] =
+        [(&once, "once.xlsx"), (&each, "each.xlsx")].map(|(book, name)| {
+            let path = dir.path().join(name);
+            save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+            assert_eq!(shown(&open_xlsx(&path).unwrap().workbook), after, "{name}");
+            (hyperlinks(&path), part(&path, "xl/comments1.xml"))
+        });
+    assert_eq!(saved_once, saved_each);
+    let (links, notes) = saved_once;
+    assert!(links.contains("ref=\"C7\""), "{links}");
+    assert!(notes.contains("checked"), "{notes}");
 
     once.undo().unwrap();
     assert_eq!(shown(&once), before);
