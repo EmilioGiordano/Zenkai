@@ -383,14 +383,51 @@ fn a_blank_cell_is_not_false_zero_or_empty_text() {
     }
 }
 
-// Excel's XLOOKUP finds a blank cell for a blank lookup value, while MATCH does not
-// (XLOOKUP.xlsx and MATCH.xlsx in the ironcalc tests); VLOOKUP follows MATCH.
+// Measured in Excel: the older functions read a blank lookup value as 0, XLOOKUP and XMATCH find
+// the blank cell.
 #[test]
-fn only_xlookup_finds_a_blank_for_a_blank_value() {
+fn only_xlookup_and_xmatch_find_a_blank_for_a_blank_value() {
     assert_eq!(exact_lookup("=XLOOKUP(Y1,A1:A7,B1:B7)"), "2");
     assert_eq!(exact_lookup("=XLOOKUP(Y1,A1:A7,B1:B7,,0,-1)"), "2");
-    assert_eq!(exact_lookup("=MATCH(Y1,A1:A7,0)"), "#N/A");
-    assert_eq!(exact_lookup("=VLOOKUP(Y1,A1:B7,2,FALSE)"), "#N/A");
+    assert_eq!(exact_lookup("=XMATCH(Y1,A1:A7)"), "2");
+    assert_eq!(exact_lookup("=MATCH(Y1,A1:A7,0)"), "4");
+    assert_eq!(exact_lookup("=VLOOKUP(Y1,A1:B7,2,FALSE)"), "4");
+    assert_eq!(exact_lookup("=MATCH(Y1,A1:A3,0)"), "#N/A");
+    assert_eq!(exact_lookup("=VLOOKUP(Y1,A1:A3,1,FALSE)"), "#N/A");
+}
+
+#[test]
+fn the_older_lookups_read_a_blank_value_as_zero() {
+    let mut model = new_empty_model();
+    for (index, value) in ["-1", "0", "2", "5"].iter().enumerate() {
+        let (row, column) = (index + 1, ["H", "I", "J", "K"][index]);
+        model._set(&format!("F{row}"), value);
+        model._set(&format!("G{row}"), &row.to_string());
+        model._set(&format!("{column}1"), value);
+        model._set(&format!("{column}2"), &row.to_string());
+    }
+    let formulas = [
+        ("=MATCH(Y1,F1:F4,1)", "2"),
+        ("=MATCH(Y1,F1:F4)", "2"),
+        ("=VLOOKUP(Y1,F1:G4,2,TRUE)", "2"),
+        ("=HLOOKUP(Y1,H1:K2,2,FALSE)", "2"),
+        ("=HLOOKUP(Y1,H1:K2,2,TRUE)", "2"),
+        ("=LOOKUP(Y1,F1:F4,G1:G4)", "2"),
+        ("=LOOKUP(Y1,F1:G4)", "2"),
+        ("=MATCH(Y1,{5,2,0,-1},-1)", "3"),
+        ("=MATCH(IF(TRUE,Y1),F1:F4,0)", "2"),
+        ("=VLOOKUP(,F1:G4,2,FALSE)", "2"),
+        ("=MATCH(,F1:F4,0)", "2"),
+        ("=SUM(MATCH(Y1:Y2,F1:F4,0))", "4"),
+        ("=SUM(VLOOKUP(Y1:Y2,F1:G4,2,FALSE))", "4"),
+    ];
+    for (row, (formula, _)) in (1..).zip(formulas) {
+        model._set(&format!("Z{row}"), formula);
+    }
+    model.evaluate();
+    for (row, (formula, expected)) in (1..).zip(formulas) {
+        assert_eq!(model._get_text(&format!("Z{row}")), expected, "{formula}");
+    }
 }
 
 #[test]
