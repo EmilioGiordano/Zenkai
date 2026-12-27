@@ -155,7 +155,10 @@ fn a_database_function_takes_a_list_of_fields_and_refuses_a_range() {
 #[test]
 fn a_list_of_fields_keeps_the_blank_criteria() {
     let mut model = model_with_cells();
+    // Without the blank row only the first of the two rows counts, as in N3.
     model._set("F3", "b");
+    model._set("I3", "c");
+    model._set("I4", "c");
     model._set("N1", "=DCOUNTA(F1:G3,\"N\",I1:I9)");
     model._set("N2", "=DCOUNTA(F1:G9,{\"N\",\"Kind\"},I1:I9)");
     model._set("N3", "=DCOUNTA(F1:G9,{\"N\",\"Kind\"},I1:I2)");
@@ -163,4 +166,70 @@ fn a_list_of_fields_keeps_the_blank_criteria() {
     assert_eq!(model._get_text("N1"), "2");
     assert_eq!(["N2", "O2"].map(|cell| model._get_text(cell)), ["2", "2"]);
     assert_eq!(["N3", "O3"].map(|cell| model._get_text(cell)), ["1", "1"]);
+}
+
+// `@` takes the cell of its row from a range, and leaves a reference to one cell as it is.
+#[test]
+fn formulatext_reads_the_cell_an_intersection_gives() {
+    let mut model = model_with_cells();
+    model._set("N1", "=FORMULATEXT(@B1)");
+    model._set("O2", "=FORMULATEXT(@OFFSET(B1,0,0,3,1))");
+    model._set("P1", "=FORMULATEXT(@INDIRECT(\"B2\"))");
+    model._set("Q2", "=FORMULATEXT(@B1:B3)");
+    model._set("R9", "=FORMULATEXT(@B1:B3)");
+    model.evaluate();
+    let shown = ["N1", "O2", "P1", "Q2", "R9"].map(|cell| model._get_text(cell));
+    let z = "=A1&\"z\"";
+    assert_eq!(shown, ["=1+1", z, z, z, "#VALUE!"]);
+}
+
+// A whole column is more than an array may hold; the `@` needs only its first cell.
+#[test]
+fn a_plain_formulatext_reads_only_the_first_cell_of_whole_columns() {
+    let mut model = model_with_cells();
+    model._set("N2", "=@FORMULATEXT(B:M)");
+    model.evaluate();
+    assert_eq!(model._get_text("N2"), "=1+1");
+}
+
+// Read whole, these columns are more cells than one formula may read.
+#[test]
+fn a_list_of_fields_reads_only_the_used_rows_of_whole_columns() {
+    check(&[("=DCOUNTA(F:G,{\"N\",\"Kind\"},I:I)", &[&["2", "2"]])]);
+}
+
+// How Excel shows these plain formulas of a file, where its `@` go.
+#[test]
+fn a_plain_formula_takes_its_intersections_where_excel_puts_them() {
+    let mut model = model_with_cells();
+    let context = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 2,
+        column: 14,
+    };
+    for (formula, expected) in [
+        ("DSUM(F1:G3,K1:K2,I1:I2)", "DSUM(F1:G3,K1:K2,I1:I2)"),
+        ("LEN(FORMULATEXT(B1:B3))", "LEN(@FORMULATEXT(B1:B3))"),
+        (
+            "SUM(LEN(FORMULATEXT(B1:B3)))",
+            "SUM(LEN(@FORMULATEXT(B1:B3)))",
+        ),
+        ("LEFTB(A1:A3,2)", "LEFTB(@A1:A3,2)"),
+    ] {
+        let mut node = model.parser.parse(formula, &context);
+        add_implicit_intersection(&mut node, true);
+        assert_eq!(to_english_string(&node, &context), expected);
+    }
+}
+
+// Evaluated for each question, the reference would read more cells than a recalculation may.
+#[test]
+fn cell_evaluates_its_reference_once() {
+    let mut model = model_with_cells();
+    let nested = (0..30).fold("A1".to_string(), |reference, _| {
+        format!("INDEX(A1:A3,COLUMNS(CELL({{\"row\",\"col\"}},{reference})))")
+    });
+    model._set("N1", &format!("=CELL({{\"row\",\"col\"}},{nested})"));
+    model.evaluate();
+    assert_eq!(["N1", "O1"].map(|cell| model._get_text(cell)), ["2", "1"]);
 }
