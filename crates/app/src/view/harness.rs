@@ -434,6 +434,12 @@ impl<'a> Harness<'a> {
         focus_ring::take_rings_drawn()
     }
 
+    pub(super) fn lines_given(&mut self) -> usize {
+        focus_ring::take_lines_given();
+        self.settle();
+        focus_ring::take_lines_given()
+    }
+
     pub(super) fn set_input_mode(&mut self, mode: InputMode) {
         self.cx
             .update_window(self.window, |_, window, cx| {

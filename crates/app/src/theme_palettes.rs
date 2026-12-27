@@ -382,7 +382,7 @@ pub(crate) fn apply(choice: ThemeChoice, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{DarkTheme, Swatch, ThemeChoice, lift, palette};
-    use crate::contrast::{quantised, ratio, readable};
+    use crate::contrast::{composite, quantised, ratio, readable};
     use gpui_kit::component::{ActiveTheme, ThemeColor};
     use gpui_kit::{Hsla, TestAppContext, rgb};
 
@@ -402,6 +402,38 @@ mod tests {
                 assert_eq!(Swatch::of(choice), shown, "{choice:?}");
             }
         });
+    }
+
+    #[gpui_kit::test]
+    fn muted_text_reads_on_every_surface_it_is_drawn_on_in_every_theme(cx: &mut TestAppContext) {
+        let mut faint = Vec::new();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            for choice in ThemeChoice::ALL {
+                crate::theme::show(choice, cx);
+                let colors = &cx.theme().colors;
+                for (name, surface) in [
+                    ("sheet", colors.background),
+                    ("popover", colors.popover),
+                    ("heading", colors.table_head),
+                    ("status bar", colors.status_bar),
+                    ("side bar", colors.sidebar),
+                    ("highlighted row", colors.accent),
+                    ("row of the side bar", colors.sidebar_accent),
+                    (
+                        "row of the start page",
+                        composite(colors.list_hover, colors.background),
+                    ),
+                ] {
+                    let reading = ratio(quantised(colors.muted_foreground), surface);
+                    if reading < 4.5 {
+                        faint.push(format!("{choice:?} {name} {reading:.2}"));
+                    }
+                }
+            }
+        });
+        assert!(faint.is_empty(), "{faint:#?}");
     }
 
     fn text_pairs(choice: ThemeChoice) -> [(Hsla, Hsla); 3] {

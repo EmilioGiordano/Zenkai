@@ -401,6 +401,8 @@ impl Calm {
 
     // The same line for `focus_visible`, which holds it whether or not it is drawn.
     pub(crate) fn inset_line(&self) -> Vec<BoxShadow> {
+        #[cfg(test)]
+        crate::focus_ring::note_line_given();
         vec![layer(self.focus_border, INSET_RING_REACH).inset()]
     }
 

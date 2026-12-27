@@ -84,3 +84,20 @@ pub(crate) fn take_rings_drawn() -> usize {
 pub(crate) fn note_ring_drawn() {
     RINGS_DRAWN.with(|drawn| drawn.set(drawn.get() + 1));
 }
+
+// Counts the lines given to controls that draw them only while focused: gpui decides that when
+// it paints, where a test cannot look.
+#[cfg(test)]
+thread_local! {
+    static LINES_GIVEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_lines_given() -> usize {
+    LINES_GIVEN.with(|given| given.replace(0))
+}
+
+#[cfg(test)]
+pub(crate) fn note_line_given() {
+    LINES_GIVEN.with(|given| given.set(given.get() + 1));
+}

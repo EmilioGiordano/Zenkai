@@ -199,6 +199,7 @@ fn interface_size(cx: &App) -> Option<impl IntoElement> {
             .anchor(Anchor::TopRight)
             .trigger(
                 bar_button("interface-size-trigger", cx)
+                    .debug_selector(|| "interface-size".to_owned())
                     .label(t!("interface.pill", percent = percent)),
             )
             .content(move |_, _, _| {
@@ -788,13 +789,16 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
+    use crate::focus_ring::{InputMode, take_lines_given};
     use gpui_kit::base::Selectable;
     use gpui_kit::component::button::Button;
     use gpui_kit::component::menu::PopupMenuItem;
     use gpui_kit::{Action, TestAppContext};
     use zenkai_types::{HAlign, VAlign};
 
-    use super::{aggregate_rows, horizontal_alignment, menu_items, overflow, vertical_alignment};
+    use super::{
+        aggregate_rows, bar_button, horizontal_alignment, menu_items, overflow, vertical_alignment,
+    };
     use crate::actions::{AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin};
 
     fn init(cx: &mut TestAppContext) {
@@ -889,5 +893,19 @@ mod tests {
         drawn.sort();
         let drawn: Vec<&str> = drawn.into_iter().map(|(_, id)| id).collect();
         assert_eq!(drawn, overflow::bar_ids());
+    }
+
+    #[gpui_kit::test]
+    fn a_button_of_the_toolbar_gets_its_focus_line_for_the_keyboard_only(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            for (mode, lines) in [(InputMode::Keyboard, 1), (InputMode::Pointer, 0)] {
+                cx.set_global(mode);
+                take_lines_given();
+                bar_button("bold", cx);
+                assert_eq!(take_lines_given(), lines, "{mode:?}");
+            }
+        });
     }
 }
