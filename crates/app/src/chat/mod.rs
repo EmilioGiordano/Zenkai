@@ -69,6 +69,7 @@ pub enum ChatEvent {
     ViewChanged,
     NeedsAnswer,
     ResumeSession,
+    OpenLink(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

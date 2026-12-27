@@ -6,9 +6,9 @@ use gpui_kit::component::text::{MarkdownExtensions, TextView, TextViewState};
 use gpui_kit::*;
 use zenkai_i18n::t;
 
-use super::ChatPanel;
 use super::badge::ReferencePlugin;
 use super::reference_scan;
+use super::{ChatEvent, ChatPanel};
 use crate::markdown_depth::{self, Refusal};
 use crate::markdown_pane::{Extensions, claim_html_and_math};
 
@@ -232,14 +232,28 @@ impl Render for MessageText {
                 let formatted = TextView::new(&self.state)
                     .markdown_extensions(extensions(self.panel.clone()))
                     .selectable(true)
-                    .line_height(relative(1.6));
+                    .line_height(relative(1.6))
+                    .on_link_click({
+                        let panel = self.panel.clone();
+                        move |url, _, _, cx| {
+                            let target = url.to_string();
+                            if let Err(error) =
+                                panel.update(cx, |_, cx| cx.emit(ChatEvent::OpenLink(target)))
+                            {
+                                tracing::debug!(%error, "chat closed before a link opened");
+                            }
+                        }
+                    });
                 if held.is_some() {
                     v_flex()
                         .child(plain(self.text.clone()))
                         .child(formatted)
                         .into_any_element()
                 } else {
-                    formatted.into_any_element()
+                    div()
+                        .debug_selector(|| "chat-answer".into())
+                        .child(formatted)
+                        .into_any_element()
                 }
             }
             Phase::Refused { text, refusal } => v_flex()

@@ -494,6 +494,10 @@ impl<'a> Harness<'a> {
         self.settle();
     }
 
+    pub(super) fn opened_url(&self) -> Option<String> {
+        self.cx.opened_url()
+    }
+
     pub(super) fn asks_for_a_path(&self) -> bool {
         self.cx.did_prompt_for_new_path()
     }
