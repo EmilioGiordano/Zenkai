@@ -1022,6 +1022,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `UserModel::set_user_input` grows the row of a multi-line text through the same fit, so the
   row is not marked as set by hand and a row with its own height keeps it. Test:
   `entering_several_lines_grows_the_row_without_marking_it_set_by_hand`.
+  A row that keeps its height is told apart before the plan, which goes over every row entry.
+  Test: `a_write_into_a_hidden_row_leaves_its_entry_as_it_was`.
 - `UserModel::clear_column_styles` and `UserModel::clear_row_styles` take the style off many
   columns or rows in one pass and one diff and leave every cell alone, so a caller can clear
   the formats of whole columns in time that follows the sheet's entries and cells, where
