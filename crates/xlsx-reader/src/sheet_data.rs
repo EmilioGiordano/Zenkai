@@ -553,7 +553,8 @@ impl<'a> Scanner<'a, '_> {
         // The preflight checker used to refuse hostile formulas before the rows were
         // read; with the rows streaming, each formula is checked as it arrives, with
         // the same refusal instead of a fallback.
-        limits::check_formula_text(&text).map_err(ReadError::Unsafe)?;
+        limits::check_formula_text(&text)
+            .map_err(|too_big| ReadError::Unsafe(too_big.to_string()))?;
         let (row, column) = formula_context(cell_ref)?;
         let Some(key) = self.shapes.key(&text, row, column, array) else {
             return Ok(self.push_job(text, row, column, array, Sharing::PerCell));

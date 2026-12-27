@@ -10,7 +10,7 @@ use std::path::Path;
 use proptest::prelude::*;
 use rust_xlsxwriter::{ConditionalFormatFormula, Format, Formula, Workbook as Source};
 use zenkai_engine::{
-    Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+    Engine, EngineError, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
 };
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
@@ -408,10 +408,7 @@ fn a_cut_array_formula_is_saved_whole_and_part_of_it_is_refused() {
             .copy(SHEET, Range::new(at(range.0), at(range.1)))
             .unwrap();
         let refused = book.paste(SHEET, at(target), &copied, true).unwrap_err();
-        assert!(
-            refused.to_string().contains("part of an array formula"),
-            "{refused}"
-        );
+        assert!(matches!(refused, EngineError::ArrayCellsKept), "{refused}");
         assert_eq!(inputs(&book), before);
         assert_eq!(values(&book), shown);
         assert_eq!(book.undo_depth(), 0);
