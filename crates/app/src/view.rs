@@ -180,10 +180,10 @@ mod rotation_paths;
 mod save_flow;
 #[cfg(test)]
 mod save_session_paths;
-mod settings_gate;
-mod sheet_commands;
 #[cfg(test)]
 mod selected_sheet_paths;
+mod settings_gate;
+mod sheet_commands;
 #[cfg(test)]
 mod sheet_layout_paths;
 #[cfg(test)]
