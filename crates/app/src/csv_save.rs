@@ -86,10 +86,10 @@ fn date_text(shown: &str, serial: f64, options: &CsvOptions) -> String {
 }
 
 // A time, alone or after its date, as typing reads it back, so that `10:30` goes to the file as it
-// was typed. `None` for a date without a time and for a value no typed time gives.
+// was typed. `None` for a date shown without a time and for a value no typed time gives.
 fn time_text(shown: &str, stored: f64, date: Option<f64>, options: &CsvOptions) -> Option<String> {
     let day = if date.is_some() { stored.floor() } else { 0.0 };
-    if date.is_some() && day == stored {
+    if date.is_some() && day == stored && !shown.contains(':') {
         return None;
     }
     let decimal = match options.decimal_mark {
@@ -889,6 +889,7 @@ pub(crate) mod tests {
             ("1:02:03,5", "1:02:03,500"),
             ("8/10/2026 10:30", "8/10/2026 10:30"),
             ("8/10/2026 10:30:15", "8/10/2026 10:30:15"),
+            ("8/10/2026 0:00", "8/10/2026 0:00"),
         ] {
             let (path, mut load) = opened_csv(dir.path(), "times.csv", b"f;n\n25/10/2026;1,5\n");
             let csv = load.csv.take().unwrap();
@@ -927,6 +928,10 @@ pub(crate) mod tests {
             assert_eq!(text(shown, value, order).as_deref(), Some(expected));
         }
         assert_eq!(text("8/10/2026", 46_303.0, day_first), None);
+        assert_eq!(
+            text("8/10/2026 0:00", 46_303.0, month_first).as_deref(),
+            Some("2026-10-08 0:00")
+        );
         assert_eq!(
             text("00/01/1900", 0.4375, day_first).as_deref(),
             Some("10:30")
