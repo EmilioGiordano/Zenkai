@@ -208,6 +208,12 @@ impl<'a> UserModel<'a> {
                         old_cells,
                     )?;
                 }
+                Diff::RemoveCells {
+                    sheet, old_cells, ..
+                } => {
+                    needs_evaluation = true;
+                    self.put_back_cells(*sheet, old_cells)?;
+                }
                 Diff::RemoveDuplicateRows {
                     sheet,
                     row,
@@ -1016,6 +1022,15 @@ impl<'a> UserModel<'a> {
                             return Err("Cannot fill the formula again".to_string());
                         }
                     }
+                }
+                Diff::RemoveCells {
+                    sheet, old_cells, ..
+                } => {
+                    needs_evaluation = true;
+                    self.model
+                        .workbook
+                        .worksheet_mut(*sheet)?
+                        .remove_cells(old_cells);
                 }
                 Diff::RemoveDuplicateRows {
                     sheet,

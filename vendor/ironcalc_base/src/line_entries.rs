@@ -426,6 +426,92 @@ impl Worksheet {
             .unwrap_or_else(|| self.cols.clone())
     }
 
+    // The entry of each of the `count` columns from `first`.
+    pub(crate) fn column_entries(&self, first: i32, count: i32) -> Vec<Option<Col>> {
+        self.column_slots(first, first + count - 1)
+    }
+
+    /// The entries of the sheet's columns once those from `first` on have the size and the style
+    /// of `entries`, each staying hidden or shown as it is. `None` when nothing changes.
+    pub(crate) fn plan_columns_given(
+        &self,
+        first: i32,
+        entries: &[Option<Col>],
+    ) -> Option<Vec<Col>> {
+        let last = first + entries.len() as i32 - 1;
+        let slots: Vec<Option<Col>> = self
+            .column_slots(first, last)
+            .iter()
+            .zip(entries)
+            .map(|(old, new)| {
+                let mut entry = new.clone().unwrap_or(Col {
+                    min: first,
+                    max: first,
+                    width: constants::DEFAULT_COLUMN_WIDTH / constants::COLUMN_WIDTH_FACTOR,
+                    custom_width: false,
+                    hidden: false,
+                    style: None,
+                });
+                entry.hidden = old.as_ref().is_some_and(|old| old.hidden);
+                (entry.hidden || entry.style.is_some() || !entry.has_default_width())
+                    .then_some(entry)
+            })
+            .collect();
+        self.cols_with_slots(first, last, &slots)
+    }
+
+    // The entries of the `count` rows from `first`, each with its place among them.
+    pub(crate) fn row_entries(&self, first: i32, count: i32) -> Vec<(i32, Row)> {
+        RowIndex::of(&self.rows)
+            .first
+            .into_iter()
+            .filter(|(row, _)| (first..first + count).contains(row))
+            .map(|(row, entry)| (row - first, entry.clone()))
+            .collect()
+    }
+
+    // The changes that give the `count` rows from `first` the size and the style of `entries`,
+    // and none to a row without one, each row staying hidden or shown as it is.
+    pub(crate) fn plan_rows_given(
+        &self,
+        first: i32,
+        count: i32,
+        entries: &[(i32, Row)],
+    ) -> Vec<RowChange> {
+        let index = RowIndex::of(&self.rows);
+        let given: HashMap<i32, &Row> = entries.iter().map(|(at, row)| (first + at, row)).collect();
+        let mut rows: Vec<i32> = index
+            .first
+            .keys()
+            .filter(|row| (first..first + count).contains(*row))
+            .chain(given.keys())
+            .copied()
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        rows.into_iter()
+            .filter_map(|row| {
+                let mut entry = given.get(&row).map_or_else(
+                    || Row {
+                        r: row,
+                        height: constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR,
+                        has_height: false,
+                        custom_format: false,
+                        custom_height: false,
+                        s: 0,
+                        hidden: false,
+                    },
+                    |given| (*given).clone(),
+                );
+                entry.r = row;
+                entry.hidden = index.first.get(&row).is_some_and(|old| old.hidden);
+                // Dropping the first of a row's repeated entries would put the next in force.
+                let says_something = !entry.is_bare() || index.repeated.contains(&row);
+                index.change(row, says_something.then_some(entry))
+            })
+            .collect()
+    }
+
     /// Index 0 is column `first`.
     pub fn column_styles(&self, first: i32, last: i32) -> Result<Vec<i32>, String> {
         if first < 1 || last > LAST_COLUMN || first > last {

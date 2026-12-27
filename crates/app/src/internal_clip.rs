@@ -108,12 +108,15 @@ impl InternalClip {
         if used.block_count() > MAX_COPY_BLOCKS {
             return Ok(CopyOutcome::TooManyAreas);
         }
+        // What reads whole lines, or cells of them past the used area, follows their cut too.
+        let cut_whole =
+            (cut && is_whole_line(range) && shape == CopyShape::whole(range)).then_some(range);
         let blocks = used
             .blocks()
             .into_iter()
             .map(|block| {
                 Ok(ClipBlock {
-                    copied: workbook.copy(sheet, block.source)?,
+                    copied: workbook.copy(sheet, cut_whole.unwrap_or(block.source))?,
                     source: block.source,
                     row_offset: block.row_offset,
                     col_offset: block.col_offset,

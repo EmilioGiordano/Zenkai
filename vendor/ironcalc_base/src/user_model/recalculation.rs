@@ -219,6 +219,9 @@ impl PendingRecalculation {
                     old_value,
                     ..
                 } => self.add_cleared(*sheet, *row, *column, old_value),
+                Diff::RemoveCells {
+                    sheet, old_cells, ..
+                } => self.add_cells(old_cells.iter().map(|kept| (*sheet, kept.row, kept.column))),
                 Diff::RemoveDuplicateRows {
                     sheet,
                     removed_rows,

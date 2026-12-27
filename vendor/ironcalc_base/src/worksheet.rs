@@ -1,6 +1,7 @@
 use crate::constants::{self, LAST_COLUMN, LAST_ROW};
 use crate::expressions::utils::{is_valid_column_number, is_valid_row};
 use crate::model::CellStructure;
+use crate::user_model::history::KeptCell;
 use crate::{expressions::token::Error, types::*};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -763,6 +764,18 @@ impl Worksheet {
             }
         }
         Ok(None)
+    }
+
+    // Removes the cells, and the spill of each dynamic array among them.
+    pub(crate) fn remove_cells(&mut self, cells: &[KeptCell]) {
+        for kept in cells {
+            self.sheet_data.remove(kept.row, kept.column);
+        }
+        for kept in cells {
+            if let Some(size) = kept.cell.dynamic_range() {
+                self.clear_spill_of((kept.row, kept.column), size);
+            }
+        }
     }
 
     pub(crate) fn remove_cell(&mut self, row: i32, column: i32) -> Result<(), String> {

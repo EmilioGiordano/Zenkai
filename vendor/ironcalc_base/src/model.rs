@@ -4028,31 +4028,37 @@ impl<'a> Model<'a> {
                     && row + height <= bounds.row + bounds.height
             })
         };
-        for row in area.row..area.row + area.height {
-            for column in area.column..area.column + area.width {
-                match self.get_cell_structure(sheet, row, column)? {
-                    CellStructure::ArrayFormula { range: r } => {
-                        if !is_inside((row, column), r) {
-                            return Ok(false);
-                        }
+        let last = (area.row + area.height - 1, area.column + area.width - 1);
+        for (row, column) in [(area.row, area.column), last] {
+            let is_empty = area.height <= 0 || area.width <= 0;
+            if !is_empty && (!is_valid_row(row) || !is_valid_column_number(column)) {
+                return Err("Row or column is outside valid range.".to_string());
+            }
+        }
+        let cells = &self.workbook.worksheet(sheet)?.sheet_data;
+        for (row, column, _) in cells.iter_between((area.row, area.column), last) {
+            match self.get_cell_structure(sheet, row, column)? {
+                CellStructure::ArrayFormula { range: r } => {
+                    if !is_inside((row, column), r) {
+                        return Ok(false);
                     }
-                    CellStructure::SpillDynamic { anchor, .. }
-                        if !self.is_cached_anchor(sheet, anchor.0, anchor.1)? => {}
-                    CellStructure::SpillArray {
-                        anchor: a,
-                        range: r,
+                }
+                CellStructure::SpillDynamic { anchor, .. }
+                    if !self.is_cached_anchor(sheet, anchor.0, anchor.1)? => {}
+                CellStructure::SpillArray {
+                    anchor: a,
+                    range: r,
+                }
+                | CellStructure::SpillDynamic {
+                    anchor: a,
+                    range: r,
+                } => {
+                    if !is_inside(a, r) {
+                        return Ok(false);
                     }
-                    | CellStructure::SpillDynamic {
-                        anchor: a,
-                        range: r,
-                    } => {
-                        if !is_inside(a, r) {
-                            return Ok(false);
-                        }
-                    }
-                    _ => {
-                        // noop
-                    }
+                }
+                _ => {
+                    // noop
                 }
             }
         }
