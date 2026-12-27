@@ -1,7 +1,7 @@
 // Spec: undoing a format on whole columns or rows takes back only the format. A hidden column
 // stays hidden, and every width, group and flag of the file comes back. A format on a whole
-// column does not change the width Excel draws it at.
-
+// column does not change the width Excel draws it at, and one on a row starts from what the
+// row shows.
 #![allow(
     clippy::unwrap_used,
     reason = "a failed unwrap in a test is a failed test"
@@ -358,4 +358,20 @@ fn a_text_column_of_a_csv_saves_the_default_width() {
     let saved = col_entries(&book, dir.path());
     assert_eq!(saved.len(), 1, "{saved:?}");
     assert!(saved[0].contains("width=\"9.140625\""), "{saved:?}");
+}
+
+// Checked in Excel: bold on such a row leaves its cells in General.
+#[test]
+fn a_row_format_does_not_start_from_a_style_the_file_does_not_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let c5 = CellPos::parse_a1("C5").unwrap();
+    for (name, edit) in &EDITS[..2] {
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        assert_eq!(book.cell(SHEET, c5).style.num_fmt.to_lowercase(), "general");
+        edit(&mut book, rows(4, 4)).unwrap();
+        let style = book.shown_style(SHEET, c5).unwrap();
+        assert_eq!(style.num_fmt.to_lowercase(), "general", "{name}");
+        assert_eq!(style.bold, *name == "bold", "{name}");
+    }
 }

@@ -4642,12 +4642,13 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// Returns the style object of a row, if any
+    /// Returns the style object of a row, if any. One with `customFormat="0"` is not applied,
+    /// so a format of the row does not start from it.
     pub fn get_row_style(&self, sheet: u32, row: i32) -> Result<Option<Style>, String> {
         if let Some(worksheet) = self.workbook.worksheets.get(sheet as usize) {
             match worksheet.row_entry(row) {
-                Some(r) => Ok(Some(self.workbook.styles.get_style(r.s)?)),
-                None => Ok(None),
+                Some(r) if r.custom_format => Ok(Some(self.workbook.styles.get_style(r.s)?)),
+                _ => Ok(None),
             }
         } else {
             Err("Invalid sheet".to_string())
