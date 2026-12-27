@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::{Chart, ChartType, Sparkline, Workbook as Source};
 use zenkai_engine::{Engine, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx};
-use zenkai_types::{CellPos, SheetId};
+use zenkai_types::{CellPos, ColIdx, SheetId};
 
 const READERS: [XlsxReader; 2] = [XlsxReader::IronCalc, XlsxReader::Fast];
 const WORKBOOK_PART: &str = "xl/workbook.xml";
@@ -284,4 +284,25 @@ fn a_tab_with_no_place_in_the_file_fails_no_save_and_loses_nothing() {
         "edited",
         "the edit is saved"
     );
+
+    // A width has the sheet written whole, which gives its views a place.
+    book.set_column_width(SheetId(3), ColIdx::clamped(1), 120.0)
+        .unwrap();
+    save(&book, &path);
+    save(&book, &path);
+    assert_eq!(active(&path), [3]);
+    assert_eq!(selected(&path, 4), [4]);
+}
+
+#[test]
+fn a_window_that_names_no_tab_has_the_first_sheet_in_front() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = four_sheets(dir.path());
+    edit_part(&path, WORKBOOK_PART, |xml| {
+        xml.replace(" activeTab=\"1\"", "")
+    });
+    for reader in READERS {
+        let book = open(&path, reader);
+        assert_eq!(book.selected_sheet(), SheetId(0), "{reader:?}");
+    }
 }

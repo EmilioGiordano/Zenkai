@@ -378,6 +378,13 @@ impl Contents {
         }
     }
 
+    // The sheet on screen could not take the place of the one `file` has in front.
+    pub(crate) fn keep_front_of(&mut self, file: &Contents) {
+        let in_file = file.sheet_ids.get(file.selected);
+        let place = self.sheet_ids.iter().position(|id| Some(id) == in_file);
+        self.selected = place.unwrap_or(self.selected);
+    }
+
     // What the file holds that a save writing every part leaves out. Excel deletes a sheet's
     // tables with it: those only deleted sheets linked are no loss while no sheet left has one.
     // `written` is what that save writes of each sheet.

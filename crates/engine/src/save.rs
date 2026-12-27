@@ -960,6 +960,9 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
     if let Some(mut contents) = adoption {
         if let Some(base) = &held {
             contents.keep_zooms_of(&base.contents, &refused.zooms);
+            if refused.front {
+                contents.keep_front_of(&base.contents);
+            }
         }
         adopt(&slot, &path, contents);
         restored.forget(&seen);

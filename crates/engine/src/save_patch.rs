@@ -973,6 +973,8 @@ pub(crate) struct Refused {
     pub(crate) rows: Vec<String>,
     // Their zoom alone: the save went on, and the file keeps the zoom it has.
     pub(crate) zooms: Vec<String>,
+    // The sheet on screen as the one in front: the save went on, and the file keeps its own.
+    pub(crate) front: bool,
     // The new, moved, renamed, hidden or shown sheets, or the shared strings part the file lacks:
     // the save failed, and the next one writes everything.
     pub(crate) sheet_list: SheetList,
@@ -1123,6 +1125,8 @@ impl WrittenList<'_> {
         for sheet in self.chart_sheets {
             match windows.chart_sheet(base, sheet) {
                 Ok(tabs) => chart_sheets.extend(tabs),
+                // It would stay grouped with the sheet that takes its place.
+                Err(error) if front.is_some() && is_cannot_splice(&error) => return Err(error),
                 // A tab is no reason to write everything, which would lose the chart.
                 Err(error) => {
                     tracing::warn!(%error, part = %sheet.part, "the tab of a chart sheet stays as it is");
@@ -1340,6 +1344,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
                 // Which sheet is in front is no reason to fail a save or to write everything.
                 Err(error) if is_cannot_splice(&error) => {
                     tracing::warn!(%error, "the sheet on screen is not saved as the one in front");
+                    refused.front = true;
                 }
                 Err(error) => return Err(list_failed(saved, refused, &error)),
             }
