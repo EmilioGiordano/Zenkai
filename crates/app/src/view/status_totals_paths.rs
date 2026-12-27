@@ -289,8 +289,8 @@ fn a_save_while_the_totals_are_made_keeps_the_sheet_on_screen(cx: &mut TestAppCo
     let workbook = shared(&mut app);
     let reading = workbook.read().unwrap();
     app.dispatch_unsettled(actions::NextSheet);
-    assert_eq!(selected(&mut app), SHEET, "the window could not select it");
     app.dispatch_unsettled(actions::Save);
+    assert_eq!(selected(&mut app), SHEET, "the window could not select it");
     drop(reading);
     app.settle();
     assert_eq!(selected(&mut app), SheetId(1));
@@ -316,8 +316,8 @@ fn an_autosave_while_the_totals_are_made_keeps_the_sheet_on_screen(cx: &mut Test
     let workbook = shared(&mut app);
     let reading = workbook.read().unwrap();
     app.dispatch_unsettled(actions::NextSheet);
-    assert_eq!(selected(&mut app), SHEET, "the window could not select it");
     app.update_in(|workspace, window, cx| workspace.autosave_all(Duration::ZERO, window, cx));
+    assert_eq!(selected(&mut app), SHEET, "the window could not select it");
     drop(reading);
     app.settle();
     assert_eq!(selected(&mut app), SheetId(1));
