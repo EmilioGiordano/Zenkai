@@ -11,6 +11,7 @@ mod layout;
 pub mod limits;
 mod links;
 mod load_calculation;
+mod lost_references;
 mod nesting;
 mod notes;
 mod package;
