@@ -632,7 +632,12 @@ fn shared_array(change: &CellChange) -> Option<(SheetId, CellPos)> {
 // Each pass adds what the groups of the last one touch: one or two do, unless arrays and spills
 // overlap in a chain.
 fn cells_together(changes: &[Arc<CellChange>], chosen: CellRef) -> HashSet<CellRef> {
-    let is_written = |cell: CellRef| changes.iter().any(|change| change.cell == cell);
+    let mut written_formulas: HashMap<CellRef, bool> = HashMap::new();
+    let mut is_written = |formula: CellRef| {
+        *written_formulas
+            .entry(formula)
+            .or_insert_with(|| changes.iter().any(|change| change.cell == formula))
+    };
     let mut together = HashSet::from([chosen]);
     let mut before = 0;
     while before != together.len() {
@@ -648,7 +653,8 @@ fn cells_together(changes: &[Arc<CellChange>], chosen: CellRef) -> HashSet<CellR
             if let Some((pos, _)) = change.after.spill() {
                 let formula = CellRef { pos, ..cell };
                 // The formula of the user may spill where the agent only cleared the cells.
-                if together.contains(&formula) || together.contains(&cell) && is_written(formula) {
+                let is_in = together.contains(&formula) || together.contains(&cell);
+                if is_in && is_written(formula) {
                     together.extend([formula, cell]);
                 }
             }
