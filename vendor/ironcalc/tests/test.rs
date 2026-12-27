@@ -1149,6 +1149,38 @@ fn test_each_side_of_a_rule_border_is_decided_on_its_own() {
 }
 
 #[test]
+fn test_every_line_style_of_a_border_survives_a_round_trip() {
+    let names = [
+        "hair",
+        "dotted",
+        "dashDotDot",
+        "dashDot",
+        "dashed",
+        "thin",
+        "mediumDashDotDot",
+        "slantDashDot",
+        "mediumDashDot",
+        "mediumDashed",
+        "medium",
+        "thick",
+        "double",
+    ];
+    let borders = names.map(|name| format!(r#"<border><top style="{name}"/></border>"#));
+    let edited = example_with_part_edited("xl/styles.xml", |text| {
+        text.replace("</borders>", &format!("{}</borders>", borders.concat()))
+    });
+    let read = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    for workbook in [saved_and_read(read.clone()), read] {
+        let all = &workbook.styles.borders;
+        let lines: Vec<String> = all[all.len() - names.len()..]
+            .iter()
+            .map(|border| border.top.as_ref().unwrap().style.to_string())
+            .collect();
+        assert_eq!(lines, names);
+    }
+}
+
+#[test]
 fn test_fractional_font_sizes_survive_a_round_trip() {
     let fonts = r#"<fonts count="5"><font><sz val="10.5"/></font><font><sz val="NaN"/></font><font><sz val="-3"/></font><font><sz val="inf"/></font><font><sz val="0"/></font></fonts>"#;
     let edited = example_with_style_list_replaced("fonts", fonts);
