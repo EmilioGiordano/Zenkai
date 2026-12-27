@@ -13,7 +13,7 @@ use crate::{
     utils::ParsedReference,
 };
 
-use super::binary_search::binary_search_on_array;
+use super::binary_search::{old_binary_search, old_binary_search_descending};
 use super::one_value::{gives_a_list, may_give_several_areas};
 use super::util::{compare_lookup_values, exact_matcher, wildcard_matcher};
 
@@ -158,10 +158,9 @@ fn lookup_index(
     is_sorted: bool,
 ) -> Option<usize> {
     if is_sorted {
-        match binary_search_on_array(lookup_value, search_vector) {
-            -2 => None,
-            l => Some(l as usize),
-        }
+        old_binary_search(search_vector.len(), |index| {
+            compare_lookup_values(&search_vector[index], lookup_value)
+        })
     } else {
         let result_matches = match lookup_value {
             CalcResult::String(s) => wildcard_matcher(s),
@@ -592,21 +591,9 @@ impl<'a> Model<'a> {
         };
 
         Ok(match match_type {
-            -1 => {
-                // We apply binary search leftmost for value in the vector
-                let mut l: usize = 0;
-                let mut r = values.len();
-                while l < r {
-                    let m = (l + r) / 2;
-                    if compare_lookup_values(&values[m], target) >= 0 {
-                        l = m + 1;
-                    } else {
-                        r = m;
-                    }
-                }
-                // l elements are not less than target, so with none there is no match.
-                l.checked_sub(1)
-            }
+            -1 => old_binary_search_descending(values.len(), |index| {
+                compare_lookup_values(&values[index], target)
+            }),
             0 => {
                 // We apply linear search
                 let result_matches = if let CalcResult::String(s) = target {
@@ -616,10 +603,9 @@ impl<'a> Model<'a> {
                 };
                 values.iter().position(|value| result_matches(value.into()))
             }
-            _ => match binary_search_on_array(target, values) {
-                -2 => None,
-                l => Some(l as usize),
-            },
+            _ => old_binary_search(values.len(), |index| {
+                compare_lookup_values(&values[index], target)
+            }),
         })
     }
 

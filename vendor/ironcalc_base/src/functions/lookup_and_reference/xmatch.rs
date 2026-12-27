@@ -326,23 +326,24 @@ impl<'a> Model<'a> {
                         "Wildcard/regex match cannot be used with binary search",
                     ));
                 }
+                let order = |index: usize| array[index].cmp(lookup_value);
                 let idx_opt = if match_mode == MatchMode::ExactMatchLarger {
                     if search_mode == SearchMode::BinaryAscending {
-                        binary_search_or_greater(lookup_value, array)
+                        binary_search_or_greater(array.len(), order)
                     } else {
-                        binary_search_descending_or_greater(lookup_value, array)
+                        binary_search_descending_or_greater(array.len(), order)
                     }
                 } else if search_mode == SearchMode::BinaryAscending {
-                    binary_search_or_smaller(lookup_value, array)
+                    binary_search_or_smaller(array.len(), order)
                 } else {
-                    binary_search_descending_or_smaller(lookup_value, array)
+                    binary_search_descending_or_smaller(array.len(), order)
                 };
 
                 match idx_opt {
                     None => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
                     Some(l) => {
                         if match_mode == MatchMode::Exact {
-                            let v = &array[l as usize];
+                            let v = &array[l];
                             if !exact_matcher(lookup_value)(v.into()) {
                                 return Ok(CalcResult::new_error(
                                     Error::NA,

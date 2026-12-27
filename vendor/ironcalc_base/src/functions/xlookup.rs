@@ -191,7 +191,7 @@ impl<'a> Model<'a> {
         modes: (MatchMode, SearchMode),
         searched: &mut Searched,
         cell: CellReferenceIndex,
-    ) -> Result<Option<i32>, CalcResult> {
+    ) -> Result<Option<usize>, CalcResult> {
         let (match_mode, search_mode) = modes;
         let from = match search_mode {
             SearchMode::StartAtFirstItem => Some(SearchFrom::First),
@@ -209,7 +209,7 @@ impl<'a> Model<'a> {
             if let Some(found) =
                 self.indexed_position(vector, Wildcards::Literal, lookup_value, from)
             {
-                return Ok(found.map(|index| index as i32));
+                return Ok(found);
             }
         }
         let table = &searched.table;
@@ -231,19 +231,20 @@ impl<'a> Model<'a> {
                 }
                 MatchMode::ExactMatch | MatchMode::WildcardMatch => found,
             };
-            return Ok(found.map(|index| index as i32));
+            return Ok(found);
         }
+        let order = |index: usize| array[index].cmp(lookup_value);
         let found = match (search_mode, match_mode) {
             (SearchMode::BinarySearchAscending, MatchMode::ExactMatchLarger) => {
-                binary_search_or_greater(lookup_value, array)
+                binary_search_or_greater(array.len(), order)
             }
             (SearchMode::BinarySearchDescending, MatchMode::ExactMatchLarger) => {
-                binary_search_descending_or_greater(lookup_value, array)
+                binary_search_descending_or_greater(array.len(), order)
             }
             (SearchMode::BinarySearchDescending, _) => {
-                binary_search_descending_or_smaller(lookup_value, array)
+                binary_search_descending_or_smaller(array.len(), order)
             }
-            _ => binary_search_or_smaller(lookup_value, array),
+            _ => binary_search_or_smaller(array.len(), order),
         };
         match (found, match_mode) {
             (Some(_), MatchMode::WildcardMatch) => Err(CalcResult::new_error(
@@ -252,7 +253,7 @@ impl<'a> Model<'a> {
                 "Cannot use wildcard in binary search".to_string(),
             )),
             (Some(index), MatchMode::ExactMatch) => {
-                let is_equal = exact_matcher(lookup_value)((&array[index as usize]).into());
+                let is_equal = exact_matcher(lookup_value)((&array[index]).into());
                 Ok(is_equal.then_some(index))
             }
             (found, _) => Ok(found),
@@ -370,8 +371,12 @@ impl<'a> Model<'a> {
                 .and_then(|modes| model.xlookup_position(&values[0], modes, &mut searched, cell));
             match found {
                 Ok(Some(offset)) => {
-                    let result =
-                        model.xlookup_result(&returned, searched.is_row_vector, offset, cell);
+                    let result = model.xlookup_result(
+                        &returned,
+                        searched.is_row_vector,
+                        offset as i32,
+                        cell,
+                    );
                     if is_one_lookup {
                         result
                     } else {
