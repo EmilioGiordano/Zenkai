@@ -3,7 +3,9 @@
 use std::io::{Read, Write};
 use std::path::Path;
 
-use zenkai_engine::{Engine, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx};
+use zenkai_engine::{
+    Engine, EngineError, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx,
+};
 use zenkai_types::{CellPos, ColIdx, Contents, Range, RowIdx, SheetId, ShownValues, ValueKind};
 
 const COPILOT_CELL: &str =
@@ -645,8 +647,8 @@ fn a_files_formula_with_text_left_over_keeps_its_text_and_value() {
     }
 }
 
-// The anchor of the file is in the block the edit writes again and its cells in one that is
-// copied, so a copied `si` would be left without a formula.
+// The first cell of the shared formula is in the block the edit writes again and the others in
+// one that is copied, where they would be left without a formula.
 #[test]
 fn a_files_shared_formula_that_does_not_parse_is_saved_in_full_in_each_cell() {
     let sheet = SheetId(0);
@@ -662,7 +664,20 @@ fn a_files_shared_formula_that_does_not_parse_is_saved_in_full_in_each_cell() {
         std::fs::write(&path, build_xlsx(&xml)).unwrap();
         let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
         book.set_input(sheet, pos("A1"), "11").unwrap();
-        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let first = save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap());
+        match reader {
+            // The row copy gives up on the shared formula and the app saves again, whole.
+            XlsxReader::Fast => {
+                assert!(
+                    matches!(first, Err(EngineError::RowsNotCopied { .. })),
+                    "{first:?}"
+                );
+                save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+            }
+            XlsxReader::IronCalc | XlsxReader::Shadow => {
+                first.unwrap();
+            }
+        }
         let saved = read_sheet1_xml(&path);
         assert!(saved.contains(r#"<c r="A1"><v>11</v></c>"#), "{saved}");
         for (cell, value) in [("B2", 7), ("B601", 8), ("B602", 9)] {
