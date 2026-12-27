@@ -207,9 +207,10 @@ fn a_text_brought_back_has_the_fonts_and_readings_the_file_gave_it() {
 fn a_deleted_text_that_a_spill_shows_is_in_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
-    save(&three_texts(), &path);
-
-    let mut book = open_xlsx(&path).unwrap().workbook;
+    // Not opened again: the file of an opened workbook takes its first spill in a save that writes
+    // every part.
+    let mut book = three_texts();
+    save(&book, &path);
     book.set_input(FIRST, at("A1"), "").unwrap();
     save(&book, &path);
     assert!(!shared_strings(&path).contains("SECRET"));
