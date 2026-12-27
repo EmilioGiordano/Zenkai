@@ -398,6 +398,65 @@ fn a_copy_of_a_sheet_takes_its_validations_along() {
     assert!(!part(&copy, "xl/worksheets/sheet2.xml").contains("dataValidation"));
 }
 
+// A sheet added once the copy is undone takes the identity the file has for the copy.
+#[test]
+fn an_undone_copy_leaves_no_warning_about_its_validations() {
+    let dir = tempfile::tempdir().unwrap();
+    let whole = dir.path().join("whole.xlsm");
+    let saved_with_a_copy = || {
+        let path = source_naming_itself(dir.path());
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.duplicate_sheet(READER).unwrap();
+        assert_eq!(save(&book, &path, SaveTarget::Document), []);
+        book
+    };
+    let copied = dir.path().join("copied.xlsx");
+    for path in [&whole, &copied] {
+        let mut book = saved_with_a_copy();
+        book.undo().unwrap();
+        book.add_sheet().unwrap();
+        assert_eq!(save(&book, path, SaveTarget::Copy), []);
+        assert_eq!(sheets_with_validations(path), 1);
+        assert_eq!(
+            save(
+                &open_xlsx(path).unwrap().workbook,
+                path,
+                SaveTarget::Document
+            ),
+            []
+        );
+
+        let mut book = saved_with_a_copy();
+        book.undo().unwrap();
+        book.duplicate_sheet(DATA).unwrap();
+        assert_eq!(save(&book, path, SaveTarget::Copy), []);
+        let names = |book: &Workbook| -> Vec<String> {
+            book.sheets().into_iter().map(|sheet| sheet.name).collect()
+        };
+        assert_eq!(names(&open_xlsx(path).unwrap().workbook), names(&book));
+        assert!(part(path, READER_PART).contains("dataValidation"));
+        assert_eq!(sheets_with_validations(path), 1);
+
+        // Those of a copy that stays are still told when they are lost.
+        let mut book = saved_with_a_copy();
+        let data = book.sheets()[2].id;
+        book.insert_rows(data, RowIdx::clamped(9), 1).unwrap();
+        book.delete_sheet(READER).unwrap();
+        let lost = [Unsupported::DataValidation];
+        assert_eq!(save(&book, path, SaveTarget::Copy), lost);
+    }
+}
+
+fn sheets_with_validations(path: &Path) -> usize {
+    let archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let sheets = archive
+        .file_names()
+        .filter(|name| name.starts_with("xl/worksheets/sheet"));
+    sheets
+        .filter(|name| part(path, name).contains("dataValidation"))
+        .count()
+}
+
 #[test]
 fn a_copy_keeps_the_print_settings_of_its_sheet() {
     let dir = tempfile::tempdir().unwrap();
