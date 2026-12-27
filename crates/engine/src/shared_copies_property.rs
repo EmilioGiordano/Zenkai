@@ -748,17 +748,16 @@ fn a_step_over_arrays_in_circles_is_undone_and_done_again() {
         .run(
             &(
                 prop::collection::vec((crowded_cell(), crowded_value()), 3..12),
-                (crowded_cell(), crowded_cell()).prop_map(|(a, b)| format!("={a}+{b}")),
-                prop::collection::vec(crowded_cells(), 1..4),
+                prop::collection::vec((crowded_cells(), crowded_value()), 1..4),
             ),
-            |(cells, text, areas)| {
+            |(cells, areas)| {
                 let setups: Vec<Setup> = cells
                     .into_iter()
                     .map(|(at, text)| Setup::Set(SHEET, at, text))
                     .collect();
                 let writes: Vec<(Written, Range)> = areas
                     .into_iter()
-                    .map(|area| (Written::Typed(area.start, text.clone()), area))
+                    .map(|(area, text)| (Written::Typed(area.start, text), area))
                     .collect();
                 add(&in_circles, has_cycle_with_an_array(&prepared(&setups)));
                 check(&setups, &writes, Steps::OneOpen, &Counts::default())
