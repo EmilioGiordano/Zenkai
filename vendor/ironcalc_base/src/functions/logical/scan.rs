@@ -103,6 +103,9 @@ impl<'a> Model<'a> {
                     cell,
                 );
                 self.leave_only(held, &mut accumulator, cell);
+                if self.is_array_refused {
+                    return self.array_too_large(cell);
+                }
                 if accumulator.is_error() {
                     return accumulator;
                 }

@@ -991,7 +991,7 @@ impl<'a> Model<'a> {
                     for index in index_row {
                         let held = self.live_bytes;
                         let node = self.choose_element(args, index, cell);
-                        if self.end_step(held, &node) || !self.has_room_for_text(&node) {
+                        if self.end_step(held) || !self.has_room_for_text(&node) {
                             return self.array_too_large(cell);
                         }
                         row.push(node);

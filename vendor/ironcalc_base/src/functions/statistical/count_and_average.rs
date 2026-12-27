@@ -444,8 +444,6 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
-                // An error counts as in Excel, but not that of our own limit: the number would be wrong.
-                error @ CalcResult::Error { .. } if self.is_array_refused => return error,
                 _ => {
                     // Ignore everything else
                 }
@@ -500,8 +498,6 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
-                // An error counts as in Excel, but not that of our own limit: the number would be wrong.
-                error @ CalcResult::Error { .. } if self.is_array_refused => return error,
                 _ => {
                     result += 1.0;
                 }

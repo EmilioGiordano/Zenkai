@@ -1303,7 +1303,11 @@ impl<'a> Model<'a> {
             Function::Iferror | Function::Ifna
                 if args.len() == 2 && may_choose_several_areas(node) =>
             {
-                let value = self.read_first_cells(&args[0], cell);
+                let value = if *kind == Function::Iferror {
+                    self.take_refusal(cell, |model| model.read_first_cells(&args[0], cell))
+                } else {
+                    self.read_first_cells(&args[0], cell)
+                };
                 let nodes = [value_node(value)?, args[1].clone()];
                 self.call_function(kind, &nodes, cell)
             }

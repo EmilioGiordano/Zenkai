@@ -94,8 +94,15 @@ pub(super) fn assign_variable_ids(node: &mut Node, target: &str, id: u32) {
 
 impl<'a> Model<'a> {
     pub(super) fn bind_variable(&mut self, id: usize, node: &Node, cell: CellReferenceIndex) {
-        let value = self.evaluate_noting_cell(node, cell);
-        if let Some(reference) = self.noted_cell.take() {
+        // What was refused is only of the parts of the formula that read the variable.
+        let (value, is_refused) =
+            self.evaluate_apart(cell, |model| model.evaluate_noting_cell(node, cell));
+        let noted_cell = self.noted_cell.take();
+        if is_refused {
+            self.set_refused_variable(id, value);
+            return;
+        }
+        if let Some(reference) = noted_cell {
             self.variable_cells.insert(id, reference);
         }
         self.set_variable(id, value);

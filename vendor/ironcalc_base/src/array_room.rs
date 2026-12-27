@@ -52,6 +52,14 @@ pub(crate) fn reference_size(
     )
 }
 
+fn refusal(cell: CellReferenceIndex) -> CalcResult {
+    CalcResult::new_error(
+        Error::VALUE,
+        cell,
+        "The array takes too much memory".to_string(),
+    )
+}
+
 // What the text of an element adds to the element itself.
 #[inline]
 fn text_bytes(element: &ArrayNode) -> usize {
@@ -71,23 +79,47 @@ fn bytes_of_array(rows: &[Vec<ArrayNode>]) -> usize {
 }
 
 impl Model<'_> {
+    /// Refuses an array. The formula is `#VALUE!` from here on, whatever the functions around make
+    /// of the error, unless one that looks for errors takes it (see [`Model::take_refusal`]).
     #[cold]
     pub(crate) fn array_too_large(&mut self, cell: CellReferenceIndex) -> CalcResult {
         self.is_array_refused = true;
-        CalcResult::new_error(
-            Error::VALUE,
-            cell,
-            "The array takes too much memory".to_string(),
-        )
+        refusal(cell)
+    }
+
+    /// What `evaluate` gives, or the error when an array was refused in it, which is then only of
+    /// this value and not of the formula. The flag says which.
+    pub(crate) fn evaluate_apart(
+        &mut self,
+        cell: CellReferenceIndex,
+        evaluate: impl FnOnce(&mut Self) -> CalcResult,
+    ) -> (CalcResult, bool) {
+        let held = self.live_bytes;
+        let was_refused = std::mem::take(&mut self.is_array_refused);
+        let value = evaluate(self);
+        if std::mem::replace(&mut self.is_array_refused, was_refused) {
+            self.live_bytes = held;
+            (refusal(cell), true)
+        } else {
+            (value, false)
+        }
+    }
+
+    /// For the functions that look for a `#VALUE!`: IFERROR, ISERROR, ISERR and ERROR.TYPE.
+    pub(crate) fn take_refusal(
+        &mut self,
+        cell: CellReferenceIndex,
+        evaluate: impl FnOnce(&mut Self) -> CalcResult,
+    ) -> CalcResult {
+        self.evaluate_apart(cell, evaluate).0
     }
 
     /// Ends a step of a function, as a call of MAP or one element of a result: only the `held` bytes
-    /// from before it are left. True when it gave `element` as an array takes too much. The function
-    /// is then refused whole, since COUNT and others skip an error in an element.
+    /// from before it are left. True when an array was refused, as going on would be in vain.
     #[inline]
-    pub(crate) fn end_step(&mut self, held: usize, element: &ArrayNode) -> bool {
+    pub(crate) fn end_step(&mut self, held: usize) -> bool {
         self.live_bytes = held;
-        self.is_array_refused && matches!(element, ArrayNode::Error(Error::VALUE))
+        self.is_array_refused
     }
 
     /// To be asked before an array is built, and counts it as held from then on. `#VALUE!` when

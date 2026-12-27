@@ -132,7 +132,7 @@ impl Model<'_> {
         let may_be_kept = !formula.is_random()
             && !matches!(value, CalcResult::Lambda(_))
             && self.refused_lambda_call(cell).is_none()
-            && !(self.is_array_refused && value.is_error());
+            && !self.is_array_refused;
         if may_be_kept {
             let bytes = value_bytes(&value);
             if self.name_use.kept_bytes.saturating_add(bytes) <= MAX_KEPT_BYTES {

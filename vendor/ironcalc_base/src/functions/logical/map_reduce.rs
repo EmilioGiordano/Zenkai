@@ -89,7 +89,7 @@ impl<'a> Model<'a> {
                     return error;
                 }
                 let node = calc_result_to_array_node(cell_result);
-                if self.end_step(held, &node) || !self.has_room_for_text(&node) {
+                if self.end_step(held) || !self.has_room_for_text(&node) {
                     return self.array_too_large(cell);
                 }
                 result[i][j] = node;
@@ -151,6 +151,9 @@ impl<'a> Model<'a> {
             );
             // Without the one before, or every step would add up.
             self.leave_only(held, &mut accumulator, cell);
+            if self.is_array_refused {
+                return self.array_too_large(cell);
+            }
             if accumulator.is_error() {
                 return accumulator;
             }

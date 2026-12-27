@@ -254,8 +254,8 @@ pub struct Model<'a> {
     /// What the arrays of the formula being evaluated take now. A cell it reads has its own. A
     /// function that is done with an argument before the next one, or with a step, sets it back.
     pub(crate) live_bytes: usize,
-    /// Whether an array of that formula was refused and IFERROR did not take the error, so that a
-    /// `#VALUE!` in an element of a result can be told from one of the data.
+    /// Whether an array of that formula was refused and nothing took the error: the formula is then
+    /// `#VALUE!`, as a function that skips an error or gives a value for it would hide it.
     pub(crate) is_array_refused: bool,
     /// The list of cells that might spill
     pub(crate) spill_cells: Vec<CellReferenceIndex>,
@@ -808,8 +808,8 @@ impl<'a> Model<'a> {
             NamedFunctionKind { name, args, id } => {
                 let lambda_result = if let Some(var_id) = id {
                     // Bound by LET — look up the variable, which should be a Lambda.
-                    match self.variable_stack.get(&(*var_id as usize)) {
-                        Some(v) => v.clone(),
+                    match self.variable(*var_id as usize) {
+                        Some(value) => value,
                         None => {
                             return CalcResult::new_error(
                                 Error::NAME,
@@ -884,16 +884,14 @@ impl<'a> Model<'a> {
                 cell,
                 format!("table name \"{s}\" not supported."),
             ),
-            NamedVariableKind { name, id: Some(id) } => {
-                match self.variable_stack.get(&(*id as usize)) {
-                    Some(v) => v.clone(),
-                    None => CalcResult::new_error(
-                        Error::NAME,
-                        cell,
-                        format!("Variable \"{name}\" not found in scope."),
-                    ),
-                }
-            }
+            NamedVariableKind { name, id: Some(id) } => match self.variable(*id as usize) {
+                Some(value) => value,
+                None => CalcResult::new_error(
+                    Error::NAME,
+                    cell,
+                    format!("Variable \"{name}\" not found in scope."),
+                ),
+            },
             NamedVariableKind { name, id: None } => CalcResult::new_error(
                 Error::NAME,
                 cell,

@@ -58,7 +58,7 @@ impl<'a> Model<'a> {
                 return error;
             }
             let node = calc_result_to_array_node(result);
-            if self.end_step(held, &node) || !self.has_room_for_text(&node) {
+            if self.end_step(held) || !self.has_room_for_text(&node) {
                 return self.array_too_large(cell);
             }
             results.push(node);
@@ -106,7 +106,7 @@ impl<'a> Model<'a> {
                 return error;
             }
             let node = calc_result_to_array_node(result);
-            if self.end_step(held, &node) || !self.has_room_for_text(&node) {
+            if self.end_step(held) || !self.has_room_for_text(&node) {
                 return self.array_too_large(cell);
             }
             results.push(vec![node]);
@@ -179,7 +179,7 @@ impl<'a> Model<'a> {
                     return error;
                 }
                 let node = calc_result_to_array_node(cell_result);
-                if self.end_step(held, &node) || !self.has_room_for_text(&node) {
+                if self.end_step(held) || !self.has_room_for_text(&node) {
                     return self.array_too_large(cell);
                 }
                 row.push(node);
