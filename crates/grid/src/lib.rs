@@ -29,7 +29,7 @@ pub use center_runs::{CenterRun, RunCell, RunsWindow, StartedRun, window_runs};
 pub use fill_handle::{FillFeedback, FillGesture};
 pub use filter_button::FilterBar;
 pub use grid::{
-    Direction, EditMode, Editor, Grid, GridCell, GridEvent, Hidden, LineResize,
+    Direction, EditMode, Editor, Entry, EntryCheck, Grid, GridCell, GridEvent, Hidden, LineResize,
     MAX_TYPED_PREVIEW_CELLS, MenuTarget, PainterMode, Selection, SheetView, SizeTip, ViewState,
     cached_ranges, step, typed_preview,
 };

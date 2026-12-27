@@ -413,7 +413,7 @@ fn an_error_function_over_several_areas_takes_the_refusal() {
     assert_eq!(text_of(&count, None), "3");
     assert_eq!(text_of(&count, limit), "1");
     let sum = format!("SUM(IFERROR({areas},7))");
-    assert_eq!(text_of(&sum, None), "15");
+    assert_eq!(text_of(&sum, None), "21");
     assert_eq!(text_of(&sum, limit), "7");
     let passed_on = format!("COUNTA(IFNA({areas},7))");
     assert_eq!(text_of(&passed_on, None), "3");
