@@ -1,30 +1,40 @@
 name: App build
 
-# A Windows build of the app to try pull requests by hand. It is never signed or released.
+# A build of the app for Windows or Linux to try pull requests by hand. It is never signed or released.
 on:
   workflow_dispatch:
     inputs:
       prs:
-        description: "Pull requests to join on main, such as: 828 829"
-        required: true
+        description: "Pull requests to join on main, such as: 828 829. Empty builds the branch alone"
+        required: false
+        default: ""
+      system:
+        description: "System the app is built for"
+        type: choice
+        options: [windows, linux]
+        default: windows
   pull_request:
-    paths: [".github/workflows/app-build.yml"]
+    paths: [".github/workflows/app-build.yml", "packaging/linux/**"]
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: app-build-${{ github.ref }}-${{ inputs.prs }}
+  group: app-build-${{ github.ref }}-${{ inputs.prs }}-${{ inputs.system }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  windows:
-    name: App (Windows, release)
-    runs-on: windows-latest
+  app:
+    name: App (${{ matrix.system }}, release)
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(github.event_name == 'pull_request' && '["windows", "linux"]' || format('["{0}"]', inputs.system)) }}
+    runs-on: ${{ matrix.system == 'linux' && 'ubuntu-22.04' || 'windows-latest' }}
     timeout-minutes: 60
     defaults:
       run:
@@ -36,7 +46,7 @@ jobs:
           persist-credentials: false
 
       - name: Join the pull requests
-        if: github.event_name == 'workflow_dispatch'
+        if: inputs.prs != ''
         env:
           PRS: ${{ inputs.prs }}
           GH_TOKEN: ${{ github.token }}
@@ -61,19 +71,42 @@ jobs:
           rustup toolchain install
           rustc --version
 
+      - name: Install GPUI system packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libwayland-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libvulkan1
+
       - name: Build
         run: cargo build --locked --release -p zenkai -p zenkai-pdf-host -p zenkai-values-host -p zenkai-mcp
+
+      - name: Check the C library the programs ask for (Linux)
+        if: runner.os == 'Linux'
+        run: bash packaging/linux/check-glibc.sh 2.35 target/release/{zenkai,zenkai-mcp,zenkai-pdf-host,zenkai-values-host}
 
       - name: Gather the files
         run: |
           mkdir app
-          cp target/release/{zenkai,zenkai-pdf-host,zenkai-values-host,zenkai-mcp}.exe app/
+          suffix=$([ "$RUNNER_OS" = Windows ] && echo .exe || true)
+          for name in zenkai zenkai-pdf-host zenkai-values-host zenkai-mcp; do
+            cp "target/release/$name$suffix" app/
+          done
           echo "base $GITHUB_SHA" > app/commit.txt
           if [ -f "$RUNNER_TEMP/commit.txt" ]; then cat "$RUNNER_TEMP/commit.txt" >> app/commit.txt; fi
+          # An artifact loses the permission to run of its files; a tar inside it does not.
+          if [ "$RUNNER_OS" = Linux ]; then tar -czf app.tar.gz app; rm -r app/*; mv app.tar.gz app/; fi
 
       - uses: actions/upload-artifact@v4
         with:
-          name: zenkai-test-build
+          name: zenkai-test-build${{ matrix.system == 'linux' && '-linux' || '' }}
           path: app
           if-no-files-found: error
           retention-days: 7

@@ -22,6 +22,7 @@ const PIECE_BYTES: usize = 64 * 1024;
 const SHEET_DATA: &str = "<sheetData>";
 const MAX_COLUMN: u32 = 16_384;
 const SHEET_DATA_END: &str = "</sheetData>";
+const RULES_END: &str = "</conditionalFormatting>";
 
 fn other(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
@@ -281,6 +282,9 @@ fn with_head_settings(head: String, settings: &SheetSettings) -> io::Result<Stri
         .ok_or_else(|| other("the written sheet has no view"))?
         + view.len();
     head.insert_str(at, &settings.view);
+    if !settings.split.is_empty() && !head.contains("<pane ") {
+        insert_split(&mut head, at, &settings.split)?;
+    }
     let views_end = "</sheetViews>";
     let at = head
         .find(views_end)
@@ -296,6 +300,23 @@ fn with_head_settings(head: String, settings: &SheetSettings) -> io::Result<Stri
         &settings.default_column_width(),
     )
     .map_err(other)
+}
+
+// IronCalc writes one selection, which without a pane of its own is of the top left one.
+fn insert_split(head: &mut String, view: usize, split: &str) -> io::Result<()> {
+    let start = head[view..]
+        .find('>')
+        .ok_or_else(|| other("the written view is not closed"))?
+        + view
+        + 1;
+    let selection = "<selection";
+    if let Some(active) = attribute(split, "activePane")
+        && let Some(at) = head[start..].find(selection)
+    {
+        head.insert_str(start + at + selection.len(), &format!(" pane=\"{active}\""));
+    }
+    head.insert_str(start, &format!("<pane{split}/>"));
+    Ok(())
 }
 
 // IronCalc writes the sheet's <autoFilter> before its other elements. Its texts are
@@ -337,15 +358,19 @@ fn filter_length(elements: &str) -> usize {
 }
 
 // `tail` starts with </sheetData>; IronCalc writes <autoFilter>, <mergeCells>,
-// <conditionalFormatting> and its own <extLst> after it. A rule the filter keeps may hold
-// an <extLst> of its own, so the sheet's is looked for after the filter.
+// <conditionalFormatting> and its own <extLst> after it. A rule of the filter and the rule of
+// a data bar may hold an <extLst> of their own, so the sheet's is looked for after both.
 fn write_tail(out: &mut impl Write, tail: &str, settings: &SheetSettings) -> io::Result<()> {
     let rest = tail
         .strip_prefix(SHEET_DATA_END)
         .ok_or_else(|| other("the written sheet data is not closed"))?;
     let (filter, after_filter) = rest.split_at(filter_length(rest));
-    let at = after_filter
+    let rules_end = after_filter
+        .rfind(RULES_END)
+        .map_or(0, |at| at + RULES_END.len());
+    let at = after_filter[rules_end..]
         .find("<extLst")
+        .map(|at| rules_end + at)
         .or_else(|| after_filter.rfind("</worksheet>"))
         .ok_or_else(|| other("the written sheet is not closed"))?;
     let (ironcalc_elements, closing) = after_filter.split_at(at);

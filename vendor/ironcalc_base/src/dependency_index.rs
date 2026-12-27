@@ -154,6 +154,10 @@ struct References<'a> {
     widened: bool,
     // `A1:INDEX(...)` was given as the range that holds it.
     has_bounded_ranges: bool,
+    // The ends of those written in the formula itself, in the order they are found, and what they
+    // give when it is known, in the same order.
+    ends: Vec<[&'a Node; 2]>,
+    given: std::slice::Iter<'a, CellArea>,
     // The names read that may give a range, whose shape is not known here.
     shapeless_names: usize,
     has_variables: bool,
@@ -170,6 +174,8 @@ impl<'a> References<'a> {
             reads_hidden_rows: false,
             widened: false,
             has_bounded_ranges: false,
+            ends: Vec::new(),
+            given: [].iter(),
             shapeless_names: 0,
             has_variables: false,
         }
@@ -419,7 +425,11 @@ impl<'a> References<'a> {
             let ends = [one, other].map(|node| written_reference(node, cell));
             if let [Some(first), Some(last)] = ends {
                 if first.sheet() == last.sheet() {
-                    self.found.push(range_holding(&first, &last));
+                    self.found.push(match self.given.next() {
+                        Some(area) => range_over(area),
+                        None => range_holding(&first, &last),
+                    });
+                    self.ends.push([left, right]);
                     self.widened |= !move_in_step([one, other]);
                     self.has_bounded_ranges = true;
                     self.visit_all(one_chosen_by, cell);
@@ -668,6 +678,81 @@ fn range_holding(one: &Reference, other: &Reference) -> Reference {
         last_row: row2.max(other_row2),
         last_column: column2.max(other_column2),
     }
+}
+
+fn range_over(area: &CellArea) -> Reference {
+    Reference::Range {
+        sheet: area.sheet,
+        first_row: area.first.0,
+        first_column: area.first.1,
+        last_row: area.last.0,
+        last_column: area.last.1,
+    }
+}
+
+fn areas_of(found: &[Reference]) -> Vec<CellArea> {
+    found
+        .iter()
+        .map(|reference| {
+            let (sheet, row1, column1, row2, column2) = bounds(reference);
+            CellArea {
+                sheet,
+                first: (row1, column1),
+                last: (row2, column2),
+            }
+        })
+        .collect()
+}
+
+/// A range `left:right` with an end in INDEX, which is followed as the widest it can be.
+pub(crate) struct RangeToIndex {
+    pub(crate) ends: [Node; 2],
+    /// Every cell the positions given to INDEX may read.
+    pub(crate) read_by_positions: Vec<CellArea>,
+}
+
+/// Those written in the formula. `None` when what one of them gives cannot be told from the cells
+/// its positions read.
+pub(crate) fn ranges_to_index(
+    node: &Node,
+    cell: CellKey,
+    names: Names,
+) -> Option<Vec<RangeToIndex>> {
+    let references = References::of(node, cell, names);
+    if references.reads_at_run_time {
+        return None;
+    }
+    let ranges = references.ends.iter().map(|ends| {
+        let mut positions = References::none(names);
+        for (_, chosen_by) in ends.iter().filter_map(|end| bounded_end(end)) {
+            positions.visit_all(chosen_by, cell);
+        }
+        let is_told = !positions.volatile
+            && !positions.has_variables
+            && positions.shapeless_names == 0
+            && positions
+                .found
+                .iter()
+                .all(|found| found.sheet() != NAMES_SHEET);
+        is_told.then(|| RangeToIndex {
+            ends: ends.map(Node::clone),
+            read_by_positions: areas_of(&positions.found),
+        })
+    });
+    ranges.collect()
+}
+
+/// What the formula reads when its [ranges_to_index] give `given`.
+pub(crate) fn areas_read(
+    node: &Node,
+    cell: CellKey,
+    names: Names,
+    given: &[CellArea],
+) -> Vec<CellArea> {
+    let mut references = References::none(names);
+    references.given = given.iter();
+    references.visit(node, cell);
+    areas_of(&references.found)
 }
 
 // What a formula that is evaluated at every cell between `first` and `second` can read:

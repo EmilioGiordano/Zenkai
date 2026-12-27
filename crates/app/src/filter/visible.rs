@@ -49,13 +49,14 @@ pub fn paste_route(
     let Some(view) = view.filter(|view| !view.filtered_out.is_empty()) else {
         return PasteRoute::Plain;
     };
+    let over_hidden = hides_rows(view, layout, target);
     if action == PasteAction::Copy
         && payload == (1, 1)
         && selection.cell_count() > 1
-        && selection.intersects(&view.range)
+        && (selection.intersects(&view.range) || over_hidden)
     {
         PasteRoute::FillSelection
-    } else if hides_rows(view, layout, target) {
+    } else if over_hidden {
         PasteRoute::Refuse
     } else {
         PasteRoute::Plain
@@ -143,6 +144,12 @@ mod tests {
     #[test]
     fn one_value_over_a_selection_outside_the_filter_is_a_plain_paste() {
         assert_eq!(route("D2:D8", (1, 1), "D2"), PasteRoute::Plain);
+    }
+
+    #[test]
+    fn one_value_over_hidden_rows_beside_the_filter_fills_the_visible_ones() {
+        assert_eq!(route("D2:D8", (1, 1), "D2:D8"), PasteRoute::FillSelection);
+        assert_eq!(route("D6:D8", (1, 1), "D6:D8"), PasteRoute::Plain);
     }
 
     #[test]

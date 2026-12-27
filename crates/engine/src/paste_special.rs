@@ -229,7 +229,11 @@ fn copies_one_formula(
         .get("style")
         .and_then(|style| style.get("num_fmt"))
         .is_none_or(|code| code == "@");
-    if !has_no_rules || is_text || book.check_paste_rows(sheet, target).is_err() {
+    let is_literal = cell
+        .fields
+        .get("input")
+        .is_some_and(|input| input.get("Literal").is_some());
+    if !has_no_rules || is_text || is_literal || book.check_paste_rows(sheet, target).is_err() {
         return Ok(false);
     }
     let Some(text) = cell.fields.get("text").and_then(Value::as_str) else {

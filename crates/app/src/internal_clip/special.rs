@@ -7,7 +7,7 @@ use zenkai_engine::{
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
 use super::{ClipBlock, InternalClip, is_whole_line};
-use crate::clipboard;
+use crate::clipboard::{self, PastedValue};
 
 #[cfg(test)]
 mod tests;
@@ -489,11 +489,11 @@ impl InternalClip {
             Orientation::AsCopied => rows,
             Orientation::Transposed => transposed(&rows),
         };
-        workbook.set_inputs(sheet, origin, &rows)
+        clipboard::enter_values(workbook, sheet, origin, rows)
     }
 }
 
-fn transposed(rows: &[Vec<String>]) -> Vec<Vec<String>> {
+fn transposed(rows: &[Vec<PastedValue>]) -> Vec<Vec<PastedValue>> {
     let width = rows.first().map_or(0, Vec::len);
     let mut columns: Vec<_> = rows.iter().map(|row| row.iter()).collect();
     (0..width)

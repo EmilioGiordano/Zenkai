@@ -387,11 +387,13 @@ impl Workspace {
             return;
         }
         self.commit_edit_text(window, cx);
+        if let Some(clip) = self.clipboard_source.take() {
+            self.left_copy = Some(clip.left_copy());
+        }
         let view = self.grid.read(cx).view_state();
         if let Some(document) = self.documents.active_mut() {
             document.view = view;
         }
-        self.clipboard_source = None;
         self.error_menu = None;
         self.error_state = None;
         self.disarm_format_painter(crate::format_painter::Input::WorkbookClosedOrSwitched, cx);

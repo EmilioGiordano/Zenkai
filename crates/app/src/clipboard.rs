@@ -1,22 +1,68 @@
-use zenkai_engine::{Engine, Operand, Workbook};
-use zenkai_types::{CellPos, SheetId, ValueKind};
+use std::sync::Arc;
+
+use zenkai_engine::{Engine, EngineError, Operand, Workbook};
+use zenkai_types::{CellPos, Range, SheetId, ValueKind};
 
 use crate::visible_cells::CopyShape;
 
 pub const MAX_COPY_CELLS: u64 = 1_000_000;
 
-// What was copied, as values: text that would read as a formula keeps a leading
-// apostrophe, which Excel and the engine treat as "this is text".
-pub fn values_only(text: &str) -> Vec<Vec<String>> {
-    parse_tsv(text)
-        .into_iter()
-        .map(|row| {
-            row.into_iter()
-                .map(|field| {
-                    if field.starts_with('=') {
-                        format!("'{field}")
+// A value to enter in a cell. A text has to stay one, whatever it reads as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PastedValue {
+    Text(String),
+    Typed(String),
+}
+
+impl PastedValue {
+    pub fn fill(
+        &self,
+        workbook: &mut Workbook,
+        sheet: SheetId,
+        from: CellPos,
+        range: Range,
+    ) -> Result<(), EngineError> {
+        match self {
+            Self::Text(text) => workbook.fill_with_text(sheet, text, range),
+            Self::Typed(input) => workbook.fill_with(sheet, from, input, range),
+        }
+    }
+}
+
+// The fields of a copy that hold a text, as rows and columns from its first cell, sorted.
+pub struct TextFields(Vec<(u32, u16)>);
+
+impl TextFields {
+    pub fn new(mut fields: Vec<(u32, u16)>) -> Self {
+        fields.sort_unstable();
+        Self(fields)
+    }
+
+    fn contains(&self, row: u32, col: u16) -> bool {
+        self.0.binary_search(&(row, col)).is_ok()
+    }
+}
+
+// What is left of a copy once its workbook is off screen: the clipboard has its text, which
+// does not say which fields were texts.
+pub struct LeftCopy {
+    pub text: String,
+    pub texts: Arc<TextFields>,
+}
+
+// The fields of the clipboard, `left` being the last copy of a workbook now off screen.
+pub fn fields(text: &str, left: Option<&LeftCopy>) -> Vec<Vec<PastedValue>> {
+    let left = left.filter(|copy| copy.text == text);
+    (0..)
+        .zip(parse_tsv(text))
+        .map(|(row, fields)| {
+            (0..)
+                .zip(fields)
+                .map(|(col, field)| {
+                    if left.is_some_and(|copy| copy.texts.contains(row, col)) {
+                        PastedValue::Text(field)
                     } else {
-                        field
+                        PastedValue::Typed(field)
                     }
                 })
                 .collect()
@@ -24,24 +70,66 @@ pub fn values_only(text: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+// `fields` as values: a formula of another program is only its text.
+pub fn values_only(text: &str, left: Option<&LeftCopy>) -> Vec<Vec<PastedValue>> {
+    let as_value = |value| match value {
+        PastedValue::Typed(field) if field.starts_with('=') => PastedValue::Text(field),
+        value => value,
+    };
+    fields(text, left)
+        .into_iter()
+        .map(|row| row.into_iter().map(as_value).collect())
+        .collect()
+}
+
 // The values of copied cells: numbers at full precision, everything else as shown.
-pub fn cell_values(workbook: &Workbook, sheet: SheetId, shape: &CopyShape) -> Vec<Vec<String>> {
+pub fn cell_values(
+    workbook: &Workbook,
+    sheet: SheetId,
+    shape: &CopyShape,
+) -> Vec<Vec<PastedValue>> {
     shape
         .rows()
         .map(|row| {
             shape
                 .cols()
-                .map(|col| {
-                    let view = workbook.cell(sheet, CellPos::new(row, col));
-                    match (view.kind, view.number) {
-                        (ValueKind::Number, Some(number)) => number.to_string(),
-                        _ if view.text.starts_with('=') => format!("'{}", view.text),
-                        _ => view.text,
-                    }
-                })
+                .map(|col| cell_value(workbook, sheet, CellPos::new(row, col)))
                 .collect()
         })
         .collect()
+}
+
+fn cell_value(workbook: &Workbook, sheet: SheetId, pos: CellPos) -> PastedValue {
+    let view = workbook.cell(sheet, pos);
+    match (view.kind, view.number) {
+        (ValueKind::Number, Some(number)) => PastedValue::Typed(number.to_string()),
+        (ValueKind::Text, _) => PastedValue::Text(view.text),
+        _ => PastedValue::Typed(view.text),
+    }
+}
+
+pub fn enter_values(
+    workbook: &mut Workbook,
+    sheet: SheetId,
+    origin: CellPos,
+    rows: Vec<Vec<PastedValue>>,
+) -> Result<(), EngineError> {
+    let inputs: Vec<Vec<String>> = (0..)
+        .zip(rows)
+        .map(|(row, values)| {
+            (0..)
+                .zip(values)
+                .map(|(col, value)| match value {
+                    PastedValue::Text(text) => {
+                        let target = CellPos::new(origin.row.offset(row), origin.col.offset(col));
+                        workbook.input_for_text(sheet, target, &text)
+                    }
+                    PastedValue::Typed(input) => input,
+                })
+                .collect()
+        })
+        .collect();
+    workbook.set_inputs(sheet, origin, &inputs)
 }
 
 // The copied cells as an operation reads them: what each one computes to, never its formula.
@@ -57,7 +145,8 @@ pub fn operands(workbook: &Workbook, sheet: SheetId, shape: &CopyShape) -> Vec<V
                         (ValueKind::Number, Some(number)) => Operand::Number(number),
                         (ValueKind::Empty, _) => Operand::Blank,
                         (ValueKind::Error, _) => Operand::Error(view.text),
-                        _ => Operand::Text(view.text),
+                        (ValueKind::Text, _) => Operand::Text(view.text),
+                        _ => Operand::Logical(view.text),
                     }
                 })
                 .collect()
@@ -149,7 +238,14 @@ pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zenkai_types::Range;
+
+    fn text(value: &str) -> PastedValue {
+        PastedValue::Text(value.to_string())
+    }
+
+    fn typed(value: &str) -> PastedValue {
+        PastedValue::Typed(value.to_string())
+    }
 
     #[test]
     fn copied_cells_paste_their_full_precision_values() {
@@ -165,7 +261,7 @@ mod tests {
         book.set_number_format(SheetId(0), range, "0.00").unwrap();
         assert_eq!(
             cell_values(&book, SheetId(0), &CopyShape::whole(range)),
-            vec![vec!["3.14159", "6.28318", "hola"]]
+            vec![vec![typed("3.14159"), typed("6.28318"), text("hola")]]
         );
     }
 
@@ -221,8 +317,15 @@ mod tests {
             "=A1	5
 -3	$4.00
 ",
+            None,
         );
-        assert_eq!(rows, vec![vec!["'=A1", "5"], vec!["-3", "$4.00"]]);
+        assert_eq!(
+            rows,
+            vec![
+                vec![text("=A1"), typed("5")],
+                vec![typed("-3"), typed("$4.00")]
+            ]
+        );
     }
 
     #[test]

@@ -68,6 +68,19 @@ const CARRIED: [(&str, Place); 15] = [
     ("tableParts", Place::AfterBreaks),
 ];
 
+const TABLE_PARTS: &str = "tableParts";
+const LEGACY_DRAWING: &str = "legacyDrawing";
+
+// The children of CT_Worksheet written after the rules that `sheet_settings` holds.
+const PRINT_SETTINGS: [&str; 6] = [
+    "printOptions",
+    "pageMargins",
+    "pageSetup",
+    "headerFooter",
+    "rowBreaks",
+    "colBreaks",
+];
+
 // Those a renamed sheet is named in, besides the validations.
 const LOCATED: [&str; 3] = ["hyperlinks", "oleObjects", "controls"];
 
@@ -91,7 +104,11 @@ enum NotesOnMove {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relationships {
     Kept,
+    // Those of the tables that are left.
     TablesOnly,
+    // Those of the notes, with no table left beside them.
+    NotesOnly,
+    NotesAndTables,
     Dropped,
 }
 
@@ -219,6 +236,14 @@ enum Linked {
     TablesOnly {
         table_parts: Element,
     },
+    // A table beside the notes was dropped: the relationships part is rewritten to keep the
+    // notes and the tables that are left.
+    WithNotes {
+        // The legacyDrawing, and the tableParts while there is a table.
+        elements: Vec<Element>,
+        // As in `Kept`.
+        kinds: BTreeSet<Unsupported>,
+    },
     // The part and every element pointing into it are left out; the parts it pointed at
     // stay in the file, unreferenced.
     #[default]
@@ -239,6 +264,7 @@ impl Linked {
                 ..
             }
             | Linked::TablesOnly { .. } => false,
+            Linked::WithNotes { elements, .. } => elements.iter().all(|e| e.name != TABLE_PARTS),
             Linked::Dropped => true,
         }
     }
@@ -277,16 +303,18 @@ pub struct Elements {
     linked: Linked,
     standalone: Vec<Element>,
     // The notes the relationships point at, which a move takes to their new cells. Only
-    // while `linked` is kept and holds nothing else but the tables beside them.
+    // while `linked` is `Kept`, and then holds nothing else but the tables beside them, or
+    // `WithNotes`.
     notes: Option<Notes>,
     // The sheet had validations that are not among the elements above any more, or never were.
     validations_lost: bool,
 }
 
 impl Elements {
-    // `sheet` is the root of the sheet part as `sheet_settings::read` parsed it.
-    pub fn read(sheet: Node, budget: &mut ElementBudget) -> Elements {
-        let mut read = Elements::read_kept(sheet, budget);
+    // `sheet` is the root of the sheet part as `sheet_settings::read` parsed it, and
+    // `after_rules` its `holder_after_rules`.
+    pub fn read(sheet: Node, after_rules: Node, budget: &mut ElementBudget) -> Elements {
+        let mut read = Elements::read_kept(sheet, after_rules, budget);
         // By name alone, as the scan that reports what a file holds.
         let mut names = sheet.descendants().filter(Node::is_element);
         read.validations_lost =
@@ -302,7 +330,7 @@ impl Elements {
         }
     }
 
-    fn read_kept(sheet: Node, budget: &mut ElementBudget) -> Elements {
+    fn read_kept(sheet: Node, after_rules: Node, budget: &mut ElementBudget) -> Elements {
         if sheet.tag_name().namespace() != Some(MAIN) {
             return Elements::default();
         }
@@ -313,7 +341,11 @@ impl Elements {
         let extended = extended_names(sheet);
         let extended_validations = data_validations::extension_lists(sheet);
         for (order, (name, place)) in CARRIED.into_iter().enumerate() {
-            let own = sheet
+            let holder = match place {
+                Place::AfterCellData | Place::AfterFilter => sheet,
+                Place::BeforePrint | Place::AfterBreaks => after_rules,
+            };
+            let own = holder
                 .children()
                 .find(|n| n.is_element() && n.tag_name().name() == name && in_main(*n));
             let lists = match name {
@@ -404,7 +436,9 @@ impl Elements {
 
     fn all(&self) -> impl Iterator<Item = &Element> {
         let linked = match &self.linked {
-            Linked::Kept { elements, .. } => elements.as_slice(),
+            Linked::Kept { elements, .. } | Linked::WithNotes { elements, .. } => {
+                elements.as_slice()
+            }
             Linked::TablesOnly { table_parts } => std::slice::from_ref(table_parts),
             Linked::Dropped => &[],
         };
@@ -418,7 +452,7 @@ impl Elements {
 
     pub(crate) fn weigh(&self, weight: &mut Weight) {
         weight.texts(self.texts());
-        if let Linked::Kept { elements, .. } = &self.linked {
+        if let Linked::Kept { elements, .. } | Linked::WithNotes { elements, .. } = &self.linked {
             weight.list(elements);
         }
         weight.list(&self.standalone);
@@ -447,22 +481,38 @@ impl Elements {
         if self.notes.is_some() {
             kinds.insert(Unsupported::Comments);
         }
-        if let Linked::Kept { kinds: linked, .. } = &self.linked {
+        if let Linked::Kept { kinds: linked, .. } | Linked::WithNotes { kinds: linked, .. } =
+            &self.linked
+        {
             kinds.extend(linked);
         }
         kinds
     }
 
     pub fn relationships(&self) -> Relationships {
-        match self.linked {
+        match &self.linked {
             Linked::Kept { .. } => Relationships::Kept,
             Linked::TablesOnly { .. } => Relationships::TablesOnly,
+            Linked::WithNotes { elements, .. } => {
+                match elements.iter().any(|e| e.name == TABLE_PARTS) {
+                    true => Relationships::NotesAndTables,
+                    false => Relationships::NotesOnly,
+                }
+            }
             Linked::Dropped => Relationships::Dropped,
         }
     }
 
+    // Moves dropped every table the relationships pointed at, and the save leaves them out.
+    pub(crate) fn left_every_table_out(&self) -> bool {
+        matches!(
+            self.relationships(),
+            Relationships::NotesOnly | Relationships::Dropped
+        )
+    }
+
     pub(crate) fn table_part_rel_ids(&self) -> Vec<String> {
-        let Some(element) = self.all().find(|element| element.name == "tableParts") else {
+        let Some(element) = self.all().find(|element| element.name == TABLE_PARTS) else {
             return Vec::new();
         };
         let declared = format!(
@@ -631,7 +681,9 @@ impl Elements {
 
     fn all_mut(&mut self) -> impl Iterator<Item = &mut Element> {
         let linked = match &mut self.linked {
-            Linked::Kept { elements, .. } => elements.as_mut_slice(),
+            Linked::Kept { elements, .. } | Linked::WithNotes { elements, .. } => {
+                elements.as_mut_slice()
+            }
             Linked::TablesOnly { table_parts } => std::slice::from_mut(table_parts),
             Linked::Dropped => &mut [],
         };
@@ -726,6 +778,31 @@ impl Elements {
         now
     }
 
+    // What stays linked once only the tables of `rel_ids` do: them, and the notes beside them.
+    fn linked_to(&self, rel_ids: &[String]) -> Linked {
+        let table_parts = table_parts_element(rel_ids);
+        match (&self.linked, &self.notes) {
+            (
+                Linked::Kept {
+                    elements, kinds, ..
+                }
+                | Linked::WithNotes { elements, kinds },
+                Some(_),
+            ) => Linked::WithNotes {
+                elements: elements
+                    .iter()
+                    .filter(|element| element.name == LEGACY_DRAWING)
+                    .cloned()
+                    .chain(table_parts)
+                    .collect(),
+                kinds: kinds.clone(),
+            },
+            _ => table_parts.map_or(Linked::Dropped, |table_parts| Linked::TablesOnly {
+                table_parts,
+            }),
+        }
+    }
+
     // What a save may write into a file that holds `remains` of the sheet.
     pub(crate) fn left_in(&self, remains: Remains) -> Elements {
         match remains {
@@ -735,9 +812,9 @@ impl Elements {
                     Linked::TablesOnly { table_parts } => Linked::TablesOnly {
                         table_parts: table_parts.clone(),
                     },
-                    Linked::Kept { elements, .. } => elements
+                    Linked::Kept { elements, .. } | Linked::WithNotes { elements, .. } => elements
                         .iter()
-                        .find(|element| element.name == "tableParts")
+                        .find(|element| element.name == TABLE_PARTS)
                         .cloned()
                         .map_or(Linked::Dropped, |table_parts| Linked::TablesOnly {
                             table_parts,
@@ -747,6 +824,14 @@ impl Elements {
                 standalone: self.standalone.clone(),
                 notes: None,
                 validations_lost: self.validations_lost,
+            },
+            Remains::NotesOnly => Elements {
+                linked: self.linked_to(&[]),
+                ..self.clone()
+            },
+            Remains::NotesAndTables => Elements {
+                linked: self.linked_to(&self.table_part_rel_ids()),
+                ..self.clone()
             },
             Remains::Unlinked => Elements {
                 linked: Linked::Dropped,
@@ -769,10 +854,11 @@ impl Elements {
         }
     }
 
-    // Restricts a TablesOnly <tableParts> element to relationship IDs still present on disk.
+    // Restricts the <tableParts> of a pruned relationships part to the IDs still present on disk.
     pub(crate) fn with_allowed_table_rels(&self, allowed: &BTreeSet<String>) -> (Elements, bool) {
-        if !matches!(self.linked, Linked::TablesOnly { .. }) {
-            return (self.clone(), false);
+        match &self.linked {
+            Linked::TablesOnly { .. } | Linked::WithNotes { .. } => {}
+            Linked::Kept { .. } | Linked::Dropped => return (self.clone(), false),
         }
         let existing = self.table_part_rel_ids();
         let kept: Vec<String> = existing
@@ -783,18 +869,11 @@ impl Elements {
         if kept.len() == existing.len() {
             return (self.clone(), false);
         }
-        let linked = table_parts_element(&kept).map_or(Linked::Dropped, |table_parts| {
-            Linked::TablesOnly { table_parts }
-        });
-        (
-            Elements {
-                linked,
-                standalone: self.standalone.clone(),
-                notes: None,
-                validations_lost: self.validations_lost,
-            },
-            true,
-        )
+        let elements = Elements {
+            linked: self.linked_to(&kept),
+            ..self.clone()
+        };
+        (elements, true)
     }
 
     // The file's relationships for this sheet point at `links`, as the package was read.
@@ -843,10 +922,10 @@ impl Elements {
         };
         let drawing = match elements.as_slice() {
             [drawing] => drawing,
-            [drawing, tables] if tables.name == "tableParts" => drawing,
+            [drawing, tables] if tables.name == TABLE_PARTS => drawing,
             _ => return,
         };
-        if drawing.name != "legacyDrawing"
+        if drawing.name != LEGACY_DRAWING
             || relationship_id(&drawing.xml).as_deref() != Some(parts.drawing_id.as_str())
             || !same_ids(&self.table_part_rel_ids(), &parts.table_ids)
         {
@@ -865,7 +944,7 @@ impl Elements {
     // cells. The ignored numbers go too, out of what an undo brings back: `IgnoredNumbers`
     // moves them, both ways, and the caller writes them again.
     pub fn moved(&mut self, op: LineOp) -> Option<Elements> {
-        let notes = match self.all().any(|element| element.name == "tableParts") {
+        let notes = match self.all().any(|element| element.name == TABLE_PARTS) {
             true => NotesOnMove::Drop,
             false => NotesOnMove::Shift,
         };
@@ -898,8 +977,8 @@ impl Elements {
     }
 
     // Same as `moved`, except that the tables named by `rel_ids` shifted cleanly and stay
-    // linked while every other linked element on the sheet is dropped. Notes beside the
-    // tables move with their cells, and keep the relationships whole, only while every
+    // linked while every other linked element on the sheet is dropped, but for notes beside
+    // the tables, which move with their cells. They keep the relationships whole while every
     // table the sheet points at shifted.
     pub(crate) fn moved_keeping_tables(
         &mut self,
@@ -909,12 +988,10 @@ impl Elements {
         if self.notes.is_some() && same_ids(rel_ids, &self.table_part_rel_ids()) {
             return self.moved_carrying_notes(op, NotesOnMove::Shift);
         }
-        if rel_ids.is_empty() || self.linked == Linked::Dropped {
+        let next_linked = self.linked_to(rel_ids);
+        if next_linked == Linked::Dropped || self.linked == Linked::Dropped {
             return self.moved(op);
         }
-        let Some(table_parts) = table_parts_element(rel_ids) else {
-            return self.moved(op);
-        };
         let axis = match op.axis {
             LineAxis::Row => Axis::Rows,
             LineAxis::Column => Axis::Columns,
@@ -922,7 +999,6 @@ impl Elements {
         // 1-based, the first row or column that moved.
         let from = op.at.saturating_add(1);
         self.set_number_text_ignores(None);
-        let next_linked = Linked::TablesOnly { table_parts };
         let changed = self.linked != next_linked
             || self
                 .standalone
@@ -930,7 +1006,9 @@ impl Elements {
                 .any(|e| !e.reach.survives(axis, from));
         let before = changed.then(|| self.clone());
         self.linked = next_linked;
-        self.notes = None;
+        if let Some(notes) = &mut self.notes {
+            notes.shift(op);
+        }
         self.keep_standalone(|e| e.reach.survives(axis, from));
         before
     }
@@ -956,36 +1034,25 @@ impl Elements {
         all_survived: bool,
         rel_ids: &[String],
     ) -> Option<Elements> {
-        if rel_ids.is_empty() || self.linked == Linked::Dropped {
+        if self.linked == Linked::Dropped || (rel_ids.is_empty() && self.notes.is_none()) {
             return self.moved_elsewhere();
         }
-        let next_linked = if all_survived {
-            match &self.linked {
+        let linked_stays = all_survived
+            && match &self.linked {
                 Linked::Kept {
-                    elements,
-                    pointed: Pointed::OwnSheet | Pointed::OwnSheetAndTables,
-                    ..
-                } if elements.iter().all(|e| e.reach != Reach::Workbook) => None,
-                Linked::TablesOnly { .. } | Linked::Dropped => None,
-                Linked::Kept { .. } => Some(
-                    table_parts_element(rel_ids).map_or(Linked::Dropped, |table_parts| {
-                        Linked::TablesOnly { table_parts }
-                    }),
-                ),
-            }
-        } else {
-            Some(
-                table_parts_element(rel_ids).map_or(Linked::Dropped, |table_parts| {
-                    Linked::TablesOnly { table_parts }
-                }),
-            )
-        };
+                    elements, pointed, ..
+                } => {
+                    *pointed != Pointed::AnySheet
+                        && elements.iter().all(|e| e.reach != Reach::Workbook)
+                }
+                Linked::TablesOnly { .. } | Linked::WithNotes { .. } | Linked::Dropped => true,
+            };
+        let next_linked = (!linked_stays).then(|| self.linked_to(rel_ids));
         let changed =
             next_linked.is_some() || self.standalone.iter().any(|e| e.reach == Reach::Workbook);
         let before = changed.then(|| self.clone());
         if let Some(next_linked) = next_linked {
             self.linked = next_linked;
-            self.notes = None;
         }
         self.keep_standalone(|e| e.reach != Reach::Workbook);
         before
@@ -1016,15 +1083,39 @@ fn table_parts_element(rel_ids: &[String]) -> Option<Element> {
         xml.push_str("\"/>");
     }
     xml.push_str("</tableParts>");
-    let order = CARRIED.iter().position(|(name, _)| *name == "tableParts")?;
+    let order = CARRIED.iter().position(|(name, _)| *name == TABLE_PARTS)?;
     Some(Element {
         order,
-        name: "tableParts",
+        name: TABLE_PARTS,
         place: Place::AfterBreaks,
         digest: digest(&xml),
         reach: Reach::SHEET,
         xml: xml.into(),
     })
+}
+
+// The element holding what goes after the rules: the sheet, except in a part that Zenkai 0.1.4
+// or older saved, which wrote it all inside the rule of the first data bar.
+pub(crate) fn holder_after_rules<'a, 'input>(sheet: Node<'a, 'input>) -> Node<'a, 'input> {
+    let goes_after_rules = |name: &str| {
+        PRINT_SETTINGS.contains(&name)
+            || CARRIED.iter().any(|(carried, place)| {
+                *carried == name && matches!(place, Place::BeforePrint | Place::AfterBreaks)
+            })
+    };
+    let holds_some = |node: &Node| {
+        node.children()
+            .any(|n| n.is_element() && in_main(n) && goes_after_rules(n.tag_name().name()))
+    };
+    if holds_some(&sheet) {
+        return sheet;
+    }
+    sheet
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "conditionalFormatting")
+        .flat_map(|formatting| formatting.children())
+        .find(holds_some)
+        .unwrap_or(sheet)
 }
 
 pub(crate) fn in_main(node: Node) -> bool {
@@ -1350,7 +1441,8 @@ mod tests {
 
     fn parsed(sheet: &str) -> Elements {
         let document = roxmltree::Document::parse(sheet).unwrap();
-        Elements::read(document.root_element(), &mut ElementBudget::workbook())
+        let sheet = document.root_element();
+        Elements::read(sheet, sheet, &mut ElementBudget::workbook())
     }
 
     fn elements(body: &str) -> Elements {
@@ -1360,7 +1452,8 @@ mod tests {
     fn elements_within(body: &str, budget: &mut ElementBudget) -> Elements {
         let sheet = format!("{ROOT}{body}</worksheet>");
         let document = roxmltree::Document::parse(&sheet).unwrap();
-        Elements::read(document.root_element(), budget)
+        let sheet = document.root_element();
+        Elements::read(sheet, sheet, budget)
     }
 
     fn at(elements: &Elements, place: Place) -> String {
@@ -2190,6 +2283,7 @@ mod tests {
             ),
             drawing_id: drawing_id.to_string(),
             threaded: None,
+            note_ids: vec![drawing_id.to_string(), "rId9".to_string()],
             table_ids: table_ids.iter().map(|id| id.to_string()).collect(),
         }
     }
@@ -2269,20 +2363,71 @@ mod tests {
     }
 
     #[test]
-    fn notes_beside_a_table_a_move_drops_go_with_it() {
+    fn notes_beside_a_table_a_move_drops_stay_and_move() {
+        let read = noted_beside_tables().notes().unwrap().print();
+        let one_table = concat!(
+            r#"<legacyDrawing r:id="rId1"/>"#,
+            r#"<tableParts count="1"><tablePart r:id="rId2"/></tableParts>"#
+        );
         let mut one_left = noted_beside_tables();
         one_left.moved_keeping_tables(rows_from(1), &table_ids(&["rId2"]));
-        assert_eq!(one_left.relationships(), Relationships::TablesOnly);
-        assert_eq!(one_left.notes(), None);
-        let mut none_left = noted_beside_tables();
-        none_left.moved_keeping_tables(rows_from(1), &[]);
-        assert_eq!(none_left.relationships(), Relationships::Dropped);
-        assert_eq!(none_left.notes(), None);
+        assert_eq!(written(&one_left), one_table);
+        assert_ne!(one_left.notes().unwrap().print(), read);
+        // Then the other one goes too, and the notes are alone in the next move.
+        one_left.moved_keeping_tables(rows_from(1), &[]);
+        assert_eq!(written(&one_left), r#"<legacyDrawing r:id="rId1"/>"#);
+        let alone = one_left.notes().unwrap().print();
+        one_left.moved(rows_from(1));
+        assert_ne!(one_left.notes().unwrap().print(), alone);
+        assert_eq!(one_left.moved_elsewhere(), None);
+
+        // A move on another sheet drops a table and moves no note.
+        for (left, body) in [
+            (table_ids(&["rId2"]), one_table),
+            (Vec::new(), r#"<legacyDrawing r:id="rId1"/>"#),
+        ] {
+            let mut elsewhere = noted_beside_tables();
+            let before = elsewhere.clone();
+            assert_eq!(
+                elsewhere.moved_elsewhere_with_tables(false, &left),
+                Some(before)
+            );
+            assert_eq!(written(&elsewhere), body);
+            assert_eq!(elsewhere.notes().unwrap().print(), read);
+        }
         // Tables the carried layer cannot shift move through `moved`.
         let mut unmanaged = noted_beside_tables();
         unmanaged.moved(rows_from(1));
         assert_eq!(unmanaged.relationships(), Relationships::Dropped);
         assert_eq!(unmanaged.notes(), None);
+    }
+
+    // The file lost a table, and an undo gave it back to the workbook alone.
+    #[test]
+    fn a_file_that_lost_a_table_takes_the_notes_and_the_tables_it_has() {
+        let sheet = noted_beside_tables();
+        let read = sheet.notes().unwrap().print();
+        let alone = sheet.left_in(Remains::NotesOnly);
+        assert_eq!(alone.relationships(), Relationships::NotesOnly);
+        assert_eq!(written(&alone), r#"<legacyDrawing r:id="rId1"/>"#);
+        assert_eq!(alone.notes().unwrap().print(), read);
+        assert_eq!(alone.restored_kinds(), sheet.restored_kinds());
+
+        let both = sheet.left_in(Remains::NotesAndTables);
+        assert_eq!(both.relationships(), Relationships::NotesAndTables);
+        assert_eq!(written(&both), NOTES_AND_TABLES);
+        let allowed = |ids: &[&str]| table_ids(ids).into_iter().collect::<BTreeSet<_>>();
+        let (all, lost) = both.with_allowed_table_rels(&allowed(&["rId2", "rId3"]));
+        assert!(!lost);
+        assert_eq!(all, both);
+        let (one, lost) = both.with_allowed_table_rels(&allowed(&["rId3"]));
+        assert!(lost);
+        assert_eq!(one.table_part_rel_ids(), ["rId3"]);
+        assert_eq!(one.relationships(), Relationships::NotesAndTables);
+        let (none, lost) = both.with_allowed_table_rels(&BTreeSet::new());
+        assert!(lost);
+        assert_eq!(none.relationships(), Relationships::NotesOnly);
+        assert_eq!(none.notes().unwrap().print(), read);
     }
 
     // A table the relationships hold but tableParts does not list is loaded and never

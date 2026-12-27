@@ -148,6 +148,12 @@ pub struct PointRef {
 }
 
 impl Editor {
+    fn insert(&mut self, text: &str) {
+        self.text.insert_str(self.caret, text);
+        self.caret += text.len();
+        self.point = None;
+    }
+
     fn insert_reference(&mut self, anchor: CellPos, corner: CellPos) {
         let text_start = self
             .point
@@ -1777,9 +1783,7 @@ impl Grid {
         }
         match &mut self.editor {
             Some(editor) => {
-                editor.text.insert_str(editor.caret, typed);
-                editor.caret += typed.len();
-                editor.point = None;
+                editor.insert(typed);
                 self.suggestion.reset();
             }
             None => {
@@ -2066,12 +2070,20 @@ impl Grid {
         self.place_areas(self.areas().whole_rows(), cx);
     }
 
+    // For a key pressed outside the grid that belongs to the cell being edited.
+    pub fn type_in_editor(&mut self, text: &str, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.editor {
+            editor.insert(text);
+            self.suggestion.reset();
+            cx.emit(GridEvent::EditChanged);
+            cx.notify();
+        }
+    }
+
     pub fn insert_line_break(&mut self, cx: &mut Context<Self>) {
         // Alt+Enter starts a new line inside the cell being edited.
         if let Some(editor) = &mut self.editor {
-            editor.text.insert(editor.caret, '\n');
-            editor.caret += 1;
-            editor.point = None;
+            editor.insert("\n");
             cx.emit(GridEvent::EditChanged);
             cx.notify();
         }

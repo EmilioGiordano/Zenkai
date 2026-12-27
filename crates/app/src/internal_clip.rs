@@ -1,7 +1,9 @@
+use std::sync::Arc;
+
 use zenkai_engine::{Copied, Engine, EngineError, Workbook};
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId, WorkbookId};
 
-use crate::clipboard;
+use crate::clipboard::{self, LeftCopy, TextFields};
 use crate::visible_cells::CopyShape;
 
 pub mod special;
@@ -23,6 +25,8 @@ struct ClipBlock {
 pub struct InternalClip {
     blocks: Vec<ClipBlock>,
     pub text: String,
+    // Read with the copy: a later paste can change the cells it came from.
+    texts: Arc<TextFields>,
     pub cut: bool,
     pub range: Range,
     pub sheet: SheetId,
@@ -56,6 +60,23 @@ pub enum CopyOutcome {
     TooLarge,
     TooManyAreas,
     CutNeedsOneArea,
+}
+
+fn text_fields(workbook: &Workbook, sheet: SheetId, blocks: &[ClipBlock]) -> TextFields {
+    let fields = blocks.iter().flat_map(|block| {
+        let first = block.source.start;
+        block
+            .source
+            .positions()
+            .filter(|pos| workbook.holds_text(sheet, *pos))
+            .map(move |pos| {
+                (
+                    block.row_offset + pos.row.get() - first.row.get(),
+                    block.col_offset + pos.col.get() - first.col.get(),
+                )
+            })
+    });
+    TextFields::new(fields.collect())
 }
 
 impl InternalClip {
@@ -103,6 +124,7 @@ impl InternalClip {
             [only] => only.copied.text.clone(),
             _ => clipboard::shown_text(workbook, sheet, &used),
         };
+        let texts = Arc::new(text_fields(workbook, sheet, &blocks));
         let cells = if is_whole_line(range) {
             used
         } else {
@@ -111,12 +133,20 @@ impl InternalClip {
         Ok(CopyOutcome::Copied(InternalClip {
             blocks,
             text,
+            texts,
             cut,
             range,
             sheet,
             shape,
             cells,
         }))
+    }
+
+    pub fn left_copy(&self) -> LeftCopy {
+        LeftCopy {
+            text: self.text.clone(),
+            texts: self.texts.clone(),
+        }
     }
 
     // Blocks past the sheet edge would clamp onto the same cells. A single block keeps

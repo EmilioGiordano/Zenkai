@@ -409,6 +409,26 @@ fn a_workbook_that_hibernates_keeps_the_values_of_its_circles() {
     });
 }
 
+// I5 only reads the circle: the range ends before it.
+#[test]
+fn a_circle_through_a_range_to_index_on_another_sheet_keeps_its_values() {
+    let total = r#"<c r="A5"><f>SUM(Data!H5:INDEX(Data!H5:I5,1))</f><v>0</v></c>"#;
+    let amount = format!(r#"{AMOUNT}<c r="I5" t="e"><f>H5+"x"</f><v>#VALUE!</v></c>"#);
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.xlsx");
+        write_file(&path, total, &amount, "");
+        let mut book = open(&path, reader);
+        assert_shown(&book, &SHOWN);
+        assert_shown(&book, &[(DATA, "I5", "#VALUE!")]);
+        save(&book, &path, SaveTarget::Document);
+        assert_all_kept(&path, reader);
+        edit_every_block(&mut book);
+        save(&book, &path, SaveTarget::Document);
+        assert_all_kept(&path, reader);
+    }
+}
+
 // Kept in part, the cells of a circle would not go with each other.
 #[test]
 fn a_circle_whose_values_the_file_does_not_hold_is_circular() {

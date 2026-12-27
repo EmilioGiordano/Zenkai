@@ -14,7 +14,9 @@ use crate::shared_strings::SHARED_STRINGS_PART;
 use crate::sheet_list::{
     attribute_edit, by_place, check_names_follow, check_workbook_follows, edited, parsed,
 };
-use crate::splice::{RowFormulas, SheetRenames, cannot_splice, is_cannot_splice};
+use crate::splice::{
+    RowFormulas, SheetRenames, cannot_splice, is_cannot_splice, names_renamed_sheet,
+};
 use crate::styles_part::STYLES_PART;
 
 // A sheet of the file, by its `sheetId`, that the workbook does not have any more.
@@ -304,7 +306,8 @@ fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, HashSet
 }
 
 impl BasePackage {
-    // Takes `removed` out of the lists, as `rewritten` holds them or as they are. An error
+    // Takes `removed` out of the lists, as `rewritten` holds them or as they are. A part that
+    // reads one of them may be there too, as it is written without it. An error
     // `is_cannot_splice` tells means what the sheets leave behind is not certain, or that a part
     // that stays reads one of them. The model writes the rows of `worksheets`, and all of
     // `written_whole`.
@@ -411,7 +414,14 @@ impl BasePackage {
                 continue;
             }
             if !worksheets.contains(name.as_str()) {
-                if self.names_any_sheet_of(&gone, &name, RowFormulas::OfThePart)? {
+                let reads = self.names_any_sheet_of(&gone, &name, RowFormulas::OfThePart)?
+                    && match rewritten.get(&name) {
+                        Some(part) => {
+                            names_renamed_sheet(part.as_slice(), &gone, RowFormulas::OfThePart)?
+                        }
+                        None => true,
+                    };
+                if reads {
                     return Err(cannot_splice("a part reads a deleted sheet"));
                 }
                 continue;
@@ -675,6 +685,15 @@ mod tests {
 
     // A save of `sheet2` deleted, whose relationships are `of_two`.
     fn removal(of_two: &str) -> io::Result<Removal> {
+        removal_beside("<chart/>", of_two, &HashMap::new())
+    }
+
+    // The same with `chart` for the chart part, and `rewritten` for what the save writes.
+    fn removal_beside(
+        chart: &str,
+        of_two: &str,
+        rewritten: &HashMap<String, Vec<u8>>,
+    ) -> io::Result<Removal> {
         use std::io::Write;
 
         let dir = tempfile::tempdir().unwrap();
@@ -701,7 +720,7 @@ mod tests {
                 "xl/worksheets/_rels/sheet2.xml.rels",
                 list(&link("a", of_two)),
             ),
-            ("xl/charts/chart1.xml", "<chart/>".to_string()),
+            ("xl/charts/chart1.xml", chart.to_string()),
         ];
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
         for (name, text) in entries {
@@ -720,8 +739,33 @@ mod tests {
             &[removed],
             &worksheets,
             &HashSet::new(),
-            &HashMap::new(),
+            rewritten,
         )
+    }
+
+    #[test]
+    fn a_part_that_reads_a_deleted_sheet_stays_only_as_it_is_written_without_it() {
+        let chart = |formula: &str| format!("<chart><f>{formula}</f></chart>");
+        let written = |formula: &str| {
+            HashMap::from([(
+                "xl/charts/chart1.xml".to_string(),
+                chart(formula).into_bytes(),
+            )])
+        };
+        let to_no_part = "../charts/none.xml";
+        let removal = |in_file: &str, rewritten: HashMap<String, Vec<u8>>| {
+            removal_beside(&chart(in_file), to_no_part, &rewritten)
+        };
+        assert!(removal("One!A1", HashMap::new()).is_ok());
+        assert!(removal("Two!A1", written("#REF!")).is_ok());
+        for refused in [
+            removal("Two!A1", HashMap::new()),
+            removal("Two!A1", written("Two!A1+1")),
+            removal("Two!A1", written("One:Two!A1")),
+            removal("One:Two!A1", written("#REF!")),
+        ] {
+            assert!(is_cannot_splice(&refused.unwrap_err()));
+        }
     }
 
     #[test]

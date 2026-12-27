@@ -9,7 +9,9 @@ use zenkai_types::{Language, LineOp, Range};
 use zenkai_xlsx_reader::{SheetRenames, SheetTablePart, with_sheets_renamed_in_xml};
 
 use crate::kept_beside::Weight;
-use crate::table_columns::{columns_after, edit_columns, formulas_without, inserted_inside};
+use crate::table_columns::{
+    columns_after, edit_columns, formulas_without, formulas_without_sheet, inserted_inside,
+};
 use crate::table_headers::header_matches_at;
 use crate::table_range::{mark_range_conflicts, shift_table_range};
 use crate::table_xml::{
@@ -63,26 +65,49 @@ impl SheetTables {
     // Gives the formulas of the tables the new names. Returns the tables as they were when one
     // changes.
     pub(crate) fn rename_sheets(&mut self, renames: &SheetRenames) -> Option<SheetTables> {
+        self.replace(|table| {
+            let renamed = with_sheets_renamed_in_xml(&table.xml, renames).unwrap_or_else(|error| {
+                // A save into the file that holds the part refuses to.
+                tracing::debug!(%error, table = table.name, "a renamed sheet is not followed");
+                None
+            });
+            Some(CarriedTable {
+                xml: renamed?.into(),
+                ..table.clone()
+            })
+        })
+    }
+
+    // Takes the deleted `sheet` and its tables, which are in `lost`, out of the formulas of the
+    // tables. Returns the tables as they were when one changes.
+    pub(crate) fn lose_sheet(&mut self, sheet: &str, lost: &LostColumns) -> Option<SheetTables> {
+        self.replace(|table| {
+            let xml = formulas_without_sheet(&table.xml, sheet, lost)?;
+            Some(CarriedTable {
+                digest: xml_digest(&xml),
+                xml: xml.into(),
+                ..table.clone()
+            })
+        })
+    }
+
+    // Puts what `changed` gives in place of each table, `None` for one that stays. Returns the
+    // tables as they were when one changes.
+    fn replace(
+        &mut self,
+        changed: impl Fn(&CarriedTable) -> Option<CarriedTable>,
+    ) -> Option<SheetTables> {
         let SheetTables::Tracked(tables) = self else {
             return None;
         };
-        let renamed: Vec<Option<String>> = tables
-            .iter()
-            .map(|table| {
-                with_sheets_renamed_in_xml(&table.xml, renames).unwrap_or_else(|error| {
-                    // A save into the file that holds the part refuses to.
-                    tracing::debug!(%error, table = table.name, "a renamed sheet is not followed");
-                    None
-                })
-            })
-            .collect();
-        if renamed.iter().all(Option::is_none) {
+        let changed: Vec<Option<CarriedTable>> = tables.iter().map(changed).collect();
+        if changed.iter().all(Option::is_none) {
             return None;
         }
         let before = SheetTables::Tracked(tables.clone());
-        for (table, renamed) in tables.iter_mut().zip(renamed) {
-            if let Some(xml) = renamed {
-                table.xml = xml.into();
+        for (table, changed) in tables.iter_mut().zip(changed) {
+            if let Some(changed) = changed {
+                *table = changed;
             }
         }
         Some(before)

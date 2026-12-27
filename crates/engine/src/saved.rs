@@ -102,6 +102,10 @@ pub(crate) enum Remains {
     All,
     // Only its surviving table relationships remain in the file's relationships part.
     TablesOnly,
+    // Only the relationships of its notes, and nothing pointing at a table.
+    NotesOnly,
+    // Only the relationships of its notes and of its surviving tables.
+    NotesAndTables,
     // Its elements, without the relationships part or anything pointing into it.
     Unlinked,
     // Only the few a whole save writes too, which wrote the sheet from the model.
@@ -111,21 +115,38 @@ pub(crate) enum Remains {
 impl Remains {
     pub(crate) fn unlinked(self) -> Remains {
         match self {
-            Remains::All | Remains::TablesOnly | Remains::Unlinked => Remains::Unlinked,
+            Remains::All
+            | Remains::TablesOnly
+            | Remains::NotesOnly
+            | Remains::NotesAndTables
+            | Remains::Unlinked => Remains::Unlinked,
             Remains::Nothing => Remains::Nothing,
         }
     }
 
     // What the file holds once the sheet is rewritten into it, keeping its relationships
-    // part or not.
+    // part or not. The sheet is written from what the file held (`Elements::left_in`), so
+    // `relationships` never tells of more than that.
     pub(crate) fn rewritten(self, relationships: Relationships) -> Remains {
-        match relationships {
-            Relationships::Kept => self,
-            Relationships::TablesOnly => match self {
-                Remains::All | Remains::TablesOnly => Remains::TablesOnly,
-                Remains::Unlinked | Remains::Nothing => self,
-            },
-            Relationships::Dropped => self.unlinked(),
+        let left = match relationships {
+            Relationships::Kept => return self,
+            Relationships::TablesOnly => Remains::TablesOnly,
+            Relationships::NotesOnly => Remains::NotesOnly,
+            Relationships::NotesAndTables => Remains::NotesAndTables,
+            Relationships::Dropped => return self.unlinked(),
+        };
+        match self {
+            Remains::All | Remains::TablesOnly | Remains::NotesOnly | Remains::NotesAndTables => {
+                left
+            }
+            Remains::Unlinked | Remains::Nothing => self,
+        }
+    }
+
+    pub(crate) fn links_tables(self) -> bool {
+        match self {
+            Remains::All | Remains::TablesOnly | Remains::NotesAndTables => true,
+            Remains::NotesOnly | Remains::Unlinked | Remains::Nothing => false,
         }
     }
 }
@@ -172,7 +193,7 @@ pub(crate) struct Contents {
     pub(crate) sheet_states: Vec<SheetState>,
     // Table part digests currently on disk, keyed by exact archive part name.
     pub(crate) table_digests: HashMap<String, u64>,
-    // For sheets pruned to TablesOnly, the table relationship IDs still present in `.rels`.
+    // For sheets whose `.rels` was pruned, the table relationship IDs still present in it.
     pub(crate) kept_table_rels: Vec<Option<BTreeSet<String>>>,
     // The losses `Carried` counted when the file was written: it lacks those, and only
     // later ones are still in it.
@@ -451,7 +472,8 @@ pub(crate) struct SavedFile {
     pub(crate) stamp: Stamp,
     pub(crate) contents: Contents,
     // Worksheet parts a row-level save found it cannot splice, so the next save writes them
-    // whole instead of finding out again after the work is done.
+    // whole instead of finding out again after the work is done, and those an open found with
+    // misplaced elements, which a splice would leave there.
     pub(crate) unspliceable: Vec<String>,
     pub(crate) sheet_list: SheetList,
 }
@@ -667,6 +689,15 @@ pub(crate) fn opened(
         return None;
     }
     let refused_by_excel = refused_by_excel(&layout, data, carried.links().listed());
+    let is_misplaced = |id: u32| carried.get(id).is_some_and(|settings| settings.misplaced);
+    let misplaced: Vec<String> = data
+        .book
+        .worksheets
+        .iter()
+        .zip(&layout.worksheets)
+        .filter(|(sheet, _)| is_misplaced(sheet.sheet_id))
+        .map(|(_, part)| part.clone())
+        .collect();
     let prints = StylesBase::opened(layout.styles, &data.book.styles).and_then(|styles| {
         let book = book_print(data.book)?;
         Ok((styles, book, sheet_prints(data, carried)?))
@@ -710,7 +741,7 @@ pub(crate) fn opened(
                 links: carried.links().listed(),
                 load: LoadCalculation::AsSet,
             },
-            unspliceable: Vec::new(),
+            unspliceable: misplaced,
             sheet_list: SheetList::Editable,
         }),
         Err(error) => {

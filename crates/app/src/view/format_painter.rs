@@ -157,6 +157,12 @@ impl Workspace {
         {
             return;
         }
+        // Excel takes no step back while a cell is typed in. One that changes the sheets would
+        // drop the text with the editor.
+        if self.user_is_editing(cx) {
+            self.notify(Severity::Warning, t!("notice.undo_while_typing"), cx);
+            return;
+        }
         let structural = self
             .documents
             .active()

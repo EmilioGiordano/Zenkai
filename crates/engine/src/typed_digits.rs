@@ -24,7 +24,7 @@ impl Workbook {
         (cut != text && enters_number()).then_some(cut)
     }
 
-    pub(crate) fn is_formula(&self, text: &str) -> bool {
+    pub fn is_formula(&self, text: &str) -> bool {
         let model = self.model.get_model();
         model.formula_without_prefix(text).is_some()
     }

@@ -2,6 +2,7 @@
 // whose relationships hold only notes, or notes and tables, take each note to the cell it
 // moved to, as Excel does, in the comments, the threaded comments and the VML shapes alike;
 // a note whose cell was deleted goes without a warning, and undoing the move brings it back.
+// A move that drops a table keeps the notes beside it.
 // Notes that cannot be read with certainty are dropped and reported, as before.
 #![allow(clippy::unwrap_used)]
 
@@ -18,7 +19,9 @@ use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 mod tables;
 
 const SHEET: SheetId = SheetId(0);
+const SHEET_PART: &str = "xl/worksheets/sheet1.xml";
 const SHEET_RELS: &str = "xl/worksheets/_rels/sheet1.xml.rels";
+const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const COMMENTS: &str = "xl/comments1.xml";
 const DRAWING: &str = "xl/drawings/vmlDrawing1.vml";
 const THREADED: &str = "xl/threadedComments/threadedComment1.xml";
@@ -272,23 +275,53 @@ fn assert_notes_follow(bytes: &[u8], expected: &[Option<CellPos>], threaded: boo
     }
 }
 
-fn save_and_check(book: &Workbook, path: &Path, count: usize, threaded: bool) {
-    let saved = save(book, path);
-    assert!(saved.dropped.is_empty(), "{:?}", saved.dropped);
-    let expected = labels(book, count);
-    assert_notes_follow(&saved.bytes, &expected, threaded);
-    let reopened = open_xlsx(path).unwrap().workbook;
-    assert_eq!(labels(&reopened, count), expected);
+// Excel repairs a file whose sheet names a relationship it lacks, and one whose relationships
+// point at a table the sheet does not list or at a part that is not there.
+fn assert_sheet_links(bytes: &[u8]) {
+    let sheet = part(bytes, SHEET_PART).unwrap();
+    let sheet = roxmltree::Document::parse(&sheet).unwrap();
+    let named_by = |element: &str| -> BTreeSet<String> {
+        sheet
+            .descendants()
+            .filter(|node| node.tag_name().name() == element)
+            .filter_map(|node| node.attribute((RELATIONSHIPS, "id")))
+            .map(str::to_string)
+            .collect()
+    };
+    let rels = part(bytes, SHEET_RELS).unwrap();
+    let rels = roxmltree::Document::parse(&rels).unwrap();
+    let declared = |kind: &str| -> BTreeSet<String> {
+        rels.descendants()
+            .filter(|node| {
+                node.attribute("Type")
+                    .is_some_and(|url| url.rsplit('/').next() == Some(kind))
+            })
+            .map(|node| node.attribute("Id").unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(named_by("tablePart"), declared("table"));
+    assert_eq!(named_by("legacyDrawing"), declared("vmlDrawing"));
+    let types = part(bytes, "[Content_Types].xml").unwrap();
+    assert!(types.contains(r#"Extension="vml""#), "{types}");
+    for target in rels
+        .descendants()
+        .filter_map(|node| node.attribute("Target"))
+    {
+        let name = target.replacen("../", "xl/", 1);
+        assert!(part(bytes, &name).is_some(), "{name} is missing");
+        assert!(
+            name.ends_with(".vml") || types.contains(&format!("\"/{name}\"")),
+            "{name} has no content type: {types}"
+        );
+    }
 }
 
-// What the saves into one file reported so far. Beside a table, a move that drops it (its
-// header or all its columns deleted) drops the notes with it and says so; a later
-// save into that file cannot write back what it lacks, even after an undo, and must say so
-// or keep the notes on their cells.
+// Whether a save into the file said it lost a table. A move that drops a table takes it alone,
+// never the notes; a later save into that file cannot write the table back, even after an
+// undo, and says so.
 #[derive(Default)]
 struct Reported {
     tables: bool,
-    notes: bool,
 }
 
 impl Reported {
@@ -300,36 +333,28 @@ impl Reported {
         threaded: bool,
         beside: Beside,
     ) {
-        if beside == Beside::Nothing {
-            save_and_check(book, path, count, threaded);
-            return;
-        }
         let saved = save(book, path);
-        let lost = [
-            Unsupported::Tables,
-            Unsupported::Comments,
-            Unsupported::Images,
-        ];
-        assert!(
-            saved.dropped.iter().all(|kind| lost.contains(kind)),
-            "{:?}",
-            saved.dropped
-        );
-        if !self.tables && !saved.dropped.contains(&Unsupported::Tables) {
+        let tables = match beside {
+            Beside::Nothing => 0,
+            Beside::Table => 1,
+            Beside::TwoTables => 2,
+        };
+        self.tables |= tables > 0 && saved.dropped.contains(&Unsupported::Tables);
+        if self.tables {
+            let told = [Unsupported::Tables];
+            assert!(
+                saved.dropped.iter().all(|kind| told.contains(kind)),
+                "{:?}",
+                saved.dropped
+            );
+        } else {
             assert!(saved.dropped.is_empty(), "{:?}", saved.dropped);
+            let sheet = part(&saved.bytes, SHEET_PART).unwrap();
+            assert_eq!(sheet.matches("<tablePart ").count(), tables, "{sheet}");
         }
-        self.tables |= saved.dropped.contains(&Unsupported::Tables);
-        self.notes |= saved.dropped.contains(&Unsupported::Comments);
-        let sheet = part(&saved.bytes, "xl/worksheets/sheet1.xml").unwrap();
+        assert_sheet_links(&saved.bytes);
         let expected = labels(book, count);
-        match sheet.contains("<legacyDrawing ") {
-            true => assert_notes_follow(&saved.bytes, &expected, threaded),
-            false => assert!(self.notes, "notes went unreported: {:?}", saved.dropped),
-        }
-        if !self.tables {
-            assert!(sheet.contains("<tableParts"), "{sheet}");
-            assert!(part(&saved.bytes, TABLE).is_some());
-        }
+        assert_notes_follow(&saved.bytes, &expected, threaded);
         let reopened = open_xlsx(path).unwrap().workbook;
         assert_eq!(labels(&reopened, count), expected);
     }
@@ -345,12 +370,13 @@ enum Step {
     Save,
 }
 
+// Up to the rows and columns of the tables, so a move also takes a header row or a whole table.
 fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
-        (0u32..18, 1u32..4).prop_map(|(at, count)| Step::InsertRows(at, count)),
-        (0u32..18, 1u32..4).prop_map(|(at, count)| Step::DeleteRows(at, count)),
-        (0u16..10, 1u16..3).prop_map(|(at, count)| Step::InsertColumns(at, count)),
-        (0u16..10, 1u16..3).prop_map(|(at, count)| Step::DeleteColumns(at, count)),
+        (0u32..24, 1u32..4).prop_map(|(at, count)| Step::InsertRows(at, count)),
+        (0u32..24, 1u32..4).prop_map(|(at, count)| Step::DeleteRows(at, count)),
+        (0u16..18, 1u16..3).prop_map(|(at, count)| Step::InsertColumns(at, count)),
+        (0u16..18, 1u16..3).prop_map(|(at, count)| Step::DeleteColumns(at, count)),
         Just(Step::Undo),
         Just(Step::Save),
     ]
@@ -380,16 +406,16 @@ proptest! {
     fn notes_follow_their_cells_through_moves_undos_saves_and_reopens(
         cells in prop::collection::btree_set((0u32..16, 0u16..8), 1..7),
         threaded in any::<bool>(),
-        table in any::<bool>(),
+        beside in prop_oneof![
+            Just(Beside::Nothing),
+            Just(Beside::Table),
+            Just(Beside::TwoTables),
+        ],
         steps in prop::collection::vec(step(), 1..10),
     ) {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source.xlsx");
         let notes: Vec<CellPos> = cells.into_iter().map(|(row, column)| cell(row, column)).collect();
-        let beside = match table {
-            true => Beside::Table,
-            false => Beside::Nothing,
-        };
         write_source(&source, &notes, threaded, beside);
         let path = dir.path().join("book.xlsx");
         let mut book = open_xlsx(&source).unwrap().workbook;

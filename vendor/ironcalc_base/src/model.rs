@@ -2827,8 +2827,21 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// What `set_user_input` needs for a cell to hold exactly `text`: a leading `'` when it
+    /// would be stored as something else, and none under `@`, which keeps it verbatim.
+    pub fn input_for_text(&self, sheet: u32, row: i32, column: i32, text: &str) -> String {
+        let is_text_format = self
+            .get_cell_style_index(sheet, row, column)
+            .is_ok_and(|style| self.workbook.styles.style_is_text_format(style));
+        if !is_text_format && self.text_would_retype(text) {
+            format!("'{text}")
+        } else {
+            text.to_string()
+        }
+    }
+
     // Whether `set_user_input` would store `value` as something other than that exact string.
-    fn text_would_retype(&self, value: &str) -> bool {
+    pub(crate) fn text_would_retype(&self, value: &str) -> bool {
         if value.is_empty() {
             return false;
         }
@@ -3020,7 +3033,8 @@ impl<'a> Model<'a> {
                     let style = self.workbook.styles.get_style(new_style_index)?;
                     self.set_cell_style(sheet, row, column, &style)?;
                 }
-                // Update the "spill" area with placeholders
+                // Cells of the array from the start, so a formula evaluated before it that reads
+                // one evaluates the array first.
                 for r in row..row + height {
                     for c in column..column + width {
                         if r == row && c == column {
@@ -3038,7 +3052,14 @@ impl<'a> Model<'a> {
                                 .get_style_without_quote_prefix(new_style_index_spill)?;
                         }
 
-                        self.set_cell_with_string(sheet, r, c, "", new_style_index_spill)?;
+                        let placeholder = Cell::new_spill_cell(
+                            new_style_index_spill,
+                            (row, column),
+                            SpillValue::Number(0.0),
+                        );
+                        self.workbook
+                            .worksheet_mut(sheet)?
+                            .update_cell(r, c, placeholder)?;
                     }
                 }
                 return Ok(());
