@@ -416,6 +416,7 @@ fn an_undone_copy_leaves_no_warning_about_its_validations() {
         book.undo().unwrap();
         book.add_sheet().unwrap();
         assert_eq!(save(&book, path, SaveTarget::Copy), []);
+        assert_eq!(sheets_with_validations(path), 1);
         assert_eq!(
             save(
                 &open_xlsx(path).unwrap().workbook,
@@ -434,14 +435,26 @@ fn an_undone_copy_leaves_no_warning_about_its_validations() {
         };
         assert_eq!(names(&open_xlsx(path).unwrap().workbook), names(&book));
         assert!(part(path, READER_PART).contains("dataValidation"));
-    }
+        assert_eq!(sheets_with_validations(path), 1);
 
-    let mut book = saved_with_a_copy();
-    let data = book.sheets()[2].id;
-    book.insert_rows(data, RowIdx::clamped(9), 1).unwrap();
-    book.delete_sheet(READER).unwrap();
-    let lost = [Unsupported::DataValidation];
-    assert_eq!(save(&book, &whole, SaveTarget::Copy), lost);
+        // Those of a copy that stays are still told when they are lost.
+        let mut book = saved_with_a_copy();
+        let data = book.sheets()[2].id;
+        book.insert_rows(data, RowIdx::clamped(9), 1).unwrap();
+        book.delete_sheet(READER).unwrap();
+        let lost = [Unsupported::DataValidation];
+        assert_eq!(save(&book, path, SaveTarget::Copy), lost);
+    }
+}
+
+fn sheets_with_validations(path: &Path) -> usize {
+    let archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let sheets = archive
+        .file_names()
+        .filter(|name| name.starts_with("xl/worksheets/sheet"));
+    sheets
+        .filter(|name| part(path, name).contains("dataValidation"))
+        .count()
 }
 
 #[test]
