@@ -397,7 +397,7 @@ pub(crate) fn area_positions(node: &Node) -> Option<(usize, &[Node])> {
     }
 }
 
-fn may_give_several_areas(node: &Node) -> bool {
+pub(crate) fn may_give_several_areas(node: &Node) -> bool {
     may_be_several_areas(node) || may_choose_several_areas(node)
 }
 
@@ -427,7 +427,7 @@ pub(crate) fn gives_a_list(node: &Node) -> bool {
     }
 }
 
-pub(crate) fn may_be_several_areas(node: &Node) -> bool {
+fn may_be_several_areas(node: &Node) -> bool {
     area_positions(node).is_some_and(|(_, positions)| !positions.iter().all(gives_one_value))
 }
 
@@ -846,7 +846,6 @@ impl Model<'_> {
             Function::Count | Function::Counta => Self::read_uncounted_cells,
             Function::And | Function::Or | Function::Xor => Self::read_missing_cells,
             Function::Sumproduct => Self::read_empty_cells,
-            Function::Npv => Self::read_first_cells_or_references,
             _ => Self::read_first_cells,
         };
         let mut nodes = Vec::with_capacity(args.len());
@@ -872,7 +871,7 @@ impl Model<'_> {
 
     // The first cell of the area at each position of an OFFSET or INDIRECT, or the whole area of
     // one with a single position.
-    pub(crate) fn first_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+    fn first_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
         let mut has_list = false;
         let cells = self.per_area(
             &Function::Sum,
@@ -1195,26 +1194,14 @@ fn cells_per_element(kind: &Function, ranges: &[usize]) -> usize {
 }
 
 impl<'a> Model<'a> {
-    // As the argument would be evaluated, but with the first cell of each area where it is an
-    // OFFSET or INDIRECT with several positions, or a choice that gives one.
-    fn read_first_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+    // The first cell of each area where the argument is an OFFSET or INDIRECT with several
+    // positions, or a choice that gives one. Another one keeps its reference: the text of a cell
+    // is ignored, not one of the formula.
+    pub(crate) fn read_first_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
         if may_be_several_areas(node) {
             return self.first_cells(node, cell);
         }
         self.read_choice(node, cell, Self::read_first_cells)
-            .unwrap_or_else(|| self.evaluate_node_in_context(node, cell))
-    }
-
-    // The same for a function that ignores the text of a cell but not one of its own.
-    fn read_first_cells_or_references(
-        &mut self,
-        node: &Node,
-        cell: CellReferenceIndex,
-    ) -> CalcResult {
-        if may_be_several_areas(node) {
-            return self.first_cells(node, cell);
-        }
-        self.read_choice(node, cell, Self::read_first_cells_or_references)
             .unwrap_or_else(|| self.evaluate_argument(node, cell))
     }
 
@@ -1264,11 +1251,11 @@ impl<'a> Model<'a> {
             Function::Ifs => self.ifs_reading(args, cell, read),
             Function::Switch => self.switch_reading(args, cell, read),
             Function::Choose => self.choose_reading(args, cell, read),
-            // They look for an error in the value of each cell, so they read the cells.
+            // Deliberate Excel quirk: they find an error in each position, whatever is in it.
             Function::Iferror | Function::Ifna
                 if args.len() == 2 && may_choose_several_areas(node) =>
             {
-                let value = self.read_first_cells(&args[0], cell);
+                let value = self.read_uncounted_cells(&args[0], cell);
                 let nodes = [value_node(value)?, args[1].clone()];
                 self.call_function(kind, &nodes, cell)
             }

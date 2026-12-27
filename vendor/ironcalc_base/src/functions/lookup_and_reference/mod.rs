@@ -13,7 +13,7 @@ use crate::{
 };
 
 use super::binary_search::binary_search_on_array;
-use super::one_value::{gives_a_list, may_be_several_areas};
+use super::one_value::{gives_a_list, may_give_several_areas};
 use super::util::{compare_lookup_values, exact_matcher, wildcard_matcher};
 
 mod address_areas;
@@ -889,7 +889,7 @@ impl<'a> Model<'a> {
                 ..
             } => self.evaluate_reference_operand(node, cell),
             // One cell for each position.
-            node if may_be_several_areas(node) => self.first_cells(node, cell),
+            node if may_give_several_areas(node) => self.read_first_cells(node, cell),
             _ => self.evaluate_node_in_context(node, cell),
         };
         match measured {
@@ -1039,8 +1039,11 @@ impl<'a> Model<'a> {
     // What an argument of OFFSET or INDIRECT gives. Deliberate Excel quirk: several positions are
     // only read as one area for each inside a few functions, see `OneValue::Areas`.
     fn one_position(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
-        let value = self.evaluate_node_in_context(node, cell);
-        match self.single_criterion(value, cell) {
+        let value = match self.evaluate_node_in_context(node, cell) {
+            list @ CalcResult::Array(_) if gives_a_list(node) => list,
+            value => self.single_criterion(value, cell),
+        };
+        match value {
             CalcResult::Range { .. } | CalcResult::Array(_) => {
                 CalcResult::new_error(Error::VALUE, cell, "Expecting one value".to_string())
             }
