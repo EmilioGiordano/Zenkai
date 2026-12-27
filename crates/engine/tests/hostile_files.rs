@@ -1082,8 +1082,7 @@ fn whole_sheet_ranges_turned_into_arrays_open_as_value_errors() {
     assert_eq!(texts, ["#VALUE!", "#VALUE!", "1048576"]);
 }
 
-// EXPAND and WRAPROWS took the size of their result from their arguments, so one no array can
-// have refused the whole file; now it is #VALUE! and the other formulas keep their values.
+// EXPAND and WRAPROWS take the size of their result from their arguments, so it is limited too.
 #[test]
 fn arrays_of_an_impossible_size_open_as_value_errors() {
     let cells = [
