@@ -275,6 +275,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   single underline, and the export writes the kind back (`src/import/styles.rs`,
   `src/export/styles.rs`). Needs the underline kind patch in `ironcalc_base`. Test:
   `test_underline_kinds_survive_a_round_trip` in `tests/test.rs`.
+- The xlsx import reads `<b val="0"/>`, and the same for `i`, `strike` and the `u` of a rule, as off
+  instead of on, and the export writes the ones a conditional format turns off
+  (`src/import/styles.rs`, `src/export/dxfs_styles.rs`). Tests: `test_a_font_says_what_it_is_not` and
+  `test_the_font_of_a_rule_says_what_it_is_not` in `tests/test.rs`.
 - The xlsx import reads a font without `<scheme>` as no theme font (`FontScheme::None`),
   as the schema says, instead of the minor theme font, which the export then wrote and Excel
   draws in the theme's typeface whatever the font's name (`src/import/styles.rs`). Stands on
@@ -2406,10 +2410,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `recalculation.rs`). Needs the patch above. Tests: `src/test/user_model/test_cut_formulas.rs`.
 - A cut to another sheet is followed by the formulas and names that read its cells, and the formulas
   it moves keep reading the other cells of the sheet they left (`src/cut_paste.rs`,
-  `src/user_model/clipboard.rs`, `src/expressions/parser/move_formula.rs`). Conditional formats still
-  stay on the source sheet. Needs the two patches above. Tests: `a_cut_to_another_sheet_*` and
+  `src/user_model/clipboard.rs`, `src/expressions/parser/move_formula.rs`). Needs the two patches
+  above. Tests: `a_cut_to_another_sheet_*` and
   `a_cut_to_the_same_cell_of_another_sheet_is_followed` in
   `src/test/user_model/test_cut_formulas.rs`.
+- The cells a cut moves take their part of a conditional format with them, also to another sheet,
+  and its formulas read what is as far from their new place, as in Excel. In one sheet it stays one
+  rule. The part that stays, and the rules of the other sheets, follow the cells that their first
+  cell reads. The rules of the target leave the cells where a rule lands (`src/cut_rules.rs`,
+  `UserModel::cut_rules` in `src/user_model/clipboard.rs`). Needs the patches of the cut above and
+  `rule_formulas` of the row and column edits. Tests: `src/test/user_model/test_cut_rules.rs`.
 - A cut moves an array formula whole, with its kind and size, also onto itself, with the cells it
   reads and to another sheet. `UserModel::check_arrays_stay_whole` refuses a cut of part of one, and
   a paste over part of one, before anything is written. The arrays a cut moves are cleared first and
@@ -2595,6 +2605,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   always before the number; `e` is the whole year, as Excel shows it outside the Japanese calendar
   (`src/formatter/lexer.rs`, `src/formatter/parser.rs`, `src/formatter/format.rs`). Stands on its
   own. Tests: `src/formatter/test/test_shown_as_excel.rs`.
+- A number under a fraction format (`# ?/?`, `# ??/16`, `0/0`) is shown as Excel shows it instead of
+  as its digits with a bar between them or `#VALUE!` (`src/formatter/fraction.rs`,
+  `src/formatter/lexer.rs`, `src/formatter/parser.rs`, `src/formatter/format.rs`). Stands on its
+  own. Tests: `src/formatter/test/test_fractions.rs`.
 - A time held as text, or a date with a time, is a number where one is needed, as in Excel:
   `="12:30"*24` gives 12.5 and gave `#VALUE!` (`cast_number` in `src/cast.rs`). It is read as a
   criterion reads it, but with no space other than after it. Needs the times of a criterion. Tests:

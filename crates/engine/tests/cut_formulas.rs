@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::Path;
 
 use proptest::prelude::*;
-use rust_xlsxwriter::{Formula, Workbook as Source};
+use rust_xlsxwriter::{ConditionalFormatFormula, Format, Formula, Workbook as Source};
 use zenkai_engine::{
     Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
 };
@@ -328,10 +328,14 @@ proptest! {
 }
 
 fn sheet_xml(path: &Path) -> String {
+    part(path, "xl/worksheets/sheet1.xml")
+}
+
+fn part(path: &Path, name: &str) -> String {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
     let mut xml = String::new();
     archive
-        .by_name("xl/worksheets/sheet1.xml")
+        .by_name(name)
         .unwrap()
         .read_to_string(&mut xml)
         .unwrap();
@@ -463,4 +467,36 @@ fn a_cut_to_another_sheet_keeps_every_formula_on_the_cells_it_read() {
     assert_eq!(book.cell(SHEET, at("D1")).text, "3.5");
     book.redo().unwrap();
     moved(&book);
+}
+
+#[test]
+fn a_conditional_format_cut_to_another_sheet_is_saved_in_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rule.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    for row in 0..5 {
+        sheet.write_number(row, 0, f64::from(row) + 1.0).unwrap();
+    }
+    let rule = ConditionalFormatFormula::new()
+        .set_rule("=A1>$A$2")
+        .set_format(Format::new().set_bold());
+    sheet.add_conditional_format(0, 0, 4, 0, &rule).unwrap();
+    source.add_worksheet();
+    source.save(&path).unwrap();
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    paste_cut(
+        &mut book,
+        Range::new(at("A2"), at("A3")),
+        SheetId(1),
+        at("C2"),
+    );
+    save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+    let left = part(&path, "xl/worksheets/sheet1.xml");
+    assert!(left.contains("sqref=\"A1 A4:A5\""), "{left}");
+    assert!(left.contains("A1&gt;Sheet2!$C$2"), "{left}");
+    let moved = part(&path, "xl/worksheets/sheet2.xml");
+    assert!(moved.contains("sqref=\"C2:C3\""), "{moved}");
+    assert!(moved.contains("C2&gt;$A$2"), "{moved}");
 }
