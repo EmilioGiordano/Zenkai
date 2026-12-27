@@ -75,6 +75,7 @@ mod csv_files;
 mod delete_sheet_paths;
 pub(crate) mod dialog_button;
 pub(crate) mod dialog_controls;
+mod dialog_gate;
 #[cfg(test)]
 mod dialog_shortcut_paths;
 #[cfg(test)]
@@ -4724,7 +4725,8 @@ impl Render for Workspace {
         }
         self.rest_hidden_pdfs(window, cx);
         let busy_label = self.busy_label();
-        let root = Self::leave_full_window_for_sheet_commands(v_flex(), cx);
+        let root = Self::keep_commands_in_the_dialog(v_flex(), cx);
+        let root = Self::leave_full_window_for_sheet_commands(root, cx);
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_move_copy_actions(root, cx);
