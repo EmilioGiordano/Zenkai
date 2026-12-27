@@ -561,6 +561,40 @@ impl SavedSlot {
         self.lock().known = known.map(Arc::new);
     }
 
+    // The file at `from` can be found at `to` from now on, unchanged.
+    pub(crate) fn moved(&self, from: &Path, to: &Path) {
+        let mut held = self.lock();
+        if let Some(file) = held.file.as_ref().filter(|file| file.path == from) {
+            let file = SavedFile {
+                path: to.to_path_buf(),
+                stamp: file.stamp,
+                contents: file.contents.clone(),
+                unspliceable: file.unspliceable.clone(),
+                sheet_list: file.sheet_list,
+            };
+            held.file = Some(Arc::new(file));
+        }
+        if let Some(known) = held.known.as_ref().filter(|known| known.path == from) {
+            let known = KnownFile {
+                path: to.to_path_buf(),
+                stamp: known.stamp,
+            };
+            held.known = Some(Arc::new(known));
+        }
+    }
+
+    // A slot that holds another file than `base` by now is left alone.
+    pub(crate) fn forget(&self, base: &Arc<SavedFile>) {
+        let mut held = self.lock();
+        if held
+            .file
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, base))
+        {
+            held.file = None;
+        }
+    }
+
     // Keeps the file `base` for later saves, minus the splice of `part`. A slot that holds
     // another file by now is left alone.
     pub(crate) fn refuse_splice(&self, base: &Arc<SavedFile>, parts: Vec<String>) {
