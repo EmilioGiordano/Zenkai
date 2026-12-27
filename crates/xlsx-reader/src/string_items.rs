@@ -1,4 +1,6 @@
+use std::collections::BTreeMap;
 use std::io::{Read, Seek};
+use std::sync::Arc;
 
 use ironcalc::import::{PartEntries, read_shared_strings_from_string};
 use zip::result::ZipError;
@@ -6,6 +8,7 @@ use zip::result::ZipError;
 use crate::ReadError;
 use crate::nesting::NestingCheck;
 use crate::shared_strings::SHARED_STRINGS_PART;
+use crate::sheet_data::runs_of_items;
 use crate::stream::{
     Budgets, CHUNK_BYTES, CompressedMeter, Guard, item_too_big, local_part, name_end,
 };
@@ -106,11 +109,23 @@ fn root_end_tag(head: &[u8]) -> Result<Vec<u8>, ReadError> {
     Ok([b"</", name, b">"].concat())
 }
 
+// A file is not refused for its fonts: past this, the rest are not kept.
+const MAX_RUNS_BYTES: u64 = 64 * 1024 * 1024;
+const BYTES_PER_RUNS: u64 = 64;
+
+#[derive(Default)]
+pub(crate) struct SharedTexts {
+    pub(crate) strings: Vec<String>,
+    // By number, the content of the <si> of those with fonts of their own.
+    pub(crate) runs: BTreeMap<usize, Arc<str>>,
+}
+
 struct Texts<'a> {
     part: &'a str,
     budgets: &'a Budgets,
-    strings: Vec<String>,
+    read: SharedTexts,
     bytes: u64,
+    runs_bytes: u64,
 }
 
 impl Texts<'_> {
@@ -120,9 +135,24 @@ impl Texts<'_> {
         let read = read_shared_strings_from_string(xml)
             .map_err(|e| ReadError::Unreadable(format!("{e:?}")))?;
         self.bytes += read.iter().map(|text| text.len() as u64).sum::<u64>();
-        self.strings.extend(read);
+        if xml.contains("rPr") {
+            self.keep_runs(xml, &read);
+        }
+        self.read.strings.extend(read);
         self.budgets
-            .check_strings(self.strings.len() as u64, self.bytes)
+            .check_strings(self.read.strings.len() as u64, self.bytes)
+    }
+
+    fn keep_runs(&mut self, xml: &str, texts: &[String]) {
+        let first = self.read.strings.len();
+        for (place, runs) in runs_of_items(xml, texts) {
+            self.runs_bytes += runs.len() as u64 + BYTES_PER_RUNS;
+            if self.runs_bytes > MAX_RUNS_BYTES {
+                tracing::warn!("too many fonts inside the shared strings; the rest are not kept");
+                return;
+            }
+            self.read.runs.insert(first + place, runs);
+        }
     }
 }
 
@@ -132,13 +162,14 @@ fn read_pieces<R: Read>(
     part: &str,
     budgets: &Budgets,
     piece_bytes: u64,
-) -> Result<Vec<String>, ReadError> {
+) -> Result<SharedTexts, ReadError> {
     let mut ends = ItemEnds::new(part, budgets.whole_cap());
     let mut texts = Texts {
         part,
         budgets,
-        strings: Vec::new(),
+        read: SharedTexts::default(),
         bytes: 0,
+        runs_bytes: 0,
     };
     // Everything up to the end of the root tag, then the items not parsed yet.
     let mut held: Vec<u8> = Vec::new();
@@ -168,7 +199,7 @@ fn read_pieces<R: Read>(
         parsed = ends.last - head;
     }
     texts.add(&held)?;
-    Ok(texts.strings)
+    Ok(texts.read)
 }
 
 // `name` is the entry holding `SHARED_STRINGS_PART`. The importer reads a file without one as
@@ -178,10 +209,10 @@ pub(crate) fn shared_strings<R: Read + Seek>(
     name: &str,
     meter: &CompressedMeter,
     budgets: &Budgets,
-) -> Result<Vec<String>, ReadError> {
+) -> Result<SharedTexts, ReadError> {
     let entry = match archive.by_name(name) {
         Ok(entry) => entry,
-        Err(ZipError::FileNotFound) => return Ok(Vec::new()),
+        Err(ZipError::FileNotFound) => return Ok(SharedTexts::default()),
         Err(error) => return Err(ReadError::Unreadable(error.to_string())),
     };
     let guard = budgets.stream_reread(entry, meter, name);
@@ -215,7 +246,7 @@ pub(crate) fn strings_past_tree<R: Read + Seek>(
         budgets.check_tree(&name, inflated)?;
         return Ok(None);
     }
-    shared_strings(archive, &name, meter, budgets).map(Some)
+    shared_strings(archive, &name, meter, budgets).map(|texts| Some(texts.strings))
 }
 
 #[cfg(test)]
@@ -253,7 +284,7 @@ mod tests {
         budgets: &Budgets,
     ) -> Result<Vec<String>, ReadError> {
         let guard = budgets.stream(Drip { bytes: xml, step }, &CompressedMeter::new(), PART);
-        read_pieces(guard, PART, budgets, piece_bytes)
+        read_pieces(guard, PART, budgets, piece_bytes).map(|texts| texts.strings)
     }
 
     // Both read the same strings, or both find the part damaged.
@@ -303,6 +334,28 @@ mod tests {
         assert_reads_as_whole(&format!(
             "\u{feff}<x:sst xmlns:x=\"{NS}\">{prefixed}</x:sst>"
         ));
+    }
+
+    #[test]
+    fn the_fonts_are_kept_by_number_in_any_pieces() {
+        let bold = "<r><t>a</t></r><r><rPr><b/></rPr><t>b</t></r>";
+        let items = format!("<si><t>plain</t></si><si>{bold}</si>").repeat(3);
+        let xml = format!("<sst xmlns=\"{NS}\">{items}</sst>");
+        let budgets = roomy(u64::MAX);
+        for step in [1, 7, xml.len()] {
+            for piece_bytes in [1, 100, 1_000_000] {
+                let bytes = xml.as_bytes();
+                let guard = budgets.stream(Drip { bytes, step }, &CompressedMeter::new(), PART);
+                let read = read_pieces(guard, PART, &budgets, piece_bytes).unwrap();
+                assert_eq!(read.strings.len(), 6);
+                let kept = [1, 3, 5].map(|number| (number, Arc::<str>::from(bold)));
+                assert_eq!(
+                    read.runs,
+                    BTreeMap::from(kept),
+                    "by {step} in {piece_bytes}"
+                );
+            }
+        }
     }
 
     #[test]

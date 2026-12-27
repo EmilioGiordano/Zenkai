@@ -14,6 +14,7 @@ use zenkai_types::MAX_ROW_POINTS;
 
 mod merge;
 mod runs;
+mod shared_runs;
 mod values;
 mod xml;
 
@@ -21,6 +22,7 @@ use crate::ReadError;
 use crate::limits::{self, BYTES_PER_UNIQUE_STRING};
 use crate::shapes::{ShapeReader, Sharing, SheetNames};
 use crate::text::parse_bool_false;
+pub(crate) use shared_runs::runs_of_items;
 use values::{ValueCell, excel_refuses, formula_cell};
 
 // Anything the checker in the engine's preflight looks at; inside <sheetData> only <f> is

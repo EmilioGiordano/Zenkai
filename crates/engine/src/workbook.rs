@@ -4779,11 +4779,12 @@ pub(crate) fn evaluated_user_model(
 }
 
 fn warmed(
-    model: UserModel<'static>,
+    mut model: UserModel<'static>,
     carried: Carried,
     saved: SavedSlot,
     opened: Vec<Unsupported>,
 ) -> Workbook {
+    model.keep_apart_strings_with_fonts(&carried.text_runs().numbers());
     let ignored = Arc::new(ignored_from_carried(&model, &carried));
     let workbook = Workbook {
         model: CachedModel::new(model),
