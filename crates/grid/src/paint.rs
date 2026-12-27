@@ -16,6 +16,7 @@ use crate::grid::{EditMode, Editor, GridCell};
 use crate::layout::Layout;
 use crate::paint_failure::PaintFailure;
 use crate::rotated_text::{self, Drawn, Face, Placement, Wrapped};
+use crate::scrollbar::THICKNESS;
 
 const CELL_PADDING: f32 = 4.0;
 const SHRINK_PADDING: f32 = 6.0;
@@ -1794,7 +1795,9 @@ fn paint_editor(
     let font_size = px(BASE_FONT_SIZE * frame.zoom);
     let line_height = font_size * 1.3;
     let margin = px(2.0 * frame.zoom);
-    let room = bounds.origin.y + bounds.size.height - area.origin.y - margin * 2.0;
+    // The scrollbar is painted over the last strip of the grid.
+    let visible = bounds.origin.y + bounds.size.height - px(THICKNESS) - area.origin.y;
+    let room = visible - margin * 2.0;
     let total = editor.text.split('\n').count();
     let caret_line = editor_lines::line_index(&editor.text, editor.caret);
     let shown = editor_lines::shown_lines(total, caret_line, (room / line_height) as usize);
@@ -1827,12 +1830,9 @@ fn paint_editor(
         .fold(px(0.0), |widest, width| widest.max(width));
     let width = (text_width + padding * 3.0).max(area.size.width);
     let text_height = line_height * lines.len() as f32 + margin * 2.0;
-    // A cell taller than the grid would push the last lines, and the caret, out of sight.
-    let height = if lines.len() < total {
-        text_height
-    } else {
-        text_height.max(area.size.height)
-    };
+    // The text sits at the bottom of the box: one as tall as a cell that runs past the grid would
+    // leave it, and the caret, out of sight.
+    let height = text_height.max(area.size.height.min(visible));
     let editor_area = Bounds::new(area.origin, size(width, height));
     window.paint_quad(quad(
         editor_area,
