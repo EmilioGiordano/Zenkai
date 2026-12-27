@@ -1,5 +1,5 @@
-// A text no cell holds any more does not stay readable inside the file of a save that writes
-// everything or that deletes a sheet (#752), and one that comes back is in the next file.
+// A text no cell holds any more does not stay readable inside the file of the next save with an
+// edit (#752), and one that comes back is in the file after it.
 #![allow(clippy::unwrap_used)]
 
 use std::io::{Read, Write};
@@ -141,6 +141,86 @@ fn a_save_that_copies_the_file_keeps_the_places_of_the_texts() {
     book.set_input(FIRST, at("A3"), "SECRETCELL").unwrap();
     save(&book, &path);
     assert_first_column(&path, ["another", "kept", "SECRETCELL"]);
+}
+
+#[test]
+fn a_text_deleted_from_an_opened_file_is_not_in_its_next_save() {
+    for (typed, left) in [("", ""), ("another", "another"), ("5", "5")] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        save(&three_texts(), &path);
+
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.set_input(FIRST, at("A1"), typed).unwrap();
+        save(&book, &path);
+        let strings = shared_strings(&path);
+        assert!(!strings.contains("SECRET"), "{typed}: {strings}");
+        assert_first_column(&path, [left, "kept", "last"]);
+
+        book.undo().unwrap();
+        save(&book, &path);
+        assert_first_column(&path, ["SECRETCELL", "kept", "last"]);
+    }
+}
+
+#[test]
+fn a_text_another_cell_still_holds_stays_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = three_texts();
+    let other = book.add_sheet().unwrap();
+    book.set_input(other, at("C7"), "SECRETCELL").unwrap();
+    save(&book, &path);
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(FIRST, at("A1"), "").unwrap();
+    save(&book, &path);
+    assert_first_column(&path, ["", "kept", "last"]);
+    let read = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(read.cell(other, at("C7")).text, "SECRETCELL");
+}
+
+// Its sheet is copied, so its cell still names the text by its number.
+#[test]
+fn an_edit_in_another_sheet_leaves_the_text_a_copied_formula_names() {
+    let computed = r#"<c r="A1" t="s"><f>"SECRET"&amp;"CELL"</f><v>0</v></c>"#;
+    let readers = [XlsxReader::Fast, XlsxReader::IronCalc];
+    let formulas = [FORMULAS[0], FORMULAS[1], computed];
+    for (reader, formula) in readers.into_iter().flat_map(|r| formulas.map(|f| (r, f))) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = three_texts();
+        let other = book.add_sheet().unwrap();
+        book.set_input(other, at("A1"), "SECRETSHEET").unwrap();
+        save(&book, &path);
+        make_first_cell(&path, formula);
+
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        book.set_input(other, at("A1"), "").unwrap();
+        save(&book, &path);
+        let strings = shared_strings(&path);
+        assert!(!strings.contains("SECRETSHEET"), "{strings}");
+        let sheet = part(&path, FIRST_SHEET);
+        if sheet.contains(r#"<c r="A1" t="s""#) {
+            assert!(strings.contains("SECRETCELL"), "{sheet} {strings}");
+        } else {
+            assert!(sheet.contains("SECRETCELL"), "{sheet}");
+        }
+    }
+}
+
+#[test]
+fn a_copy_for_recovery_keeps_the_texts_of_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    save(&three_texts(), &path);
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(FIRST, at("A1"), "").unwrap();
+    let copy = dir.path().join("copy.xlsx");
+    save_xlsx(book.save_snapshot(&copy, SaveTarget::Copy).unwrap()).unwrap();
+    assert!(shared_strings(&copy).contains("SECRETCELL"));
+    assert_first_column(&copy, ["", "kept", "last"]);
 }
 
 #[test]
