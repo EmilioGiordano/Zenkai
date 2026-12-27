@@ -363,4 +363,31 @@ mod tests {
             ColIdx::clamped(i64::from(MAX_COLS) - 1)
         )));
     }
+
+    #[test]
+    fn whole_columns_without_their_hidden_rows_reach_as_far_as_their_values() {
+        let mut book = ten_rows_with_formulas();
+        let columns = "A1:B1048576";
+        let whole = copied(copy_visible(&mut book, columns, &[], false));
+        assert!(!whole.runs_past_the_edge_at(cell("D1")));
+        assert!(whole.runs_past_the_edge_at(cell("D2")));
+        for hidden in [vec![2, 3, 4], vec![7, 8, 9]] {
+            let clip = copied(copy_visible(&mut book, columns, &hidden, false));
+            assert!(!clip.runs_past_the_edge_at(cell("D9")), "{hidden:?}");
+            assert!(!clip.runs_past_the_edge_at(cell("D1048570")), "{hidden:?}");
+            assert!(clip.runs_past_the_edge_at(cell("D1048571")), "{hidden:?}");
+            assert!(clip.runs_past_the_edge_at(cell("XFD1")), "{hidden:?}");
+        }
+    }
+
+    #[test]
+    fn whole_rows_without_their_hidden_columns_reach_as_far_as_their_values() {
+        let mut book = ten_rows_with_formulas();
+        let rows = range("A1:XFD2");
+        let shape = CopyShape::of(rows, CopyScope::VisibleOnly, &layout_hiding(&[], &[0]));
+        let clip = copied(InternalClip::copy(&mut book, SHEET, rows, shape, false).unwrap());
+        assert!(!clip.runs_past_the_edge_at(cell("C20")));
+        assert!(!clip.runs_past_the_edge_at(cell("XFD20")));
+        assert!(clip.runs_past_the_edge_at(cell("C1048576")));
+    }
 }

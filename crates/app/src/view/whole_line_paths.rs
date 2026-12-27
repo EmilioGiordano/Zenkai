@@ -480,3 +480,25 @@ fn shift_space_selects_the_whole_rows_of_every_area_and_shift_down_keeps_one(
     app.press("shift-down");
     assert_eq!(areas(&mut app), vec![range(&rows(2, 4))]);
 }
+
+#[gpui_kit::test]
+fn the_visible_cells_of_a_column_paste_at_any_row(cx: &mut TestAppContext) {
+    let mut book = Workbook::new_empty().unwrap();
+    for (cell, text) in [
+        ("A1", "one"),
+        ("A2", "two"),
+        ("A3", "hidden"),
+        ("A5", "five"),
+    ] {
+        book.set_input(SHEET, at(cell), text).unwrap();
+    }
+    book.set_rows_hidden(SHEET, range("A3:A4"), true).unwrap();
+    let mut app = Harness::open(cx, book);
+    app.select("A1:A1048576");
+    app.dispatch(actions::SelectVisibleCells);
+    app.press("ctrl-c");
+    app.select("C7");
+    app.press("ctrl-v");
+    let pasted = ["C7", "C8", "C9", "C10"].map(|cell| app.input(cell));
+    assert_eq!(pasted, ["one", "two", "five", ""]);
+}
