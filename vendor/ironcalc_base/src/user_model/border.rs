@@ -9,8 +9,8 @@ use super::{
 };
 
 impl BorderArea {
-    // The line of the next cell on the shared edge gives way, except a darker one of the same
-    // style, which goes on being shown.
+    // The line of the next cell on the shared edge gives way, except an equal or lighter one of
+    // the same style, which is never the one shown.
     fn changes_edge_of(&self, neighbour: Option<&BorderItem>) -> bool {
         neighbour.is_some_and(|line| {
             self.r#type == BorderType::None
