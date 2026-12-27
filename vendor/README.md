@@ -2582,6 +2582,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   both suffixes. In a plain formula they read one cell of a range they compute on, as SUM does,
   which needs the reference arguments (`is_reference_argument`) of the plain formulas above. Tests:
   `src/test/engineering/test_complex.rs`, `src/test/test_arrays_in_one_value_arguments.rs`.
+- FORMULATEXT, MUNIT, INFO, the first argument of CELL and the field of the D functions give one
+  answer for each element, as in Excel, which refuses a range as the field; FORMULATEXT takes the
+  `@` of a plain formula on the whole call (`static_analysis_formulatext` in
+  `src/expressions/parser/static_analysis.rs`, `src/functions/one_value.rs`). LEFTB, RIGHTB and
+  MIDB are known to spill. Tests: `src/test/test_functions_over_ranges.rs`.
 
 Zenkai-only, not for upstream:
 
