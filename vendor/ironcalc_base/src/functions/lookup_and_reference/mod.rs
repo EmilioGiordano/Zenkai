@@ -13,7 +13,7 @@ use crate::{
 };
 
 use super::binary_search::binary_search_on_array;
-use super::one_value::gives_a_list;
+use super::one_value::{gives_a_list, may_be_several_areas};
 use super::util::{compare_lookup_values, exact_matcher, wildcard_matcher};
 
 mod address_areas;
@@ -888,6 +888,8 @@ impl<'a> Model<'a> {
                 kind: Function::Index,
                 ..
             } => self.evaluate_reference_operand(node, cell),
+            // One cell for each position.
+            node if may_be_several_areas(node) => self.first_cells(node, cell),
             _ => self.evaluate_node_in_context(node, cell),
         };
         match measured {
@@ -1324,8 +1326,7 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        if let CalcResult::Range { left, right } = self.evaluate_reference_operand(&args[0], cell)
-        {
+        if let CalcResult::Range { left, right } = self.evaluate_reference_operand(&args[0], cell) {
             if left.sheet != right.sheet {
                 return CalcResult::Error {
                     error: Error::ERROR,
