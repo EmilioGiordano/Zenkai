@@ -162,7 +162,7 @@ impl Workspace {
         .detach();
     }
 
-    fn apply_session(
+    pub(super) fn apply_session(
         &mut self,
         loaded: Loaded,
         restore: bool,

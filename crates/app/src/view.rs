@@ -308,6 +308,8 @@ mod line_size_paths;
 mod main_window;
 mod panels;
 mod prompt;
+#[cfg(test)]
+mod restored_parts_paths;
 mod search;
 mod sidebar;
 mod theme_picker;
