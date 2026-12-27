@@ -10,8 +10,10 @@ use crate::workbook::{Engine, Workbook, area, check_input, col_i32, rejected, ro
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FilledFormat {
-    // Each cell keeps its own.
+    // Each cell keeps its own, with the number format it takes from what the formula reads.
     OfEachCell,
+    // Each cell keeps its own as it is.
+    Kept,
     // The whole format of the cell the line is filled from.
     OfSource,
 }
@@ -90,6 +92,7 @@ impl Workbook {
             .model
             .fill_within(sheet, cells, |model| match format {
                 FilledFormat::OfEachCell => model.fill_formula(from, &target),
+                FilledFormat::Kept => model.fill_formula_keeping_styles(from, &target),
                 FilledFormat::OfSource => model.fill_formula_and_style(from, &target),
             })
             .map_err(rejected)?;
