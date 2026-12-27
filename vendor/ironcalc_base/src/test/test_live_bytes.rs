@@ -306,6 +306,90 @@ fn a_step_that_takes_too_much_refuses_the_whole_function() {
     }
 }
 
+// Whatever the functions around it make of the error: some skip it, and some give a value for it.
+#[test]
+fn a_refused_array_never_gives_another_value() {
+    let limit = Some(numbers(10, 1));
+    for expression in [
+        // Its size is that of the branch refused, though no element is read from it.
+        "SUM(IF({TRUE,TRUE},{1,2},SEQUENCE(99)))",
+        "SUM(IFERROR({1,2},SEQUENCE(99)))",
+        "COUNT(SUM(SEQUENCE(99)))",
+        "COUNTA(SEQUENCE(99))",
+        "TYPE(SEQUENCE(99))",
+        "ISNUMBER(SUM(SEQUENCE(99)))",
+        "IF(ISNUMBER(SUM(SEQUENCE(99))),1,2)",
+        "IFNA(SUM(SEQUENCE(99)),1)",
+        "SUMPRODUCT(--ISNUMBER(MAP({1;2;3},LAMBDA(x,SUM(SEQUENCE(IF(x=2,99,1)))))))",
+        "SUM(MAP({1;2;3},LAMBDA(x,COUNT(SEQUENCE(IF(x=2,99,1))))))",
+        "REDUCE(0,{1;2;3},LAMBDA(all,x,all+COUNT(SEQUENCE(IF(x=2,99,1)))))",
+        "SUM(SCAN(0,{1;2;3},LAMBDA(all,x,all+COUNT(SEQUENCE(IF(x=2,99,1))))))",
+        "LET(v,SEQUENCE(99),COUNT(v))",
+        "LET(v,COUNT(SEQUENCE(99)),w,v+1,w*2)",
+        "LAMBDA(v,COUNT(v))(SEQUENCE(99))",
+    ] {
+        let value = text_of(expression, None);
+        assert!(!value.starts_with('#'), "{expression} gives {value}");
+        assert_eq!(text_of(expression, limit), "#VALUE!", "{expression}");
+        for (handled, value) in [
+            (format!("IFERROR({expression},-1)"), "-1"),
+            (format!("IF(ISERROR({expression}),-1,0)"), "-1"),
+            (format!("IF(ISERR({expression}),-1,0)"), "-1"),
+            (format!("ERROR.TYPE({expression})"), "3"),
+            (format!("LET(z,{expression},IFERROR(z,-1))"), "-1"),
+            (format!("LAMBDA(z,IFERROR(z,-1))({expression})"), "-1"),
+        ] {
+            assert_eq!(text_of(&handled, limit), value, "{handled}");
+        }
+    }
+}
+
+#[test]
+fn a_refused_array_that_nothing_reads_changes_nothing() {
+    let limit = Some(numbers(10, 1));
+    for expression in [
+        "IF(FALSE,SUM(SEQUENCE(99)),5)",
+        "LET(v,SUM(SEQUENCE(99)),5)",
+        "LET(v,SEQUENCE(99),IF(FALSE,SUM(v),5))",
+        "LET(v,SEQUENCE(99),w,COUNT(v),5)",
+        "LAMBDA(v,5)(SEQUENCE(99))",
+    ] {
+        assert_eq!(text_of(expression, limit), "5", "{expression}");
+    }
+}
+
+#[test]
+fn a_branch_that_is_refused_does_not_change_the_size_of_the_result() {
+    let table = "(A1:C4+0)";
+    let expression = format!(
+        "IF(MAP({{8,1,6}},LAMBDA(v,v+SUMPRODUCT({table},({table}*2))))>2,\
+         ({{1,2,3}}+SUM(BYROW({table},LAMBDA(r,SUM(r)+SUM({{5,6,5;3,8,2;3,4,5;8,9,8}},(A1:C1+0)))))),\
+         ({table}+{{8,4,3;7,8,3;3,8,4;4,2,5}}))"
+    );
+    let stacked = format!("SUM(VSTACK({expression},{expression}))");
+    assert_eq!(text_of(&stacked, None), "8256");
+    assert_eq!(text_of(&stacked, Some(2016)), "8256");
+    assert_eq!(text_of(&stacked, Some(2015)), "#VALUE!");
+}
+
+#[test]
+fn a_name_whose_array_is_refused_is_refused_each_time() {
+    let mut model = new_empty_model();
+    model.max_array_bytes = numbers(10, 1);
+    model
+        .new_defined_name("many", None, "=COUNT(SEQUENCE(99))")
+        .unwrap();
+    model
+        .new_defined_name("both", None, "=IFERROR(many,1)+many")
+        .unwrap();
+    model._set("A1", "=both");
+    model._set("A2", "=IFERROR(many,1)+IFERROR(many,2)");
+    model._set("A3", "=IFERROR(both,4)");
+    model.evaluate();
+    let values = ["A1", "A2", "A3"].map(|cell| model._get_text(cell));
+    assert_eq!(values, ["#VALUE!", "3", "4"]);
+}
+
 // The cell that is refused is not a step of the formula that reads it: as with any other error of
 // a cell, and whichever of the two is calculated first.
 #[test]
@@ -582,32 +666,36 @@ impl Formulas {
 }
 
 // With just the room it takes a formula gives what it gives without a limit: nothing is counted
-// after it is let go, which would refuse formulas that fit.
+// after it is let go, which would refuse formulas that fit. With less it never gives another value.
 #[test]
 fn random_formulas_take_what_their_parts_take() {
-    let mut formulas = Formulas {
-        random: Random(0x9E37_79B9_7F4A_7C15),
-        rows: 0,
-        columns: 0,
-        variables: Vec::new(),
-        named: 0,
-    };
     let mut refusals = 0;
-    for _ in 0..400 {
-        formulas.rows = 2 + formulas.random.below(3);
-        formulas.columns = 2 + formulas.random.below(2);
-        let (expression, most) = formulas.one(2);
-        let value = text_of(&expression, None);
-        assert!(!value.starts_with('#'), "{expression} gives {value}");
-        assert_eq!(text_of(&expression, Some(most)), value, "{expression}");
-        // The part refused can be a variable or a branch that nothing reads.
-        let refused = text_of(&expression, Some(most - 1));
-        assert!(
-            refused == "#VALUE!" || refused == value,
-            "{expression} within {} gives {refused}",
-            most - 1
-        );
-        refusals += usize::from(refused == "#VALUE!");
+    for seed in [0x9E37_79B9_7F4A_7C15, 0x2545_F491_4F6C_DD1D, 7, 810] {
+        let mut formulas = Formulas {
+            random: Random(seed),
+            rows: 0,
+            columns: 0,
+            variables: Vec::new(),
+            named: 0,
+        };
+        for _ in 0..300 {
+            formulas.rows = 2 + formulas.random.below(3);
+            formulas.columns = 2 + formulas.random.below(2);
+            let (expression, most) = formulas.one(2);
+            let value = text_of(&expression, None);
+            assert!(!value.starts_with('#'), "{expression} gives {value}");
+            assert_eq!(text_of(&expression, Some(most)), value, "{expression}");
+            let below = formulas.random.below(most);
+            for limit in [most - 1, most * 3 / 4, most / 2, most / 4, below] {
+                // The part refused can be a variable that nothing reads.
+                let refused = text_of(&expression, Some(limit));
+                assert!(
+                    refused == "#VALUE!" || refused == value,
+                    "{expression} within {limit} gives {refused}"
+                );
+                refusals += usize::from(refused == "#VALUE!");
+            }
+        }
     }
-    assert!(refusals > 200, "only {refusals} are refused");
+    assert!(refusals > 5000, "only {refusals} are refused");
 }
