@@ -3536,6 +3536,15 @@ impl<'a> Model<'a> {
         self.formatted_text(cell, self.locale)
     }
 
+    /// As [Model::get_formatted_value_of], with the names and symbols of `locale`.
+    pub fn get_formatted_value_of_with_locale(
+        &self,
+        cell: &Cell,
+        locale: &Locale,
+    ) -> Result<String, String> {
+        self.formatted_text(cell, locale)
+    }
+
     fn formatted_text(&self, cell: &Cell, locale: &Locale) -> Result<String, String> {
         let format = self.workbook.styles.get_style_num_fmt(cell.get_style())?;
         let date_system = self.workbook.settings.date_system;
