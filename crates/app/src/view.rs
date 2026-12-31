@@ -852,7 +852,7 @@ impl Workspace {
             pdf_panes: pdfs::PdfPanes::new(),
             notes_pane: None,
             pdf_places: crate::pdf_places::PdfPlaces::default(),
-            pdf_client: crate::pdf::PdfClient::next_to_exe(),
+            pdf_client: crate::pdf::PdfClient::next_to_exe(memory::budget_bytes()),
             text_watch: text_watch::TextWatch::default(),
             lifecycle: Lifecycle::Running,
             persistence: Persistence::Off,
