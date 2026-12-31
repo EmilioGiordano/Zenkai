@@ -73,6 +73,7 @@ mod markdown_pane;
 mod markdown_restricted;
 mod memory;
 mod move_copy_dialog;
+mod note_card;
 mod notes_tab;
 mod open_loads;
 mod palette;
