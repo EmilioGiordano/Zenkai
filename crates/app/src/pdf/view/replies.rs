@@ -11,7 +11,7 @@ use crate::pdf::layout::PageIdx;
 use zenkai_pdf_host::wire::{Bitmap, Job, OpenError, Reply};
 
 impl PdfView {
-    pub(super) fn on_reply(&mut self, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_reply(&mut self, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
         let had_focus = self.focus.contains_focused(window, cx);
         match reply {
             Reply::Opened(Ok(opened)) => {

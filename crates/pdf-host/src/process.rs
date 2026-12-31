@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
+// The bytes a host may hold, in the environment it is started with.
+pub const MEMORY_CEILING_ENVIRONMENT: &str = "ZENKAI_PDF_HOST_MEMORY_CEILING";
 const KILL_WAIT: Duration = Duration::from_millis(50);
 const KILL_WAITS: u32 = 40;
 #[cfg(windows)]

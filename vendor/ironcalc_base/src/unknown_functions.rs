@@ -459,6 +459,7 @@ impl Model<'_> {
 
     pub(crate) fn apply_unknown_function_cells(&mut self, open: UnknownFunctionOpen) {
         let mut reported = BTreeSet::new();
+        let mut unparsed_formulas = 0;
         let mut keeps_file_values = false;
         let names = &self.parsed_defined_names;
         for (sheet_index, (worksheet, parsed)) in self
@@ -499,12 +500,14 @@ impl Model<'_> {
                 };
                 if kept {
                     reported.extend(calls.unknown.iter().cloned());
+                    unparsed_formulas += usize::from(calls.unparsed);
                     kept_roots.extend(calls.names.iter());
                 }
             }
             reach.unknown_reached_from(kept_roots.into_iter(), &mut reported);
         }
         self.unknown_functions = reported.into_iter().collect();
+        self.unparsed_formulas = unparsed_formulas;
         self.keeps_file_values = keeps_file_values;
     }
 }
@@ -898,6 +901,32 @@ mod tests {
     }
 
     #[test]
+    fn a_formula_that_does_not_parse_keeps_its_text_through_renames_and_copies() {
+        let text = "=Missing[Qty]+A10";
+        let book = book_with_cached(
+            &[("Rate", "=Sheet1!$A$10")],
+            &[
+                (1, 1, text, FormulaValue::Number(42.0)),
+                (2, 1, "=Rate*2", FormulaValue::Number(8.0)),
+            ],
+        );
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        model.evaluate_opened().unwrap();
+        let mut user = UserModel::from_model(model);
+        user.rename_sheet(0, "Data 2027").unwrap();
+        user.update_defined_name("Rate", None, "Price", None, "='Data 2027'!$A$10")
+            .unwrap();
+        user.duplicate_sheet(0).unwrap();
+        for sheet in 0..2 {
+            let kept = user.get_model().get_cell_formula(sheet, 1, 1).unwrap();
+            assert_eq!(kept.as_deref(), Some(text), "sheet {sheet}");
+            let renamed = user.get_model().get_cell_formula(sheet, 2, 1).unwrap();
+            assert_eq!(renamed.as_deref(), Some("=Price*2"), "sheet {sheet}");
+        }
+        assert_eq!(user.get_formatted_cell_value(0, 1, 1).unwrap(), "42");
+    }
+
+    #[test]
     fn formulas_that_do_not_parse_keep_their_cached_values() {
         let book = book_with_cached(
             &[],
@@ -921,8 +950,9 @@ mod tests {
             ],
         );
         let mut model = Model::from_workbook(book, "en").unwrap();
-        // No function is unknown: there is no name to report.
+        // No function is unknown: there is no name to report, only how many were kept.
         assert!(model.unknown_functions().is_empty());
+        assert_eq!(model.unparsed_formulas(), 4);
         model.evaluate_opened().unwrap();
 
         for row in 1..=4 {

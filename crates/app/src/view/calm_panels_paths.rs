@@ -2,6 +2,7 @@ use gpui_kit::{Action, BorrowAppContext, FocusHandle, Focusable, TestAppContext,
 use zenkai_agent::settings::{HeldChange, Settings};
 use zenkai_agent::settings_file::SettingsPaths;
 use zenkai_engine::{Engine, Workbook};
+use zenkai_pdf_host::wire::{OpenError, Reply};
 use zenkai_types::{CellPos, CellRef, SheetId};
 
 use super::Severity;
@@ -11,6 +12,7 @@ use crate::actions::{KeepAllAgentChanges, RejectAllAgentChanges, Replace};
 use crate::agent_review::{CellChange, Written};
 use crate::agent_settings::AgentConfig;
 use crate::focus_ring::InputMode;
+use crate::updates::{Note, Notes, Updates, Version};
 
 const SHEET: SheetId = SheetId(0);
 
@@ -227,6 +229,56 @@ fn enter_answers_the_held_strip_after_a_pdf_is_opened(cx: &mut TestAppContext) {
         held_is_answered(&mut app),
         "Enter answered the held settings"
     );
+}
+
+#[gpui_kit::test]
+fn the_strip_hands_the_focus_to_a_password_field_that_arrived_while_it_was_up(
+    cx: &mut TestAppContext,
+) {
+    let folder = tempfile::tempdir().unwrap();
+    let paper = folder.path().join("paper.pdf");
+    std::fs::write(&paper, "not read here").unwrap();
+    let mut app = with_the_held_strip_up(cx, &folder);
+    app.update_in(|workspace, window, cx| workspace.open_path(paper, window, cx));
+    settle_a_load(&mut app);
+    // In one step, so the answer about the real file cannot arrive in between.
+    app.update_in(|workspace, window, cx| {
+        let view = workspace.shown_pdf_view().expect("the PDF is on screen");
+        let page = view.read(cx).focus_target(cx);
+        view.update(cx, |view, cx| {
+            let asked = Reply::Opened(Err(OpenError::PasswordRequired));
+            view.on_reply(asked, window, cx)
+        });
+        let password = view.read(cx).focus_target(cx);
+        assert_ne!(page, password);
+        assert!(workspace.held_focus.is_focused(window));
+        cx.update_global::<AgentConfig, _>(|config, _| config.state.held = None);
+        workspace.on_settings_changed(window, cx);
+        assert!(password.is_focused(window));
+    });
+}
+
+#[gpui_kit::test]
+fn a_press_on_a_link_of_whats_new_leaves_the_focus_on_the_notes(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    app.update_in(|workspace, window, cx| {
+        cx.update_global::<Updates, _>(|updates, _| {
+            updates.load_notes(Notes::from_releases(vec![Note {
+                version: Version::parse_bare("99.0.0").unwrap(),
+                published: None,
+                body: Some("A note".to_string()),
+            }]))
+        });
+        workspace.show_whats_new(window, cx);
+    });
+    settle_a_load(&mut app);
+    let notes = app.update(|workspace, cx| {
+        let view = workspace.shown_notes_view().expect("the notes are shown");
+        view.read(cx).focus_target()
+    });
+    assert!(app.is_focused(&notes));
+    app.mouse_down_center("whats-new-link-0");
+    assert!(app.is_focused(&notes));
 }
 
 #[gpui_kit::test]

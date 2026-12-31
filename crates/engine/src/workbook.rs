@@ -367,6 +367,7 @@ pub trait Engine: Send {
     fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)>;
     fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> DirectDependents;
     fn unknown_functions(&self) -> &[String];
+    fn unparsed_formulas(&self) -> usize;
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos>;
     // The first `limit` filled cells inside `range`, by row; the rest of the sheet is not read.
     fn filled_cells_within(&self, sheet: SheetId, range: Range, limit: usize) -> Vec<CellPos>;
@@ -2396,7 +2397,7 @@ impl Workbook {
         self.history_replayed(moved, result.is_ok(), step);
         // Evaluated only now: the replay leaves the tables SUBTOTAL reads where they were.
         let started = Instant::now();
-        self.model.finish_step(taken);
+        let evaluated = self.model.finish_step(taken);
         let recalculation = started.elapsed();
         // The step is on the other side now, and what it holds changed places with the sheets.
         self.weigh_step(match step {
@@ -2417,7 +2418,11 @@ impl Workbook {
         Ok(EditProfile {
             edit,
             recalculation,
-            mode: recalc_mode(&self.model),
+            mode: if evaluated {
+                recalc_mode(&self.model)
+            } else {
+                RecalcMode::Nothing
+            },
             warm_used_areas: Duration::ZERO,
         })
     }
@@ -3191,7 +3196,6 @@ impl Engine for Workbook {
     // that would grow the used area. All rectangles go in one call, so one undo step. As
     // in Excel, rows a filter hides keep their contents.
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.log_bookkeeping(sheet, range);
         let skipped = self.skipped_rows(sheet, range)?;
         let mut cells = self.content_cells_in(sheet, range)?;
         cells.retain(|cell| !skipped.contains(&cell.row.get()));
@@ -3209,6 +3213,10 @@ impl Engine for Workbook {
                 model.range_clear_contents_of_areas(&area(sheet, range), &areas)
             })
             .map_err(rejected);
+        // A refused clear writes nothing, and the log would tell the app that it did.
+        if cleared.is_ok() {
+            self.log_bookkeeping(sheet, range);
+        }
         self.settled(cleared)
     }
 
@@ -4117,6 +4125,10 @@ impl Engine for Workbook {
 
     fn unknown_functions(&self) -> &[String] {
         self.model.unknown_functions()
+    }
+
+    fn unparsed_formulas(&self) -> usize {
+        self.model.unparsed_formulas()
     }
 
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {

@@ -784,6 +784,8 @@ enum WholeLimit {
     // already bounded it before this read, so the cap for other parts kept whole
     // would only refuse large valid sheets. The per-part cap still applies.
     DomCharged,
+    // A worksheet the walk already checked and charged, let go of before IronCalc holds it.
+    Inspected,
     // A part the walk reads again later: this read only has to fit, so the charge for
     // its bytes is made once, by that later read.
     Peek,
@@ -807,6 +809,7 @@ fn read_part_with<R: Read>(
                 match limit {
                     WholeLimit::KeptWhole => guard.check_whole(bytes.len() as u64)?,
                     WholeLimit::DomCharged => guard.charge_whole(bytes.len() as u64)?,
+                    WholeLimit::Inspected => {}
                     WholeLimit::Peek => guard.whole_fits(bytes.len() as u64)?,
                 }
                 return Ok(bytes);
@@ -816,7 +819,7 @@ fn read_part_with<R: Read>(
                     nesting.push(&chunk[..read])?;
                 }
                 bytes.extend_from_slice(&chunk[..read]);
-                if !matches!(limit, WholeLimit::DomCharged) {
+                if !matches!(limit, WholeLimit::DomCharged | WholeLimit::Inspected) {
                     guard.whole_fits(bytes.len() as u64)?;
                 }
             }
@@ -935,6 +938,25 @@ pub(crate) fn read_part_if_checked<R: Read + Seek>(
         )?,
         usage,
     ))
+}
+
+// The worksheet `read_part_if_checked` has just let through without its bytes.
+pub(crate) fn read_sheet_to_inspect<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    index: usize,
+    meter: &CompressedMeter,
+    budgets: &Budgets,
+) -> Result<Vec<u8>, ReadError> {
+    let entry = archive
+        .by_index(index)
+        .map_err(|e| ReadError::Unreadable(e.to_string()))?;
+    let name = entry.name().to_string();
+    read_part_with(
+        budgets.stream_reread(entry, meter, &name),
+        &name,
+        WholeLimit::Inspected,
+        false,
+    )
 }
 
 // XML forbids control characters and noncharacters anywhere, so they are checked on

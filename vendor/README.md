@@ -34,6 +34,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   from the `ironcalc_base` patch. Test:
   `formulas_that_do_not_parse_are_never_saved_as_a_shared_formula` in
   `crates/engine/tests/unknown_functions.rs`.
+- The cells that follow the first one of a shared formula that does not parse read its text with
+  the relative references moved to them, instead of pointing at the text of the first cell. The
+  copies of a workbook may take 256 MiB. A stored formula is found by its hash, no longer by
+  comparing it with all of them, and one whose first cell is not the first in the sheet no longer
+  moves the numbers of the formulas after it (`src/import/worksheets.rs`). Needs `SharedTexts`
+  (`src/expressions/shifted_text.rs`) and `has_parse_error` from the `ironcalc_base` patches. Tests:
+  in `shifted_text.rs`, and those with `shared_formula` in their name in
+  `crates/engine/tests/unknown_functions.rs`.
 - A formula that a shared formula of a file cannot hold is written in full in each cell: one
   with a reference that names a sheet, its own included, a range between two expressions, an
   array constant or a LAMBDA ([MS-XLSB] 2.5.98.98 and [MS-XLS] 2.5.198.118,
@@ -818,7 +826,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   in `src/test/test_recalculation_fallbacks.rs`.
 - `UserModel::evaluate_if_left_out` evaluates when an edit would have, had evaluation not been
   paused, so a caller can change the parser tables after an undo or redo and evaluate once,
-  and not at all after one that needs no evaluation (`src/user_model/common.rs`). Needs the
+  and not at all after one that needs no evaluation, and returns whether it did
+  (`src/user_model/common.rs`). Needs the
   edit group patch above. Tests: `an_evaluation_left_out_is_made_up_for_once` in
   `src/test/user_model/test_evaluation.rs`, `what_needs_no_evaluation_leaves_none_out` in
   `src/test/test_recalculation_fallbacks.rs`, and Zenkai's
@@ -1107,6 +1116,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `UserModel::set_widths_in_newest_step` gives columns a width in the undo step of the edit just
   made, without an evaluation (`src/user_model/common.rs`). Needs the bulk row and column entry
   edits above. Tests: `crates/engine/tests/undo_line_formats.rs` of Zenkai.
+- `UserModel::range_clear_formatting` over the whole sheet takes the style off the rows as well
+  as off the columns, and off the cells that have one (`clear_sheet_formatting` in
+  `src/user_model/common.rs`). It cleared column by column, so a row with a style got a cell
+  in each of the 16,384 columns. Needs the bulk row entry edits above. Test:
+  `clearing_the_formats_of_a_sheet_makes_no_cells` in
+  `src/test/user_model/test_whole_column_formats.rs`.
 - `Worksheet::rows` is kept sorted by row, the entries of a row in the order the file gave
   them, so `Worksheet::row_entry` finds the first one, the entry IronCalc reads, by binary
   search, without walking the others however many times a file repeats the row, and
@@ -1365,7 +1380,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   dependents read the kept value; replacing a cell evaluates normally and undoing restores
   the kept value and not-recalculable state; `Model::unknown_functions` and
   `UserModel::unknown_functions` report the deduplicated, uppercase, sorted names found on
-  open; `stringify` keeps the original spelling of `NamedFunctionKind` instead of
+  open, and `unparsed_formulas` in both how many cells kept their value because their formula
+  did not parse; `stringify` keeps the original spelling of `NamedFunctionKind` instead of
   lowercasing it (`src/unknown_functions.rs`, `src/types.rs`, `src/cell.rs`,
   `src/cell_store.rs`, `src/model.rs`, `src/incremental.rs`, `src/criteria_ranges.rs`,
   `src/actions.rs`, `src/new_empty.rs`, `src/open_budget.rs`,
@@ -1846,6 +1862,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   so an edit pays for its own step and not for the history. `UserModel::history_bytes` tells
   the count, `UserModel::dropped_steps` how many went, and `UserModel::undo_depth` counts them
   too, so what a caller keeps beside the history stays in its place.
+  `UserModel::limit_next_edits` sets the limit and drops nothing until the next edit, for a
+  model read with a history that an undo had left past it.
   `UserModel::weigh_undo_step` and `UserModel::weigh_redo_step` add the bytes a caller keeps
   there to those of its step. The steps an edit drops are freed by the next one, and until
   then `UserModel::restore_dropped_steps` gives them back for an edit that is taken back
@@ -2083,6 +2101,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   so a cell can be shown in another language without changing the model's locale, which
   formulas and parsing also read (`src/model.rs`). Stands on its own. Test:
   `a_cell_is_formatted_with_the_locale_given` in `src/test/test_locale_names.rs`.
+- `Model::get_formatted_value_of_with_locale` is the same for a cell the caller already has.
+  Zenkai: `the_list_shows_and_searches_the_month_names_the_cells_show` in
+  `crates/engine/tests/auto_filter.rs`.
 - ROUND, ROUNDUP, ROUNDDOWN and TRUNC round the 15 significant digits Excel shows of a number
   instead of its scaled binary value, so `ROUND(1.005,2)` is 1.01, and any count of digits works
   (`src/functions/math_and_trigonometry/decimal_rounding.rs`). ROUNDUP adds its step in binary
@@ -2388,6 +2409,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`evaluate_argument` in `src/reference_operand.rs`; the choices and XLOOKUP take how to read what
   they give, in `src/functions/logical`, `src/functions/lookup_and_reference/mod.rs` and
   `src/functions/xlookup.rs`). Tests: `src/test/test_aggregates_over_arrays.rs`.
+- AVERAGE, AND, OR and XOR leave out the text of a cell that a name of one cell, a variable of LET, INDEX,
+  XLOOKUP or a choice such as IF or CHOOSE gives, as Excel does, and AVERAGE its boolean too
+  (`evaluate_to_noted_cell` in `src/functions/logical/let.rs`). Needs the patch that notes the cell of
+  a variable. Test: `src/test/test_text_of_a_given_cell.rs`.
 - A plain formula typed while a name pointed at one cell takes the cell of its row or column once the
   name points at a range, as Excel does, and stays plain and written without an `@`; it gave an array
   its cell could not hold. Filling it keeps it plain (`src/name_cuts.rs`, `cut_range_names` in

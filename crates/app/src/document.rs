@@ -84,6 +84,10 @@ pub struct Document {
     // Not to be read until they have followed the running batch.
     layouts_before_batch: SheetLayouts,
     batch_running: bool,
+    // The document before the first user edit still queued, and before those of the last batch
+    // with the edit count they left.
+    before_queued: Option<EditMark>,
+    before_batch: Option<(EditMark, u64)>,
     sheets_stale: bool,
     steps_left: StepsLeft,
     file_job: FileJob,
@@ -176,6 +180,10 @@ pub fn unknown_functions_notice(names: &[String]) -> Option<String> {
     Some(t!("notice.unknown_functions", names = list))
 }
 
+pub fn unparsed_formulas_notice(count: usize) -> Option<String> {
+    (count > 0).then(|| t!("notice.unparsed_formulas", count = count))
+}
+
 fn unsupported_label(unsupported: Unsupported) -> &'static str {
     match unsupported {
         Unsupported::Charts => t!("unsupported.charts"),
@@ -258,6 +266,8 @@ impl Document {
             layouts: SheetLayouts::default(),
             layouts_before_batch: SheetLayouts::default(),
             batch_running: false,
+            before_queued: None,
+            before_batch: None,
             sheets_stale: false,
             steps_left,
             file_job: FileJob::Idle,
@@ -385,6 +395,8 @@ impl Document {
         if self.read_only {
             return Err(ReadOnlyRefusal);
         }
+        let before = self.edit_mark();
+        self.before_queued.get_or_insert(before);
         self.queue(edit);
         self.dirty = true;
         Ok(())
@@ -417,6 +429,19 @@ impl Document {
             return false;
         }
         self.restore(mark);
+        true
+    }
+
+    // For a batch that wrote nothing because every edit in it was refused. An edit queued since
+    // keeps the document as it is.
+    pub fn forget_refused_batch(&mut self) -> bool {
+        let Some((before, left)) = self.before_batch.take() else {
+            return false;
+        };
+        if self.edit_count != left {
+            return false;
+        }
+        self.restore(before);
         true
     }
 
@@ -548,6 +573,10 @@ impl Document {
         self.layouts_before_batch = std::mem::take(&mut self.layouts);
         self.sheet_after_batch = self.sheet_after_queued.take();
         let mut edits = std::mem::take(&mut self.pending);
+        self.before_batch = self
+            .before_queued
+            .take()
+            .map(|before| (before, self.edit_count));
         if let Some(review) = self.review.follow_up() {
             let left = Arc::clone(&self.review_followed);
             edits.push(Box::new(move |workbook| {
@@ -1389,6 +1418,36 @@ pub fn write_document_copy(
             write(snapshot).map(|()| copy)
         },
     )
+}
+
+// What every edit that writes something changes: it leaves an undo step or logs a change.
+#[derive(PartialEq, Eq)]
+pub struct EditTrace {
+    undo_depth: usize,
+    changes: FormatEdits,
+}
+
+impl EditTrace {
+    pub fn of(workbook: &Workbook) -> EditTrace {
+        EditTrace {
+            undo_depth: workbook.undo_depth(),
+            changes: workbook.format_edits(),
+        }
+    }
+
+    // `errors` are those of a batch of `count` edits run since.
+    pub fn nothing_written(
+        &self,
+        workbook: &Workbook,
+        count: usize,
+        errors: &[EngineError],
+    ) -> bool {
+        // An engine that stopped halfway answers with this error, and can have written with no trace.
+        let stopped = errors
+            .iter()
+            .any(|error| matches!(error, EngineError::InvalidFile(_)));
+        !stopped && errors.len() == count && *self == EditTrace::of(workbook)
+    }
 }
 
 // The engine recalculates in place and cannot yield, so the write lock is held for the whole

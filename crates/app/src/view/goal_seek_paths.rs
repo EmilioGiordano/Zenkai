@@ -131,6 +131,25 @@ fn ok_keeps_the_solution_as_one_undo_step(cx: &mut TestAppContext) {
     assert_eq!(shown(&mut app, "B1"), "6");
 }
 
+#[gpui_kit::test]
+fn the_edit_after_ok_frees_the_steps_the_preview_dropped(cx: &mut TestAppContext) {
+    let mut book = tripled();
+    whole_history::fill(&mut book);
+    let mut app = Harness::open(cx, book);
+    let depth = undo_depth(&mut app);
+    solve_b1_to_twelve(&mut app);
+    app.dispatch(actions::KeepGoalSeek);
+    app.update(|workspace, _| {
+        let document = workspace.documents.active().unwrap();
+        let mut book = document.workbook_mut().unwrap();
+        assert!(book.dropped_undo_steps() > 0);
+        book.start_edit();
+        // Steps still held would come back with this.
+        book.take_back_past(depth).unwrap();
+        assert!(book.dropped_undo_steps() > 0);
+    });
+}
+
 fn paste(app: &mut Harness<'_>, text: &str) {
     app.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())));
     app.dispatch(actions::Paste);

@@ -449,8 +449,16 @@ impl Workspace {
 
     // OK on the status dialog: the solution is already in the workbook as one undo step.
     pub(super) fn keep_goal_seek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.goal_seek, Session::Status(_)) {
+        let Session::Status(status) = &self.goal_seek else {
             return;
+        };
+        // When a job has the workbook, the steps wait for one edit more.
+        if let Some(mut workbook) = self
+            .documents
+            .get(status.origin.document)
+            .and_then(|document| document.workbook_mut())
+        {
+            workbook.release_dropped_steps();
         }
         self.goal_seek = Session::Idle;
         self.focus_grid(window, cx);

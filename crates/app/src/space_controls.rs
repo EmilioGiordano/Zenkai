@@ -8,7 +8,6 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use crate::calm::Calm;
-use crate::contrast::readable;
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 use crate::space_appearance::{
@@ -124,7 +123,7 @@ pub fn calm_style_cards(
 ) -> Div {
     let calm = Calm::of(cx);
     let contrast = space_settings::contrast(cx);
-    let muted_on_fill = readable(calm.muted_text, calm.secondary_active, calm.ink, 4.5);
+    let muted_on_fill = calm.muted_on_fill();
     h_flex().gap_2().children(
         SpaceStyle::ALL
             .into_iter()

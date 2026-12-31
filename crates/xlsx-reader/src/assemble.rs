@@ -158,8 +158,8 @@ fn written_as_shared(events: &[FormulaEvent], resolved: &[i32]) -> Vec<i32> {
 }
 
 // IronCalc keeps one list of formulas per sheet and reuses an entry with the same text. A
-// shared formula's child met before its anchor gets an empty placeholder; the anchor then
-// inserts before it and shifts every later index, which this reader leaves to IronCalc.
+// shared formula's child met before its anchor gets an empty placeholder, never reused for
+// another formula; filling it once the anchor comes is left to IronCalc.
 fn resolve_formulas(
     events: &[FormulaEvent],
     ids: &[u32],
@@ -195,7 +195,6 @@ fn resolve_formulas(
                 None => {
                     let placeholder = index(formulas.len())?;
                     formulas.push(String::new());
-                    first.entry("").or_insert(placeholder);
                     shared.insert(*si, placeholder);
                     placeholder
                 }

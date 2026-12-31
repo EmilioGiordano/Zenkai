@@ -21,6 +21,7 @@ mod parallel;
 mod rich_errors;
 mod shapes;
 mod shared_strings;
+mod shared_texts;
 mod sheet_data;
 mod sheet_list;
 mod sheet_removal;
@@ -84,6 +85,7 @@ use crate::parallel::{Job, Open, ReadPlan, SheetStreams, SheetTask};
 use crate::sheet_stream::{StreamedSheet, Tuning, stream_config, stream_worksheet};
 use crate::stream::{
     Budgets, CHUNK_BYTES, CompressedMeter, Counted, PartUse, read_part_if_checked,
+    read_sheet_to_inspect,
 };
 
 pub use stream::{has_checked_element, start_tag_names};
@@ -467,9 +469,19 @@ fn read_phases<R: Read + Seek>(
         .zip(&cells)
         .map(|(part, cells)| (part.name.as_str(), cells.jobs.as_slice()))
         .collect();
-    let converted = tracing::info_span!("open_convert_formulas")
+    let mut converted = tracing::info_span!("open_convert_formulas")
         .in_scope(|| formulas::convert(&jobs, &names, cancel))?;
     drop(jobs);
+    if let Some(had) = shared_texts::split_unparsed(&mut cells, &converted, &budgets)? {
+        let added: Vec<(&str, &[crate::sheet_data::FormulaJob])> = package
+            .worksheets
+            .iter()
+            .zip(&cells)
+            .zip(had)
+            .map(|((part, cells), had)| (part.name.as_str(), &cells.jobs[had..]))
+            .collect();
+        converted.append(formulas::convert(&added, &names, cancel)?)?;
+    }
     check_not_cancelled(cancel)?;
     tracing::info_span!("open_fill")
         .in_scope(|| {
@@ -669,7 +681,7 @@ fn scan_archive<R: Read + Seek>(
         } else {
             PartUse::of(&entry_name, &part_loads)
         };
-        let (_, part, usage) = read_part_if_checked(
+        let (_, mut part, usage) = read_part_if_checked(
             archive,
             index,
             meter,
@@ -682,6 +694,11 @@ fn scan_archive<R: Read + Seek>(
         )?;
         if let Some(loads) = loads {
             budgets.check_importer_usage(usage.repeated(loads))?;
+        }
+        // What a save drops from a sheet can be a mere attribute, which no element name tells.
+        // Without a package that names its sheets the importer fails, so nothing is saved.
+        if part.is_empty() && count_cells && package_sheets.is_some() {
+            part = read_sheet_to_inspect(archive, index, meter, budgets)?;
         }
         inspect(&entry_name, &part)?;
     }

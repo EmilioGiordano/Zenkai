@@ -3,7 +3,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
-use super::dialog_button::ButtonLook;
+use super::dialog_button::{ButtonLook, ignoring_early_keys};
 use super::{Severity, Workspace};
 use crate::agent_settings::{self, AgentConfig, HeldDecision};
 use crate::calm::{Calm, Rule};
@@ -24,6 +24,7 @@ impl Workspace {
                 self.release_focus_from_bar(&self.held_focus.clone(), previous, window, cx);
             }
             self.shown_held = state.held.clone();
+            self.held_shown_at = cx.background_executor().now();
         }
         if state.problem == self.shown_settings_problem {
             return;
@@ -69,10 +70,11 @@ impl Workspace {
         let calm = Calm::of(cx);
         let (apply, keep) = info::held_buttons(
             t!("held.keep"),
-            (ButtonLook::Compact, ButtonLook::CompactPrimary),
+            (ButtonLook::Compact, ButtonLook::CompactPrimaryOnWash),
             window,
             cx,
         );
+        let apply = ignoring_early_keys(apply, self.held_shown_at);
         let ring = self.held_focus.is_focused(window);
         Some(
             calm.band(h_flex(), Rule::Bottom)
