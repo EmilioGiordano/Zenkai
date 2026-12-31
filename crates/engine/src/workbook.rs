@@ -1682,7 +1682,7 @@ impl Workbook {
             Some(id) if self.carried.may_follow_rows(id) => {
                 let file = self.saved.current();
                 let copied = file
-                    .map(|file| file.contents.copied_around(id, self.carried.moves(id)))
+                    .map(|file| file.contents.copied_around(id))
                     .unwrap_or_default();
                 self.carried.following_rows(id, &moves()?, copied)
             }

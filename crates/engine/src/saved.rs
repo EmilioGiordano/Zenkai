@@ -237,15 +237,8 @@ impl Contents {
         (found == places.len()).then_some(origins)
     }
 
-    // Of the sheet `id`, whose rows or columns `Carried` counts `moves` of. A save writes every
-    // row of one that moved since, so it copies nothing around them.
-    pub(crate) fn copied_around(&self, id: u32, moves: u64) -> CopiedAround {
-        let place = self.sheet_ids.iter().position(|own| *own == id);
-        let still = |place: &usize| {
-            let print = self.sheets.get(*place);
-            print.is_some_and(|print| print.counts_moves(moves))
-        };
-        let Some(place) = place.filter(still) else {
+    pub(crate) fn copied_around(&self, id: u32) -> CopiedAround {
+        let Some(place) = self.sheet_ids.iter().position(|own| *own == id) else {
             return CopiedAround::default();
         };
         CopiedAround {

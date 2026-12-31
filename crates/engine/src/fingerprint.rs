@@ -126,12 +126,6 @@ impl SheetPrint {
         self.moves != saved.moves
     }
 
-    // As `moved_since`, before there is a print of the sheet as it is. `moves` is
-    // `Carried::moves`.
-    pub(crate) fn counts_moves(&self, moves: u64) -> bool {
-        self.moves == moves
-    }
-
     pub(crate) fn replaced_errors(&self) -> ReplacedErrors {
         self.replaced_errors
     }

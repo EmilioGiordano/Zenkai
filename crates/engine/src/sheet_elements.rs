@@ -302,8 +302,8 @@ pub(crate) struct Followed {
     links: Option<Element>,
 }
 
-// What the workbook's file has of a sheet and a save that writes only some of its rows would
-// copy as it is.
+// What the workbook's file still has of a sheet as it was read, which a save that writes only
+// some of its rows, or none, copies.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CopiedAround {
     pub(crate) notes: bool,
@@ -858,11 +858,14 @@ impl Elements {
         relinked
     }
 
-    // `linked` is of `linked_to`, which leaves out notes beside anything but tables. The save
-    // after this writes the whole sheet, without what was never read of it.
+    // `linked` is of `linked_to`, which leaves out notes beside anything but tables.
     fn link(&mut self, linked: Linked) {
-        self.notes_unread = false;
-        self.links_unread = false;
+        // The save after this writes the whole sheet, without what was not read of it. With
+        // nothing linked before nothing changes, and a save may still copy it from the file.
+        if self.linked != Linked::Dropped {
+            self.notes_unread = false;
+            self.links_unread = false;
+        }
         if !matches!(linked, Linked::WithNotes { .. }) {
             self.notes = None;
         }
@@ -2912,6 +2915,35 @@ mod tests {
         assert_eq!(neither.relationships(), Relationships::Dropped);
         assert!(!neither.may_follow_rows());
         assert!(refusal(&neither, copies(true, true)).is_none());
+    }
+
+    #[test]
+    fn a_moved_sheet_and_its_undo_still_tell_what_was_not_read() {
+        let place = r#"<hyperlinks><hyperlink ref="A1" location="A9"/><f:other xmlns:f="urn:f"/></hyperlinks>"#;
+        let drawing = r#"<legacyDrawing r:id="rId1"><f:other xmlns:f="urn:f"/></legacyDrawing>"#;
+        let mut dropped = elements(&format!("{place}{drawing}"));
+        dropped.notes_read(&note_parts("rId1", &[]));
+        assert_eq!(dropped.relationships(), Relationships::Dropped);
+        let read = dropped.clone();
+        for op in [rows_from(1), columns_from(1)] {
+            assert_eq!(dropped.moved(op), None);
+            assert_eq!(dropped.moved_keeping_tables(op, &[]), None);
+        }
+        assert_eq!(dropped.moved_elsewhere("Moved"), None);
+        let elsewhere = dropped.moved_elsewhere_with_tables("Moved", true, &table_ids(&["rId2"]));
+        assert_eq!(elsewhere, None);
+        assert_eq!(dropped, read);
+
+        // What was linked goes, and the undo gives it back with the marks.
+        let mut kept = elements(place);
+        kept.notes_read(&SheetNotes::Unread);
+        assert_eq!(kept.relationships(), Relationships::Kept);
+        let read = kept.clone();
+        assert_eq!(kept.moved(rows_from(1)), Some(read.clone()));
+        assert!(!kept.may_follow_rows());
+        let mut kept = read.clone();
+        assert_eq!(kept.moved_elsewhere("Moved"), Some(read));
+        assert!(!kept.may_follow_rows());
     }
 
     #[test]
