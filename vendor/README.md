@@ -1686,6 +1686,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/user_model/remove_duplicates.rs`, `src/user_model/history.rs`,
   `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`). Needs the
   `remove_duplicate_rows` patch. Tests: `src/test/user_model/test_reorder_rows.rs`.
+- `UserModel::duplicate_rows` tells the rows `remove_duplicate_rows` would remove, so a caller
+  can move or refuse what it keeps beside the cells before anything is written; the removal
+  reads its rows through it (`src/user_model/remove_duplicates.rs`). Needs the
+  `remove_duplicate_rows` patch. Test: `the_rows_to_remove_are_told_without_removing_them` in
+  `src/test/user_model/test_remove_duplicates.rs`.
 - A row that `remove_duplicate_rows` or `reorder_rows` moves leaves the references to another
   workbook as they are in a cell that keeps the value of the file, as that value came from the
   cells they name, and moves those of this workbook as usual

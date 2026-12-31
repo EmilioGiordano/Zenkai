@@ -615,6 +615,32 @@ fn the_step_reports_the_area_it_rewrites() {
 }
 
 #[test]
+fn the_rows_to_remove_are_told_without_removing_them() {
+    let rows: [&[&str]; 5] = [&["x"], &["x"], &["y"], &["X"], &["y"]];
+    let mut model = table(&rows);
+    let steps = model.can_undo();
+    assert_eq!(
+        model.duplicate_rows(&area(1, 1, 1, 5), 0, &[1]),
+        Ok(vec![2, 4, 5])
+    );
+    assert_eq!(
+        model.duplicate_rows(&area(1, 1, 1, 5), 1, &[1]),
+        Ok(vec![4, 5])
+    );
+    assert_eq!(model.duplicate_rows(&area(1, 1, 1, 1), 0, &[1]), Ok(vec![]));
+    assert_eq!(
+        model.duplicate_rows(&area(1, 1, 1, 5), 0, &[2]),
+        Err(RemoveDuplicatesError::KeyColumnOutside(2))
+    );
+    assert_eq!(column(&model, 1, 5), ["x", "x", "y", "X", "y"]);
+    assert_eq!(model.can_undo(), steps);
+    assert_eq!(
+        dedupe(&mut model, &area(1, 1, 1, 5), &[1]),
+        removed(3, 2, 0)
+    );
+}
+
+#[test]
 fn bad_arguments_are_refused() {
     let mut model = table(&[&["a"], &["a"]]);
     assert_eq!(
