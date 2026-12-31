@@ -119,6 +119,9 @@ pub struct Document {
     // the copy can tell what saving over the file drops.
     pub restored: bool,
     pub read_only: bool,
+    // Its warnings about `unsupported` and `read_only` were shown, so they are no news when it
+    // comes back from rest.
+    pub announced: bool,
     // Set for every document whose path is a delimited text file: Save writes that file as a
     // CSV, never the workbook as xlsx.
     pub csv: Option<CsvBinding>,
@@ -286,6 +289,7 @@ impl Document {
             unsupported,
             restored: false,
             read_only: false,
+            announced: false,
             csv,
             origin: FileOrigin::Local,
             pending: Vec::new(),

@@ -694,13 +694,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let kept = self.kept_values_text(opened);
-        let Some(document) = self.documents.active() else {
+        let Some(document) = self.documents.active_mut() else {
             return;
         };
-        if document.read_only {
+        let announced = std::mem::replace(&mut document.announced, true);
+        let kept = kept.filter(|_| !announced);
+        if document.read_only && !announced {
             let text = with_time(t!("notice.opened_read_only").to_string(), started);
             self.notify_until_open(Severity::Warning, text, cx);
-        } else if !document.unsupported.is_empty() {
+        } else if !document.unsupported.is_empty() && !announced {
             let text = t!(
                 "notice.opened_unsupported",
                 list = document::labels(&document.unsupported)
@@ -817,6 +819,13 @@ impl Workspace {
                     provenance,
                     csv: file.csv,
                 });
+                // What another program wrote has not been told yet.
+                if file_changed
+                    && provenance == Provenance::File
+                    && let Some(document) = self.documents.get_mut(id)
+                {
+                    document.announced = false;
+                }
                 self.refuse_orphaned_agent_change(window, cx);
                 if let Some(copy) = copy {
                     self.adopt_recovery(id, copy, cx);
@@ -1071,6 +1080,7 @@ mod tests {
                     restored: false,
                 }),
                 zooms: Vec::new(),
+                announced: false,
             })),
         };
         Setup {
@@ -1266,6 +1276,7 @@ mod tests {
             },
             hibernation,
             zooms: Vec::new(),
+            announced: false,
         }));
         let Some(LinkLoad::Loaded { file_changed, .. }) = read(&setup.link) else {
             panic!("the link did not load");
@@ -1283,6 +1294,7 @@ mod tests {
             },
             hibernation,
             zooms: Vec::new(),
+            announced: false,
         }));
         let Some(LinkLoad::Loaded {
             file_changed,
@@ -1380,6 +1392,7 @@ mod tests {
             },
             hibernation: None,
             zooms: Vec::new(),
+            announced: false,
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::fs::write(&path, b"second, longer").unwrap();
@@ -1399,6 +1412,7 @@ mod tests {
             },
             hibernation: None,
             zooms: Vec::new(),
+            announced: false,
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1438,6 +1452,7 @@ mod tests {
             },
             hibernation,
             zooms: Vec::new(),
+            announced: false,
         }));
         setup.link.path = Some(file);
         setup.link.recovery = None;
