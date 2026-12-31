@@ -394,9 +394,8 @@ impl Workspace {
 
         let calm = Calm::of(cx);
         let chrome_y = 2.0 * (PADDING_Y + BORDER);
-        let body_max_h = (placed.max_height - chrome_y - measured.author_height)
-            .min(MAX_BODY_HEIGHT)
-            .max(1.0);
+        let body_max_h =
+            (placed.max_height - chrome_y - measured.author_height).clamp(1.0, MAX_BODY_HEIGHT);
         let scrolls = measured.body_height > body_max_h;
 
         let card = calm
