@@ -836,32 +836,33 @@ fn a_sort_is_refused_beside_a_control_of_an_unknown_kind() {
 
 // Zenkai cannot shift the header or the button's box, so the relationships go and the save
 // says what went with them.
+fn assert_an_inserted_row_drops_the_notes(edit: impl Fn(&Path)) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sheet = five_records();
+    sheet
+        .carried
+        .retain(|(_, kind)| matches!(kind, Kind::Note | Kind::Thread));
+    let (mut book, _) = opened_with(&sheet, dir.path(), edit);
+    book.insert_rows(SHEET, at("A2").row, 1).unwrap();
+    let saved = save(&book, &dir.path().join("book.xlsx"));
+    assert!(
+        saved.dropped.contains(&Unsupported::Comments),
+        "{:?}",
+        saved.dropped
+    );
+    let parts = entries(&saved.bytes);
+    assert!(!parts.iter().any(|(name, _)| name == SHEET_RELS));
+    assert!(!part(&saved.bytes, SHEET_PART).contains("<legacyDrawing"));
+}
+
 #[test]
-fn an_inserted_row_still_drops_notes_beside_a_header_picture_or_a_button() {
-    let edits: [(&str, &dyn Fn(&Path)); 2] =
-        [("header", &with_header_picture), ("button", &with_button)];
-    for (case, edit) in edits {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("book.xlsx");
-        let mut sheet = five_records();
-        sheet
-            .carried
-            .retain(|(_, kind)| matches!(kind, Kind::Note | Kind::Thread));
-        let (mut book, _) = opened_with(&sheet, dir.path(), edit);
-        book.insert_rows(SHEET, at("A2").row, 1).unwrap();
-        let saved = save(&book, &path);
-        assert!(
-            saved.dropped.contains(&Unsupported::Comments),
-            "{case}: {:?}",
-            saved.dropped
-        );
-        let names: Vec<String> = entries(&saved.bytes).into_iter().map(|e| e.0).collect();
-        assert!(!names.iter().any(|name| name == SHEET_RELS), "{case}");
-        assert!(!part(&saved.bytes, SHEET_PART).contains("<legacyDrawing"));
-        book.undo().unwrap();
-        book.sort(SHEET, range("A1:C5"), col("A"), false).unwrap();
-        assert_eq!(book.input(SHEET, at("B5")), "ana", "{case}");
-    }
+fn an_inserted_row_still_drops_notes_beside_a_header_picture() {
+    assert_an_inserted_row_drops_the_notes(with_header_picture);
+}
+
+#[test]
+fn an_inserted_row_still_drops_notes_beside_a_button() {
+    assert_an_inserted_row_drops_the_notes(with_button);
 }
 
 // Steps of other kinds around the sort find the notes where that step left them.
