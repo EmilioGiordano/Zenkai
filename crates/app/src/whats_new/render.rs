@@ -77,14 +77,15 @@ impl NotesView {
     fn render_line(&self, line: Line, cx: &mut Context<Self>) -> impl IntoElement {
         let calm = Calm::of(cx);
         let (mark, text) = match line {
-            Line::Checking => ("", t!("whats_new.checking")),
-            Line::CheckFailed => ("\u{26a0}", t!("whats_new.check_failed")),
+            Line::Checking => (None, t!("whats_new.checking")),
+            Line::CheckFailed => (Some("\u{26a0}"), t!("whats_new.check_failed")),
+            Line::UpToDate => (None, t!("whats_new.up_to_date")),
         };
         h_flex()
             .gap_2()
             .items_start()
             .text_color(calm.muted_text)
-            .child(div().flex_none().text_color(calm.ink).child(mark))
+            .children(mark.map(|mark| div().flex_none().text_color(calm.ink).child(mark)))
             .child(div().min_w_0().child(text))
     }
 
