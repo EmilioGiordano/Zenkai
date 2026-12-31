@@ -6,10 +6,98 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Files and saving
+
+- A text with a word in bold, or in another font or color, keeps it after an edit and a save, also in files that hold their texts in the cells, as openpyxl writes them, and when Zenkai writes the whole file. The same letters typed in another cell no longer take that font.
+  ([#960](https://github.com/EmilioGiordano/Zenkai/issues/960)), ([#971](https://github.com/EmilioGiordano/Zenkai/issues/971))
+- Saving names the form controls, embedded objects and other sheet content it cannot keep, instead of dropping them with nothing said.
+  ([#244](https://github.com/EmilioGiordano/Zenkai/issues/244))
+- Deleting a sheet that a chart or a linked text box reads keeps every chart of the workbook. What they read there becomes `#REF!`, as in Excel.
+  ([#822](https://github.com/EmilioGiordano/Zenkai/issues/822))
+- After you delete a sheet, duplicating a new one no longer warns about charts it never had, and Excel can open the saved file on a sheet you have just shown.
+  ([#892](https://github.com/EmilioGiordano/Zenkai/issues/892))
+- Data validation lists and links that name another sheet stay when rows or columns are inserted or deleted on a sheet they do not name.
+  ([#246](https://github.com/EmilioGiordano/Zenkai/issues/246))
+- When a deleted row or column drops a table, or a save leaves one out, the column and total formulas of other tables that read it are saved with its cells instead of a name the file no longer has.
+  ([#968](https://github.com/EmilioGiordano/Zenkai/issues/968))
+- Saving a workbook as another kind of file, such as an `.xlsm` as `.xlsx`, keeps the fonts of its theme, its title and other properties, and its custom properties.
+  ([#762](https://github.com/EmilioGiordano/Zenkai/issues/762))
+- A workbook made in a newer Excel shows its `#SPILL!` and `#CALC!` errors as they are, instead of one in place of the other, and a save that would lose a newer error or a picture placed in a cell asks first.
+  ([#771](https://github.com/EmilioGiordano/Zenkai/issues/771))
+- A workbook that rested to free memory keeps its undo history and is no longer said to have changed on disk when its file is the same, also for files a save cannot copy from.
+  ([#105](https://github.com/EmilioGiordano/Zenkai/issues/105))
+- A save cut short by a crash no longer leaves its temporary file beside the workbook for ever: the next save of the same file removes it once it is a day old.
+  ([#208](https://github.com/EmilioGiordano/Zenkai/issues/208))
+- Bold, italic, underline and strikethrough that a file writes as off are no longer shown as on.
+  ([#550](https://github.com/EmilioGiordano/Zenkai/issues/550))
+- A date with a time in a csv, such as 8/10/2026 10:30, opens as a date with its time, and 26:15 as a duration, instead of text.
+  ([#811](https://github.com/EmilioGiordano/Zenkai/issues/811))
+- Hiding or deleting a sheet of a workbook with two windows, or with a chart sheet selected along with others, no longer leaves the wrong tabs selected when Excel opens the file.
+  ([#880](https://github.com/EmilioGiordano/Zenkai/issues/880))
+- Deleting a sheet no longer drops the charts whose data labels take their text from it.
+  ([#822](https://github.com/EmilioGiordano/Zenkai/issues/822))
+- When a workbook has more links to other workbooks than Zenkai can keep, the message of the save says how many it has and how many fit.
+  ([#779](https://github.com/EmilioGiordano/Zenkai/issues/779))
+- A copy saved in another folder keeps its relative links to other files working, as in Excel. Before, they pointed next to the copy.
+  ([#771](https://github.com/EmilioGiordano/Zenkai/issues/771))
+- No more warning that data validations are lost after a duplicated sheet was saved and then undone.
+  ([#739](https://github.com/EmilioGiordano/Zenkai/issues/739))
+
+### Editing
+
+- Text entered or a command given while a sheet is being moved or deleted no longer goes to another sheet, and neither does a change of an agent approved after its sheet moved.
+  ([#969](https://github.com/EmilioGiordano/Zenkai/issues/969))
+- The visible cells of a whole column or row paste at any place, not only near the edge of the sheet.
+  ([#510](https://github.com/EmilioGiordano/Zenkai/issues/510))
+- Paste Special with Add, Subtract, Multiply or Divide over cells that an array formula fills is refused, as in Excel, instead of breaking the formula.
+  ([#796](https://github.com/EmilioGiordano/Zenkai/issues/796))
+- A value pasted from another program over filtered rows and part of an array formula no longer changes some of the rows when it is refused, and a refused date no longer leaves its format in the cell.
+  ([#725](https://github.com/EmilioGiordano/Zenkai/issues/725))
+- In Paste Special a letter picks an option, as in Excel: Ctrl+Alt+V, V, Enter pastes values. In Spanish only V works for now.
+  ([#987](https://github.com/EmilioGiordano/Zenkai/issues/987))
+- A click on the formula bar puts the cursor where the click falls, not before the text.
+  ([#959](https://github.com/EmilioGiordano/Zenkai/issues/959))
+- Shortcuts and palette commands no longer act on the cells behind an open dialog, such as Ctrl+G over the dialog that opens a CSV. The palette and the file search say in the language of the interface that nothing matches.
+  ([#985](https://github.com/EmilioGiordano/Zenkai/issues/985))
+- Cells that are cut take their conditional formatting with them, also to another sheet, and its formulas read what they read in Excel.
+  ([#721](https://github.com/EmilioGiordano/Zenkai/issues/721))
+- A text that cannot be entered, such as one over part of an array formula, stays in the editor instead of being lost.
+  ([#981](https://github.com/EmilioGiordano/Zenkai/issues/981))
+- The toolbar shows clearly which button has the keyboard focus in every theme, the two color buttons included, and the grey text of Ayu Light is easier to read.
+  ([#356](https://github.com/EmilioGiordano/Zenkai/issues/356))
+- Filling a series is faster on a sheet with a great many tall merged areas and hidden rows.
+  ([#527](https://github.com/EmilioGiordano/Zenkai/issues/527))
+- The size of a row or column shows as soon as its border is pressed, and a click on the border of a very narrow one no longer changes its size.
+  ([#514](https://github.com/EmilioGiordano/Zenkai/issues/514))
+- Pressing Esc just after a conditional format was added or cleared no longer takes it back.
+  ([#539](https://github.com/EmilioGiordano/Zenkai/issues/539))
+- On Windows, a link of a Markdown document that hides a drive or a system path behind escapes is refused, like the same link written plainly.
+  ([#242](https://github.com/EmilioGiordano/Zenkai/issues/242))
+
+### Formulas
+
+- `VLOOKUP`, `HLOOKUP`, `LOOKUP` and `MATCH` with an approximate match give the row that Excel gives when the range has blanks, a header, errors or repeated values, as a whole column does. Many gave 0, the last row of the range or `#N/A`, and a save kept that value: calculate the workbooks that use them again and save them.
+  ([#1089](https://github.com/EmilioGiordano/Zenkai/issues/1089))
+- LEFTB, RIGHTB, MIDB, FORMULATEXT, MUNIT, INFO, CELL and the field of DSUM and the other database functions answer every value of a range or a list.
+  ([#743](https://github.com/EmilioGiordano/Zenkai/issues/743))
+- AND, OR, XOR, NPV, SUMPRODUCT, ROWS and COLUMNS read an OFFSET or INDIRECT with several positions as Excel does, also through IF, CHOOSE and IFERROR.
+  ([#742](https://github.com/EmilioGiordano/Zenkai/issues/742))
+- Fraction formats such as `# ?/?` and `# ?/8` show the fraction Excel shows. Before, 0.375 showed `/` and 44731 showed `447 3/1`.
+  ([#765](https://github.com/EmilioGiordano/Zenkai/issues/765))
+
+### Agents
+
+- Links in the answers of the agent chat are checked before they open, as in a Markdown document: the web asks first, a workbook opens in Zenkai and anything else is refused. The chat no longer draws the pictures of an answer.
+  ([#1078](https://github.com/EmilioGiordano/Zenkai/pull/1078))
+- Keeping or rejecting an agent's formula also keeps or rejects the cells it fills, so the old values no longer turn it into `#SPILL!`.
+  ([#800](https://github.com/EmilioGiordano/Zenkai/issues/800))
+- The connection for agents takes at most 32 clients and lets go the silent ones, folders are checked before an agent's workbook creates them, and only the exact names of known agents get their usual name.
+  ([#88](https://github.com/EmilioGiordano/Zenkai/issues/88))
+
 ### Undo and redo
 
-- Undoing the insertion of several columns beside a very long formatted column gives back the memory their cells took. Before, Zenkai kept it until the workbook was closed.
-  ([#925](https://github.com/EmilioGiordano/Zenkai/issues/925))
+- Redo no longer stops with "Cannot fill the formula again" and part of the step done when an array formula such as SEQUENCE has taken back cells the step wrote a formula in, as could happen after Ctrl+Enter over several areas.
+  ([#983](https://github.com/EmilioGiordano/Zenkai/issues/983))
 
 ### Rows, columns and sheets
 

@@ -128,7 +128,7 @@ fn parse_cf_date_bound(value: &str, date_system: DateSystem) -> Option<f64> {
 
 // The top-left cell of the box around `areas`, which the formulas of a rule are relative
 // to, as `parse_cf_rule_formula` reads them.
-fn top_left(areas: &[(i32, i32, i32, i32)]) -> Option<(i32, i32)> {
+pub(crate) fn top_left(areas: &[(i32, i32, i32, i32)]) -> Option<(i32, i32)> {
     areas
         .iter()
         .map(|&(row, column, _, _)| (row, column))

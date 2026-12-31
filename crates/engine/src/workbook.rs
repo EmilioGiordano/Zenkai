@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
-use ironcalc::base::formatter::clock::{Clock, ClockForm, read_clock};
 use ironcalc::base::types::{
     Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
     SpillValue, Style, VerticalAlignment,
@@ -53,6 +52,7 @@ use crate::sort_header::sort_has_header;
 use crate::table_headers::tables_on;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::trace::DirectDependents;
+use crate::typed_time::{TypedTime, read_csv_time};
 use crate::unused_texts::TextLimits;
 use crate::watch::Watch;
 use crate::xlsx_read::ReadBeside;
@@ -1726,6 +1726,15 @@ impl Workbook {
         rows: &[Vec<String>],
         is_text: impl Fn(ColIdx) -> bool,
     ) -> Result<Workbook, EngineError> {
+        Workbook::from_csv(rows, is_text, Language::English)
+    }
+
+    // As `from_inputs_with_text`, with the dates that have a time written as in `dates`.
+    pub fn from_csv(
+        rows: &[Vec<String>],
+        is_text: impl Fn(ColIdx) -> bool,
+        dates: Language,
+    ) -> Result<Workbook, EngineError> {
         let height = rows.len() as u64;
         let width = rows.iter().map(Vec::len).max().unwrap_or(0) as u64;
         if height > u64::from(zenkai_types::MAX_ROWS) || width > u64::from(zenkai_types::MAX_COLS) {
@@ -1756,7 +1765,7 @@ impl Workbook {
         } else {
             None
         };
-        let mut time_styles: std::collections::HashMap<&'static str, i32> =
+        let mut time_styles: std::collections::HashMap<Option<String>, i32> =
             std::collections::HashMap::new();
         // Cells are populated before `ws.cols` so General columns pay no column-list scan
         // inside `set_user_input`.
@@ -1773,17 +1782,14 @@ impl Workbook {
                     model
                         .set_cell_with_string(0, row_num, col_num, field, style)
                         .map_err(rejected)?;
-                } else if let Some(Clock {
-                    days,
-                    form: ClockForm::TimeOfDay { format },
-                }) = read_clock(field, '.')
+                } else if let Some(TypedTime { value, format }) =
+                    read_csv_time(field, dates, DateSystem::Date1900)
                 {
-                    // The other forms, such as 25:30, stay text until Excel's reading of them in
-                    // a csv is measured.
-                    let style_index = match time_styles.get(format) {
+                    let style_index = match time_styles.get(&format) {
                         Some(&index) => index,
                         None => {
-                            let index = default_style_with_format(&mut model, format)?;
+                            let code = format.as_deref().unwrap_or("general");
+                            let index = default_style_with_format(&mut model, code)?;
                             time_styles.insert(format, index);
                             index
                         }
@@ -1792,7 +1798,7 @@ impl Workbook {
                         .workbook
                         .worksheet_mut(0)
                         .map_err(rejected)?
-                        .set_cell_with_number(row_num, col_num, days, style_index)
+                        .set_cell_with_number(row_num, col_num, value, style_index)
                         .map_err(rejected)?;
                 } else {
                     model
@@ -1872,12 +1878,15 @@ impl Workbook {
     ) -> Result<Workbook, EngineError> {
         let model =
             tracing::info_span!("open_engine_model").in_scope(|| engine_model(book, cancel))?;
-        let carried = carried_by_position(&model, beside.settings, beside.tables)
+        let mut carried = carried_by_position(&model, beside.settings, beside.tables)
             .with_links(beside.links)
             .with_details(beside.details)
             .with_text_runs(beside.text_runs);
+        let path = known.as_ref().map(|known| known.path.clone());
+        carried.read_links_of(path.as_deref());
         let saved = SavedSlot::default();
         saved.set_known(known);
+        saved.read_links_of(path.as_deref());
         if let Some(file) = file {
             saved.set(
                 tracing::info_span!("open_saved_parts")
@@ -2432,6 +2441,13 @@ impl Workbook {
     // from it; `None` if it did not come from a file.
     pub fn file_stamp(&self) -> Option<crate::saved::Stamp> {
         self.saved.known().map(|file| file.stamp)
+    }
+
+    // For a workbook just opened from a copy for recovery of `file`, None when the file is not
+    // known: the relative links of the copy are still those of that file.
+    pub fn read_links_of(&mut self, file: Option<&std::path::Path>) {
+        self.saved.read_links_of(file);
+        self.carried.read_links_of(file);
     }
 
     pub fn format_edits(&self) -> crate::model::FormatEdits {

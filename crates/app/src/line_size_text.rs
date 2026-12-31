@@ -2,7 +2,7 @@ use zenkai_i18n::t;
 use zenkai_types::LineAxis;
 
 use crate::line_size::{
-    LineRuns, Prefill, Refusal, Separator, Slot, display_value, format_number, limit,
+    LineRuns, Prefill, Refusal, Separator, Slot, format_number, limit, visible_value,
 };
 
 // A scope line names this many runs, then counts the rest.
@@ -112,8 +112,12 @@ pub fn slot(lines: &LineRuns, slot: Slot, separator: Separator) -> String {
 // Excel's tip while a border is dragged: the size in the unit of the dialog, always with
 // two decimals, and in whole pixels.
 pub fn size_tip(axis: LineAxis, pixels: f32, separator: Separator) -> String {
-    let value =
-        format!("{:.2}", display_value(axis, pixels)).replace('.', &separator.symbol().to_string());
+    let value = if pixels > 0.0 {
+        visible_value(axis, pixels)
+    } else {
+        0.0
+    };
+    let value = format!("{value:.2}").replace('.', &separator.symbol().to_string());
     let count = pixels.round().max(0.0) as u32;
     match axis {
         LineAxis::Row => t!("grid.size_tip.height", count = count, value = value),
@@ -278,6 +282,18 @@ mod tests {
             size_tip(LineAxis::Column, 64.0, Separator::Comma),
             "Width: 8,43 (64 pixels)"
         );
+    }
+
+    #[test]
+    fn the_size_tip_of_a_line_narrower_than_any_typed_size_is_not_negative() {
+        assert_eq!(
+            size_tip(LineAxis::Column, 3.0, Separator::Dot),
+            "Width: 0.14 (3 pixels)"
+        );
+        for axis in [LineAxis::Column, LineAxis::Row] {
+            let tip = size_tip(axis, 0.0, Separator::Dot);
+            assert!(tip.ends_with(" 0.00 (0 pixels)"), "{tip}");
+        }
     }
 
     #[test]

@@ -7,7 +7,6 @@ use zenkai_engine::Engine;
 use zenkai_i18n::t;
 use zenkai_types::{LineAxis, Range, SheetId};
 
-use super::areas::{Budget, in_areas_step};
 use super::dialog_button::{ButtonLook, dialog_button};
 use super::dialog_controls::SECTION_GAP;
 use super::{Severity, Workspace};
@@ -207,7 +206,7 @@ impl Workspace {
         };
         let lines = Lines::union_of(axis, areas);
         self.edit_on(sheet, window, cx, move |workbook, sheet| {
-            in_areas_step(workbook, &[], Budget::Unlimited, |workbook| {
+            workbook.as_one_undo_step_or_nothing(|workbook| {
                 autofit::fit_lines(workbook, sheet, axis, &lines)
             })
         });

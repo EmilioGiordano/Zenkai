@@ -389,7 +389,12 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let opened = cx
                 .background_executor()
-                .spawn(async move { open_xlsx(&path).map(|opened| (opened, path)) })
+                .spawn(async move {
+                    let mut opened = open_xlsx(&path)?;
+                    // Which file the work is of went with its session.
+                    opened.workbook.read_links_of(None);
+                    Ok::<_, EngineError>((opened, path))
+                })
                 .await;
             let update = this.update_in(cx, |this, window, cx| match opened {
                 Ok((opened, path)) => {
@@ -451,6 +456,11 @@ impl Workspace {
             || self.prompts.blocks_input()
         {
             tracing::debug!(?goal, "a close is already in progress or a prompt is open");
+            window.activate_window();
+            return;
+        }
+        // Nobody would see the notice of a refused text, so the text stops the close.
+        if !self.commit_open_edit(window, cx) && self.can_enter_text() {
             window.activate_window();
             return;
         }

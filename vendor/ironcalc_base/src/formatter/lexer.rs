@@ -22,6 +22,7 @@ pub enum Token {
     Period,        // .
     Sharp,         // #
     Zero,          // 0
+    Number(u32),   // 16, as in # ??/16
     QuestionMark,  // ?
     Scientific,    // E+
     ScientificMinus, // E-
@@ -195,6 +196,16 @@ impl Lexer {
         chars.parse::<f64>().ok()
     }
 
+    // The digits from the one just read on.
+    fn consume_whole_number(&mut self) -> Option<u32> {
+        let start = self.position - 1;
+        while self.peek_char().is_some_and(|c| c.is_ascii_digit()) {
+            self.read_next_char();
+        }
+        let digits: String = self.chars[start..self.position].iter().collect();
+        digits.parse().ok()
+    }
+
     fn consume_condition(&mut self) -> Option<(Compare, f64)> {
         let cmp;
         match self.read_next_char() {
@@ -340,6 +351,14 @@ impl Lexer {
                 ',' => Token::Comma,
                 '.' => Token::Period,
                 '0' => Token::Zero,
+                '1'..='9' => {
+                    if let Some(number) = self.consume_whole_number() {
+                        Token::Number(number)
+                    } else {
+                        self.set_error("Failed to parse number");
+                        Token::ILLEGAL
+                    }
+                }
                 '@' => Token::Raw,
                 '%' => Token::Percent,
                 '[' => {
@@ -425,7 +444,12 @@ impl Lexer {
                 }
                 '\\' => {
                     if let Some(y) = self.read_next_char() {
-                        Token::Literal(y)
+                        if y == '/' {
+                            // The bar of a fraction is one that is not escaped.
+                            Token::Text(y.to_string())
+                        } else {
+                            Token::Literal(y)
+                        }
                     } else {
                         self.set_error("Unexpected end of input");
                         Token::ILLEGAL

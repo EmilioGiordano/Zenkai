@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ironcalc::base::expressions::parser::Node;
@@ -8,7 +9,7 @@ use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::expressions::parser::structured_reference::any_node;
 use ironcalc::base::new_empty::APPLICATION;
 use ironcalc::base::types::Workbook;
-use zenkai_xlsx_reader::{ExternalLink, ExternalLinks, MAX_EXTERNAL_LINKS};
+use zenkai_xlsx_reader::{ExternalLink, ExternalLinks, MAX_EXTERNAL_LINKS, MovedLinks};
 
 use crate::error::EngineError;
 use crate::table_xml_edit::escape_xml_text;
@@ -16,48 +17,90 @@ use crate::table_xml_edit::escape_xml_text;
 // Read with the workbook and kept in memory, so a save that writes every part has them even
 // when the file they came from is gone.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct CarriedLinks(Arc<ExternalLinks>);
+pub(crate) struct CarriedLinks {
+    links: Arc<ExternalLinks>,
+    // The file whose folder their relative paths are read from, None when it is not known.
+    of: Option<PathBuf>,
+}
 
 impl CarriedLinks {
     // A file whose links cannot be listed still opens; its saves tell they are lost.
     pub(crate) fn read<R: Read + Seek>(source: R) -> CarriedLinks {
         match zenkai_xlsx_reader::external_links(source) {
-            Ok(links) => CarriedLinks(Arc::new(links)),
+            Ok(links) => CarriedLinks {
+                links: Arc::new(links),
+                of: None,
+            },
             Err(error) => {
                 tracing::warn!(%error, "the links to other workbooks could not be read");
                 // How many the file has is not known, so none is ever added to it.
-                CarriedLinks(Arc::new(ExternalLinks {
-                    listed: usize::MAX,
-                    parts: Vec::new(),
-                }))
+                CarriedLinks {
+                    links: Arc::new(ExternalLinks {
+                        listed: usize::MAX,
+                        parts: Vec::new(),
+                    }),
+                    of: None,
+                }
             }
         }
     }
 
+    pub(crate) fn read_from(&mut self, file: Option<&Path>) {
+        self.of = file.map(Path::to_path_buf);
+    }
+
     pub(crate) fn listed(&self) -> usize {
-        self.0.listed
+        self.links.listed
     }
 
     pub(crate) fn kept(&self) -> bool {
-        self.0.parts.iter().any(Option::is_some)
+        self.links.parts.iter().any(Option::is_some)
     }
 
     pub(crate) fn all_kept(&self) -> bool {
-        self.kept() && self.0.parts.iter().all(Option::is_some)
+        self.kept() && self.links.parts.iter().all(Option::is_some)
     }
 
     // Every link a save that writes all the parts gives the file. Formulas name a link by its
-    // place, so one that cannot be kept leaves another in its own.
-    pub(crate) fn with_missing(&self, named: &NamedLinks) -> Vec<ExternalLink> {
+    // place, so one that cannot be kept leaves another in its own. Their relative paths are
+    // written to be read from the folder of `file`.
+    pub(crate) fn with_missing(
+        &self,
+        named: &NamedLinks,
+        file: Option<&Path>,
+    ) -> Vec<ExternalLink> {
+        let moved = self
+            .of
+            .as_deref()
+            .zip(file)
+            .and_then(|(from, to)| MovedLinks::between(from, to));
         let mut links: Vec<ExternalLink> = (1..)
-            .zip(&self.0.parts)
+            .zip(&self.links.parts)
             .map(|(number, link)| match link {
-                Some(link) => link.clone(),
+                Some(link) => match &moved {
+                    Some(moved) => moved_link(link, moved),
+                    None => link.clone(),
+                },
                 None => link_to_unknown(number, named.sheets.get(&number)),
             })
             .collect();
         links.extend(named.missing_from(links.len()));
         links
+    }
+
+    // A formula may name a link the file has, and then the formula is not what is wrong. A list
+    // that could not be read counts as `usize::MAX`.
+    pub(crate) fn tell_too_many(&self, error: EngineError) -> EngineError {
+        let listed = self.listed();
+        match error {
+            EngineError::UnlistedLink(number) if number <= listed && listed != usize::MAX => {
+                EngineError::TooManyLinks {
+                    listed,
+                    limit: MAX_EXTERNAL_LINKS,
+                }
+            }
+            other => other,
+        }
     }
 }
 
@@ -244,6 +287,19 @@ fn sheet_element(sheet: &str) -> String {
     format!(r#"<sheetName val="{name}"/>"#)
 }
 
+fn moved_link(link: &ExternalLink, moved: &MovedLinks) -> ExternalLink {
+    let relationships = link.relationships.as_ref().map(|held| {
+        moved.of_external_link(held).unwrap_or_else(|error| {
+            tracing::warn!(%error, "the path of an external workbook is written as it was");
+            held.clone()
+        })
+    });
+    ExternalLink {
+        xml: link.xml.clone(),
+        relationships,
+    }
+}
+
 fn link_to_unknown(number: usize, sheets: Option<&BTreeSet<String>>) -> ExternalLink {
     let names: String = sheets
         .into_iter()
@@ -347,5 +403,12 @@ mod tests {
         assert_eq!(sheets, ["A & B", "C"]);
         named.add(MAX_EXTERNAL_LINKS, "Last");
         assert_eq!(named.missing_from(0).len(), MAX_EXTERNAL_LINKS);
+    }
+
+    #[test]
+    fn a_list_that_could_not_be_read_is_never_said_to_be_too_long() {
+        let unread = CarriedLinks::read(std::io::Cursor::new(b"not a package"));
+        let told = unread.tell_too_many(EngineError::UnlistedLink(1_025));
+        assert!(matches!(told, EngineError::UnlistedLink(1_025)), "{told}");
     }
 }

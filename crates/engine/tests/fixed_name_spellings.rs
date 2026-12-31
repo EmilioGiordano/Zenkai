@@ -1,8 +1,8 @@
 // Spec: open + save without edits leaves the file equivalent, and an edit is never lost. The
-// readers open the shared strings, the styles and the workbook with its relationships by a
-// fixed name; a writer may spell those entries with other case or with empty or `.`
-// segments. Their contents must still load, and a save write each part where the package
-// keeps it.
+// readers open the shared strings, the styles, the document properties and the workbook with
+// its relationships by a fixed name; a writer may spell those entries with other case or with
+// empty or `.` segments. Their contents must still load, and a save write each part where the
+// package keeps it.
 #![allow(
     clippy::unwrap_used,
     reason = "a failed unwrap in a test is a failed test"
@@ -12,9 +12,10 @@ use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use rust_xlsxwriter::{Format, Formula, Workbook as Source};
+use rust_xlsxwriter::{DocProperties, Format, Formula, Table, Workbook as Source};
 use zenkai_engine::{
-    Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+    Engine, ReaderComparison, SaveTarget, Unsupported, Workbook, XlsxReader, compare_readers,
+    open_xlsx, open_xlsx_with, save_xlsx,
 };
 use zenkai_types::{CellPos, CellView, Range, SheetId, StyleChange};
 
@@ -22,6 +23,8 @@ const SHARED_STRINGS: &str = "xl/sharedStrings.xml";
 const STYLES: &str = "xl/styles.xml";
 const WORKBOOK: &str = "xl/workbook.xml";
 const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
+const CORE: &str = "docProps/core.xml";
+const APP: &str = "docProps/app.xml";
 const CONTENT_TYPES: &str = "[Content_Types].xml";
 const CHAIN: &str = "xl/calcChain.xml";
 const CHAIN_TYPE: &str =
@@ -29,7 +32,7 @@ const CHAIN_TYPE: &str =
 const SHEET: SheetId = SheetId(0);
 
 // The entries each package renames, from their plain name.
-const SPELLINGS: [&[(&str, &str)]; 8] = [
+const SPELLINGS: [&[(&str, &str)]; 10] = [
     &[(SHARED_STRINGS, "xl/SharedStrings.xml")],
     &[(STYLES, "xl/Styles.xml")],
     &[(SHARED_STRINGS, "xl/x/../sharedStrings.xml")],
@@ -45,6 +48,8 @@ const SPELLINGS: [&[(&str, &str)]; 8] = [
         (WORKBOOK, "xl//workbook.xml"),
         (WORKBOOK_RELS, "xl/_rels//Workbook.xml.rels"),
     ],
+    &[(CORE, "docProps/Core.xml"), (APP, "docProps//app.xml")],
+    &[(CORE, "xl/media/../../docProps/core.xml")],
 ];
 
 type Entries = Vec<(String, Vec<u8>)>;
@@ -54,10 +59,13 @@ fn pos(a1: &str) -> CellPos {
 }
 
 // Text cells, which live in the shared strings, a bold number with its own format, which
-// lives in the styles, and a formula over the text.
+// lives in the styles, a formula over the text, an author in the document properties, and a
+// table, so that the unsupported kinds compared are not two empty lists. No picture: a part
+// spelled through `xl/media/` that is taken for one has to show.
 fn plain(dir: &Path) -> PathBuf {
     let path = dir.join("plain.xlsx");
     let mut book = Source::new();
+    book.set_properties(&DocProperties::new().set_author("Ada"));
     let bold = Format::new().set_bold().set_num_format("0.00");
     let data = book.add_worksheet().set_name("Data").unwrap();
     data.write_string(0, 0, "alpha").unwrap();
@@ -65,6 +73,7 @@ fn plain(dir: &Path) -> PathBuf {
     data.write_number_with_format(0, 1, 1.5, &bold).unwrap();
     data.write_formula(0, 2, Formula::new("=A1&\"!\"").set_result("alpha!"))
         .unwrap();
+    data.add_table(0, 4, 2, 5, &Table::new()).unwrap();
     book.save(&path).unwrap();
     path
 }
@@ -126,8 +135,16 @@ fn parts_read_by_name_open_under_another_spelling() {
     let plain = plain(dir.path());
     for index in 0..SPELLINGS.len() {
         let spelled = spelled(&plain, index);
+        // It compares the document properties too, which IronCalc's reader is tested to find
+        // under another spelling.
+        let compared = compare_readers(&std::fs::read(&spelled).unwrap());
+        assert!(
+            matches!(compared, ReaderComparison::Same),
+            "{index}: {compared:?}"
+        );
         for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
             let twin = open_xlsx_with(&plain, reader).unwrap();
+            assert_eq!(twin.unsupported, [Unsupported::Tables]);
             let opened = open_xlsx_with(&spelled, reader).unwrap();
             assert_eq!(opened.fallback, None, "{index} {reader:?}");
             assert_eq!(opened.unsupported, twin.unsupported, "{index} {reader:?}");

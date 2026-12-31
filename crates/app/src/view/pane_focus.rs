@@ -183,7 +183,7 @@ impl Workspace {
     }
 
     // What an entry needs to be written: the workbook is not read-only and no job holds it.
-    fn can_enter_text(&self) -> bool {
+    pub(super) fn can_enter_text(&self) -> bool {
         !self.prompts.blocks_input()
             && !self.editing_blocked()
             && self
@@ -237,7 +237,8 @@ impl Workspace {
             return false;
         }
         self.close_formula_bar(true, window, cx);
-        true
+        // A text the engine refuses is now in the editor of the cell.
+        self.grid.read(cx).editor().is_none()
     }
 
     fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {

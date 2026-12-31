@@ -13,6 +13,7 @@ pub mod limits;
 mod links;
 mod load_calculation;
 mod lost_references;
+mod moved_links;
 mod nesting;
 mod notes;
 mod package;
@@ -61,12 +62,13 @@ pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;
 pub use links::{SheetLink, SheetLinks, SheetTablePart, normalized_part_name, relationships_part};
 pub use load_calculation::with_full_calculation;
+pub use moved_links::MovedLinks;
 pub use nesting::check_joined_nesting;
 pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
-pub use package::TextUsers;
+pub use package::{ChartSheet, TextUsers};
 pub use rich_errors::importer_rich_errors;
 pub use shared_strings::{SHARED_STRINGS_PART, StringChanges};
-pub use sheet_list::{AddedSheet, RenamedSheet, SheetStates, active_sheet, with_sheets_in_order};
+pub use sheet_list::{AddedSheet, RenamedSheet, SheetStates, active_sheets, with_sheets_in_order};
 pub use sheet_removal::{Removal, RemovedSheet};
 pub use splice::{
     AnchorKind, ReachingAnchor, RowFormulas, RowSpan, SheetRenames, TabMark, ViewEdit, ViewZoom,

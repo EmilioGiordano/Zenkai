@@ -275,6 +275,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   single underline, and the export writes the kind back (`src/import/styles.rs`,
   `src/export/styles.rs`). Needs the underline kind patch in `ironcalc_base`. Test:
   `test_underline_kinds_survive_a_round_trip` in `tests/test.rs`.
+- The xlsx import reads `<b val="0"/>`, and the same for `i`, `strike` and the `u` of a rule, as off
+  instead of on, and the export writes the ones a conditional format turns off
+  (`src/import/styles.rs`, `src/export/dxfs_styles.rs`). Tests: `test_a_font_says_what_it_is_not` and
+  `test_the_font_of_a_rule_says_what_it_is_not` in `tests/test.rs`.
 - The xlsx import reads a font without `<scheme>` as no theme font (`FontScheme::None`),
   as the schema says, instead of the minor theme font, which the export then wrote and Excel
   draws in the theme's typeface whatever the font's name (`src/import/styles.rs`). Stands on
@@ -741,6 +745,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Excel does; upstream compares it as FALSE, 0 and "" (`compare_neighbours` in `src/functions/util.rs`).
   The blanks after the data of a whole column or row count too (`neighbour_in_whole`). Needs the
   exact match patch above. Tests: `src/test/lookup_and_reference/test_neighbour_lookups.rs`.
+- VLOOKUP, HLOOKUP, LOOKUP and MATCH (match types 1 and -1) search sorted values passing over
+  blanks, errors and values of another type than the one searched, as Excel does. They
+  find the last of equal values, and MATCH -1 the first. A blank searched counts as 0
+  (#1089). Upstream compared a blank as 0, "" or FALSE, so a range longer than
+  its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
+  match patch above. Tests in
+  `src/test/lookup_and_reference/test_sorted_lookups.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
   step, so a sparse selection clears only the cells it holds instead of every cell of its
   box; an array formula may span areas as long as it lies inside the given bounds
@@ -787,11 +798,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `UserModel::abandon_edit_group` ends an edit group by taking back what was edited in it,
   recording nothing, so a cancelled command leaves the undo and redo lists as they were.
   A group that evaluated nothing and changed no cell leaves the results as they stand
-  instead of evaluating again: the group keeps a copy of what was pending when it began
-  (`src/user_model/common.rs`, `src/user_model/recalculation.rs`). Needs the edit group
-  patch above. Tests: `an_abandoned_group_takes_back_its_edits_and_keeps_both_lists` in
+  instead of evaluating again, unless taking the edits back failed: the group keeps a copy of
+  what was pending when it began (`src/user_model/common.rs`,
+  `src/user_model/recalculation.rs`). Needs the edit group patch above. Tests:
+  `an_abandoned_group_takes_back_its_edits_and_keeps_both_lists` in
   `src/test/user_model/test_fill_formula.rs`,
-  `abandoning_rule_changes_evaluates_only_what_the_group_evaluated` in
+  `abandoning_rule_changes_evaluates_only_what_the_group_evaluated` and
+  `abandoning_what_cannot_be_undone_evaluates_what_is_left` in
   `src/test/test_recalculation_fallbacks.rs`.
 - `UserModel::end_edit_group` does not evaluate again a group that `evaluate` already
   evaluated after its last edit, so a caller can evaluate before choosing to end or
@@ -834,10 +847,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `copies_that_share_a_formula_match_each_copy_entered` and
   `copies_that_are_stored_apart_do_not_share_a_formula` in
   `src/test/user_model/test_fill_formula_random.rs`.
-- Redoing a group evaluated between its edits evaluates before a fill whose area a spill
-  still takes, as that evaluation had moved it away; the redo failed there with part of the
-  step done (`src/user_model/undo_redo.rs`). Depends on the `fill_formula` patch above.
-  Test: `a_fill_over_cells_an_edit_of_its_group_freed_is_done_again` in
+- Redoing a fill never fails for what an array covers or a formula gives at that moment, as
+  neither is part of the step: an array in the area gives up its cells as when something is typed
+  over them. In a group evaluated between its edits the redo failed there with part of the step
+  done (`fill_formula_again` in `src/user_model/fill_formula.rs`, `src/user_model/undo_redo.rs`).
+  Depends on the `fill_formula` patch above. Tests:
+  `a_fill_over_cells_an_edit_of_its_group_freed_is_done_again`,
+  `a_fill_over_cells_an_array_wants_back_is_done_again` and
+  `a_fill_from_a_formula_that_shows_the_error_of_a_blocked_array_is_done_again` in
   `src/test/user_model/test_fill_formula.rs`.
 - A filled area is recalculated as one: the pending edits keep it as an area, the dependency
   index holds its formula once with what it reads by offset (`FormulaRun`) instead of an
@@ -2405,10 +2422,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `recalculation.rs`). Needs the patch above. Tests: `src/test/user_model/test_cut_formulas.rs`.
 - A cut to another sheet is followed by the formulas and names that read its cells, and the formulas
   it moves keep reading the other cells of the sheet they left (`src/cut_paste.rs`,
-  `src/user_model/clipboard.rs`, `src/expressions/parser/move_formula.rs`). Conditional formats still
-  stay on the source sheet. Needs the two patches above. Tests: `a_cut_to_another_sheet_*` and
+  `src/user_model/clipboard.rs`, `src/expressions/parser/move_formula.rs`). Needs the two patches
+  above. Tests: `a_cut_to_another_sheet_*` and
   `a_cut_to_the_same_cell_of_another_sheet_is_followed` in
   `src/test/user_model/test_cut_formulas.rs`.
+- The cells a cut moves take their part of a conditional format with them, also to another sheet,
+  and its formulas read what is as far from their new place, as in Excel. In one sheet it stays one
+  rule. The part that stays, and the rules of the other sheets, follow the cells that their first
+  cell reads. The rules of the target leave the cells where a rule lands (`src/cut_rules.rs`,
+  `UserModel::cut_rules` in `src/user_model/clipboard.rs`). Needs the patches of the cut above and
+  `rule_formulas` of the row and column edits. Tests: `src/test/user_model/test_cut_rules.rs`.
 - A cut moves an array formula whole, with its kind and size, also onto itself, with the cells it
   reads and to another sheet. `UserModel::check_arrays_stay_whole` refuses a cut of part of one, and
   a paste over part of one, before anything is written. The arrays a cut moves are cleared first and
@@ -2594,6 +2617,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   always before the number; `e` is the whole year, as Excel shows it outside the Japanese calendar
   (`src/formatter/lexer.rs`, `src/formatter/parser.rs`, `src/formatter/format.rs`). Stands on its
   own. Tests: `src/formatter/test/test_shown_as_excel.rs`.
+- A number under a fraction format (`# ?/?`, `# ??/16`, `0/0`) is shown as Excel shows it instead of
+  as its digits with a bar between them or `#VALUE!` (`src/formatter/fraction.rs`,
+  `src/formatter/lexer.rs`, `src/formatter/parser.rs`, `src/formatter/format.rs`). Stands on its
+  own. Tests: `src/formatter/test/test_fractions.rs`.
 - A time held as text, or a date with a time, is a number where one is needed, as in Excel:
   `="12:30"*24` gives 12.5 and gave `#VALUE!` (`cast_number` in `src/cast.rs`). It is read as a
   criterion reads it, but with no space other than after it. Needs the times of a criterion. Tests:

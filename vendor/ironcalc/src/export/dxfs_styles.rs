@@ -5,17 +5,16 @@ use super::escape::escape_xml;
 
 fn get_dxf_font_xml(font: &DxfFont) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if font.b == Some(true) {
-        parts.push("<b/>".to_string());
-    }
-    if font.i == Some(true) {
-        parts.push("<i/>".to_string());
-    }
-    if font.u == Some(true) {
-        parts.push("<u/>".to_string());
-    }
-    if font.strike == Some(true) {
-        parts.push("<strike/>".to_string());
+    // One that is off takes away what the cell has, so it is written too.
+    for (switch, on, off) in [
+        (font.b, "<b/>", r#"<b val="0"/>"#),
+        (font.i, "<i/>", r#"<i val="0"/>"#),
+        (font.u, "<u/>", r#"<u val="none"/>"#),
+        (font.strike, "<strike/>", r#"<strike val="0"/>"#),
+    ] {
+        if let Some(is_on) = switch {
+            parts.push(if is_on { on } else { off }.to_string());
+        }
     }
     if let Some(sz) = font.sz {
         parts.push(format!("<sz val=\"{sz}\"/>"));

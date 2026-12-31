@@ -57,6 +57,8 @@ mod calm_panels_strips;
 #[cfg(test)]
 mod calm_panels_writes;
 mod chat_dock;
+#[cfg(test)]
+mod chat_link_paths;
 mod close_dialog;
 mod closing;
 #[cfg(test)]
@@ -165,6 +167,9 @@ mod paste_special_warning;
 mod paste_special_write;
 mod paste_tiled;
 mod pdfs;
+mod refused_text;
+#[cfg(test)]
+mod refused_text_paths;
 #[cfg(test)]
 mod region_paths;
 mod region_scan;
@@ -444,6 +449,7 @@ pub struct Workspace {
     last_recalc: Option<Duration>,
     diagnostics: bool,
     clipboard_source: Option<Arc<InternalClip>>,
+    refused_texts: refused_text::RefusedTexts,
     left_copy: Option<LeftCopy>,
     format_painter: crate::format_painter::FormatPainter,
     pending_paints: Vec<format_painter::PendingPaint>,
@@ -519,7 +525,6 @@ pub struct Workspace {
     retitle: bool,
     generate: Option<generate::GenerateSession>,
     colors: toolbar::ColorPickers,
-    autosum_focus: toolbar::AutoSumFocus,
     focus: FocusHandle,
     panes: pane_focus::PaneFocus,
     session_lock: Option<recovery::SessionLock>,
@@ -759,6 +764,7 @@ impl Workspace {
             last_recalc: None,
             diagnostics: false,
             clipboard_source: None,
+            refused_texts: refused_text::RefusedTexts::default(),
             left_copy: None,
             format_painter: crate::format_painter::FormatPainter::Off,
             pending_paints: Vec::new(),
@@ -822,7 +828,6 @@ impl Workspace {
             retitle: false,
             generate: None,
             colors,
-            autosum_focus: toolbar::AutoSumFocus::new(cx),
             focus: cx.focus_handle(),
             panes: pane_focus::PaneFocus::new(cx),
             session_lock: None,
@@ -879,6 +884,7 @@ impl Workspace {
                 fill_color,
             ],
         };
+        workspace.check_entries(cx);
         workspace.reset_grid(window, cx);
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -1494,11 +1500,17 @@ impl Workspace {
                     self.commit_text(sheet, *pos, text.clone(), window, cx);
                 }
             }
+            GridEvent::EntryRefused(entry) => {
+                if let Some(error) = self.refusal_of(entry) {
+                    self.notify_edit_error(&error, cx);
+                }
+            }
             GridEvent::CommitToSelection { pos, text, ranges } => {
                 let Some(sheet) = self.active_sheet() else {
                     return;
                 };
                 let (pos, text, ranges) = (*pos, text.clone(), ranges.clone());
+                let refused = self.refused_texts.clone();
                 let previewed = total_cells(&ranges, Budget::Filled) <= MAX_TYPED_PREVIEW_CELLS;
                 if previewed {
                     for range in &ranges {
@@ -1507,8 +1519,10 @@ impl Workspace {
                 }
                 let dates = yearless_dates();
                 self.edit_over(sheet, window, cx, move |wb, sheet| {
-                    in_every_area(wb, &ranges, Budget::Filled, |wb, range| {
-                        wb.fill_typed(sheet, pos, &text, range, dates)
+                    refused.keep_if_refused(&text, wb, |wb| {
+                        in_every_area(wb, &ranges, Budget::Filled, |wb, range| {
+                            wb.fill_typed(sheet, pos, &text, range, dates)
+                        })
                     })?;
                     wb.areas_around_skipped(sheet, &ranges)
                 });
@@ -1738,6 +1752,7 @@ impl Workspace {
                 this.finish_rotation_job(id, cx);
                 let typed_on = this.sheet_typed_on(id, cx);
                 let Some(document) = this.documents.get_mut(id) else {
+                    this.show_texts_refused_by_the_batch(cx);
                     this.abandon_removal(id, cx);
                     this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
@@ -1761,6 +1776,7 @@ impl Workspace {
                 };
                 let lossy_before = lossy_state(document);
                 if !document.finish_batch(generation) {
+                    this.show_texts_refused_by_the_batch(cx);
                     this.abandon_find_replace(id);
                     this.abandon_removal(id, cx);
                     this.abandon_paste_special(id, cx);
@@ -1804,6 +1820,7 @@ impl Workspace {
                 if let Some(error) = errors.first() {
                     this.notify_edit_error(error, cx);
                 }
+                this.show_texts_refused_by_the_batch(cx);
                 let marks_changed = review.as_ref().is_some_and(|review| review.marks_changed);
                 if let Some(caught_up) = review {
                     this.review_caught_up(caught_up, cx);
@@ -3854,12 +3871,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.give_back_refused(sheet, pos, &text, window, cx) {
+            return false;
+        }
         if self.active_sheet() == Some(sheet) {
             self.show_typed(Range::single(pos), &text, cx);
         }
         let dates = yearless_dates();
+        let refused = self.refused_texts.clone();
         self.edit_over(sheet, window, cx, move |wb, sheet| {
-            enter_text(wb, sheet, pos, &text, dates).map(|()| vec![Range::single(pos)])
+            refused
+                .keep_if_refused(&text, wb, |wb| enter_text(wb, sheet, pos, &text, dates))
+                .map(|()| vec![Range::single(pos)])
         })
     }
 
@@ -4687,7 +4710,6 @@ impl Workspace {
                     }),
                     cx,
                 ),
-                &self.autosum_focus,
                 window,
                 cx,
             ))
@@ -4722,7 +4744,14 @@ impl Workspace {
                             .context_menu({
                                 let grid = self.grid.clone();
                                 let grid_focus = grid.focus_handle(cx);
+                                let workspace = cx.weak_entity();
                                 move |menu, window, cx| {
+                                    let refused = workspace.upgrade().is_some_and(|workspace| {
+                                        workspace.read(cx).keeps_refused_text(cx)
+                                    });
+                                    if refused {
+                                        return menu;
+                                    }
                                     let grid = grid.read(cx);
                                     let show_errors = error_convert::error_tag_at(grid).is_some();
                                     selection_menu::build(

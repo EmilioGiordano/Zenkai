@@ -100,7 +100,7 @@ impl Workbook {
         }
         let merges = self.merged(sheet);
         let sheet_data = self.sheet_data(sheet)?;
-        let occupied = occupied_by(merges, sheet_data, runs.iter(), watch)?;
+        let occupied = occupied_by(merges, sheet_data, runs.iter().copied(), watch)?;
         watch.flush()?;
         let written = bounding(runs.into_iter());
         Ok(SeriesPlan {
