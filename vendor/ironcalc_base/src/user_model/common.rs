@@ -1929,6 +1929,40 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    // The rows lose their styles as the columns do, so no cell has to be made to hide one.
+    fn clear_sheet_formatting(&mut self, sheet: u32) -> Result<(), String> {
+        let worksheet = self.model.workbook.worksheet(sheet)?;
+        let styles = &self.model.workbook.styles;
+        let styled_cells: Vec<(i32, i32, Style)> = worksheet
+            .sheet_data
+            .iter()
+            .filter(|(_, _, cell)| cell.get_style() != 0)
+            .map(|(row, column, cell)| {
+                let style = styles.get_style(cell.get_style())?;
+                Ok::<_, String>((row, column, style))
+            })
+            .collect::<Result<_, _>>()?;
+        let styled_rows: Vec<i32> = worksheet.row_styles().into_keys().collect();
+        let changes = worksheet.plan_row_styles_cleared(&styled_rows);
+
+        let mut diff_list =
+            vec![self.set_column_styles(sheet, 1, vec![None; LAST_COLUMN as usize])?];
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        worksheet.apply_row_changes(&changes, false);
+        diff_list.push(Diff::SetRowEntries { sheet, changes });
+        for (row, column, old_style) in styled_cells {
+            worksheet.set_cell_style(row, column, 0)?;
+            diff_list.push(Diff::CellClearFormatting {
+                sheet,
+                row,
+                column,
+                old_style: Box::new(Some(old_style)),
+            });
+        }
+        self.push_diff_list(diff_list);
+        Ok(())
+    }
+
     /// Removes cells styles and formatting, but keeps the content
     ///
     /// See also:
@@ -1937,6 +1971,13 @@ impl<'a> UserModel<'a> {
     pub fn range_clear_formatting(&mut self, range: &Area) -> Result<(), String> {
         let sheet = range.sheet;
         let mut diff_list = Vec::new();
+        if range.row == 1
+            && range.height == LAST_ROW
+            && range.column == 1
+            && range.width == LAST_COLUMN
+        {
+            return self.clear_sheet_formatting(sheet);
+        }
         if range.row == 1 && range.height == LAST_ROW {
             let styles = vec![None; range.width.max(0) as usize];
             diff_list.push(self.set_column_styles(sheet, range.column, styles)?);

@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used)]
 
-use crate::constants::LAST_ROW;
+use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::types::Area;
 use crate::test::user_model::util::new_empty_user_model;
-use crate::types::Col;
+use crate::types::{Col, Style};
 use crate::{BorderArea, UserModel};
 
 const COLUMNS: i32 = 12;
@@ -210,4 +210,52 @@ fn every_format_keeps_the_sizes_and_its_undo_gives_back_the_entries() {
             assert_eq!(&columns_of(&model), state, "run {run}: redo");
         }
     }
+}
+
+#[test]
+fn clearing_the_formats_of_a_sheet_makes_no_cells() {
+    let sheet = whole_columns(1, LAST_COLUMN);
+    let row_5 = Area {
+        sheet: 0,
+        row: 5,
+        column: 1,
+        width: LAST_COLUMN,
+        height: 1,
+    };
+    let c2 = Area {
+        sheet: 0,
+        row: 2,
+        column: 3,
+        width: 1,
+        height: 1,
+    };
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 1, 1, "1").unwrap();
+    model.set_user_input(0, 5, 2, "5").unwrap();
+    model.set_rows_height(0, 5, 5, 40.0).unwrap();
+    apply(&mut model, Edit::Bold, &row_5);
+    apply(&mut model, Edit::Bold, &whole_columns(2, 3));
+    apply(&mut model, Edit::Bold, &c2);
+    let formatted = model.model.workbook.worksheets[0].clone();
+
+    model.range_clear_formatting(&sheet).unwrap();
+    let cleared = model.model.workbook.worksheets[0].clone();
+    assert_eq!(
+        cleared.sheet_data.iter().count(),
+        formatted.sheet_data.iter().count()
+    );
+    for (row, column) in [(1, 1), (2, 3), (5, 1), (5, 2), (5, LAST_COLUMN), (9, 2)] {
+        assert_eq!(
+            model.model.get_style_for_cell(0, row, column).unwrap(),
+            Style::default(),
+            "row {row}, column {column}"
+        );
+    }
+    assert_eq!(model.get_formatted_cell_value(0, 5, 2).unwrap(), "5");
+    assert_eq!(model.get_row_height(0, 5).unwrap(), 40.0);
+
+    model.undo().unwrap();
+    assert_eq!(model.model.workbook.worksheets[0], formatted);
+    model.redo().unwrap();
+    assert_eq!(model.model.workbook.worksheets[0], cleared);
 }
