@@ -1,4 +1,7 @@
-# Notes on cells (issue #1115), round 1
+# Notes on cells (issue #1115)
+
+**Chosen by the maintainer on 2026-12-31: direction 1, Tarjeta, with its red triangle.** Directions 2 and 3 stay in the
+page only as a record.
 
 `Main.html` is one interactive page: no network, Spanish strings, colours from `calm.rs`, `paint.rs` and the
 stock theme. The switch above the window changes direction and theme (also `Alt+1` to `Alt+3` and `Alt+T`, which
@@ -73,8 +76,12 @@ No direction has a title bar, buttons, resize handles or an arrow line. Card: 28
 The resting card line (`hairline_strong`, 1.61 dark, 1.66 light) is under 3, as in every calm popover: decoration only.
 Not colour alone: note and error differ by corner; the mark is also said in the cell's description.
 
-## Not decided
-- The author Zenkai writes in a new note (none, the Windows user name, a setting), and whether to show it.
-- Editing a note with bold or coloured text: keep the style, or warn that it becomes plain.
-- Notes Excel keeps always visible: here they show on hover only and the file keeps the flag. `Show/Hide note`,
-  a list of notes, Notes in Paste special, a click on a card to edit it and replying to comments are not drawn.
+## Decided with the direction
+- Esc, Tab and a click elsewhere save; `Ctrl+Z` takes it back.
+- A new note has no author. The author of a note that comes from Excel is shown small and grey.
+- Threaded comments of Excel 365 are shown read-only.
+- Notes that Excel keeps always visible show on hover only, and the file keeps the flag.
+- Before editing a note with bold or coloured text, Zenkai warns that it becomes plain.
+
+## Not drawn, for later
+`Show/Hide note`, a list of notes, Notes in Paste special, a click on a card to edit it, replying to comments.
