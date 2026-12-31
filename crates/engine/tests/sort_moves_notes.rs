@@ -3,7 +3,7 @@
 // the rows end, the cell it names must hold that text.
 #![allow(clippy::unwrap_used)]
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
@@ -647,14 +647,15 @@ fn six_cities_on_one_page() -> Sheet {
     sheet
 }
 
+fn with_foreign_shape(path: &Path) {
+    edit_part(path, DRAWING, |vml| {
+        vml.replace("</xml>", r#"<v:rect id="other"></v:rect></xml>"#)
+    });
+}
+
 #[test]
 fn a_sort_is_refused_when_the_notes_cannot_be_moved() {
-    let foreign_shape = |path: &Path| {
-        edit_part(path, DRAWING, |vml| {
-            vml.replace("</xml>", r#"<v:rect id="other"></v:rect></xml>"#)
-        });
-    };
-    assert_refused(&six_cities_on_one_page(), foreign_shape, |error| {
+    assert_refused(&six_cities_on_one_page(), with_foreign_shape, |error| {
         matches!(error, EngineError::NotesCannotMove)
     });
 }
@@ -901,23 +902,468 @@ fn inserted_rows_and_sorts_undo_in_turn() {
     check(&book);
 }
 
-#[derive(Clone, Copy, Debug)]
+// More rows than a save writes again for a small edit, so it copies the rest of the sheet's part
+// from the file. The last column holds the same in every row.
+fn thousand_records(carried: Vec<(CellPos, Kind)>) -> Sheet {
+    let rows = (1..=1000).map(|row| {
+        vec![
+            (2000 - row).to_string(),
+            format!("name{row}"),
+            format!("page{row}"),
+            "same".to_string(),
+        ]
+    });
+    Sheet {
+        rows: rows.collect(),
+        carried,
+        beside: Beside::Nothing,
+    }
+}
+
+const FOREIGN: &str = r#"<other:mark xmlns:other="urn:example:other"/>"#;
+
+// Zenkai does not hold an element with one of another namespace in it.
+fn with_foreign_links(path: &Path) {
+    edit_part(path, SHEET_PART, |xml| {
+        assert!(xml.contains("</hyperlinks>"));
+        xml.replace("</hyperlinks>", &format!("{FOREIGN}</hyperlinks>"))
+    });
+}
+
+fn with_foreign_drawing(path: &Path) {
+    edit_part(path, SHEET_PART, |xml| {
+        let start = xml.find("<legacyDrawing ").unwrap();
+        let end = start + xml[start..].find("/>").unwrap();
+        format!(
+            "{}>{FOREIGN}</legacyDrawing>{}",
+            &xml[..end],
+            &xml[end + 2..]
+        )
+    });
+}
+
+fn sort_a_few(book: &mut Workbook) -> Result<(), EngineError> {
+    book.sort(SHEET, range("A3:D10"), col("A"), false)
+}
+
+// The file has notes or links on some cells and the workbook does not hold them. A save after a
+// small edit copies them where they are, so no row may move under them.
+fn assert_refused_beside_unread(
+    carried: Vec<(CellPos, Kind)>,
+    edit: impl Fn(&Path),
+    expected: impl Fn(&EngineError) -> bool,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.xlsx");
+    let sheet = thousand_records(carried);
+    let (mut book, _) = opened_with(&sheet, dir.path(), edit);
+    let depth = book.undo_depth();
+    let refusals = [
+        sort_a_few(&mut book),
+        // Nothing tells which cells they are on, so the whole sheet is refused.
+        book.sort(SHEET, range("A500:D505"), col("A"), false),
+        book.remove_duplicate_rows(SHEET, range("A3:D10"), HeaderRow::Absent, &[col("D")])
+            .map(|_| ()),
+    ];
+    for refusal in refusals {
+        let error = refusal.unwrap_err();
+        assert!(expected(&error), "{error}");
+    }
+    assert_eq!(book.undo_depth(), depth);
+    book.sort(SHEET, range("A3:D10"), col("A"), true).unwrap();
+    assert_eq!(book.undo_depth(), depth);
+    book.set_input(SHEET, at("A5"), "7").unwrap();
+    let saved = save(&book, &path);
+    assert!(part(&saved.bytes, SHEET_PART).contains(FOREIGN));
+    assert_beside(&book, &saved, &sheet.labels(), &path);
+}
+
+#[test]
+fn a_sort_is_refused_beside_notes_that_went_with_unread_links() {
+    let carried = vec![(at("B4"), Kind::Note), (at("C6"), Kind::WebLink)];
+    assert_refused_beside_unread(carried, with_foreign_links, |error| {
+        matches!(error, EngineError::NotesCannotMove)
+    });
+}
+
+#[test]
+fn a_sort_is_refused_beside_notes_whose_drawing_is_not_read() {
+    let carried = vec![(at("B4"), Kind::Note), (at("B7"), Kind::Thread)];
+    assert_refused_beside_unread(carried, with_foreign_drawing, |error| {
+        matches!(error, EngineError::NotesCannotMove)
+    });
+}
+
+#[test]
+fn a_sort_is_refused_beside_unread_links() {
+    for kind in [Kind::WebLink, Kind::PlaceLink] {
+        let carried = vec![(at("C4"), kind), (at("C6"), kind)];
+        assert_refused_beside_unread(carried, with_foreign_links, |error| {
+            matches!(error, EngineError::LinksCannotMove)
+        });
+    }
+}
+
+fn assert_left_out(saved: &Saved, kinds: &[Unsupported]) {
+    for kind in kinds {
+        assert!(saved.dropped.contains(kind), "{:?}", saved.dropped);
+    }
+    let sheet = part(&saved.bytes, SHEET_PART);
+    assert!(!sheet.contains("<hyperlink"), "{sheet}");
+    assert!(!sheet.contains("<legacyDrawing"), "{sheet}");
+}
+
+// The save after an inserted row writes every row, leaves out what the workbook does not hold
+// and says so. Until then an undo makes the sheet equal to the file, which a save copies whole.
+#[test]
+fn unread_notes_and_links_do_not_stop_a_sort_once_a_save_leaves_them_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.xlsx");
+    let carried = vec![(at("B4"), Kind::Note), (at("C6"), Kind::WebLink)];
+    let sheet = thousand_records(carried);
+    let (mut book, _) = opened_with(&sheet, dir.path(), with_foreign_links);
+    assert!(sort_a_few(&mut book).is_err());
+    book.insert_rows(SHEET, at("A500").row, 1).unwrap();
+    assert!(sort_a_few(&mut book).is_err());
+    book.undo().unwrap();
+    assert!(sort_a_few(&mut book).is_err());
+    book.redo().unwrap();
+    assert!(sort_a_few(&mut book).is_err());
+    let saved = save(&book, &path);
+    assert_left_out(&saved, &[Unsupported::Comments, Unsupported::Hyperlinks]);
+
+    sort_a_few(&mut book).unwrap();
+    book.undo().unwrap();
+    book.undo().unwrap();
+    sort_a_few(&mut book).unwrap();
+    book.set_input(SHEET, at("A5"), "7").unwrap();
+    let again = save(&book, &path);
+    assert!(again.dropped.is_empty(), "{:?}", again.dropped);
+    assert_left_out(&again, &[]);
+}
+
+type SourceEdit = fn(&Path);
+
+// Undone, the edit changed nothing, so the save copies the sheet with all the workbook does not
+// hold of it, and a sort would still part that from its cells.
+fn assert_undone_whole(edit: impl Fn(&mut Workbook)) {
+    let notes = vec![(at("B4"), Kind::Note), (at("B7"), Kind::Thread)];
+    let both = vec![(at("B4"), Kind::Note), (at("C6"), Kind::WebLink)];
+    let places = vec![(at("C6"), Kind::PlaceLink)];
+    let sources: [(_, SourceEdit); 4] = [
+        (both.clone(), with_foreign_links),
+        (both, with_foreign_shape),
+        (notes, with_foreign_drawing),
+        (places, with_foreign_links),
+    ];
+    for (carried, unread) in sources {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.xlsx");
+        let (mut book, original) = opened_with(&thousand_records(carried), dir.path(), unread);
+        let of_sheet = |bytes: &[u8]| {
+            let mut parts = entries(bytes);
+            parts.retain(|(name, _)| {
+                [SHEET_PART, SHEET_RELS, COMMENTS, DRAWING, THREADED].contains(&name.as_str())
+            });
+            parts.sort();
+            parts
+        };
+        let check = |book: &Workbook| {
+            let saved = save(book, &path);
+            assert!(saved.dropped.is_empty(), "{:?}", saved.dropped);
+            assert!(of_sheet(&saved.bytes) == of_sheet(&original));
+        };
+        edit(&mut book);
+        book.undo().unwrap();
+        check(&book);
+        assert!(sort_a_few(&mut book).is_err());
+        book.redo().unwrap();
+        book.undo().unwrap();
+        assert!(sort_a_few(&mut book).is_err());
+        check(&book);
+    }
+}
+
+#[test]
+fn an_undone_inserted_row_leaves_what_is_not_read_as_it_was() {
+    assert_undone_whole(|book| book.insert_rows(SHEET, at("A2").row, 1).unwrap());
+}
+
+#[test]
+fn an_undone_deleted_row_leaves_what_is_not_read_as_it_was() {
+    assert_undone_whole(|book| book.delete_rows(SHEET, at("A2").row, 1).unwrap());
+}
+
+#[test]
+fn an_undone_inserted_column_leaves_what_is_not_read_as_it_was() {
+    assert_undone_whole(|book| book.insert_columns(SHEET, col("B"), 1).unwrap());
+}
+
+#[test]
+fn an_undone_deleted_column_leaves_what_is_not_read_as_it_was() {
+    assert_undone_whole(|book| book.delete_columns(SHEET, col("A"), 1).unwrap());
+}
+
+// Below the last row nothing moves, so a save copies the sheet with what is not read of it.
+#[test]
+fn a_row_inserted_below_the_cells_still_leaves_a_sort_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.xlsx");
+    let sheet = thousand_records(vec![(at("B4"), Kind::Note), (at("C6"), Kind::WebLink)]);
+    let (mut book, _) = opened_with(&sheet, dir.path(), with_foreign_links);
+    book.insert_rows(SHEET, at("A2000").row, 1).unwrap();
+    for _ in 0..2 {
+        assert!(sort_a_few(&mut book).is_err());
+        assert_beside(&book, &save(&book, &path), &sheet.labels(), &path);
+    }
+}
+
+// The oldest steps go once the history is full, and what followed their rows goes with them.
+#[test]
+fn a_sort_the_history_dropped_leaves_them_beside_their_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.xlsx");
+    let sheet = five_records();
+    let mut book = opened(&sheet, dir.path());
+    let sort = |book: &mut Workbook, descending: bool| {
+        book.sort(SHEET, range("A1:C5"), col("A"), descending)
+            .unwrap();
+    };
+    let check = |book: &Workbook, first: &str| {
+        assert_eq!(book.input(SHEET, at("B1")), first);
+        assert_beside(book, &save(book, &path), &sheet.labels(), &path);
+    };
+    // Only the newest step stays.
+    book.limit_undo_history(1);
+    sort(&mut book, false);
+    sort(&mut book, true);
+    check(&book, "ana");
+    assert!(book.dropped_undo_steps() > 0);
+    book.undo().unwrap();
+    check(&book, "eva");
+    assert!(!book.can_undo());
+    book.undo().unwrap();
+    check(&book, "eva");
+    book.redo().unwrap();
+    check(&book, "ana");
+    book.set_input(SHEET, at("F1"), "typed").unwrap();
+    book.undo().unwrap();
+    assert!(!book.can_undo());
+    book.undo().unwrap();
+    check(&book, "ana");
+}
+
+#[test]
+fn unread_links_a_save_left_out_do_not_stop_a_sort() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.xlsx");
+    let mut sheet = five_records();
+    sheet.carried = vec![(at("C2"), Kind::PlaceLink)];
+    let (mut book, _) = opened_with(&sheet, dir.path(), with_foreign_links);
+    let sorted = |book: &mut Workbook| book.sort(SHEET, range("A1:C5"), col("A"), false);
+    assert!(sorted(&mut book).is_err());
+    book.set_input(SHEET, at("F1"), "typed").unwrap();
+    assert!(sorted(&mut book).is_err());
+    assert_left_out(&save(&book, &path), &[Unsupported::Hyperlinks]);
+    sorted(&mut book).unwrap();
+    assert_eq!(book.input(SHEET, at("C4")), "home2");
+}
+
+#[test]
+fn what_an_inserted_row_dropped_moves_again_once_that_is_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.xlsx");
+    let sheet = thousand_records(vec![(at("B4"), Kind::Note), (at("C6"), Kind::WebLink)]);
+    let (mut book, _) = opened_with(&sheet, dir.path(), |_| ());
+    book.insert_rows(SHEET, at("A500").row, 1).unwrap();
+    sort_a_few(&mut book).unwrap();
+    book.undo().unwrap();
+    book.undo().unwrap();
+    sort_a_few(&mut book).unwrap();
+    assert_beside(&book, &save(&book, &path), &sheet.labels(), &path);
+}
+
+#[test]
+fn a_sort_of_a_few_rows_of_many_takes_them_along() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.xlsx");
+    let sheet = thousand_records(vec![
+        (at("B4"), Kind::Note),
+        (at("B7"), Kind::Thread),
+        (at("B900"), Kind::Note),
+        (at("C6"), Kind::WebLink),
+        (at("C8"), Kind::PlaceLink),
+        (at("C800"), Kind::WebLink),
+    ]);
+    let (mut book, _) = opened_with(&sheet, dir.path(), |_| ());
+    let check = |book: &Workbook| {
+        let saved = save(book, &path);
+        assert_beside(book, &saved, &sheet.labels(), &path);
+        let places: HashSet<String> = carried_in(&saved.bytes)
+            .into_iter()
+            .map(|(_, pos, _)| pos.to_string())
+            .collect();
+        assert!(places.contains("B900") && places.contains("C800"));
+        places
+    };
+    sort_a_few(&mut book).unwrap();
+    assert_eq!(book.input(SHEET, at("B3")), "name10");
+    let sorted = check(&book);
+    for place in ["B9", "B6", "C7", "C5"] {
+        assert!(sorted.contains(place), "{sorted:?}");
+    }
+    // Only some rows change now, and the rest is copied from the sorted file.
+    book.set_input(SHEET, at("F400"), "typed").unwrap();
+    assert_eq!(check(&book), sorted);
+    for _ in 0..2 {
+        book.undo().unwrap();
+        check(&book);
+    }
+    book.redo().unwrap();
+    assert_eq!(check(&book), sorted);
+}
+
+// `change` is one step of the sheets, after a sort and before its undo.
+fn assert_undone_around(change: impl Fn(&mut Workbook)) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.xlsx");
+    let sheet = five_records();
+    let mut book = opened(&sheet, dir.path());
+    book.add_sheet().unwrap();
+    let check = |book: &Workbook, first: &str| {
+        assert_eq!(book.input(SHEET, at("B1")), first);
+        assert_beside(book, &save(book, &path), &sheet.labels(), &path);
+    };
+    book.sort(SHEET, range("A1:C5"), col("A"), false).unwrap();
+    change(&mut book);
+    book.undo().unwrap();
+    check(&book, "eva");
+    book.redo().unwrap();
+    book.undo().unwrap();
+    book.undo().unwrap();
+    check(&book, "ana");
+    book.redo().unwrap();
+    check(&book, "eva");
+}
+
+#[test]
+fn a_sort_is_undone_after_a_renamed_sheet() {
+    assert_undone_around(|book| book.rename_sheet(SHEET, "Renamed").unwrap());
+}
+
+#[test]
+fn a_sort_is_undone_after_a_deleted_sheet() {
+    assert_undone_around(|book| book.delete_sheet(SHEET).unwrap());
+}
+
+#[test]
+fn a_sort_is_undone_after_a_duplicated_sheet() {
+    assert_undone_around(|book| {
+        book.duplicate_sheet(SHEET).unwrap();
+        // The copy holds no notes and no links.
+        book.sort(SheetId(1), range("A1:C5"), col("A"), true)
+            .unwrap();
+        book.undo().unwrap();
+    });
+}
+
+#[test]
+fn a_renamed_sheet_is_saved_with_what_a_sort_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.xlsx");
+    let sheet = five_records();
+    let mut book = opened(&sheet, dir.path());
+    book.sort(SHEET, range("A1:C5"), col("A"), false).unwrap();
+    book.rename_sheet(SHEET, "Renamed").unwrap();
+    let check = |book: &Workbook, name: &str| {
+        let saved = save(book, &path);
+        assert_beside(book, &saved, &sheet.labels(), &path);
+        let location = format!(r#"location="{name}!A1""#);
+        assert!(part(&saved.bytes, SHEET_PART).contains(&location));
+    };
+    check(&book, "Renamed");
+    book.undo().unwrap();
+    check(&book, "Sheet1");
+    book.undo().unwrap();
+    check(&book, "Sheet1");
+}
+
+// The undo of a sort gives back the elements of the sheet as they were, its ignored errors among
+// them, which have an undo of their own.
+#[test]
+fn the_undo_of_a_sort_keeps_the_ignored_errors_of_every_other_step() {
+    for (area, moved_to) in [("A1:C5", "F2"), ("A1:F5", "F4")] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.xlsx");
+        let sheet = five_records();
+        let mut book = opened(&sheet, dir.path());
+        book.set_input(SHEET, at("F1"), "'5").unwrap();
+        book.set_input(SHEET, at("F2"), "'6").unwrap();
+        book.ignore_number_text(SHEET, &[at("F1")], true).unwrap();
+        book.sort(SHEET, range(area), col("A"), false).unwrap();
+        let after_sort = book.number_text_ignored(SHEET, at("F1"));
+        assert_eq!(after_sort, area == "A1:C5");
+        assert_eq!(
+            book.ignore_number_text(SHEET, &[at(moved_to)], true)
+                .unwrap(),
+            1
+        );
+        let check = |book: &Workbook, expected: [bool; 3]| {
+            assert_beside(book, &save(book, &path), &sheet.labels(), &path);
+            let reopened = open_xlsx(&path).unwrap().workbook;
+            for book in [book, &reopened] {
+                let ignored = ["F1", "F2", "F4"].map(|a1| book.number_text_ignored(SHEET, at(a1)));
+                assert_eq!(ignored, expected, "{area}");
+            }
+        };
+        let both = [after_sort, moved_to == "F2", moved_to == "F4"];
+        check(&book, both);
+        while book.input(SHEET, at("B1")) != "ana" {
+            book.undo().unwrap();
+        }
+        check(&book, [true, false, false]);
+        book.redo().unwrap();
+        check(&book, [after_sort, false, false]);
+        book.redo().unwrap();
+        check(&book, both);
+        while book.input(SHEET, at("B1")) != "ana" {
+            book.undo().unwrap();
+        }
+        // An ignore after the undo is newer than the sort.
+        book.ignore_number_text(SHEET, &[at("F2")], true).unwrap();
+        assert!(!book.can_redo());
+        check(&book, [true, true, false]);
+    }
+}
+
+#[derive(Clone, Debug)]
 enum Step {
     // The first and last row and column, and the direction.
     Sort((u32, u32), (u16, u16), bool),
     RemoveDuplicates((u32, u32), (u16, u16)),
+    // Shows only the records of these keys.
+    Filter(Vec<u32>),
+    SortFilter(u16, bool),
+    // Only where nothing but notes is on the cells: Zenkai drops links with an inserted row.
+    Insert(u32, u32),
     Undo,
     Redo,
     Save,
 }
 
+const MOST_ROWS: u32 = 60;
+
 fn step() -> impl Strategy<Value = Step> {
-    let rows = (0u32..14, 0u32..14);
+    let rows = (0..MOST_ROWS, 0..MOST_ROWS);
     let columns = (0u16..COLUMNS, 0u16..COLUMNS);
     prop_oneof![
         4 => (rows.clone(), columns.clone(), any::<bool>())
             .prop_map(|(rows, columns, descending)| Step::Sort(rows, columns, descending)),
         1 => (rows, columns).prop_map(|(rows, columns)| Step::RemoveDuplicates(rows, columns)),
+        1 => prop::collection::vec(0u32..5, 1..4).prop_map(Step::Filter),
+        1 => (0u16..COLUMNS, any::<bool>())
+            .prop_map(|(column, descending)| Step::SortFilter(column, descending)),
+        1 => (0..MOST_ROWS, 1u32..4).prop_map(|(row, count)| Step::Insert(row, count)),
         2 => Just(Step::Undo),
         1 => Just(Step::Redo),
         1 => Just(Step::Save),
@@ -933,9 +1379,8 @@ fn kind() -> impl Strategy<Value = Kind> {
     ]
 }
 
-// The text of each cell the source had something on that is still in the workbook.
-fn left_of(book: &Workbook, sheet: &Sheet) -> BTreeSet<(Kind, String)> {
-    let rows = u32::try_from(sheet.rows.len()).unwrap();
+// The text of each cell the source had something on that is still in the first `rows` rows.
+fn left_of(book: &Workbook, sheet: &Sheet, rows: u32) -> BTreeSet<(Kind, String)> {
     let texts: BTreeSet<String> = (0..rows)
         .flat_map(|row| (0..COLUMNS).map(move |column| cell(row, column)))
         .map(|pos| book.input(SHEET, pos))
@@ -950,8 +1395,12 @@ proptest! {
 
     #[test]
     fn records_notes_and_links_stay_together(
-        keys in prop::collection::vec(0u32..5, 2..14),
-        carried in prop::collection::btree_map((0u32..14, 1u16..COLUMNS), kind(), 1..8),
+        keys in prop_oneof![
+            3 => prop::collection::vec(0u32..5, 2..14),
+            1 => prop::collection::vec(0u32..5, 17..MOST_ROWS as usize),
+        ],
+        carried in prop::collection::btree_map((0..MOST_ROWS, 1u16..COLUMNS), kind(), 1..8),
+        only_notes in any::<bool>(),
         steps in prop::collection::vec(step(), 1..10),
     ) {
         let rows: Vec<Vec<String>> = keys
@@ -964,22 +1413,32 @@ proptest! {
             })
             .collect();
         let count = u32::try_from(rows.len()).unwrap();
-        let carried: Vec<(CellPos, Kind)> = carried
+        let carried: BTreeMap<(u32, u16), Kind> = carried
             .into_iter()
-            .filter(|((row, _), _)| *row < count)
+            .map(|((row, column), kind)| {
+                let kind = match kind {
+                    Kind::WebLink if only_notes => Kind::Note,
+                    Kind::PlaceLink if only_notes => Kind::Thread,
+                    kind => kind,
+                };
+                ((row % count, column), kind)
+            })
+            .collect();
+        let carried = carried
+            .into_iter()
             .map(|((row, column), kind)| (cell(row, column), kind))
             .collect();
-        prop_assume!(!carried.is_empty());
         let sheet = Sheet { rows, carried, beside: Beside::Nothing };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         let mut book = opened(&sheet, dir.path());
         let area = |rows: (u32, u32), columns: (u16, u16)| {
             Range::new(
-                cell(rows.0.min(count - 1), columns.0),
-                cell(rows.1.min(count - 1), columns.1),
+                cell(rows.0 % count, columns.0),
+                cell(rows.1 % count, columns.1),
             )
         };
+        let mut most_rows = count;
         for step in steps {
             match step {
                 Step::Sort(rows, columns, descending) => {
@@ -991,10 +1450,34 @@ proptest! {
                     book.remove_duplicate_rows(SHEET, area, HeaderRow::Absent, &[area.start.col])
                         .unwrap();
                 }
+                Step::Filter(keys) => {
+                    if book.auto_filter(SHEET).is_none() {
+                        book.toggle_auto_filter(SHEET, area((0, count - 1), (0, COLUMNS - 1)))
+                            .unwrap();
+                    }
+                    let shown = ShownValues {
+                        values: keys.iter().map(u32::to_string).collect(),
+                        blanks: false,
+                    };
+                    book.set_column_filter(SHEET, col("A"), Some(shown)).unwrap();
+                }
+                Step::SortFilter(column, descending) => {
+                    if book.auto_filter(SHEET).is_some() {
+                        book.sort_filter(SHEET, cell(0, column).col, descending)
+                            .unwrap();
+                    }
+                }
+                Step::Insert(row, inserted) => {
+                    if only_notes {
+                        book.insert_rows(SHEET, cell(row % count, 0).row, inserted)
+                            .unwrap();
+                        most_rows += inserted;
+                    }
+                }
                 Step::Undo => book.undo().unwrap(),
                 Step::Redo => book.redo().unwrap(),
                 Step::Save => {
-                    let expected = left_of(&book, &sheet);
+                    let expected = left_of(&book, &sheet, most_rows);
                     assert_beside(&book, &save(&book, &path), &expected, &path);
                 }
             }

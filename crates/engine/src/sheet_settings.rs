@@ -30,7 +30,8 @@ use crate::model::HistoryStep;
 use crate::row_moves::RowMoves;
 use crate::saved::Remains;
 use crate::sheet_elements::{
-    ElementBudget, Elements, Followed, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML, holder_after_rules,
+    CopiedAround, ElementBudget, Elements, Followed, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML,
+    holder_after_rules,
 };
 use crate::sheet_zoom::zoom_of;
 use crate::table_cells::{TablesAsCells, defined_tables};
@@ -1134,9 +1135,10 @@ impl Carried {
         &self,
         sheet_id: u32,
         moves: &RowMoves,
+        copied: CopiedAround,
     ) -> Result<Option<Followed>, EngineError> {
         match self.get(sheet_id) {
-            Some(settings) => settings.elements.following_rows(moves),
+            Some(settings) => settings.elements.following_rows(moves, copied),
             None => Ok(None),
         }
     }

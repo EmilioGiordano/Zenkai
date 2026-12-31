@@ -21,7 +21,7 @@ use crate::fingerprint::{
 use crate::held::Held;
 use crate::replaced_errors::{ReplacedErrors, StoredErrors};
 use crate::save::ModelData;
-use crate::sheet_elements::Relationships;
+use crate::sheet_elements::{CopiedAround, Relationships};
 use crate::sheet_settings::{Carried, CopySource};
 use crate::sheet_zoom::sheet_zooms;
 use crate::style_growth::StylesBase;
@@ -237,6 +237,16 @@ impl Contents {
         }
         let found = origins.iter().flatten().collect::<HashSet<_>>().len();
         (found == places.len()).then_some(origins)
+    }
+
+    pub(crate) fn copied_around(&self, id: u32) -> CopiedAround {
+        let Some(place) = self.sheet_ids.iter().position(|own| *own == id) else {
+            return CopiedAround::default();
+        };
+        CopiedAround {
+            notes: self.remains.get(place) == Some(&Remains::All),
+            links: self.held.has_element(place, Unsupported::Hyperlinks),
+        }
     }
 
     // The ids of the sheets of the file that another sheet of `book` has now: the next one added

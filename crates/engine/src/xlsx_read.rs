@@ -318,9 +318,9 @@ fn read_streaming(
         .iter()
         .filter_map(|&index| opened.layout.worksheets.get(index));
     found.extend(cut.map(|part| (part.clone(), Unsupported::ExcessConditionalFormats)));
-    let held = Held::of(&found, &opened.layout);
+    let mut held = Held::of(&found, &opened.layout);
     let mut budget = ElementBudget::workbook();
-    let settings = opened
+    let settings: Vec<SheetSettings> = opened
         .sheet_configs
         .iter()
         .zip(&opened.layout.sheet_links)
@@ -337,6 +337,11 @@ fn read_streaming(
             Ok(settings)
         })
         .collect::<Result<_, ReadError>>()?;
+    for (index, settings) in settings.iter().enumerate() {
+        if settings.elements.links_unread() {
+            held.element_found(index, Unsupported::Hyperlinks);
+        }
+    }
     let unsupported = kinds(&found);
     let links = match unsupported.contains(&Unsupported::ExternalLinks) {
         true => {
