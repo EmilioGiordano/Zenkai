@@ -87,9 +87,21 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
             sheet_id,
         })
     }
+    // A window that names no tab has the first one in front.
+    let active_tab = doc
+        .root_element()
+        .children()
+        .filter(|n| n.has_tag_name("bookViews"))
+        .flat_map(|views| views.children())
+        .find(|n| n.has_tag_name("workbookView"))
+        .and_then(|view| {
+            let place = view.attribute("activeTab").unwrap_or("0");
+            place.trim().parse().ok()
+        });
     // read the relationships file
     Ok(WorkbookXML {
         worksheets: sheets,
+        active_tab,
         defined_names,
         date_system,
         calculation: load_calculation(&doc),

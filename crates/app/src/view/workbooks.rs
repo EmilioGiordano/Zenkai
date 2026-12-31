@@ -301,6 +301,9 @@ impl Workspace {
     ) -> WorkbookId {
         self.park_active(window, cx);
         let id = self.documents.open(workbook, path, unsupported);
+        if let Some(document) = self.documents.get_mut(id) {
+            document.show_selected_sheet();
+        }
         self.refuse_orphaned_agent_change(window, cx);
         self.present_active(window, cx);
         if self

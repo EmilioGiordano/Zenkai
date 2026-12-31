@@ -848,6 +848,13 @@ impl Document {
         }
     }
 
+    pub fn show_selected_sheet(&mut self) {
+        let selected = self.workbook().map(|workbook| workbook.selected_sheet());
+        if let Some(sheet) = selected.filter(|sheet| self.is_shown(*sheet)) {
+            self.sheet = sheet;
+        }
+    }
+
     // What a save writes as the active tab is the sheet the user is on; best effort, as a
     // busy workbook is written next time.
     pub fn select_in_engine(&self) {
