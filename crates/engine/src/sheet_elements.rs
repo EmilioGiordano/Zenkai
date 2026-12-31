@@ -1677,9 +1677,9 @@ mod tests {
     };
 
     use super::{
-        ElementBudget, Elements, MAX_ELEMENT_BYTES, MAX_WORKBOOK_ELEMENT_BYTES, Place,
-        Relationships, Unbuildable, attribute_entity, cell_position, is_literal, push_escaped,
-        sheet_named,
+        CopiedAround, ElementBudget, Elements, MAX_ELEMENT_BYTES, MAX_WORKBOOK_ELEMENT_BYTES,
+        Place, Relationships, Unbuildable, attribute_entity, cell_position, is_literal,
+        push_escaped, sheet_named,
     };
     use crate::data_validations::{
         ChangedElement, SheetChange, SheetChangeHistory, SheetEdit, VALIDATIONS,
