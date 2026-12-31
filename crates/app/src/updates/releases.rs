@@ -13,8 +13,6 @@ const MAX_RELEASES: usize = 100;
 #[error("the response is not a list of releases")]
 pub struct NotAReleaseList;
 
-// `newest` is the best stable version in the list; `notes` keeps the versions above the
-// installed one, which are the ones the What's new tab shows.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Releases {
     pub newest: Option<Version>,
@@ -23,9 +21,8 @@ pub struct Releases {
 
 // A stream over the first MAX_RELEASES elements; one element that is not a release is
 // skipped so it cannot hide a newer one.
-pub fn parse(body: &[u8], installed: Version) -> Result<Releases, NotAReleaseList> {
+pub fn parse(body: &[u8]) -> Result<Releases, NotAReleaseList> {
     let mut scan = Scan {
-        installed,
         newest: None,
         found: Vec::new(),
         seen: 0,
@@ -43,7 +40,6 @@ pub fn parse(body: &[u8], installed: Version) -> Result<Releases, NotAReleaseLis
 }
 
 struct Scan {
-    installed: Version,
     newest: Option<Version>,
     found: Vec<Note>,
     seen: usize,
@@ -53,9 +49,7 @@ struct Scan {
 impl Scan {
     fn take(&mut self, note: Note) {
         self.newest = self.newest.max(Some(note.version));
-        if note.version > self.installed {
-            self.found.push(note);
-        }
+        self.found.push(note);
     }
 
     fn finish(self) -> Releases {
@@ -331,14 +325,14 @@ mod tests {
     }
 
     fn newest(body: &[u8]) -> Result<Option<Version>, NotAReleaseList> {
-        parse(body, version("0.0.0")).map(|releases| releases.newest)
+        parse(body).map(|releases| releases.newest)
     }
 
-    fn listed(body: &[u8], installed: &str) -> Vec<(String, Option<String>)> {
-        parse(body, version(installed))
+    fn listed(body: &[u8]) -> Vec<(String, Option<String>)> {
+        parse(body)
             .unwrap()
             .notes
-            .newer_than(version("0.0.0"))
+            .iter()
             .map(|note| (note.version.to_string(), note.body.clone()))
             .collect()
     }
@@ -429,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn the_notes_are_those_above_the_installed_version_newest_first() {
+    fn the_notes_are_kept_newest_first_including_installed_and_earlier() {
         let body = br#"[
             {"tag_name":"v0.1.1","published_at":"2026-11-20T09:00:00Z","body":"one"},
             {"tag_name":"v0.1.3","published_at":"2026-12-04T09:00:00Z","body":"three"},
@@ -437,22 +431,26 @@ mod tests {
             {"tag_name":"v0.1.2","body":"two"}
         ]"#;
         assert_eq!(
-            listed(body, "0.1.0"),
+            listed(body),
             [
                 ("0.1.3".to_owned(), Some("three".to_owned())),
                 ("0.1.2".to_owned(), Some("two".to_owned())),
                 ("0.1.1".to_owned(), Some("one".to_owned())),
+                ("0.1.0".to_owned(), Some("installed".to_owned())),
             ]
         );
-        let releases = parse(body, version("0.1.0")).unwrap();
-        let first = releases.notes.newer_than(version("0.0.0")).next().unwrap();
+        let releases = parse(body).unwrap();
+        let first = releases.notes.iter().next().unwrap();
         assert_eq!(first.published.unwrap().to_string(), "2026-12-04");
     }
 
     #[test]
-    fn nothing_is_kept_when_the_installed_version_is_the_newest() {
+    fn the_installed_version_is_kept_when_it_is_the_newest() {
         let body = br#"[{"tag_name":"v0.1.0","body":"installed"}]"#;
-        assert!(listed(body, "0.1.0").is_empty());
+        assert_eq!(
+            listed(body),
+            [("0.1.0".to_owned(), Some("installed".to_owned()))]
+        );
         assert_eq!(newest(body), Ok(Some(version("0.1.0"))));
     }
 
@@ -464,7 +462,7 @@ mod tests {
             {"tag_name":"v0.1.1","body":"stable"}
         ]"#;
         assert_eq!(
-            listed(body, "0.1.0"),
+            listed(body),
             [("0.1.1".to_owned(), Some("stable".to_owned()))]
         );
     }
@@ -476,7 +474,7 @@ mod tests {
         let body = format!(
             r#"[{{"tag_name":"v0.1.2","body":"{big}"}},{{"tag_name":"v0.1.1","body":"{exact}"}}]"#
         );
-        let found = listed(body.as_bytes(), "0.1.0");
+        let found = listed(body.as_bytes());
         assert_eq!(found.len(), 2);
         assert_eq!(found[0], ("0.1.2".to_owned(), None));
         assert_eq!(found[1].1.as_deref(), Some(exact.as_str()));
@@ -492,7 +490,7 @@ mod tests {
             {"tag_name":"v0.1.1"},
             {"tag_name":"v0.1.5","body":12}
         ]"#;
-        let found = listed(body, "0.1.0");
+        let found = listed(body);
         assert_eq!(found.len(), 5);
         assert!(found.iter().all(|(_, text)| text.is_none()));
     }
@@ -500,8 +498,8 @@ mod tests {
     #[test]
     fn a_date_that_is_not_one_is_left_out() {
         let body = br#"[{"tag_name":"v0.1.1","published_at":"soon","body":"a"}]"#;
-        let releases = parse(body, version("0.1.0")).unwrap();
-        let note = releases.notes.newer_than(version("0.0.0")).next().unwrap();
+        let releases = parse(body).unwrap();
+        let note = releases.notes.iter().next().unwrap();
         assert_eq!(note.published, None);
         assert_eq!(note.body.as_deref(), Some("a"));
     }
@@ -509,7 +507,7 @@ mod tests {
     #[test]
     fn escapes_in_the_text_are_decoded_and_left_for_the_filter() {
         let body = br#"[{"tag_name":"v0.1.1","body":"a\r\nb \u202e <b>c</b> \u0000"}]"#;
-        let found = listed(body, "0.1.0");
+        let found = listed(body);
         assert_eq!(
             found[0].1.as_deref(),
             Some("a\r\nb \u{202e} <b>c</b> \u{0}")
@@ -522,7 +520,7 @@ mod tests {
             .map(|patch| format!(r#"{{"tag_name":"v0.1.{patch}","body":"n"}}"#))
             .collect();
         let body = format!("[{}]", elements.join(","));
-        let found = listed(body.as_bytes(), "0.1.0");
+        let found = listed(body.as_bytes());
         assert_eq!(found.len(), MAX_NOTES);
         assert_eq!(found[0].0, "0.1.40");
     }
@@ -534,7 +532,7 @@ mod tests {
             {"tag_name":"v0.1.1","body":"second"}
         ]"#;
         assert_eq!(
-            listed(body, "0.1.0"),
+            listed(body),
             [("0.1.1".to_owned(), Some("first".to_owned()))]
         );
     }

@@ -8,7 +8,7 @@ use zenkai_grid::HighContrast;
 use crate::contrast::{composite, mix, ratio, readable};
 use crate::interface_scale::rem_px;
 
-const TEXT_CONTRAST: f32 = 4.5;
+pub(crate) const TEXT_CONTRAST: f32 = 4.5;
 const MUTED_ON_WASH_CONTRAST: f32 = 4.85;
 const LINE_CONTRAST: f32 = 3.0;
 const FOCUS_CONTRAST: f32 = 7.0;
@@ -77,7 +77,7 @@ fn halo_alpha(dark: bool) -> f32 {
 
 // `color` pulled toward `toward`, surface by surface, until it reads at `minimum(surface)`.
 // Every surface pulls the same way, so a later one never undoes an earlier one.
-fn readable_on_all(
+pub(crate) fn readable_on_all(
     color: Hsla,
     surfaces: &[Hsla],
     toward: Hsla,
@@ -165,7 +165,9 @@ impl Calm {
             ink
         } else {
             let on_wash = readable(theme.muted_foreground, wash, ink, MUTED_ON_WASH_CONTRAST);
-            readable(on_wash, popover, ink, TEXT_CONTRAST)
+            let on_popover = readable(on_wash, popover, ink, TEXT_CONTRAST);
+            // What's new writes on the fill of the window itself.
+            readable(on_popover, theme.background, ink, TEXT_CONTRAST)
         };
         let (primary_bg, primary_hover, primary_active, primary_fg) = if high_contrast {
             (
@@ -226,6 +228,15 @@ impl Calm {
         } else {
             self.primary_fg
         }
+    }
+
+    pub(crate) fn muted_on_fill(&self) -> Hsla {
+        readable(
+            self.muted_text,
+            self.secondary_active,
+            self.ink,
+            TEXT_CONTRAST,
+        )
     }
 
     // A dimmed field; high contrast keeps full strength and greys the lines and text instead.
@@ -399,8 +410,11 @@ impl Calm {
         counted(self.inset_line())
     }
 
-    // The same line for `focus_visible`, which holds it whether or not it is drawn.
+    // The same line, not counted as a ring: for a style gpui applies only while the control has
+    // the focus, and for the mark of a row.
     pub(crate) fn inset_line(&self) -> Vec<BoxShadow> {
+        #[cfg(test)]
+        crate::focus_ring::note_line_given();
         vec![layer(self.focus_border, INSET_RING_REACH).inset()]
     }
 
@@ -877,6 +891,11 @@ mod tests {
             for choice in ThemeChoice::ALL {
                 crate::theme::show(choice, cx);
                 let calm = Calm::of(cx);
+                let page = ratio(quantised(calm.muted_text), cx.theme().background);
+                assert!(
+                    page >= 4.5 - EPSILON,
+                    "{choice:?} muted text on the page {page:.2}"
+                );
                 let surfaces = [calm.dialog_bg, calm.field_bg, calm.row_wash];
                 for surface in surfaces {
                     let text = ratio(quantised(calm.muted_text), surface);
@@ -963,9 +982,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn error_text_reads_on_the_status_bar_and_on_the_selected_fill_in_every_theme(
-        cx: &mut TestAppContext,
-    ) {
+    fn error_and_muted_text_read_on_the_selected_fill_in_every_theme(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::init(cx);
@@ -982,6 +999,11 @@ mod tests {
                         "{choice:?} error on the {name} {error:.2}"
                     );
                 }
+                let muted = ratio(quantised(calm.muted_on_fill()), calm.secondary_active);
+                assert!(
+                    muted >= 4.5 - EPSILON,
+                    "{choice:?} muted on fill {muted:.2}"
+                );
             }
         });
     }

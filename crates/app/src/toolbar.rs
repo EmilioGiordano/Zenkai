@@ -4,7 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme, FocusableExt, Sizable};
+use gpui_kit::component::{ActiveTheme, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_agent::preferences::InterfaceScale;
@@ -16,7 +16,7 @@ use crate::calm::Calm;
 use crate::condfmt::menus::condfmt_menu;
 use crate::csv_preview::controls::focus_ring;
 use crate::document::StepsLeft;
-use crate::focus_ring::{keyboard_focus, keyboard_in_use};
+use crate::focus_ring::{keyboard_focus, keyboard_line};
 use crate::interface_scale::{self, rem_px};
 use crate::keymap;
 
@@ -26,17 +26,8 @@ mod overflow;
 use more_menu::{MoreState, borders_rows, more_menu, orientation_rows};
 use overflow::{Slot, drawn, moved_controls};
 
-// The component's own ring is half transparent and does not read on the bar in every theme.
-// `focus_visible` would drop the line when the mouse only moves.
 fn bar_button(id: &'static str, cx: &App) -> Button {
-    let line = Calm::of(cx).inset_line();
-    Button::new(id)
-        .ghost()
-        .compact()
-        .focus_ring(false)
-        .when(keyboard_in_use(cx), |button| {
-            button.focus(move |style| style.shadow(line))
-        })
+    keyboard_line(Button::new(id).ghost().compact(), cx)
 }
 
 // The component draws no ring on a color picker that shows an icon, and the icon fills it, so a
@@ -199,9 +190,10 @@ fn interface_size(cx: &App) -> Option<impl IntoElement> {
             .anchor(Anchor::TopRight)
             .trigger(
                 bar_button("interface-size-trigger", cx)
+                    .debug_selector(|| "interface-size".to_owned())
                     .label(t!("interface.pill", percent = percent)),
             )
-            .content(move |_, _, _| {
+            .content(move |_, _, cx| {
                 v_flex()
                     .w(rem_px(280.0))
                     .gap_2()
@@ -216,7 +208,7 @@ fn interface_size(cx: &App) -> Option<impl IntoElement> {
                                     .gap_1()
                                     .items_center()
                                     .child(
-                                        Button::new("interface-smaller")
+                                        keyboard_line(Button::new("interface-smaller"), cx)
                                             .compact()
                                             .icon(IconName::Minus)
                                             .accessibility_label(t!("interface.smaller"))
@@ -235,7 +227,7 @@ fn interface_size(cx: &App) -> Option<impl IntoElement> {
                                             .child(format!("{percent}%")),
                                     )
                                     .child(
-                                        Button::new("interface-larger")
+                                        keyboard_line(Button::new("interface-larger"), cx)
                                             .compact()
                                             .icon(IconName::Plus)
                                             .accessibility_label(t!("interface.larger"))
@@ -788,13 +780,16 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
+    use crate::focus_ring::{InputMode, take_lines_given};
     use gpui_kit::base::Selectable;
     use gpui_kit::component::button::Button;
     use gpui_kit::component::menu::PopupMenuItem;
     use gpui_kit::{Action, TestAppContext};
     use zenkai_types::{HAlign, VAlign};
 
-    use super::{aggregate_rows, horizontal_alignment, menu_items, overflow, vertical_alignment};
+    use super::{
+        aggregate_rows, bar_button, horizontal_alignment, menu_items, overflow, vertical_alignment,
+    };
     use crate::actions::{AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin};
 
     fn init(cx: &mut TestAppContext) {
@@ -889,5 +884,19 @@ mod tests {
         drawn.sort();
         let drawn: Vec<&str> = drawn.into_iter().map(|(_, id)| id).collect();
         assert_eq!(drawn, overflow::bar_ids());
+    }
+
+    #[gpui_kit::test]
+    fn a_button_of_the_toolbar_gets_its_focus_line_for_the_keyboard_only(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            for (mode, lines) in [(InputMode::Keyboard, 1), (InputMode::Pointer, 0)] {
+                cx.set_global(mode);
+                take_lines_given();
+                bar_button("bold", cx);
+                assert_eq!(take_lines_given(), lines, "{mode:?}");
+            }
+        });
     }
 }

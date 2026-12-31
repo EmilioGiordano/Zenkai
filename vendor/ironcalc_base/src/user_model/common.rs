@@ -584,6 +584,11 @@ impl<'a> UserModel<'a> {
         self.model.unknown_functions()
     }
 
+    /// See [Model::unparsed_formulas()].
+    pub fn unparsed_formulas(&self) -> usize {
+        self.model.unparsed_formulas()
+    }
+
     /// Extends `value`, as typed at `source`, to `target`: a formula is shifted, anything else
     /// is returned as it is. Unlike [Model::extend_to()] it reads no cell, so nothing has to be
     /// written to `source` first.
@@ -728,6 +733,12 @@ impl<'a> UserModel<'a> {
     /// [UserModel::restore_dropped_steps]. A new model has no limit.
     pub fn limit_history(&mut self, bytes: usize) {
         self.history.set_limit(bytes);
+    }
+
+    /// As [UserModel::limit_history], but drops nothing until the next edit. For a model read
+    /// with its history, which an undo may have left past the limit.
+    pub fn limit_next_edits(&mut self, bytes: usize) {
+        self.history.limit_next_edits(bytes);
     }
 
     /// Returns the limit of [UserModel::limit_history]
@@ -914,15 +925,18 @@ impl<'a> UserModel<'a> {
     }
 
     /// Evaluates the model if an edit would have, had evaluation not been paused, so a caller
-    /// can join several changes in one evaluation and none when they need none.
+    /// can join several changes in one evaluation and none when they need none. Returns whether
+    /// it did.
     ///
     /// See also:
     /// * [UserModel::pause_evaluation]
     /// * [UserModel::evaluate]
-    pub fn evaluate_if_left_out(&mut self) {
-        if self.evaluation_left_out {
+    pub fn evaluate_if_left_out(&mut self) -> bool {
+        let left_out = self.evaluation_left_out;
+        if left_out {
             self.evaluate();
         }
+        left_out
     }
 
     fn evaluate_pending(&mut self) {
@@ -1926,6 +1940,40 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    // The rows lose their styles as the columns do, so no cell has to be made to hide one.
+    fn clear_sheet_formatting(&mut self, sheet: u32) -> Result<(), String> {
+        let worksheet = self.model.workbook.worksheet(sheet)?;
+        let styles = &self.model.workbook.styles;
+        let styled_cells: Vec<(i32, i32, Style)> = worksheet
+            .sheet_data
+            .iter()
+            .filter(|(_, _, cell)| cell.get_style() != 0)
+            .map(|(row, column, cell)| {
+                let style = styles.get_style(cell.get_style())?;
+                Ok::<_, String>((row, column, style))
+            })
+            .collect::<Result<_, _>>()?;
+        let styled_rows: Vec<i32> = worksheet.row_styles().into_keys().collect();
+        let changes = worksheet.plan_row_styles_cleared(&styled_rows);
+
+        let mut diff_list =
+            vec![self.set_column_styles(sheet, 1, vec![None; LAST_COLUMN as usize])?];
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        worksheet.apply_row_changes(&changes, false);
+        diff_list.push(Diff::SetRowEntries { sheet, changes });
+        for (row, column, old_style) in styled_cells {
+            worksheet.set_cell_style(row, column, 0)?;
+            diff_list.push(Diff::CellClearFormatting {
+                sheet,
+                row,
+                column,
+                old_style: Box::new(Some(old_style)),
+            });
+        }
+        self.push_diff_list(diff_list);
+        Ok(())
+    }
+
     /// Removes cells styles and formatting, but keeps the content
     ///
     /// See also:
@@ -1934,6 +1982,13 @@ impl<'a> UserModel<'a> {
     pub fn range_clear_formatting(&mut self, range: &Area) -> Result<(), String> {
         let sheet = range.sheet;
         let mut diff_list = Vec::new();
+        if range.row == 1
+            && range.height == LAST_ROW
+            && range.column == 1
+            && range.width == LAST_COLUMN
+        {
+            return self.clear_sheet_formatting(sheet);
+        }
         if range.row == 1 && range.height == LAST_ROW {
             let styles = vec![None; range.width.max(0) as usize];
             diff_list.push(self.set_column_styles(sheet, range.column, styles)?);
@@ -3120,6 +3175,29 @@ impl<'a> UserModel<'a> {
         self.change_column_widths(sheet, runs, false)
     }
 
+    /// As [UserModel::set_column_widths_by_default], in the step of the edit just made instead
+    /// of one of its own, with the widths exactly as a file stores them. No value depends on a
+    /// width, so nothing is evaluated.
+    pub fn set_widths_in_newest_step(
+        &mut self,
+        sheet: u32,
+        runs: &[(i32, i32, f64)],
+    ) -> Result<(), String> {
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        let Some(new) = worksheet.plan_column_widths(runs, false) else {
+            return Ok(());
+        };
+        let old = std::mem::replace(&mut worksheet.cols, new.clone());
+        let diffs = vec![Diff::SetColumnEntries { sheet, old, new }];
+        if let Some(group) = &mut self.edit_group {
+            group.diffs.extend(diffs);
+        } else {
+            self.queue_diff_list(DiffType::Redo, &diffs);
+            self.history.extend_newest(diffs);
+        }
+        Ok(())
+    }
+
     fn change_column_widths(
         &mut self,
         sheet: u32,
@@ -3132,11 +3210,15 @@ impl<'a> UserModel<'a> {
         {
             return Err("Can not set a negative or infinite width".to_string());
         }
+        let stored: Vec<(i32, i32, f64)> = runs
+            .iter()
+            .map(|(first, last, width)| (*first, *last, width / COLUMN_WIDTH_FACTOR))
+            .collect();
         let planned = self
             .model
             .workbook
             .worksheet(sheet)?
-            .plan_column_widths(runs, custom);
+            .plan_column_widths(&stored, custom);
         self.apply_column_entries(sheet, planned)
     }
 

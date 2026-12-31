@@ -61,7 +61,7 @@ impl Record {
         })
     }
 
-    fn to_json(&self) -> Result<String, serde_json::Error> {
+    pub(crate) fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string(&Stored {
             last_check: self.last_check,
             last_success: self.last_success,

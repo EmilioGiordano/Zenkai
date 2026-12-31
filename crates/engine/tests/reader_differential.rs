@@ -9,7 +9,9 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use proptest::prelude::*;
-use zenkai_engine::{Engine, ReaderComparison, XlsxReader, compare_readers, open_xlsx_with};
+use zenkai_engine::{
+    Engine, ReaderComparison, Unsupported, XlsxReader, compare_readers, open_xlsx_with,
+};
 
 #[path = "../../../test-support/xlsx_damage.rs"]
 mod xlsx_damage;
@@ -115,7 +117,7 @@ fn sheet(data: &str) -> String {
     )
 }
 
-const QUIRKS: [(&str, &str); 25] = [
+const QUIRKS: [(&str, &str); 27] = [
     (
         "formulas without cached values",
         r#"<row r="1"><c r="A1"><f>1+1</f></c><c r="B1"><f>A1*2</f><v/></c><c r="C1"><f>B1+1</f><v></v></c><c r="D1" t="n"><f>C1</f><v/></c><c r="E1" t="str"><f>""</f><v></v></c></row>"#,
@@ -165,6 +167,14 @@ const QUIRKS: [(&str, &str); 25] = [
     (
         "shared formulas",
         r#"<row r="1"><c r="A1"><f t="shared" ref="A1:A3" si="0">B1*2</f><v>0</v></c><c r="B1"><v>1</v></c></row><row r="2"><c r="A2"><f t="shared" si="0"/><v>0</v></c></row><row r="3"><c r="A3"><f t="shared" si="0"/><v>0</v></c><c r="B3"><f>B2*2</f></c></row>"#,
+    ),
+    (
+        "shared formulas that do not parse",
+        r#"<row r="1"><c r="A1"><f t="shared" ref="A1:B3" si="0">C1*(2</f></c><c r="B1"><f t="shared" si="0"/></c><c r="D1"><f>C2*(2</f></c></row><row r="2"><c r="A2"><f t="shared" si="0"/></c><c r="B2"><f>C1*(2</f></c><c r="D2"><f>1+1</f></c></row><row r="3"><c r="A3"><f t="shared" ref="A3:B3" si="1">E1*2</f></c><c r="B3"><f t="shared" si="1"/></c></row>"#,
+    ),
+    (
+        "shared children without an anchor",
+        r#"<row r="1"><c r="A1"><f t="shared" si="0"/></c><c r="B1"><f></f></c><c r="C1"><f t="shared" si="1"/></c><c r="D1"><f></f></c><c r="E1"><f>1+1</f></c></row>"#,
     ),
     (
         "shared child before anchor",
@@ -282,6 +292,56 @@ fn a_declined_file_falls_back_and_opens() {
         fast.workbook.input(first, b1),
         plain.workbook.input(first, b1)
     );
+}
+
+// None of these sheets has a formula or another element that has the part parsed whole.
+#[test]
+fn what_a_save_drops_from_a_sheet_is_told_by_both_readers() {
+    let plain = sheet(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#);
+    let with = |from: &str, to: &str| {
+        assert!(plain.contains(from), "{from}");
+        plain.replace(from, to)
+    };
+    let declared = r#"<worksheet xmlns:q="urn:other" "#;
+    for (sheet, expected) in [
+        (plain.clone(), vec![]),
+        (
+            with("<worksheet ", &format!("{declared}q:note=\"1\" ")),
+            vec![Unsupported::UnknownExtensions],
+        ),
+        (
+            with("<worksheet ", declared).replace("<mergeCells ", "<mergeCells q:note=\"1\" "),
+            vec![Unsupported::UnknownExtensions],
+        ),
+        (
+            with(
+                "</worksheet>",
+                r#"<extLst><ext uri="{0}"><q:own xmlns:q="urn:other"/></ext></extLst></worksheet>"#,
+            ),
+            vec![Unsupported::UnknownExtensions],
+        ),
+        (
+            with(
+                "<sheetData>",
+                r#"<sheetData xmlns:q="urn:other" q:note="1">"#,
+            ),
+            vec![Unsupported::UnknownExtensions],
+        ),
+        (
+            with("<mergeCells ", "<dataConsolidate/><mergeCells "),
+            vec![Unsupported::OtherSheetContent],
+        ),
+    ] {
+        let bytes = workbook(&[&sheet], None);
+        assert_agree(&sheet, &bytes, false);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        std::fs::write(&path, bytes).unwrap();
+        for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+            let opened = open_xlsx_with(&path, reader).unwrap();
+            assert_eq!(opened.unsupported, expected, "{reader:?}: {sheet}");
+        }
+    }
 }
 
 #[test]

@@ -73,15 +73,11 @@ fn installed() -> Version {
 }
 
 fn newest(bytes: &[u8]) -> Option<Version> {
-    releases::parse(bytes, installed())
-        .ok()
-        .and_then(|found| found.newest)
+    releases::parse(bytes).ok().and_then(|found| found.newest)
 }
 
 fn check_notes(notes: &Notes) {
-    let everything: Vec<_> = notes
-        .newer_than(Version::parse_bare("0.0.0").unwrap())
-        .collect();
+    let everything: Vec<_> = notes.iter().collect();
     assert!(everything.len() <= MAX_NOTES);
     for pair in everything.windows(2) {
         assert!(pair[0].version > pair[1].version);
@@ -102,14 +98,20 @@ fn check_notes(notes: &Notes) {
 #[test]
 fn the_baseline_release_list_gives_its_newest_stable_version_and_its_notes() {
     let body = release_list().to_string();
-    let found = releases::parse(body.as_bytes(), installed()).unwrap();
+    let found = releases::parse(body.as_bytes()).unwrap();
     assert_eq!(found.newest.unwrap().to_string(), "0.2.0");
-    let versions: Vec<String> = found
+    let all_versions: Vec<String> = found
+        .notes
+        .iter()
+        .map(|note| note.version.to_string())
+        .collect();
+    assert_eq!(all_versions, ["0.2.0", "0.1.1", "0.1.0"]);
+    let newer: Vec<String> = found
         .notes
         .newer_than(installed())
         .map(|note| note.version.to_string())
         .collect();
-    assert_eq!(versions, ["0.2.0", "0.1.1"]);
+    assert_eq!(newer, ["0.2.0", "0.1.1"]);
 }
 
 #[test]
@@ -123,7 +125,7 @@ proptest! {
 
     #[test]
     fn a_damaged_release_list_is_refused_or_gives_real_versions(bytes in json_mutation::mutated(release_list())) {
-        if let Ok(found) = releases::parse(&bytes, installed()) {
+        if let Ok(found) = releases::parse(&bytes) {
             if let Some(version) = found.newest {
                 check_version(version);
             }

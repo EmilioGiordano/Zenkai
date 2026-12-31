@@ -43,7 +43,10 @@ impl FilterView {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterItem {
+    // What the criteria hold, the same in every language.
     pub text: String,
+    // What the cells show instead, with the month and day names of the interface language.
+    pub label: Option<String>,
     // Data rows holding it, among those the other columns' criteria let through.
     pub count: u32,
     // Whether the column's criteria show it: the list's check.

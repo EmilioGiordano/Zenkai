@@ -42,9 +42,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#771](https://github.com/EmilioGiordano/Zenkai/issues/771))
 - No more warning that data validations are lost after a duplicated sheet was saved and then undone.
   ([#739](https://github.com/EmilioGiordano/Zenkai/issues/739))
+- Text deleted or replaced in a cell no longer stays inside the saved `.xlsx`, where anyone who unzips it could read it.
+  ([#752](https://github.com/EmilioGiordano/Zenkai/issues/752))
+- A whole column made bold, bordered or given a number format keeps the default width of its sheet in the saved file, and a format on a row no longer brings back a style the file does not apply.
+  ([#685](https://github.com/EmilioGiordano/Zenkai/issues/685))
+- Adding conditional formats in several sessions no longer makes the list of their formats in the file grow with copies, and a rule with a broken format number no longer takes the format of another sheet.
+  ([#918](https://github.com/EmilioGiordano/Zenkai/issues/918))
+- A conditional format that sets only some sides of a border keeps the other sides of the cell, as in Excel.
+  ([#550](https://github.com/EmilioGiordano/Zenkai/issues/550))
+- A crafted PDF can no longer fill the memory of the machine: the process that reads PDFs stops when it goes over a limit.
+  ([#453](https://github.com/EmilioGiordano/Zenkai/issues/453))
+- Clearing the formats of a whole sheet no longer fills every formatted row with empty cells, which made the file much larger.
+  ([#685](https://github.com/EmilioGiordano/Zenkai/issues/685))
+- Opening a file with formulas Zenkai cannot read tells how many there are and that their last saved values are kept.
+  ([#605](https://github.com/EmilioGiordano/Zenkai/issues/605))
+- Each cell of a shared formula that Zenkai cannot read shows its own references. Before, all of them showed those of the first cell, and a save could write them.
+  ([#1055](https://github.com/EmilioGiordano/Zenkai/issues/1055))
+- Saving warns when a copy of a copied sheet lacks the charts of the original, also after the first copy is deleted.
+  ([#1005](https://github.com/EmilioGiordano/Zenkai/issues/1005))
+- Zenkai warns of another program's data in a sheet that a save would drop, also when the file has to be read by its slower reader.
+  ([#1041](https://github.com/EmilioGiordano/Zenkai/issues/1041))
 
 ### Editing
 
+- While a large copy of several areas runs, the sheet keeps its frozen panes, sizes, hidden rows, merged cells and filter, and cells scrolled into view show at once. Before, they could vanish until the copy ended, and stay wrong after it. An edit made meanwhile ends the copy instead of waiting for it, and a filtered selection with too many separate areas to copy is refused without first listing them all.
+  ([#347](https://github.com/EmilioGiordano/Zenkai/issues/347))
 - Text entered or a command given while a sheet is being moved or deleted no longer goes to another sheet, and neither does a change of an agent approved after its sheet moved.
   ([#969](https://github.com/EmilioGiordano/Zenkai/issues/969))
 - The visible cells of a whole column or row paste at any place, not only near the edge of the sheet.
@@ -73,6 +95,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#539](https://github.com/EmilioGiordano/Zenkai/issues/539))
 - On Windows, a link of a Markdown document that hides a drive or a system path behind escapes is refused, like the same link written plainly.
   ([#242](https://github.com/EmilioGiordano/Zenkai/issues/242))
+- Delete or Insert rows, refused because they would change part of an array formula, no longer mark the workbook as modified.
+  ([#638](https://github.com/EmilioGiordano/Zenkai/issues/638))
 
 ### Formulas
 
@@ -84,6 +108,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#742](https://github.com/EmilioGiordano/Zenkai/issues/742))
 - Fraction formats such as `# ?/?` and `# ?/8` show the fraction Excel shows. Before, 0.375 showed `/` and 44731 showed `447 3/1`.
   ([#765](https://github.com/EmilioGiordano/Zenkai/issues/765))
+- AVERAGE, AND, OR and XOR leave out the text of a cell that IF, CHOOSE, INDEX or a name gives, as Excel does: `=AVERAGE(IF(TRUE,C1),3)` with a text in C1 is 3.
+  ([#731](https://github.com/EmilioGiordano/Zenkai/issues/731))
 
 ### Agents
 
@@ -93,16 +119,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#800](https://github.com/EmilioGiordano/Zenkai/issues/800))
 - The connection for agents takes at most 32 clients and lets go the silent ones, folders are checked before an agent's workbook creates them, and only the exact names of known agents get their usual name.
   ([#88](https://github.com/EmilioGiordano/Zenkai/issues/88))
+- Keys you were already pressing when an agent asks to change the workbook no longer land on Allow.
+  ([#540](https://github.com/EmilioGiordano/Zenkai/issues/540))
 
 ### Undo and redo
 
 - Redo no longer stops with "Cannot fill the formula again" and part of the step done when an array formula such as SEQUENCE has taken back cells the step wrote a formula in, as could happen after Ctrl+Enter over several areas.
   ([#983](https://github.com/EmilioGiordano/Zenkai/issues/983))
+- A workbook with a very large undo history keeps all its steps after it rested in the background.
+  ([#702](https://github.com/EmilioGiordano/Zenkai/issues/702))
 
 ### Rows, columns and sheets
 
 - Zenkai no longer stops for a moment after each edit on a sheet where a great many rows have their own height or are hidden: the sizes of the sheet are laid out again only when an edit changes one. Going back to a sheet already seen is faster too.
   ([#358](https://github.com/EmilioGiordano/Zenkai/issues/358))
+
+### Window and appearance
+
+- What's New shows the notes of the installed version and the earlier ones when Zenkai is up to date, also without a connection. Before, it was empty after an update.
+  ([#1111](https://github.com/EmilioGiordano/Zenkai/issues/1111))
+- Muted text can be read on highlighted rows and on the status bar in every theme, and the buttons of the title bar keep their focus line when the mouse moves.
+  ([#1033](https://github.com/EmilioGiordano/Zenkai/issues/1033))
+
+### Sorting and filtering
+
+- In Spanish, the list of a filter shows and searches dates with the month names the cells show, such as `ene` instead of `Jan`.
+  ([#637](https://github.com/EmilioGiordano/Zenkai/issues/637))
 
 ## [0.1.5]
 

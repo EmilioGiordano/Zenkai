@@ -293,12 +293,7 @@ fn shared_formula_of(
     let Cell::CellFormula { f, .. } = cell else {
         return SharedFormula::No;
     };
-    if usize::try_from(*f)
-        .ok()
-        .and_then(|index| in_full.get(index))
-        .copied()
-        .unwrap_or(false)
-    {
+    if in_full.get(*f as usize) == Some(&true) {
         return SharedFormula::No;
     }
     let formulas = &worksheet.shared_formulas;

@@ -219,6 +219,13 @@ impl PdfView {
         }
     }
 
+    // The password field can come or go while something else holds the keyboard, so a handle
+    // of this view kept from before may no longer be the one that takes the keys.
+    pub fn focus_instead_of(&self, kept: &FocusHandle, cx: &App) -> Option<FocusHandle> {
+        let ours = *kept == self.focus || *kept == self.password_input.focus_handle(cx);
+        ours.then(|| self.focus_target(cx))
+    }
+
     pub(super) fn send(&self, job: Job) {
         self.send_with(job, None);
     }

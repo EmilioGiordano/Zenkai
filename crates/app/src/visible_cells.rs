@@ -146,6 +146,25 @@ impl CopyShape {
         rows && cols
     }
 
+    // What `block_count` would be without the hidden lines, known without collecting a run for
+    // each of them. The rows a filter hides are hidden in the layout too.
+    pub fn shown_block_count(
+        &self,
+        scope: CopyScope,
+        layout: &Layout,
+        filtered_out: &[(RowIdx, RowIdx)],
+    ) -> u64 {
+        let rows = self.rows.iter().map(|&(first, last)| match scope {
+            CopyScope::Plain => runs_left(first, last, filtered_out),
+            CopyScope::VisibleOnly => layout.shown_row_run_count(first, last),
+        });
+        let cols = self.cols.iter().map(|&(first, last)| match scope {
+            CopyScope::Plain => 1,
+            CopyScope::VisibleOnly => layout.shown_col_run_count(first, last),
+        });
+        rows.sum::<usize>() as u64 * cols.sum::<usize>() as u64
+    }
+
     pub fn block_count(&self) -> u64 {
         self.rows.len() as u64 * self.cols.len() as u64
     }
@@ -204,6 +223,16 @@ impl CopyShape {
         }
         blocks
     }
+}
+
+// The runs of `first` to `last` once `hidden`, sorted and with a gap between its runs, is out.
+fn runs_left(first: RowIdx, last: RowIdx, hidden: &[(RowIdx, RowIdx)]) -> usize {
+    let from = hidden.partition_point(|(_, end)| *end < first);
+    let to = hidden.partition_point(|(start, _)| *start <= last);
+    let inside = hidden.get(from..to).unwrap_or_default();
+    let at_the_start = inside.first().is_some_and(|(start, _)| *start <= first);
+    let at_the_end = inside.last().is_some_and(|(_, end)| *end >= last);
+    inside.len() + 1 - usize::from(at_the_start) - usize::from(at_the_end)
 }
 
 fn row_runs(
@@ -275,6 +304,8 @@ pub fn layout_hiding(rows: &[u32], cols: &[u16]) -> Layout {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     fn range(text: &str) -> Range {
@@ -467,6 +498,36 @@ mod tests {
         assert_eq!(shape.block_count(), 20_000 * 100);
         assert_eq!(shape.row_count(), 20_000);
         assert_eq!(shape.col_count(), 100);
+    }
+
+    proptest! {
+        #[test]
+        fn the_runs_are_counted_as_they_would_be_collected(
+            hidden_rows in prop::collection::btree_set(0..14_u32, 0..14),
+            hidden_cols in prop::collection::btree_set(0..6_u16, 0..6),
+            filtered in prop::collection::btree_set(0..14_u32, 0..14),
+            rows in (0..12_i64, 0..12_i64),
+            cols in (0..6_i64, 0..6_i64),
+        ) {
+            let filtered: Vec<u32> = filtered.intersection(&hidden_rows).copied().collect();
+            let filtered_out: Vec<(RowIdx, RowIdx)> = filtered
+                .chunk_by(|row, next| row + 1 == *next)
+                .map(|run| (run[0], run[run.len() - 1]))
+                .map(|(first, last)| (RowIdx::clamped(first.into()), RowIdx::clamped(last.into())))
+                .collect();
+            let hidden_rows: Vec<u32> = hidden_rows.into_iter().collect();
+            let hidden_cols: Vec<u16> = hidden_cols.into_iter().collect();
+            let layout = layout_hiding(&hidden_rows, &hidden_cols);
+            let corner = |row, col| CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
+            let selected = Range::new(corner(rows.0, cols.0), corner(rows.1, cols.1));
+            for scope in [CopyScope::Plain, CopyScope::VisibleOnly] {
+                let collected =
+                    CopyShape::of(selected, scope, &layout).leaving_out_rows(&filtered_out);
+                let counted =
+                    CopyShape::whole(selected).shown_block_count(scope, &layout, &filtered_out);
+                prop_assert_eq!(counted, collected.block_count());
+            }
+        }
     }
 
     #[test]

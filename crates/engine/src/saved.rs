@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -8,7 +8,7 @@ use ironcalc::base::types::{SheetState, Workbook};
 use ironcalc::export::{LoadCalculation, ValueMetadata, names_a_sheet};
 use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{
-    EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings, TextUsers,
+    EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings, TakenItems, TextUsers,
 };
 
 use crate::error::EngineError;
@@ -73,6 +73,8 @@ pub(crate) struct FileStrings {
     // The numbers, in order, of the strings no cell held, which are empty in it. A save that
     // copies the part writes back those a cell holds again.
     pub(crate) emptied: Arc<[usize]>,
+    // The items of `emptied` that held fonts or readings, which the model does not have.
+    pub(crate) taken: Arc<BTreeMap<usize, Arc<str>>>,
 }
 
 // Whether the file holds the metadata part a dynamic array formula's cm="1" points into.
@@ -311,18 +313,20 @@ impl Contents {
     }
 
     // What the copies made since lack of the sheets they were made from, as the file holds them.
+    // For a copy of a sheet the file does not hold, itself a copy, that is the one before it.
     pub(crate) fn left_out_of_copies(&self, carried: &Carried) -> BTreeSet<Unsupported> {
         let made_since = carried
             .copy_sources()
             .iter()
-            .filter(|(copy, source)| self.copy_sources.get(copy) != Some(source))
-            .filter(|(_, source)| carried.copied_from_file(source, self.deletion));
+            .filter(|(copy, source)| self.copy_sources.get(copy) != Some(source));
         made_since
             .filter_map(|(copy, source)| {
-                let source = self
-                    .sheet_ids
-                    .iter()
-                    .position(|id| *id == source.sheet_id)?;
+                let source = source
+                    .chain()
+                    .filter(|source| carried.copied_from_file(source, self.deletion))
+                    .find_map(|source| {
+                        self.sheet_ids.iter().position(|id| *id == source.sheet_id)
+                    })?;
                 let written = carried.kinds_written_whole(*copy);
                 Some(&self.held.of_sheet(source) - &written)
             })
@@ -376,6 +380,17 @@ impl Contents {
     pub(crate) fn stored_errors_of(&self, sheet_id: u32) -> Option<StoredErrors> {
         let index = self.sheet_ids.iter().position(|id| *id == sheet_id)?;
         self.stored_errors.get(index).copied()
+    }
+
+    pub(crate) fn keep_taken_items(&mut self, items: TakenItems) {
+        if let Strings::Aligned(file) = &mut self.strings
+            && !items.is_empty()
+        {
+            let items = items
+                .into_iter()
+                .map(|(number, item)| (number, item.into()));
+            Arc::make_mut(&mut file.taken).extend(items);
+        }
     }
 
     // For the sheets in `parts`, whose zoom could not be written over that of `file`.
@@ -712,6 +727,7 @@ pub(crate) fn opened(
             bytes,
             users,
             emptied: Arc::default(),
+            taken: Arc::default(),
         }),
         SharedStrings::Unaligned => {
             tracing::info!("the shared strings do not line up; the first save writes everything");
