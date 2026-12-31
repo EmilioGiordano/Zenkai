@@ -302,6 +302,14 @@ pub(crate) struct Followed {
     links: Option<Element>,
 }
 
+// What the workbook's file has of a sheet and a save that writes only some of its rows would
+// copy as it is.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CopiedAround {
+    pub(crate) notes: bool,
+    pub(crate) links: bool,
+}
+
 // What is left of the element bytes a workbook may hold, spent sheet by sheet as they are
 // read.
 pub struct ElementBudget {
@@ -324,8 +332,12 @@ pub struct Elements {
     // inserted or deleted row too while they are `movable_notes`. Only while `linked` is
     // `Kept` or `WithNotes`.
     notes: Option<Notes>,
-    // While `linked` is `Kept`, it may point at notes that are not among those above.
+    // The sheet was read with notes that are not held above. A save that writes the whole sheet
+    // writes them back while `linked` is `Kept`; otherwise only the file has them.
     notes_unread: bool,
+    // The sheet was read with links that are not among the elements above. Only the file has
+    // them.
+    links_unread: bool,
     // The sheet had validations that are not among the elements above any more, or never were.
     validations_lost: bool,
 }
@@ -335,10 +347,17 @@ impl Elements {
     // `after_rules` its `holder_after_rules`.
     pub fn read(sheet: Node, after_rules: Node, budget: &mut ElementBudget) -> Elements {
         let mut read = Elements::read_kept(sheet, after_rules, budget);
+        let (mut validations, mut links) = (false, false);
         // By name alone, as the scan that reports what a file holds.
-        let mut names = sheet.descendants().filter(Node::is_element);
-        read.validations_lost =
-            !read.holds_validations() && names.any(|n| n.tag_name().name() == VALIDATIONS);
+        for node in sheet.descendants().filter(Node::is_element) {
+            match node.tag_name().name() {
+                VALIDATIONS => validations = true,
+                HYPERLINKS => links = true,
+                _ => {}
+            }
+        }
+        read.validations_lost = validations && !read.holds_validations();
+        read.links_unread = links && read.links().is_none();
         read
     }
 
@@ -346,6 +365,7 @@ impl Elements {
     pub(crate) fn unread(part: &str) -> Elements {
         Elements {
             validations_lost: part.contains(VALIDATIONS),
+            links_unread: part.contains(HYPERLINKS),
             ..Elements::default()
         }
     }
@@ -441,6 +461,7 @@ impl Elements {
             standalone,
             notes: None,
             notes_unread: false,
+            links_unread: false,
             validations_lost: false,
         }
     }
@@ -837,8 +858,11 @@ impl Elements {
         relinked
     }
 
-    // `linked` is of `linked_to`, which leaves out notes beside anything but tables.
+    // `linked` is of `linked_to`, which leaves out notes beside anything but tables. The save
+    // after this writes the whole sheet, without what was never read of it.
     fn link(&mut self, linked: Linked) {
+        self.notes_unread = false;
+        self.links_unread = false;
         if !matches!(linked, Linked::WithNotes { .. }) {
             self.notes = None;
         }
@@ -866,6 +890,7 @@ impl Elements {
                 standalone: self.standalone.clone(),
                 notes: None,
                 notes_unread: false,
+                links_unread: false,
                 validations_lost: self.validations_lost,
             },
             Remains::NotesOnly => self.relinked(self.linked_to(&[])),
@@ -875,6 +900,7 @@ impl Elements {
                 standalone: self.standalone.clone(),
                 notes: None,
                 notes_unread: false,
+                links_unread: false,
                 validations_lost: self.validations_lost,
             },
             // Zenkai keeps these in step with the model, so a whole save writes them too.
@@ -888,6 +914,7 @@ impl Elements {
                     .collect(),
                 notes: None,
                 notes_unread: false,
+                links_unread: false,
                 validations_lost: self.validations_lost,
             },
         }
@@ -1008,23 +1035,32 @@ impl Elements {
             .find(|element| element.name == HYPERLINKS && !element.xml.is_empty())
     }
 
-    fn holds_unread_notes(&self) -> bool {
-        self.notes_unread && matches!(self.linked, Linked::Kept { .. })
+    pub(crate) fn links_unread(&self) -> bool {
+        self.links_unread
     }
 
     // Whether the sheet has anything on its cells that goes with them.
     pub(crate) fn may_follow_rows(&self) -> bool {
-        self.notes.is_some() || self.holds_unread_notes() || self.links().is_some()
+        self.notes.is_some() || self.notes_unread || self.links_unread || self.links().is_some()
     }
 
     // What follows `moves`; None when nothing here is on a row that moves. Refused while
-    // something would be left beside another row.
-    pub(crate) fn following_rows(&self, moves: &RowMoves) -> Result<Option<Followed>, EngineError> {
+    // something would be left beside another row, which may be anything not read: nothing tells
+    // which cells that is on.
+    pub(crate) fn following_rows(
+        &self,
+        moves: &RowMoves,
+        copied: CopiedAround,
+    ) -> Result<Option<Followed>, EngineError> {
         if moves.is_empty() {
             return Ok(None);
         }
-        if self.holds_unread_notes() {
+        let writes_notes_back = matches!(self.linked, Linked::Kept { .. });
+        if self.notes_unread && (writes_notes_back || copied.notes) {
             return Err(EngineError::NotesCannotMove);
+        }
+        if self.links_unread && copied.links {
+            return Err(EngineError::LinksCannotMove);
         }
         let followed = Followed {
             notes: self
@@ -2464,7 +2500,11 @@ mod tests {
         };
         let at_budget = links(MAX_ELEMENT_BYTES - frame);
         assert_eq!(at(&at_budget, Place::BeforePrint).len(), MAX_ELEMENT_BYTES);
-        assert_eq!(links(MAX_ELEMENT_BYTES - frame + 1), Elements::default());
+        let over = Elements {
+            links_unread: true,
+            ..Elements::default()
+        };
+        assert_eq!(links(MAX_ELEMENT_BYTES - frame + 1), over);
     }
 
     #[test]
@@ -2731,7 +2771,10 @@ mod tests {
     }
 
     fn followed(sheet: &mut Elements, moves: &RowMoves) -> Elements {
-        let followed = sheet.following_rows(moves).unwrap().unwrap();
+        let followed = sheet
+            .following_rows(moves, CopiedAround::default())
+            .unwrap()
+            .unwrap();
         sheet.follow_rows(followed)
     }
 
@@ -2789,20 +2832,22 @@ mod tests {
         for reference in ["A1:A2", "B3:C3", "A2:B9"] {
             assert!(
                 matches!(
-                    links(reference).following_rows(&moves),
+                    links(reference).following_rows(&moves, CopiedAround::default()),
                     Err(EngineError::LinkWouldSplit(range)) if range.to_string() == reference
                 ),
                 "{reference}"
             );
         }
         for reference in ["A2:C2", "A4:B9", "C1:C9"] {
-            let followed = links(reference).following_rows(&moves).unwrap();
+            let followed = links(reference)
+                .following_rows(&moves, CopiedAround::default())
+                .unwrap();
             assert!(followed.is_none(), "{reference}");
         }
         for reference in ["A:A", "", "A1 B3"] {
             assert!(
                 matches!(
-                    links(reference).following_rows(&moves),
+                    links(reference).following_rows(&moves, CopiedAround::default()),
                     Err(EngineError::LinksCannotMove)
                 ),
                 "{reference}"
@@ -2811,14 +2856,68 @@ mod tests {
         let mut unread = elements(r#"<legacyDrawing r:id="rId1"/>"#);
         unread.notes_read(&SheetNotes::Unread);
         assert!(matches!(
-            unread.following_rows(&moves),
+            unread.following_rows(&moves, CopiedAround::default()),
             Err(EngineError::NotesCannotMove)
         ));
         let nothing = RowMoves::removed(Range::parse_a1("A1:B3").unwrap(), &[]);
-        assert!(unread.following_rows(&nothing).unwrap().is_none());
+        let followed = unread.following_rows(&nothing, CopiedAround::default());
+        assert!(followed.unwrap().is_none());
         // A move that dropped the relationships took the notes with them.
         unread.moved(rows_from(1));
         assert!(!unread.may_follow_rows());
+    }
+
+    #[test]
+    fn what_only_the_file_has_refuses_a_sort_while_a_save_copies_it() {
+        const FOREIGN: &str = r#"<f:other xmlns:f="urn:f"/>"#;
+        let copies = |notes: bool, links: bool| CopiedAround { notes, links };
+        let refusal = |sheet: &Elements, copied: CopiedAround| {
+            sheet.following_rows(&swapped_rows(), copied).err()
+        };
+        let read = |body: &str, notes: &SheetNotes| {
+            let mut sheet = elements(body);
+            sheet.notes_read(notes);
+            sheet
+        };
+        let unread_links = |attribute: &str| {
+            format!(r#"<hyperlinks><hyperlink ref="A1" {attribute}/>{FOREIGN}</hyperlinks>"#)
+        };
+        let beside_notes = format!(
+            r#"{}<legacyDrawing r:id="rId1"/>"#,
+            unread_links(r#"r:id="rId4""#)
+        );
+        let sheet = read(&beside_notes, &note_parts("rId1", &[]));
+        assert_eq!(sheet.relationships(), Relationships::Dropped);
+        assert!(matches!(
+            refusal(&sheet, copies(true, true)),
+            Some(EngineError::NotesCannotMove)
+        ));
+        assert!(matches!(
+            refusal(&sheet, copies(false, true)),
+            Some(EngineError::LinksCannotMove)
+        ));
+        assert!(refusal(&sheet, copies(false, false)).is_none());
+
+        let place = read(&unread_links(r#"location="A9""#), &SheetNotes::Absent);
+        assert_eq!(place.relationships(), Relationships::Kept);
+        assert!(matches!(
+            refusal(&place, copies(true, true)),
+            Some(EngineError::LinksCannotMove)
+        ));
+        assert!(refusal(&place, copies(true, false)).is_none());
+
+        // Neither notes nor links among what is not read.
+        let drawing = format!(r#"<drawing r:id="rId2">{FOREIGN}</drawing>"#);
+        let neither = read(&drawing, &SheetNotes::Absent);
+        assert_eq!(neither.relationships(), Relationships::Dropped);
+        assert!(!neither.may_follow_rows());
+        assert!(refusal(&neither, copies(true, true)).is_none());
+    }
+
+    #[test]
+    fn a_sheet_that_cannot_be_parsed_tells_that_it_mentions_links() {
+        assert!(Elements::unread("<worksheet><a:b/><hyperlinks/>").links_unread());
+        assert!(!Elements::unread("<worksheet><a:b/>").may_follow_rows());
     }
 
     // The file lost a table, and an undo gave it back to the workbook alone.

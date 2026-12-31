@@ -1680,7 +1680,11 @@ impl Workbook {
     ) -> Result<Option<Followed>, EngineError> {
         match self.sheet_key(sheet) {
             Some(id) if self.carried.may_follow_rows(id) => {
-                self.carried.following_rows(id, &moves()?)
+                let file = self.saved.current();
+                let copied = file
+                    .map(|file| file.contents.copied_around(id, self.carried.moves(id)))
+                    .unwrap_or_default();
+                self.carried.following_rows(id, &moves()?, copied)
             }
             _ => Ok(None),
         }
