@@ -818,7 +818,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   in `src/test/test_recalculation_fallbacks.rs`.
 - `UserModel::evaluate_if_left_out` evaluates when an edit would have, had evaluation not been
   paused, so a caller can change the parser tables after an undo or redo and evaluate once,
-  and not at all after one that needs no evaluation (`src/user_model/common.rs`). Needs the
+  and not at all after one that needs no evaluation, and returns whether it did
+  (`src/user_model/common.rs`). Needs the
   edit group patch above. Tests: `an_evaluation_left_out_is_made_up_for_once` in
   `src/test/user_model/test_evaluation.rs`, `what_needs_no_evaluation_leaves_none_out` in
   `src/test/test_recalculation_fallbacks.rs`, and Zenkai's

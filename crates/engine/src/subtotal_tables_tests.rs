@@ -14,7 +14,7 @@ use crate::inserted_table_columns_tests::{assert_as_a_full_evaluation, cell};
 use crate::save::{SaveTarget, save_xlsx};
 use crate::table_shift_tests::Random;
 use crate::workbook::{Engine, Workbook};
-use crate::{GoalSeek, XlsxReader};
+use crate::{GoalSeek, RecalcMode, XlsxReader};
 
 const READERS: SheetId = SheetId(0);
 const DATA: SheetId = SheetId(1);
@@ -36,7 +36,7 @@ fn filtered_book(path: &Path) -> Workbook {
 const FILTER_ON_KIND: &str =
     r#"<filterColumn colId="2"><filters><filter val="keep"/></filters></filterColumn>"#;
 
-fn book_with_filter(path: &Path, filter: &str) -> Workbook {
+fn source_with_table() -> Source {
     let mut source = Source::new();
     source.add_worksheet().set_name("Readers").unwrap();
     let sheet = source.add_worksheet().set_name("Data").unwrap();
@@ -60,11 +60,12 @@ fn book_with_filter(path: &Path, filter: &str) -> Workbook {
     let columns = columns.map(|name| TableColumn::new().set_header(name));
     let table = Table::new().set_name("Sales").set_columns(&columns);
     sheet.add_table(2, 2, 7, 5, &table).unwrap();
-    std::fs::write(
-        path,
-        with_table_filter(source.save_to_buffer().unwrap(), filter),
-    )
-    .unwrap();
+    source
+}
+
+fn book_with_filter(path: &Path, filter: &str) -> Workbook {
+    let file = source_with_table().save_to_buffer().unwrap();
+    std::fs::write(path, with_table_filter(file, filter)).unwrap();
 
     let mut book = open_xlsx(path).unwrap().workbook;
     for (row, function) in FUNCTIONS.into_iter().enumerate() {
@@ -269,6 +270,107 @@ fn deleting_the_only_column_with_criteria_ends_the_filter_of_a_table() {
     assert_as_a_full_evaluation(&book, "deleted");
     book.undo().unwrap();
     assert_eq!(reader(&book, 8, 0), "11");
+}
+
+// Excel writes no white space there, other programs do.
+#[test]
+fn deleting_the_filtered_column_of_an_indented_table_part_ends_its_filter() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sales.xlsx");
+    let filter = "\n    <filterColumn colId=\"2\">\n      <filters>\n        \
+                  <filter val=\"keep\"/>\n      </filters>\n    </filterColumn>\n  ";
+    let mut book = book_with_filter(&path, filter);
+    assert_eq!(reader(&book, 8, 0), "11");
+    assert_reads_the_same_with_either_reader(&book, &path, filter);
+    book.delete_columns(DATA, cell(0, 4).col, 1).unwrap();
+    assert_eq!(reader(&book, 8, 0), "131");
+    assert_as_a_full_evaluation(&book, "deleted");
+    book.undo().unwrap();
+    assert_eq!(reader(&book, 8, 0), "11");
+}
+
+// The table Costs, beside Sales on the same rows, has no filter of its own.
+#[test]
+fn the_filter_of_a_table_reaches_every_subtotal_over_its_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two.xlsx");
+    let mut source = source_with_table();
+    let sheet = source.worksheet_from_name("Data").unwrap();
+    for (row, cost) in (3..8).zip([1000, 2000, 4000, 8000, 16000]) {
+        sheet.write_number(row, 7, cost).unwrap();
+    }
+    let costs = Table::new()
+        .set_name("Costs")
+        .set_columns(&[TableColumn::new().set_header("Cost")]);
+    sheet.add_table(2, 7, 7, 7, &costs).unwrap();
+    source
+        .define_name("Shown", "=SUBTOTAL(9,Data!$C$4:$C$10)")
+        .unwrap();
+    let file = with_table_filter(source.save_to_buffer().unwrap(), FILTER_ON_KIND);
+    std::fs::write(&path, file).unwrap();
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let formulas = [
+        "=SUBTOTAL(9,Costs[Cost])",
+        "=SUBTOTAL(9,Data!C:C)",
+        "=ROUND(SUBTOTAL(9,Data!C4:C10)/2,0)",
+        "=Shown",
+    ];
+    for (row, formula) in formulas.into_iter().enumerate() {
+        book.set_input(READERS, cell(row, 0), formula).unwrap();
+    }
+    let read = |book: &Workbook| [0, 1, 2, 3].map(|row| reader(book, row, 0));
+    let filtered = ["11000", "11", "6", "11"];
+    assert_eq!(read(&book), filtered);
+
+    let edits: [(&str, Edit, [&str; 4]); 3] = [
+        (
+            "a row above",
+            |book| book.insert_rows(DATA, cell(0, 0).row, 1),
+            filtered,
+        ),
+        (
+            "another row hidden",
+            |book| {
+                hide(book, cell(3, 0));
+                Ok(())
+            },
+            ["10000", "10", "5", "10"],
+        ),
+        (
+            "no filtered column",
+            |book| book.delete_columns(DATA, cell(0, 4).col, 1),
+            ["31000", "131", "66", "131"],
+        ),
+    ];
+    for (name, edit, expected) in edits {
+        edit(&mut book).unwrap();
+        assert_eq!(read(&book), expected, "{name}");
+        assert_as_a_full_evaluation(&book, name);
+        book.undo().unwrap();
+        assert_eq!(read(&book), filtered, "{name}, undone");
+        assert_as_a_full_evaluation(&book, name);
+    }
+}
+
+#[test]
+fn a_timed_step_says_whether_it_evaluated() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = filtered_book(&dir.path().join("sales.xlsx"));
+    book.set_input(DATA, cell(3, 2), "5").unwrap();
+    let header = Range::single(cell(HEADER_ROW, 2));
+    book.apply_style(DATA, header, StyleChange::Bold(true))
+        .unwrap();
+    let modes = [
+        book.undo_profiled(),
+        book.redo_profiled(),
+        book.undo_profiled(),
+        book.undo_profiled(),
+    ]
+    .map(|profile| profile.unwrap().mode);
+    let [style @ .., value] = modes;
+    assert_eq!(style, [RecalcMode::Nothing; 3]);
+    assert_ne!(value, RecalcMode::Nothing);
 }
 
 fn assert_reads_the_same_with_either_reader(book: &Workbook, path: &Path, filter: &str) {

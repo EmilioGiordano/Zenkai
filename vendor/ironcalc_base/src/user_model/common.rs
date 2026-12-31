@@ -914,15 +914,18 @@ impl<'a> UserModel<'a> {
     }
 
     /// Evaluates the model if an edit would have, had evaluation not been paused, so a caller
-    /// can join several changes in one evaluation and none when they need none.
+    /// can join several changes in one evaluation and none when they need none. Returns whether
+    /// it did.
     ///
     /// See also:
     /// * [UserModel::pause_evaluation]
     /// * [UserModel::evaluate]
-    pub fn evaluate_if_left_out(&mut self) {
-        if self.evaluation_left_out {
+    pub fn evaluate_if_left_out(&mut self) -> bool {
+        let left_out = self.evaluation_left_out;
+        if left_out {
             self.evaluate();
         }
+        left_out
     }
 
     fn evaluate_pending(&mut self) {
