@@ -86,6 +86,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   fill, alignment, border); Excel refuses a file with them in another
   (`src/export/dxfs_styles.rs`). Test: `a_rule_format_is_written_in_the_order_excel_asks_for`
   in that file.
+- Each side of the border of a `<dxf>` is read, applied and written on its own: one it does not
+  write leaves the side of the cell, an empty one takes it away; `style="none"` is no line, in
+  cells too (`DxfBorder` in `src/types.rs` and `src/styles.rs` of `ironcalc_base`,
+  `src/import/styles.rs`, `src/export/styles_util.rs`). Test:
+  `test_each_side_of_a_rule_border_is_decided_on_its_own` in `tests/test.rs`.
 - A data bar keeps the lengths, border, direction, axis and colours of its extension, and is
   written with them (`src/import/conditional_formatting.rs`,
   `src/export/conditional_formatting.rs`). Needs `DataBarLook` in `ironcalc_base`
@@ -1095,6 +1100,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/user_model/test_whole_column_formats.rs`,
   `undoing_a_row_format_leaves_a_style_the_file_does_not_apply_unapplied` in
   `src/test/test_row_entries.rs`.
+- A format or a border on whole rows starts from the default style when the row has one with
+  `customFormat="0"`, as Excel does: `Model::get_row_style` returned the style the file does not
+  apply (`src/model.rs`). Test: `a_row_format_does_not_start_from_a_style_the_file_does_not_apply`
+  in `crates/engine/tests/undo_line_formats.rs` of Zenkai.
+- `UserModel::set_widths_in_newest_step` gives columns a width in the undo step of the edit just
+  made, without an evaluation (`src/user_model/common.rs`). Needs the bulk row and column entry
+  edits above. Tests: `crates/engine/tests/undo_line_formats.rs` of Zenkai.
 - `Worksheet::rows` is kept sorted by row, the entries of a row in the order the file gave
   them, so `Worksheet::row_entry` finds the first one, the entry IronCalc reads, by binary
   search, without walking the others however many times a file repeats the row, and
@@ -1853,12 +1865,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   General instead of taking `@` (`src/units.rs`). Stands on its own. Test:
   `a_formula_reading_a_text_cell_does_not_take_the_text_format` in
   `src/test/test_set_user_input.rs`.
-- `UserModel::copy_to_clipboard_within` copies the selection cut at a last row and column
-  the caller gives, so a caller that tracks the sheet's dimension copies many small areas
-  without walking every cell of the sheet once per copy; `copy_to_clipboard` passes the
-  walked dimension and copies as before (`src/user_model/clipboard.rs`). Stands on its
-  own. Tests: `copy_within_the_dimension_matches_copy_to_clipboard` and
-  `copy_within_stops_at_the_given_last_row_and_column` in
+- `UserModel::copy_range_to_clipboard` copies a range the caller gives with `&self`, so a
+  copy leaves the selection as it is and other readers go on meanwhile. It is cut at a last
+  row and column the caller gives too, so a caller that tracks the sheet's dimension copies
+  many small areas without walking every cell of the sheet once per copy, and a callback
+  before each row can end it. `copy_to_clipboard` passes the selection and the walked
+  dimension and copies as before. `Clipboard::data` is public, so a caller can serialize
+  the rows one at a time (`src/user_model/clipboard.rs`). Stands on its own. Tests:
+  `copy_of_a_range_matches_the_copy_of_the_selection_and_leaves_it`,
+  `copy_of_a_range_stops_at_the_given_last_row_and_column`,
+  `copy_of_a_range_ends_at_the_row_before_which_it_is_told_to` and
+  `copy_of_a_range_of_a_missing_sheet_is_an_error` in
   `src/test/user_model/test_cut_n_paste.rs`.
 - `Model::set_parser_tables` and `UserModel::set_parser_tables` replace the table map the
   formula parser resolves structured references against without changing `workbook.tables`,

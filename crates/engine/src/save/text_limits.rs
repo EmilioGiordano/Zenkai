@@ -295,7 +295,6 @@ fn the_texts_of_the_file_stay_when_it_has_a_macro_sheet() {
     let path = dir.path().join("book.xlsx");
     let mut book = opened_with_picture(&path, ["first", "of the macro", "third"]);
     let gone = book.add_sheet().unwrap();
-    type_in(&mut book, "A2", "");
     save_within(&book, &path, u64::MAX);
     edit_part(&path, "xl/workbook.xml", |part| {
         let sheet = r#"<sheet name="Macro1" sheetId="77" r:id="rIdMacro"/></sheets>"#;
@@ -307,7 +306,10 @@ fn the_texts_of_the_file_stay_when_it_has_a_macro_sheet() {
     });
     let macro_sheet = r#"<xm:macrosheet xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>1</v></c></row></sheetData></xm:macrosheet>"#;
     add_part(&path, "xl/macrosheets/sheet1.xml", macro_sheet.as_bytes());
-    let held = strings_part(&path);
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    type_in(&mut book, "A2", "");
+    let held = save_within(&book, &path, u64::MAX);
     assert!(held.contains("of the macro"), "{held}");
 
     let mut book = open_xlsx(&path).unwrap().workbook;
@@ -615,6 +617,33 @@ fn packed_within(book: &Workbook, path: &Path, limits: TextLimits) -> Packed {
     }
 }
 
+// The file holds an empty text, and the patch leaves another out.
+#[test]
+fn a_patch_counts_the_text_it_leaves_out_among_the_empty_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let two_empty = 2 * EMPTY.len() as u64;
+    let cases = [
+        (two_empty, Packed::Smaller),
+        (two_empty - 1, Packed::AsItIs),
+    ];
+    for (empty, expected) in cases {
+        let mut book = Workbook::new_empty().unwrap();
+        type_in(&mut book, "A1", "left out");
+        type_and_replace(&mut book);
+        save_within(&book, &path, 1);
+
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        type_in(&mut book, "A1", &"text ".repeat(100));
+        let part = u64::MAX;
+        let packed = packed_within(&book, &path, TextLimits { part, empty });
+        assert_eq!(packed, expected, "{empty}");
+        let written = strings_part(&path);
+        assert!(!written.contains("uniqueCount"), "not a patch: {written}");
+        assert_eq!(written.matches(EMPTY).count(), 2);
+    }
+}
+
 #[test]
 fn a_save_stores_the_texts_past_so_many_empty_ones() {
     let dir = tempfile::tempdir().unwrap();
@@ -636,12 +665,13 @@ fn a_save_stores_the_texts_past_so_many_empty_ones() {
 
         // A patch of the file, which holds that text as an empty one.
         let mut book = open_xlsx(&path).unwrap().workbook;
-        type_in(&mut book, "A1", "typed");
+        type_in(&mut book, "A4", "typed");
         let part = u64::MAX;
         let packed = packed_within(&book, &path, TextLimits { part, empty });
         assert_eq!(packed, expected, "patched, {empty}");
         let written = strings_part(&path);
         assert!(!written.contains("uniqueCount"), "not a patch: {written}");
-        assert_reads(&path, ["typed", "last", "a < b"]);
+        assert!(written.contains("typed"), "{written}");
+        assert_reads(&path, [&repeated, "last", "a < b"]);
     }
 }

@@ -554,6 +554,11 @@ mod tests {
         assert_eq!(known(Status::Failed), Some(version("0.1.2")));
         assert_eq!(known(Status::Unchecked), None);
         assert_eq!(known(Status::UpToDate { at: 5 }), None);
+        assert_eq!(
+            known_update(Status::Checking, &notes, version("0.1.2")),
+            None
+        );
+        assert_eq!(known_update(Status::Failed, &notes, version("0.1.2")), None);
         let none = Notes::default();
         assert_eq!(known_update(Status::Failed, &none, installed()), None);
     }

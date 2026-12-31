@@ -42,9 +42,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#771](https://github.com/EmilioGiordano/Zenkai/issues/771))
 - No more warning that data validations are lost after a duplicated sheet was saved and then undone.
   ([#739](https://github.com/EmilioGiordano/Zenkai/issues/739))
+- Text deleted or replaced in a cell no longer stays inside the saved `.xlsx`, where anyone who unzips it could read it.
+  ([#752](https://github.com/EmilioGiordano/Zenkai/issues/752))
+- A whole column made bold, bordered or given a number format keeps the default width of its sheet in the saved file, and a format on a row no longer brings back a style the file does not apply.
+  ([#685](https://github.com/EmilioGiordano/Zenkai/issues/685))
+- Adding conditional formats in several sessions no longer makes the list of their formats in the file grow with copies, and a rule with a broken format number no longer takes the format of another sheet.
+  ([#918](https://github.com/EmilioGiordano/Zenkai/issues/918))
+- A conditional format that sets only some sides of a border keeps the other sides of the cell, as in Excel.
+  ([#550](https://github.com/EmilioGiordano/Zenkai/issues/550))
 
 ### Editing
 
+- While a large copy of several areas runs, the sheet keeps its frozen panes, sizes, hidden rows, merged cells and filter, and cells scrolled into view show at once. Before, they could vanish until the copy ended, and stay wrong after it. An edit made meanwhile ends the copy instead of waiting for it, and a filtered selection with too many separate areas to copy is refused without first listing them all.
+  ([#347](https://github.com/EmilioGiordano/Zenkai/issues/347))
 - Text entered or a command given while a sheet is being moved or deleted no longer goes to another sheet, and neither does a change of an agent approved after its sheet moved.
   ([#969](https://github.com/EmilioGiordano/Zenkai/issues/969))
 - The visible cells of a whole column or row paste at any place, not only near the edge of the sheet.
@@ -103,6 +113,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Zenkai no longer stops for a moment after each edit on a sheet where a great many rows have their own height or are hidden: the sizes of the sheet are laid out again only when an edit changes one. Going back to a sheet already seen is faster too.
   ([#358](https://github.com/EmilioGiordano/Zenkai/issues/358))
+
+### Window and appearance
+
+- What's New shows the notes of the installed version and the earlier ones when Zenkai is up to date, also without a connection. Before, it was empty after an update.
+  ([#1111](https://github.com/EmilioGiordano/Zenkai/issues/1111))
 
 ## [0.1.5]
 

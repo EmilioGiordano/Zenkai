@@ -13,7 +13,9 @@ use crate::limits;
 use crate::links::MAX_RELATIONSHIPS_BYTES;
 use crate::moved_links::MovedLinks;
 use crate::package::{ChartSheet, read_entry, read_package};
-use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, StringChanges, copy_changed};
+use crate::shared_strings::{
+    GuardRead, SHARED_STRINGS_PART, StringChanges, TakenItems, copy_changed,
+};
 use crate::sheet_list::{
     RenamedSheet, check_names_follow, check_workbook_follows, with_sheet_names,
     without_sheet_titles,
@@ -926,7 +928,7 @@ impl BasePackage {
         changes: StringChanges<'_>,
         spaces: EndSpaces,
         out: &mut impl Write,
-    ) -> io::Result<()> {
+    ) -> io::Result<TakenItems> {
         let name = self
             .entry_name(SHARED_STRINGS_PART)
             .map_err(io::Error::other)?;
