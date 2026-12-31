@@ -735,6 +735,12 @@ impl<'a> UserModel<'a> {
         self.history.set_limit(bytes);
     }
 
+    /// As [UserModel::limit_history], but drops nothing until the next edit. For a model read
+    /// with its history, which an undo may have left past the limit.
+    pub fn limit_next_edits(&mut self, bytes: usize) {
+        self.history.limit_next_edits(bytes);
+    }
+
     /// Returns the limit of [UserModel::limit_history]
     pub fn history_limit(&self) -> usize {
         self.history.limit()

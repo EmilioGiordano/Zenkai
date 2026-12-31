@@ -1854,6 +1854,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   so an edit pays for its own step and not for the history. `UserModel::history_bytes` tells
   the count, `UserModel::dropped_steps` how many went, and `UserModel::undo_depth` counts them
   too, so what a caller keeps beside the history stays in its place.
+  `UserModel::limit_next_edits` sets the limit and drops nothing until the next edit, for a
+  model read with a history that an undo had left past it.
   `UserModel::weigh_undo_step` and `UserModel::weigh_redo_step` add the bytes a caller keeps
   there to those of its step. The steps an edit drops are freed by the next one, and until
   then `UserModel::restore_dropped_steps` gives them back for an edit that is taken back
