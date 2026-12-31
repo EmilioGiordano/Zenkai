@@ -1,5 +1,5 @@
-// The VML drawing that shows a sheet's notes. Read only when it is well-formed and holds note
-// shapes alone. A note that moved is written by changing the cell and the box its shape names;
+// The VML drawing that shows a sheet's notes. Read only when it is well-formed and every shape
+// in it is known to be a note or a form control. A note that moved is written by changing the cell and the box its shape names;
 // the rest of the text, with the size, the colors and the font of the note, is the file's.
 
 use std::ops::Range;
@@ -10,6 +10,12 @@ use zenkai_types::{CellPos, ColIdx, RowIdx};
 const VML: &str = "urn:schemas-microsoft-com:vml";
 const OFFICE: &str = "urn:schemas-microsoft-com:office:office";
 const EXCEL: &str = "urn:schemas-microsoft-com:office:excel";
+
+// The ObjectType of every shape that is not a note, in ECMA-376 part 4, ST_ObjectType.
+const CONTROLS: [&str; 18] = [
+    "Button", "Checkbox", "Dialog", "Drop", "Edit", "GBox", "Group", "Label", "LineA", "List",
+    "Movie", "Pict", "Radio", "Rect", "RectA", "Scroll", "Shape", "Spin",
+];
 
 pub(crate) type Replaced = (Range<usize>, String);
 
@@ -130,17 +136,38 @@ impl Shape {
     }
 }
 
-// Every note shape of the drawing `document`, parsed from `text`; None when it holds anything
-// else.
-pub(crate) fn note_shapes(text: &str, document: &Document) -> Option<Vec<Shape>> {
+pub(crate) struct Shapes {
+    pub(crate) notes: Vec<Shape>,
+    // Form controls, which a sort leaves as they are.
+    pub(crate) holds_controls: bool,
+}
+
+// A control, and nothing a note could be inside it.
+fn is_control(shape: Node) -> bool {
+    let data = shape
+        .descendants()
+        .filter(|node| is(*node, EXCEL, "ClientData"));
+    data.count() == 1
+        && only_child(shape, EXCEL, "ClientData")
+            .and_then(|data| data.attribute("ObjectType"))
+            .is_some_and(|kind| CONTROLS.contains(&kind))
+}
+
+// The shapes of the drawing `document`, parsed from `text`; None when it holds anything else.
+pub(crate) fn shapes(text: &str, document: &Document) -> Option<Shapes> {
     let root = document.root_element();
     if root.tag_name().name() != "xml" || root.tag_name().namespace().is_some() {
         return None;
     }
-    let mut shapes = Vec::new();
+    let mut shapes = Shapes {
+        notes: Vec::new(),
+        holds_controls: false,
+    };
     for node in root.children().filter(Node::is_element) {
-        if is(node, VML, "shape") {
-            shapes.push(Shape::read(text, node)?);
+        if node.tag_name().namespace() == Some(VML) && is_control(node) {
+            shapes.holds_controls = true;
+        } else if is(node, VML, "shape") {
+            shapes.notes.push(Shape::read(text, node)?);
         } else if !is(node, OFFICE, "shapelayout") && !is(node, VML, "shapetype") {
             return None;
         }

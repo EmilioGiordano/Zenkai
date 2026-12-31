@@ -18,7 +18,7 @@ use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts};
 
 use crate::error::EngineError;
 use crate::kept_beside::Weight;
-use crate::note_drawing::{Replaced, is, note_shapes, only_child};
+use crate::note_drawing::{Replaced, is, only_child, shapes};
 use crate::row_moves::RowMoves;
 use crate::save::rejected;
 
@@ -55,7 +55,7 @@ pub(crate) struct Notes {
     drawing: Part,
     // Of the sheet's relationships to the three parts.
     rel_ids: Vec<String>,
-    // In the relationships of the sheet.
+    // In the relationships of the sheet or in the drawing.
     pub(crate) beside: BesideNotes,
     // In the order of the comments part.
     notes: Vec<Note>,
@@ -91,7 +91,7 @@ impl Notes {
     }
 
     // None when the parts hold anything a rewrite could get wrong: a comment whose cell is
-    // not certain, VML that is not well-formed or holds other shapes, shapes and comments
+    // not certain, VML that is not well-formed or holds a shape of an unknown kind, shapes and comments
     // that do not pair one to one, or a threaded comment with no legacy note on its cell.
     // `drawing` is the one of the parts that shows them.
     pub(crate) fn read(parts: &NoteParts, drawing: &NotePart) -> Option<Notes> {
@@ -109,9 +109,9 @@ impl Notes {
             return None;
         }
         let document = Document::parse(&drawing.text).ok()?;
-        let shapes = note_shapes(&drawing.text, &document)?;
-        let shown: HashSet<CellPos> = shapes.iter().map(|shape| shape.at).collect();
-        if shapes.len() != cells.len() || shown.len() != cells.len() {
+        let in_drawing = shapes(&drawing.text, &document)?;
+        let shown: HashSet<CellPos> = in_drawing.notes.iter().map(|shape| shape.at).collect();
+        if in_drawing.notes.len() != cells.len() || shown.len() != cells.len() {
             return None;
         }
         if !cells.iter().all(|cell| shown.contains(cell)) {
@@ -144,7 +144,10 @@ impl Notes {
             threaded: parts.threaded.as_ref().map(Part::of),
             drawing: Part::of(drawing),
             rel_ids: parts.note_ids.clone(),
-            beside: parts.beside,
+            beside: match in_drawing.holds_controls {
+                true => BesideNotes::Others,
+                false => parts.beside,
+            },
             notes,
             digest: hasher.finish(),
         })
@@ -215,8 +218,9 @@ impl Notes {
             ));
         }
         let drawing = Document::parse(&self.drawing.text).map_err(|_| changed())?;
-        let edits = note_shapes(&self.drawing.text, &drawing)
+        let edits = shapes(&self.drawing.text, &drawing)
             .ok_or_else(changed)?
+            .notes
             .into_iter()
             .map(|shape| {
                 let to = *now.get(&shape.at)?;
@@ -537,16 +541,36 @@ mod tests {
     }
 
     #[test]
-    fn vml_holding_other_shapes_keeps_no_notes() {
-        let button = shape(1027, 9, 9, "").replace("\"Note\"", "\"Button\"");
-        let with_button = drawing(&format!(
-            "{}{}{button}",
-            shape(1025, 1, 1, ""),
-            shape(1026, 4, 2, "")
-        ));
-        assert!(read(&parts(COMMENTS, &with_button, None)).is_none());
-        let with_rect = two_shapes().replace("</xml>", "<v:rect/></xml>");
-        assert!(read(&parts(COMMENTS, &with_rect, None)).is_none());
+    fn a_control_in_the_drawing_stays_while_the_notes_move() {
+        for kind in ["Button", "Checkbox", "Drop"] {
+            let kind = format!("\"{kind}\"");
+            let control = shape(1027, 9, 9, "").replace("\"Note\"", &kind);
+            let vml = two_shapes().replace("</xml>", &format!("{control}</xml>"));
+            let mut notes = read(&parts(COMMENTS, &vml, None)).unwrap();
+            assert_eq!(notes.beside, BesideNotes::Others);
+            notes.shift(op(LineAxis::Row, LineChange::Delete, 0, 6));
+            let written = parts_written(&notes);
+            assert!(written[1].1.contains(&control), "{kind}");
+            assert!(!written[1].1.contains("\"Note\""), "{kind}");
+        }
+    }
+
+    #[test]
+    fn vml_holding_shapes_of_an_unknown_kind_keeps_no_notes() {
+        let other = shape(1027, 9, 9, "");
+        let button = other.replace("\"Note\"", "\"Button\"");
+        for unknown in [
+            "<v:rect/>".to_string(),
+            other.replace("\"Note\"", "\"Gadget\""),
+            other.replace("\"Note\"", "\"button\""),
+            other.replace(r#" ObjectType="Note""#, ""),
+            button.replace("</v:shape>", &format!("{other}</v:shape>")),
+            format!("<v:group>{button}</v:group>"),
+        ] {
+            let vml = two_shapes().replace("</xml>", &format!("{unknown}</xml>"));
+            assert_ne!(vml, two_shapes());
+            assert!(read(&parts(COMMENTS, &vml, None)).is_none(), "{unknown}");
+        }
         let grouped = drawing(&format!(
             "<v:group>{}{}</v:group>",
             shape(1025, 1, 1, ""),
