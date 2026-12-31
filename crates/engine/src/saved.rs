@@ -313,18 +313,20 @@ impl Contents {
     }
 
     // What the copies made since lack of the sheets they were made from, as the file holds them.
+    // For a copy of a sheet the file does not hold, itself a copy, that is the one before it.
     pub(crate) fn left_out_of_copies(&self, carried: &Carried) -> BTreeSet<Unsupported> {
         let made_since = carried
             .copy_sources()
             .iter()
-            .filter(|(copy, source)| self.copy_sources.get(copy) != Some(source))
-            .filter(|(_, source)| carried.copied_from_file(source, self.deletion));
+            .filter(|(copy, source)| self.copy_sources.get(copy) != Some(source));
         made_since
             .filter_map(|(copy, source)| {
-                let source = self
-                    .sheet_ids
-                    .iter()
-                    .position(|id| *id == source.sheet_id)?;
+                let source = source
+                    .chain()
+                    .filter(|source| carried.copied_from_file(source, self.deletion))
+                    .find_map(|source| {
+                        self.sheet_ids.iter().position(|id| *id == source.sheet_id)
+                    })?;
                 let written = carried.kinds_written_whole(*copy);
                 Some(&self.held.of_sheet(source) - &written)
             })
