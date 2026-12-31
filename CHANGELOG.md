@@ -139,6 +139,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Zenkai no longer stops for a moment after each edit on a sheet where a great many rows have their own height or are hidden: the sizes of the sheet are laid out again only when an edit changes one. Going back to a sheet already seen is faster too.
   ([#358](https://github.com/EmilioGiordano/Zenkai/issues/358))
+- A zoom chosen while the workbook is busy is kept by a copy of the sheet, and by the sheet when Undo brings it back.
+  ([#706](https://github.com/EmilioGiordano/Zenkai/issues/706))
+- Duplicate, New sheet, Delete and Move show the right tab, also when another change of the sheets was still waiting.
+  ([#1034](https://github.com/EmilioGiordano/Zenkai/issues/1034))
 
 ### Window and appearance
 
@@ -151,13 +155,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - In Spanish, the list of a filter shows and searches dates with the month names the cells show, such as `ene` instead of `Jan`.
   ([#637](https://github.com/EmilioGiordano/Zenkai/issues/637))
-
-### Sheets
-
-- A zoom chosen while the workbook is busy is kept by a copy of the sheet, and by the sheet when Undo brings it back.
-  ([#706](https://github.com/EmilioGiordano/Zenkai/issues/706))
-- Duplicate, New sheet, Delete and Move show the right tab, also when another change of the sheets was still waiting.
-  ([#1034](https://github.com/EmilioGiordano/Zenkai/issues/1034))
 
 ## [0.1.5]
 
