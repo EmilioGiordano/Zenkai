@@ -959,12 +959,13 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
             slot.refuse_sheet_list(held);
         } else if (base.is_some() && base_failed) || matches!(error, EngineError::ChangedOnDisk(_))
         {
-            if base.is_some() {
+            if let Some(held) = &held {
                 tracing::warn!(%error, "copying from the saved file failed; the next save writes it whole");
+                slot.forget(held);
             } else {
                 tracing::warn!(%error, "the file changed on disk; the next save copies nothing from it");
+                slot.set(None);
             }
-            slot.set(None);
         }
         return Err(error);
     }

@@ -13,7 +13,7 @@ use super::remove_duplicates::Duplicates;
 use super::{Severity, Workspace, file_label};
 use crate::agent_settings;
 use crate::csv_io;
-use crate::document;
+use crate::document::{self, Document};
 use crate::documents::{Installed, Intent, Loaded, Provenance, Step};
 use crate::entry::{CsvLoad, Entry, FileSeen, Link, LinkStatus};
 use crate::failure::open_failure;
@@ -875,17 +875,23 @@ impl Workspace {
 
     // The copy moves under this session's own name only once its workbook is in the list, and
     // the session file is rewritten right after, so no crash leaves the two disagreeing for long.
-    fn adopt_recovery(&mut self, id: WorkbookId, copy: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn adopt_recovery(&mut self, id: WorkbookId, copy: PathBuf, cx: &mut Context<Self>) {
         let Some(directory) = self.recovery_dir.clone() else {
             return;
         };
         let target = recovery::document_file(&directory, id);
+        let source = recovery::source_file(&directory, id);
+        let shared = self.documents.get(id).map(Document::shared_workbook);
         cx.spawn(async move |this, cx| {
             let moved = cx
                 .background_executor()
-                .spawn(
-                    async move { recovery::adopt(&copy, &target).map_err(|error| (copy, error)) },
-                )
+                .spawn(async move {
+                    match shared {
+                        Some(shared) => recovery::adopt_workbook(&copy, &target, &source, &shared),
+                        None => recovery::adopt(&copy, &target),
+                    }
+                    .map_err(|error| (copy, error))
+                })
                 .await;
             let adopted = moved.is_ok();
             if let Err((copy, error)) = moved {
@@ -896,7 +902,7 @@ impl Workspace {
                     // A save that ran meanwhile removed the copy and the document no longer
                     // stands on it; a copy moved after that is replaced or removed by the next
                     // autosave.
-                    if document.restored {
+                    if document.restored || document.path.is_none() {
                         document.mark_recovery_adopted();
                     }
                 }

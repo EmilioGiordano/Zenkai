@@ -2452,6 +2452,11 @@ impl Workbook {
         self.carried.read_links_of(file);
     }
 
+    // The file the workbook came from is also at `to`, unchanged, and saves copy from there.
+    pub fn file_moved(&self, from: &std::path::Path, to: &std::path::Path) {
+        self.saved.moved(from, to);
+    }
+
     pub fn format_edits(&self) -> crate::model::FormatEdits {
         self.model.format_edits()
     }
