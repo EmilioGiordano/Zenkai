@@ -64,7 +64,7 @@ const CARRIED: [(&str, Place); 15] = [
     ("ignoredErrors", Place::AfterBreaks),
     ("drawing", Place::AfterBreaks),
     ("legacyDrawing", Place::AfterBreaks),
-    ("legacyDrawingHF", Place::AfterBreaks),
+    (HEADER_DRAWING, Place::AfterBreaks),
     ("drawingHF", Place::AfterBreaks),
     ("picture", Place::AfterBreaks),
     ("oleObjects", Place::AfterBreaks),
@@ -75,6 +75,7 @@ const CARRIED: [(&str, Place); 15] = [
 const HYPERLINKS: &str = "hyperlinks";
 const TABLE_PARTS: &str = "tableParts";
 const LEGACY_DRAWING: &str = "legacyDrawing";
+const HEADER_DRAWING: &str = "legacyDrawingHF";
 
 // The children of CT_Worksheet written after the rules that `sheet_settings` holds.
 const PRINT_SETTINGS: [&str; 6] = [
@@ -962,8 +963,20 @@ impl Elements {
         let Linked::Kept { elements, .. } = &self.linked else {
             return None;
         };
-        let drawing = elements.iter().find(|e| e.name == LEGACY_DRAWING)?;
-        if relationship_id(&drawing.xml).as_deref() != Some(parts.drawing_id.as_str())
+        let named_by = |name: &str| {
+            let element = elements.iter().find(|e| e.name == name)?;
+            relationship_id(&element.xml)
+        };
+        let shown_by = named_by(LEGACY_DRAWING)?;
+        let (drawing, other) = match &parts.other_drawing {
+            Some(other) if other.id == shown_by => (other, Some(&parts.drawing)),
+            other => (&parts.drawing, other.as_ref()),
+        };
+        // A second one that is not the page header's may show the notes too.
+        let other_is_known =
+            other.is_none_or(|other| named_by(HEADER_DRAWING).as_ref() == Some(&other.id));
+        if drawing.id != shown_by
+            || !other_is_known
             || !same_ids(&self.table_part_rel_ids(), &parts.table_ids)
         {
             return None;
@@ -971,7 +984,7 @@ impl Elements {
         let alone = elements
             .iter()
             .all(|e| [LEGACY_DRAWING, TABLE_PARTS].contains(&e.name));
-        let mut notes = Notes::read(parts)?;
+        let mut notes = Notes::read(parts, &drawing.part)?;
         if !alone {
             notes.beside = BesideNotes::Others;
         }
@@ -1606,7 +1619,9 @@ mod tests {
     use std::sync::Arc;
 
     use zenkai_types::{LineAxis, LineChange, LineOp, Range};
-    use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts, SheetLink, SheetLinks, SheetNotes};
+    use zenkai_xlsx_reader::{
+        BesideNotes, NotePart, NoteParts, SheetLink, SheetLinks, SheetNotes, VmlDrawing,
+    };
 
     use super::{
         ElementBudget, Elements, MAX_ELEMENT_BYTES, MAX_WORKBOOK_ELEMENT_BYTES, Place,
@@ -2540,18 +2555,21 @@ mod tests {
                     r#"</commentList></comments>"#
                 ),
             ),
-            drawing: part(
-                "xl/drawings/vmldrawing1.vml",
-                concat!(
-                    r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" "#,
-                    r#"xmlns:o="urn:schemas-microsoft-com:office:office" "#,
-                    r#"xmlns:x="urn:schemas-microsoft-com:office:excel">"#,
-                    r#"<o:shapelayout><o:idmap data="1"/></o:shapelayout>"#,
-                    r#"<v:shape id="_x0000_s1025"><x:ClientData ObjectType="Note">"#,
-                    r#"<x:Row>1</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>"#
+            drawing: VmlDrawing {
+                id: drawing_id.to_string(),
+                part: part(
+                    "xl/drawings/vmldrawing1.vml",
+                    concat!(
+                        r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" "#,
+                        r#"xmlns:o="urn:schemas-microsoft-com:office:office" "#,
+                        r#"xmlns:x="urn:schemas-microsoft-com:office:excel">"#,
+                        r#"<o:shapelayout><o:idmap data="1"/></o:shapelayout>"#,
+                        r#"<v:shape id="_x0000_s1025"><x:ClientData ObjectType="Note">"#,
+                        r#"<x:Row>1</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>"#
+                    ),
                 ),
-            ),
-            drawing_id: drawing_id.to_string(),
+            },
+            other_drawing: None,
             threaded: None,
             note_ids: vec![drawing_id.to_string(), "rId9".to_string()],
             table_ids: table_ids.iter().map(|id| id.to_string()).collect(),
@@ -2594,6 +2612,44 @@ mod tests {
         assert_eq!(other_id.notes(), None);
         let header = noted(r#"<legacyDrawingHF r:id="rId1"/>"#, "rId1");
         assert_eq!(header.notes(), None);
+    }
+
+    #[test]
+    fn the_sheet_tells_the_drawing_of_its_notes_from_the_one_of_its_header() {
+        let read = |body: &str, first: &str, second: &str| {
+            let SheetNotes::Read(mut parts) = note_parts(first, &[]) else {
+                unreachable!();
+            };
+            let mut other = parts.drawing.clone();
+            other.id = second.to_string();
+            let header = "<xml/>".to_string();
+            if second == "rId1" {
+                parts.drawing.part.text = header;
+            } else {
+                other.part.text = header;
+            }
+            parts.other_drawing = Some(other);
+            let mut sheet = elements(body);
+            sheet.notes_read(&SheetNotes::Read(parts));
+            sheet
+        };
+        let both = r#"<legacyDrawing r:id="rId1"/><legacyDrawingHF r:id="rId7"/>"#;
+        for (first, second) in [("rId1", "rId7"), ("rId7", "rId1")] {
+            let mut sheet = read(both, first, second);
+            assert!(sheet.notes().is_some());
+            sheet.moved(rows_from(1));
+            assert_eq!(sheet.relationships(), Relationships::Dropped);
+        }
+        for body in [
+            r#"<legacyDrawing r:id="rId1"/>"#,
+            r#"<legacyDrawing r:id="rId1"/><legacyDrawingHF r:id="rId8"/>"#,
+            r#"<legacyDrawing r:id="rId8"/><legacyDrawingHF r:id="rId7"/>"#,
+            r#"<legacyDrawingHF r:id="rId7"/>"#,
+        ] {
+            let sheet = read(body, "rId1", "rId7");
+            assert!(sheet.notes().is_none(), "{body}");
+            assert!(sheet.may_follow_rows(), "{body}");
+        }
     }
 
     const NOTES_AND_TABLES: &str = concat!(

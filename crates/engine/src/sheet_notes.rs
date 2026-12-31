@@ -93,7 +93,8 @@ impl Notes {
     // None when the parts hold anything a rewrite could get wrong: a comment whose cell is
     // not certain, VML that is not well-formed or holds other shapes, shapes and comments
     // that do not pair one to one, or a threaded comment with no legacy note on its cell.
-    pub(crate) fn read(parts: &NoteParts) -> Option<Notes> {
+    // `drawing` is the one of the parts that shows them.
+    pub(crate) fn read(parts: &NoteParts, drawing: &NotePart) -> Option<Notes> {
         let comments = Document::parse(&parts.comments.text).ok()?;
         let cells = comment_nodes(&comments)?
             .into_iter()
@@ -107,8 +108,8 @@ impl Notes {
         if by_cell.len() != cells.len() {
             return None;
         }
-        let drawing = Document::parse(&parts.drawing.text).ok()?;
-        let shapes = note_shapes(&parts.drawing.text, &drawing)?;
+        let document = Document::parse(&drawing.text).ok()?;
+        let shapes = note_shapes(&drawing.text, &document)?;
         let shown: HashSet<CellPos> = shapes.iter().map(|shape| shape.at).collect();
         if shapes.len() != cells.len() || shown.len() != cells.len() {
             return None;
@@ -132,7 +133,7 @@ impl Notes {
             })
             .collect();
         let mut hasher = DefaultHasher::new();
-        for part in [&parts.comments, &parts.drawing]
+        for part in [&parts.comments, drawing]
             .into_iter()
             .chain(&parts.threaded)
         {
@@ -141,7 +142,7 @@ impl Notes {
         Some(Notes {
             comments: Part::of(&parts.comments),
             threaded: parts.threaded.as_ref().map(Part::of),
-            drawing: Part::of(&parts.drawing),
+            drawing: Part::of(drawing),
             rel_ids: parts.note_ids.clone(),
             beside: parts.beside,
             notes,
@@ -331,7 +332,7 @@ pub(crate) fn spliced(text: &str, mut edits: Vec<Replaced>) -> String {
 #[cfg(test)]
 mod tests {
     use zenkai_types::{LineAxis, LineChange, LineOp};
-    use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts};
+    use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts, VmlDrawing};
 
     use super::{Notes, moved_line};
 
@@ -393,13 +394,20 @@ mod tests {
         };
         NoteParts {
             comments: part("xl/comments1.xml", comments),
-            drawing: part("xl/drawings/vmldrawing1.vml", vml),
-            drawing_id: "rId1".to_string(),
+            drawing: VmlDrawing {
+                id: "rId1".to_string(),
+                part: part("xl/drawings/vmldrawing1.vml", vml),
+            },
+            other_drawing: None,
             threaded: threaded.map(|text| part("xl/threadedcomments/threadedcomment1.xml", text)),
             note_ids: vec!["rId1".to_string(), "rId2".to_string()],
             table_ids: Vec::new(),
             beside: BesideNotes::AtMostTables,
         }
+    }
+
+    fn read(parts: &NoteParts) -> Option<Notes> {
+        Notes::read(parts, &parts.drawing.part)
     }
 
     fn op(axis: LineAxis, change: LineChange, at: u32, count: u32) -> LineOp {
@@ -443,7 +451,7 @@ mod tests {
 
     #[test]
     fn notes_not_moved_are_written_as_read() {
-        let notes = Notes::read(&parts(COMMENTS, &two_shapes(), Some(THREADED))).unwrap();
+        let notes = read(&parts(COMMENTS, &two_shapes(), Some(THREADED))).unwrap();
         let written = parts_written(&notes);
         assert_eq!(
             written[0],
@@ -458,7 +466,7 @@ mod tests {
 
     #[test]
     fn notes_move_with_their_cells_and_go_with_deleted_ones() {
-        let mut notes = Notes::read(&parts(COMMENTS, &two_shapes(), Some(THREADED))).unwrap();
+        let mut notes = read(&parts(COMMENTS, &two_shapes(), Some(THREADED))).unwrap();
         let before = notes.print();
         notes.shift(op(LineAxis::Row, LineChange::Insert, 0, 2));
         notes.shift(op(LineAxis::Column, LineChange::Insert, 2, 1));
@@ -511,7 +519,7 @@ mod tests {
 
     #[test]
     fn every_note_deleted_leaves_empty_parts() {
-        let mut notes = Notes::read(&parts(COMMENTS, &two_shapes(), None)).unwrap();
+        let mut notes = read(&parts(COMMENTS, &two_shapes(), None)).unwrap();
         notes.shift(op(LineAxis::Column, LineChange::Delete, 0, 5));
         let written = parts_written(&notes);
         assert!(
@@ -525,7 +533,7 @@ mod tests {
     #[test]
     fn vml_that_is_not_well_formed_keeps_no_notes() {
         let unclosed = two_shapes().replace("</div>", "<br></div>");
-        assert!(Notes::read(&parts(COMMENTS, &unclosed, None)).is_none());
+        assert!(read(&parts(COMMENTS, &unclosed, None)).is_none());
     }
 
     #[test]
@@ -536,20 +544,20 @@ mod tests {
             shape(1025, 1, 1, ""),
             shape(1026, 4, 2, "")
         ));
-        assert!(Notes::read(&parts(COMMENTS, &with_button, None)).is_none());
+        assert!(read(&parts(COMMENTS, &with_button, None)).is_none());
         let with_rect = two_shapes().replace("</xml>", "<v:rect/></xml>");
-        assert!(Notes::read(&parts(COMMENTS, &with_rect, None)).is_none());
+        assert!(read(&parts(COMMENTS, &with_rect, None)).is_none());
         let grouped = drawing(&format!(
             "<v:group>{}{}</v:group>",
             shape(1025, 1, 1, ""),
             shape(1026, 4, 2, "")
         ));
-        assert!(Notes::read(&parts(COMMENTS, &grouped, None)).is_none());
+        assert!(read(&parts(COMMENTS, &grouped, None)).is_none());
     }
 
     #[test]
     fn a_note_that_moves_keeps_how_it_looks_and_its_box_moves_with_it() {
-        let mut notes = Notes::read(&parts(COMMENTS, &two_shapes(), None)).unwrap();
+        let mut notes = read(&parts(COMMENTS, &two_shapes(), None)).unwrap();
         notes.shift(op(LineAxis::Row, LineChange::Insert, 2, 3));
         let written = parts_written(&notes);
         let second = shape(1026, 4, 2, "<x:Visible/>");
@@ -568,7 +576,7 @@ mod tests {
             shape(1025, 4, 2, "<x:Visible/><x:Visible>False</x:Visible>")
         ))
         .replace(r#" data="1""#, "");
-        let mut notes = Notes::read(&parts(COMMENTS, &vml, None)).unwrap();
+        let mut notes = read(&parts(COMMENTS, &vml, None)).unwrap();
         assert_eq!(parts_written(&notes)[1].1, vml);
         notes.shift(op(LineAxis::Row, LineChange::Insert, 2, 3));
         let moved = vml.replace("<x:Row>4<", "<x:Row>7<");
@@ -581,7 +589,7 @@ mod tests {
     fn a_shape_without_a_box_moves_without_one() {
         let anchor = "<x:Anchor>1, 2, 3, 4, 5, 6, 7, 8</x:Anchor>";
         let without = two_shapes().replace(anchor, "");
-        let mut notes = Notes::read(&parts(COMMENTS, &without, None)).unwrap();
+        let mut notes = read(&parts(COMMENTS, &without, None)).unwrap();
         notes.shift(op(LineAxis::Row, LineChange::Insert, 0, 1));
         let written = parts_written(&notes);
         assert_eq!(
@@ -605,37 +613,34 @@ mod tests {
         ] {
             let vml = two_shapes().replace(held, instead);
             assert_ne!(vml, two_shapes());
-            assert!(
-                Notes::read(&parts(COMMENTS, &vml, None)).is_none(),
-                "{instead}"
-            );
+            assert!(read(&parts(COMMENTS, &vml, None)).is_none(), "{instead}");
         }
     }
 
     #[test]
     fn comment_and_shape_counts_that_differ_keep_no_notes() {
         let one_shape = drawing(&shape(1025, 1, 1, ""));
-        assert!(Notes::read(&parts(COMMENTS, &one_shape, None)).is_none());
+        assert!(read(&parts(COMMENTS, &one_shape, None)).is_none());
         let elsewhere = drawing(&format!(
             "{}{}",
             shape(1025, 1, 1, ""),
             shape(1026, 9, 9, "")
         ));
-        assert!(Notes::read(&parts(COMMENTS, &elsewhere, None)).is_none());
+        assert!(read(&parts(COMMENTS, &elsewhere, None)).is_none());
         let same_cell = drawing(&format!(
             "{}{}",
             shape(1025, 1, 1, ""),
             shape(1026, 1, 1, "")
         ));
-        assert!(Notes::read(&parts(COMMENTS, &same_cell, None)).is_none());
+        assert!(read(&parts(COMMENTS, &same_cell, None)).is_none());
     }
 
     #[test]
     fn a_threaded_comment_without_its_legacy_note_keeps_no_notes() {
         let orphan = THREADED.replace(r#"ref="C5""#, r#"ref="E9""#);
-        assert!(Notes::read(&parts(COMMENTS, &two_shapes(), Some(&orphan))).is_none());
+        assert!(read(&parts(COMMENTS, &two_shapes(), Some(&orphan))).is_none());
         let foreign = THREADED.replace("</ThreadedComments>", "<other/></ThreadedComments>");
-        assert!(Notes::read(&parts(COMMENTS, &two_shapes(), Some(&foreign))).is_none());
+        assert!(read(&parts(COMMENTS, &two_shapes(), Some(&foreign))).is_none());
     }
 
     #[test]
@@ -643,12 +648,12 @@ mod tests {
         for reference in ["B2:B3", "$B$2", "b2", " B2", "B0", "XFE1"] {
             let comments = COMMENTS.replace(r#"ref="B2""#, &format!(r#"ref="{reference}""#));
             assert!(
-                Notes::read(&parts(&comments, &two_shapes(), None)).is_none(),
+                read(&parts(&comments, &two_shapes(), None)).is_none(),
                 "{reference}"
             );
         }
         let twice = COMMENTS.replace("ref = 'C5'", "ref = 'B2'");
-        assert!(Notes::read(&parts(&twice, &two_shapes(), None)).is_none());
+        assert!(read(&parts(&twice, &two_shapes(), None)).is_none());
     }
 
     #[test]
@@ -661,7 +666,7 @@ mod tests {
         assert_eq!(moved_line(7, delete(5, 3)), None);
         assert_eq!(moved_line(8, delete(5, 3)), Some(5));
         assert_eq!(moved_line(u32::MAX, insert(0, 1)), None);
-        let mut notes = Notes::read(&parts(COMMENTS, &two_shapes(), None)).unwrap();
+        let mut notes = read(&parts(COMMENTS, &two_shapes(), None)).unwrap();
         notes.shift(insert(2, 1_048_572));
         let written = parts_written(&notes);
         assert!(written[0].1.contains(r#"ref="B2""#));

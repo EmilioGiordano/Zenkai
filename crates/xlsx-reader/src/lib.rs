@@ -66,6 +66,7 @@ pub use moved_links::MovedLinks;
 pub use nesting::check_joined_nesting;
 pub use notes::{
     BesideNotes, MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts, SheetNotes,
+    VmlDrawing,
 };
 pub use package::{ChartSheet, TextUsers};
 pub use rich_errors::importer_rich_errors;

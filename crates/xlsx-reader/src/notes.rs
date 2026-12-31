@@ -39,11 +39,19 @@ pub enum BesideNotes {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VmlDrawing {
+    // Of the relationship to it, which the sheet's legacyDrawing or legacyDrawingHF names.
+    pub id: String,
+    pub part: NotePart,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteParts {
     pub comments: NotePart,
-    pub drawing: NotePart,
-    // The relationship id the sheet's legacyDrawing names.
-    pub drawing_id: String,
+    // One shows the notes and the other the pictures of the page header; only the sheet part
+    // tells which.
+    pub drawing: VmlDrawing,
+    pub other_drawing: Option<VmlDrawing>,
     pub threaded: Option<NotePart>,
     // The ids of the relationships to the parts above, which a save keeps when it leaves out
     // those of a table.
@@ -109,8 +117,9 @@ fn point_at_notes(found: &[Relationship]) -> bool {
 
 struct Targets {
     comments: String,
-    drawing: String,
-    drawing_id: String,
+    // The id of the relationship and the part.
+    drawing: (String, String),
+    other_drawing: Option<(String, String)>,
     threaded: Option<String>,
     note_ids: Vec<String>,
     table_ids: Vec<String>,
@@ -118,7 +127,7 @@ struct Targets {
 }
 
 // The note parts a sheet's relationships point at; None when they are not one comments part,
-// one VML drawing and at most one threaded comments part. A save picks the relationships to
+// one or two VML drawings and at most one threaded comments part. A save picks the relationships to
 // keep by their ids, so each must have one of its own.
 fn note_targets(found: &[Relationship]) -> Option<Targets> {
     let mut comments = Vec::new();
@@ -140,7 +149,7 @@ fn note_targets(found: &[Relationship]) -> Option<Targets> {
                 note_ids.push(id);
             }
             "vmlDrawing" => {
-                drawings.push((part?, id.clone()));
+                drawings.push((id.clone(), part?));
                 note_ids.push(id);
             }
             "threadedComment" => {
@@ -152,14 +161,18 @@ fn note_targets(found: &[Relationship]) -> Option<Targets> {
             _ => beside = BesideNotes::Others,
         }
     }
-    if comments.len() != 1 || drawings.len() != 1 || threaded.len() > 1 {
+    if comments.len() != 1 || drawings.len() > 2 || threaded.len() > 1 {
         return None;
     }
-    let (drawing, drawing_id) = drawings.pop()?;
+    let drawing = drawings.pop()?;
+    let other_drawing = drawings.pop();
+    if other_drawing.is_some() {
+        beside = BesideNotes::Others;
+    }
     Some(Targets {
         comments: comments.pop()?,
         drawing,
-        drawing_id,
+        other_drawing,
         threaded: threaded.pop(),
         note_ids,
         table_ids,
@@ -234,12 +247,23 @@ impl<R: Read + Seek> Reader<'_, R> {
         Ok(Some(NotePart { name, text }))
     }
 
+    fn drawing(&mut self, (id, name): (String, String)) -> Result<Option<VmlDrawing>, ReadError> {
+        Ok(self.part(name)?.map(|part| VmlDrawing { id, part }))
+    }
+
     fn sheet(&mut self, targets: Targets) -> Result<Option<NoteParts>, ReadError> {
         let Some(comments) = self.part(targets.comments)? else {
             return Ok(None);
         };
-        let Some(drawing) = self.part(targets.drawing)? else {
+        let Some(drawing) = self.drawing(targets.drawing)? else {
             return Ok(None);
+        };
+        let other_drawing = match targets.other_drawing {
+            Some(other) => match self.drawing(other)? {
+                Some(other) => Some(other),
+                None => return Ok(None),
+            },
+            None => None,
         };
         let threaded = match targets.threaded {
             Some(name) => match self.part(name)? {
@@ -251,7 +275,7 @@ impl<R: Read + Seek> Reader<'_, R> {
         Ok(Some(NoteParts {
             comments,
             drawing,
-            drawing_id: targets.drawing_id,
+            other_drawing,
             threaded,
             note_ids: targets.note_ids,
             table_ids: targets.table_ids,
@@ -323,8 +347,9 @@ pub(crate) fn sheet_notes<R: Read + Seek>(
         *claims.entry(part).or_default() += 1;
     }
     let alone = |targets: &Targets| {
-        [&targets.comments, &targets.drawing]
+        [&targets.comments, &targets.drawing.1]
             .into_iter()
+            .chain(targets.other_drawing.as_ref().map(|(_, part)| part))
             .chain(&targets.threaded)
             .all(|part| claims.get(part.as_str()) == Some(&1))
     };
@@ -445,8 +470,9 @@ mod tests {
         let parts = notes_of(&entries(rels(&noted())), &NOTES).unwrap();
         assert_eq!(parts.comments.name, COMMENTS);
         assert_eq!(parts.comments.text, "<comments/>");
-        assert_eq!(parts.drawing.name, DRAWING.to_ascii_lowercase());
-        assert_eq!(parts.drawing_id, "rId1");
+        assert_eq!(parts.drawing.part.name, DRAWING.to_ascii_lowercase());
+        assert_eq!(parts.drawing.id, "rId1");
+        assert_eq!(parts.other_drawing, None);
         assert_eq!(parts.threaded, None);
 
         let threaded = format!(
@@ -476,7 +502,7 @@ mod tests {
         let mut links = NOTES.to_vec();
         links.push(SheetLink::Table);
         let parts = notes_of(&entries(rels(&with_table)), &links).unwrap();
-        assert_eq!(parts.drawing_id, "rId1");
+        assert_eq!(parts.drawing.id, "rId1");
         assert_eq!(parts.note_ids, ["rId1", "rId2"]);
         assert_eq!(parts.table_ids, ["rId3"]);
         assert_eq!(parts.beside, BesideNotes::AtMostTables);
@@ -527,14 +553,35 @@ mod tests {
     }
 
     #[test]
-    fn a_sheet_with_notes_that_cannot_be_read_is_told_from_one_without() {
-        let two_drawings = format!(
-            "{}{}",
-            noted(),
-            relationship(3, "vmlDrawing", "../drawings/vmlDrawing2.vml")
+    fn two_drawings_are_read_for_the_sheet_to_tell_apart_and_three_are_not() {
+        let drawing = |id: u32| {
+            let target = format!("../drawings/vmlDrawing{id}.vml");
+            relationship(id, "vmlDrawing", &target)
+        };
+        let two = format!("{}{}", noted(), drawing(3));
+        let missing = sheet_notes_of(&entries(rels(&two)), &NOTES);
+        assert_eq!(missing, SheetNotes::Unread);
+        let mut stored = entries(rels(&two));
+        stored.push(("xl/drawings/vmlDrawing3.vml", "<xml>3</xml>".to_string()));
+        let parts = notes_of(&stored, &NOTES).unwrap();
+        let mut texts = vec![(parts.drawing.id, parts.drawing.part.text)];
+        texts.extend(parts.other_drawing.map(|other| (other.id, other.part.text)));
+        texts.sort();
+        assert_eq!(
+            texts,
+            [
+                ("rId1".to_string(), "<xml/>".to_string()),
+                ("rId3".to_string(), "<xml>3</xml>".to_string())
+            ]
         );
-        let read = sheet_notes_of(&entries(rels(&two_drawings)), &NOTES);
-        assert_eq!(read, SheetNotes::Unread);
+        assert_eq!(parts.beside, BesideNotes::Others);
+        stored[1].1 = rels(&format!("{two}{}", drawing(4)));
+        stored.push(("xl/drawings/vmlDrawing4.vml", "<xml/>".to_string()));
+        assert_eq!(sheet_notes_of(&stored, &NOTES), SheetNotes::Unread);
+    }
+
+    #[test]
+    fn a_sheet_with_notes_that_cannot_be_read_is_told_from_one_without() {
         let outside = noted().replace("../comments1.xml", "http://example.com/comments");
         let outside = outside.replace("Id=\"rId2\"", "Id=\"rId2\" TargetMode=\"External\"");
         let read = sheet_notes_of(&entries(rels(&outside)), &NOTES);
