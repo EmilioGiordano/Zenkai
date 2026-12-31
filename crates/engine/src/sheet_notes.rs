@@ -19,6 +19,7 @@ use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts};
 use crate::error::EngineError;
 use crate::kept_beside::Weight;
 use crate::note_drawing::{Replaced, is, note_shapes, only_child};
+use crate::row_moves::RowMoves;
 use crate::save::rejected;
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -154,6 +155,15 @@ impl Notes {
         }
     }
 
+    // None when no note is on a row that moved.
+    pub(crate) fn with_rows_moved(&self, moves: &RowMoves) -> Option<Notes> {
+        let mut moved = self.clone();
+        for note in &mut moved.notes {
+            note.at = note.at.and_then(|at| moves.cell(at));
+        }
+        (moved.notes != self.notes).then_some(moved)
+    }
+
     // Where every note stands now, so a save can tell whether the file holds them there.
     pub(crate) fn print(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
@@ -180,7 +190,7 @@ impl Notes {
             .ok_or_else(changed)?;
         parts.push((
             self.comments.name.to_string(),
-            spliced(&self.comments.text, edits),
+            spliced(&self.comments.text, edits).into_bytes(),
         ));
         let now: HashMap<CellPos, Option<CellPos>> = self
             .notes
@@ -198,7 +208,10 @@ impl Notes {
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(changed)?;
-            parts.push((threaded.name.to_string(), spliced(&threaded.text, edits)));
+            parts.push((
+                threaded.name.to_string(),
+                spliced(&threaded.text, edits).into_bytes(),
+            ));
         }
         let drawing = Document::parse(&self.drawing.text).map_err(|_| changed())?;
         let edits = note_shapes(&self.drawing.text, &drawing)
@@ -212,7 +225,7 @@ impl Notes {
             .ok_or_else(changed)?;
         parts.push((
             self.drawing.name.to_string(),
-            spliced(&self.drawing.text, edits.concat()),
+            spliced(&self.drawing.text, edits.concat()).into_bytes(),
         ));
         Ok(parts)
     }
@@ -285,7 +298,7 @@ fn moved_ref(text: &str, node: Node, at: Option<CellPos>) -> Option<Replaced> {
 }
 
 // The quoted value of the element's ref attribute in the text it was parsed from.
-fn ref_value(text: &str, node: Node) -> Option<Range<usize>> {
+pub(crate) fn ref_value(text: &str, node: Node) -> Option<Range<usize>> {
     let start = node
         .attributes()
         .find(|attribute| attribute.namespace().is_none() && attribute.name() == "ref")?
@@ -302,16 +315,16 @@ fn ref_value(text: &str, node: Node) -> Option<Range<usize>> {
 }
 
 // `text` with each range replaced; the ranges never overlap.
-fn spliced(text: &str, mut edits: Vec<Replaced>) -> Vec<u8> {
+pub(crate) fn spliced(text: &str, mut edits: Vec<Replaced>) -> String {
     edits.sort_by_key(|(range, _)| range.start);
-    let mut out = Vec::with_capacity(text.len());
+    let mut out = String::with_capacity(text.len());
     let mut from = 0;
     for (range, replacement) in edits {
-        out.extend_from_slice(&text.as_bytes()[from..range.start]);
-        out.extend_from_slice(replacement.as_bytes());
+        out.push_str(&text[from..range.start]);
+        out.push_str(&replacement);
         from = range.end;
     }
-    out.extend_from_slice(&text.as_bytes()[from..]);
+    out.push_str(&text[from..]);
     out
 }
 

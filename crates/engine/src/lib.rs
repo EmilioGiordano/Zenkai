@@ -66,6 +66,7 @@ mod ragged_inputs;
 mod range_set;
 mod rectangles;
 mod replaced_errors;
+mod row_moves;
 mod row_split;
 mod save;
 mod save_parts;

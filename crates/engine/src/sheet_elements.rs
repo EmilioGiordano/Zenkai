@@ -12,17 +12,19 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use roxmltree::Node;
-use zenkai_types::{GoToTarget, LineAxis, LineOp, parse_go_to};
+use zenkai_types::{GoToTarget, LineAxis, LineOp, Range, parse_go_to};
 use zenkai_xlsx_reader::{
     BesideNotes, NoteParts, SheetLink, SheetLinks, SheetNotes, with_sheets_renamed_in_xml,
 };
 
 use crate::data_validations::{self, SheetEdit, VALIDATIONS};
+use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::kept_beside::Weight;
 use crate::preflight::element_kind;
+use crate::row_moves::{Landing, RowMoves};
 use crate::saved::Remains;
-use crate::sheet_notes::Notes;
+use crate::sheet_notes::{Notes, ref_value, spliced};
 
 pub(crate) const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 pub(crate) const RELATIONSHIPS: &str =
@@ -58,7 +60,7 @@ const CARRIED: [(&str, Place); 15] = [
     ("protectedRanges", Place::AfterCellData),
     ("sortState", Place::AfterFilter),
     (VALIDATIONS, Place::BeforePrint),
-    ("hyperlinks", Place::BeforePrint),
+    (HYPERLINKS, Place::BeforePrint),
     ("ignoredErrors", Place::AfterBreaks),
     ("drawing", Place::AfterBreaks),
     ("legacyDrawing", Place::AfterBreaks),
@@ -70,6 +72,7 @@ const CARRIED: [(&str, Place); 15] = [
     ("tableParts", Place::AfterBreaks),
 ];
 
+const HYPERLINKS: &str = "hyperlinks";
 const TABLE_PARTS: &str = "tableParts";
 const LEGACY_DRAWING: &str = "legacyDrawing";
 
@@ -84,7 +87,7 @@ const PRINT_SETTINGS: [&str; 6] = [
 ];
 
 // Those a renamed sheet is named in, besides the validations.
-const LOCATED: [&str; 3] = ["hyperlinks", "oleObjects", "controls"];
+const LOCATED: [&str; 3] = [HYPERLINKS, "oleObjects", "controls"];
 
 // What a save that writes every part writes of these: they need no other part of the file.
 const WRITTEN_WHOLE: [&str; 2] = [VALIDATIONS, "ignoredErrors"];
@@ -289,6 +292,13 @@ fn names_own_sheet_only(link: SheetLink) -> bool {
             false
         }
     }
+}
+
+// What of a sheet's elements a sort or Remove Duplicates takes along, already moved.
+#[derive(Clone, Debug)]
+pub(crate) struct Followed {
+    notes: Option<Notes>,
+    links: Option<Element>,
 }
 
 // What is left of the element bytes a workbook may hold, spent sheet by sheet as they are
@@ -980,6 +990,57 @@ impl Elements {
             .filter(|notes| notes.beside == BesideNotes::AtMostTables)
     }
 
+    fn links(&self) -> Option<&Element> {
+        self.all()
+            .find(|element| element.name == HYPERLINKS && !element.xml.is_empty())
+    }
+
+    fn holds_unread_notes(&self) -> bool {
+        self.notes_unread && matches!(self.linked, Linked::Kept { .. })
+    }
+
+    // Whether the sheet has anything on its cells that goes with them.
+    pub(crate) fn may_follow_rows(&self) -> bool {
+        self.notes.is_some() || self.holds_unread_notes() || self.links().is_some()
+    }
+
+    // What follows `moves`; None when nothing here is on a row that moves. Refused while
+    // something would be left beside another row.
+    pub(crate) fn following_rows(&self, moves: &RowMoves) -> Result<Option<Followed>, EngineError> {
+        if moves.is_empty() {
+            return Ok(None);
+        }
+        if self.holds_unread_notes() {
+            return Err(EngineError::NotesCannotMove);
+        }
+        let followed = Followed {
+            notes: self
+                .notes
+                .as_ref()
+                .and_then(|notes| notes.with_rows_moved(moves)),
+            links: match self.links() {
+                Some(links) => links_moved(links, moves)?,
+                None => None,
+            },
+        };
+        let moved = followed.notes.is_some() || followed.links.is_some();
+        Ok(moved.then_some(followed))
+    }
+
+    // Returns the elements as they were.
+    pub(crate) fn follow_rows(&mut self, followed: Followed) -> Elements {
+        let before = self.clone();
+        if let Some(notes) = followed.notes {
+            self.notes = Some(notes);
+        }
+        if let Some(links) = followed.links
+            && let Some(own) = self.all_mut().find(|element| element.name == HYPERLINKS)
+        {
+            *own = links;
+        }
+        before
+    }
+
     // Rows or columns were inserted or deleted on this sheet. The parts the relationships
     // point at (drawing anchors, table ranges, pivot locations) name rows and columns Zenkai
     // cannot shift, so they all go, unless they are notes alone, which move with their
@@ -1100,6 +1161,60 @@ impl Elements {
         self.keep_standalone(|e| !lost.contains(&e.name));
         before
     }
+}
+
+// The links on the cells they moved to; None when none moved.
+fn links_moved(links: &Element, moves: &RowMoves) -> Result<Option<Element>, EngineError> {
+    let head = format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">"#);
+    let tail = "</worksheet>";
+    let declared = format!("{head}{}{tail}", links.xml);
+    let document =
+        roxmltree::Document::parse(&declared).map_err(|_| EngineError::LinksCannotMove)?;
+    let list = document
+        .root_element()
+        .children()
+        .find(Node::is_element)
+        .ok_or(EngineError::LinksCannotMove)?;
+    let mut edits = Vec::new();
+    let mut left = 0usize;
+    for link in list.children().filter(Node::is_element) {
+        let range = link
+            .attribute("ref")
+            .and_then(Range::parse_a1)
+            .ok_or(EngineError::LinksCannotMove)?;
+        match moves.range(range) {
+            Landing::Split => return Err(EngineError::LinkWouldSplit(range)),
+            Landing::Removed => edits.push((link.range(), String::new())),
+            Landing::On(landed) => {
+                left += 1;
+                if landed != range {
+                    let place = ref_value(&declared, link).ok_or(EngineError::LinksCannotMove)?;
+                    edits.push((place, landed.to_string()));
+                }
+            }
+        }
+    }
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    // With its last link the element would be invalid. It stays without text, as a sheet that
+    // lost the element itself would be reported to have lost its links.
+    let xml = match left {
+        0 => String::new(),
+        _ => {
+            let moved = spliced(&declared, edits);
+            moved[head.len()..moved.len() - tail.len()].to_string()
+        }
+    };
+    Ok(Some(Element {
+        digest: digest(&xml),
+        reach: match left {
+            0 => Reach::NONE,
+            _ => written_reach(&xml),
+        },
+        xml: xml.into(),
+        ..links.clone()
+    }))
 }
 
 // Until `linked_kinds_read` tells what the relationships point at, these elements alone do.
@@ -1490,7 +1605,7 @@ mod tests {
     use std::hash::{DefaultHasher, Hash, Hasher};
     use std::sync::Arc;
 
-    use zenkai_types::{LineAxis, LineChange, LineOp};
+    use zenkai_types::{LineAxis, LineChange, LineOp, Range};
     use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts, SheetLink, SheetLinks, SheetNotes};
 
     use super::{
@@ -1501,8 +1616,10 @@ mod tests {
     use crate::data_validations::{
         ChangedElement, SheetChange, SheetChangeHistory, SheetEdit, VALIDATIONS,
     };
+    use crate::error::EngineError;
     use crate::file::Unsupported;
     use crate::model::HistoryStep;
+    use crate::row_moves::RowMoves;
     use crate::saved::Remains;
 
     const ROOT: &str = concat!(
@@ -2555,6 +2672,97 @@ mod tests {
         unmanaged.moved(rows_from(1));
         assert_eq!(unmanaged.relationships(), Relationships::Dropped);
         assert_eq!(unmanaged.notes(), None);
+    }
+
+    fn followed(sheet: &mut Elements, moves: &RowMoves) -> Elements {
+        let followed = sheet.following_rows(moves).unwrap().unwrap();
+        sheet.follow_rows(followed)
+    }
+
+    // Rows 1 and 3 change places in columns A and B.
+    fn swapped_rows() -> RowMoves {
+        RowMoves::sorted(Range::parse_a1("A1:B3").unwrap(), &[(1, 3), (2, 2), (3, 1)])
+    }
+
+    #[test]
+    fn links_and_notes_beside_each_other_follow_a_sort() {
+        let body = |web: &str, place: &str| {
+            format!(
+                concat!(
+                    r#"<hyperlinks><hyperlink ref="{}" r:id="rId4"/><hyperlink ref="{}" "#,
+                    r#"location="A1"/></hyperlinks><drawing r:id="rId2"/><legacyDrawing r:id="rId1"/>"#
+                ),
+                web, place
+            )
+        };
+        let mut sheet = noted(&body("A1:B1", "C3"), "rId1");
+        let read = sheet.notes().unwrap().print();
+        let original = sheet.clone();
+        assert!(sheet.may_follow_rows());
+        let before = followed(&mut sheet, &swapped_rows());
+        assert_eq!(before, original);
+        assert_eq!(written(&sheet), body("A3:B3", "C3"));
+        // The note is on row 2, which stays.
+        assert_eq!(sheet.notes().unwrap().print(), read);
+        assert_eq!(sheet.relationships(), Relationships::Kept);
+
+        let removed = RowMoves::removed(Range::parse_a1("A1:B5").unwrap(), &[1]);
+        followed(&mut sheet, &removed);
+        assert_eq!(written(&sheet), body("A2:B2", "C3"));
+        assert_ne!(sheet.notes().unwrap().print(), read);
+    }
+
+    #[test]
+    fn a_sheet_whose_last_link_went_still_accounts_for_its_links() {
+        let mut sheet = elements(r#"<hyperlinks><hyperlink ref="A1" location="A9"/></hyperlinks>"#);
+        let removed = RowMoves::removed(Range::parse_a1("A1:A2").unwrap(), &[1]);
+        followed(&mut sheet, &removed);
+        assert_eq!(written(&sheet), "");
+        assert!(sheet.kinds().contains(&Unsupported::Hyperlinks));
+        assert!(!sheet.may_follow_rows());
+    }
+
+    #[test]
+    fn what_cannot_follow_a_sort_refuses_it() {
+        let moves = swapped_rows();
+        let links = |reference: &str| {
+            elements(&format!(
+                r#"<hyperlinks><hyperlink ref="{reference}" location="A9"/></hyperlinks>"#
+            ))
+        };
+        for reference in ["A1:A2", "B3:C3", "A2:B9"] {
+            assert!(
+                matches!(
+                    links(reference).following_rows(&moves),
+                    Err(EngineError::LinkWouldSplit(range)) if range.to_string() == reference
+                ),
+                "{reference}"
+            );
+        }
+        for reference in ["A2:C2", "A4:B9", "C1:C9"] {
+            let followed = links(reference).following_rows(&moves).unwrap();
+            assert!(followed.is_none(), "{reference}");
+        }
+        for reference in ["A:A", "", "A1 B3"] {
+            assert!(
+                matches!(
+                    links(reference).following_rows(&moves),
+                    Err(EngineError::LinksCannotMove)
+                ),
+                "{reference}"
+            );
+        }
+        let mut unread = elements(r#"<legacyDrawing r:id="rId1"/>"#);
+        unread.notes_read(&SheetNotes::Unread);
+        assert!(matches!(
+            unread.following_rows(&moves),
+            Err(EngineError::NotesCannotMove)
+        ));
+        let nothing = RowMoves::removed(Range::parse_a1("A1:B3").unwrap(), &[]);
+        assert!(unread.following_rows(&nothing).unwrap().is_none());
+        // A move that dropped the relationships took the notes with them.
+        unread.moved(rows_from(1));
+        assert!(!unread.may_follow_rows());
     }
 
     // The file lost a table, and an undo gave it back to the workbook alone.
