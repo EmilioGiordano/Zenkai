@@ -9,7 +9,9 @@ use std::path::Path;
 
 use proptest::prelude::*;
 use rust_xlsxwriter::{Note, Table, Url, Workbook as Source};
-use zenkai_engine::{Engine, HeaderRow, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
+use zenkai_engine::{
+    Engine, EngineError, HeaderRow, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx,
+};
 use zenkai_types::{CellPos, ColIdx, Range, SheetId, ShownValues};
 
 const SHEET: SheetId = SheetId(0);
@@ -597,6 +599,79 @@ fn a_recovery_copy_and_a_woken_workbook_hold_them_beside_their_cells() {
     woken.undo().unwrap();
     assert_eq!(woken.input(SHEET, at("B1")), "ana");
     assert_beside(&woken, &save(&woken, &path), &expected, &path);
+}
+
+// Every command that moves rows answers `expected`, and neither a cell nor a part changes.
+fn assert_refused(sheet: &Sheet, edit: impl Fn(&Path), expected: impl Fn(&EngineError) -> bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.xlsx");
+    sheet.write(&source);
+    edit(&source);
+    let mut book = open_xlsx(&source).unwrap().workbook;
+    book.toggle_auto_filter(SHEET, range("A1:C6")).unwrap();
+    let depth = book.undo_depth();
+    let area = range("A2:C6");
+    let refusals = [
+        book.sort(SHEET, area, col("A"), false),
+        book.sort_filter(SHEET, col("A"), false),
+        book.remove_duplicate_rows(SHEET, area, HeaderRow::Absent, &[col("C")])
+            .map(|_| ()),
+    ];
+    for refusal in refusals {
+        let error = refusal.unwrap_err();
+        assert!(expected(&error), "{error}");
+    }
+    assert_eq!(book.undo_depth(), depth);
+    for (row, texts) in (0u32..).zip(&sheet.rows) {
+        for (column, text) in (0u16..).zip(texts) {
+            assert_eq!(&book.input(SHEET, cell(row, column)), text);
+        }
+    }
+    // Nothing would move, so nothing is refused.
+    book.sort(SHEET, area, col("A"), true).unwrap();
+    book.remove_duplicate_rows(SHEET, area, HeaderRow::Absent, &[col("B")])
+        .unwrap();
+    assert_eq!(book.undo_depth(), depth);
+    let original = std::fs::read(&source).unwrap();
+    let saved = save(&book, &dir.path().join("book.xlsx"));
+    assert_eq!(part(&saved.bytes, COMMENTS), part(&original, COMMENTS));
+    assert_eq!(part(&saved.bytes, DRAWING), part(&original, DRAWING));
+}
+
+fn six_cities_on_one_page() -> Sheet {
+    let mut sheet = six_cities(Beside::Nothing);
+    for row in &mut sheet.rows[1..] {
+        row[2] = "page".to_string();
+    }
+    sheet
+}
+
+#[test]
+fn a_sort_is_refused_when_the_notes_cannot_be_moved() {
+    let foreign_shape = |path: &Path| {
+        edit_part(path, DRAWING, |vml| {
+            vml.replace("</xml>", r#"<v:rect id="other"></v:rect></xml>"#)
+        });
+    };
+    assert_refused(&six_cities_on_one_page(), foreign_shape, |error| {
+        matches!(error, EngineError::NotesCannotMove)
+    });
+}
+
+#[test]
+fn a_sort_that_would_split_a_link_is_refused() {
+    let over_two_rows = |path: &Path| {
+        edit_part(path, SHEET_PART, |xml| {
+            let wider = xml.replace(r#"<hyperlink ref="C3""#, r#"<hyperlink ref="C3:C4""#);
+            assert_ne!(wider, xml);
+            wider
+        });
+    };
+    assert_refused(
+        &six_cities_on_one_page(),
+        over_two_rows,
+        |error| matches!(error, EngineError::LinkWouldSplit(range) if range.to_string() == "C3:C4"),
+    );
 }
 
 // Steps of other kinds around the sort find the notes where that step left them.
