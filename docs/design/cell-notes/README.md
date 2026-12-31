@@ -27,16 +27,16 @@ No direction has a title bar, buttons, resize handles or an arrow line. Card: 28
 ## Rules
 | Case | Rule |
 | --- | --- |
-| Menu | Cell menu only, own group between Sort and `Format cells…`. No note: `New note`. Note: `Edit note`, `Delete note`. Excel's exact rows with a note: to be measured in Excel |
+| Menu | Cell menu only, own group between Sort and `Format cells…`. No note: `New note`. Note: `Edit note`, `Delete note` |
 | Open to write | Menu or `Shift+F2`: creates or edits the note of the active cell, cursor at the end. Enter is a new line |
-| Close | Esc, Tab, or a click elsewhere, which also does its normal work. **Closing always saves; text is never thrown away.** The hint says so because Esc cancels in a cell. Excel's Esc: to be measured in Excel |
+| Close | Esc, Tab, or a click elsewhere, which also does its normal work. **Closing always saves; text is never thrown away.** The hint says so because Esc cancels in a cell. Closed without a change, it writes nothing and the workbook is not marked as modified |
 | Take it back | `Ctrl+Z` on the grid: create, edit and delete are one undo step each |
-| Empty | A new note left empty is not created. A note emptied is deleted, with the status text. Excel: to be measured in Excel |
-| Delete | No question; status bar text with `Ctrl+Z`. On a range, every note in it. `Clear all` deletes notes, `Clear contents` and `Clear formats` do not |
-| Hover | Shows after 300 ms, hides 150 ms after leaving. Esc hides it. The pointer can rest on the card and the wheel scrolls it; a click on it goes to the cell under it. Never while editing, dragging, scrolling or with a menu open. Excel's delay: to be measured in Excel |
-| Place | Right of the cell, else left; moved up to stay 8 px inside the window (3: below, else above). Never over its own cell |
+| Empty | A new note left empty is not created. A note emptied is deleted, with the status text. Excel keeps empty notes; Zenkai shows one that a file brings and leaves it in the file |
+| Delete | No question; status bar text with `Ctrl+Z`. On a range, every note in it. `Clear all` deletes notes, `Clear contents` and `Clear formats` do not, as in Excel |
+| Hover | Shows after 300 ms, hides 150 ms after leaving. Esc hides it. The pointer can rest on the card and the wheel scrolls it; a click on it goes to the cell under it. Never while editing, dragging, scrolling or with a menu open. |
+| Place | Right of the cell, else left, else below, else above; kept 8 px inside the grid, which also caps its width and height. Never over its own cell |
 | Keyboard, screen reader | `Shift+F2` is also the way to read. The cell's description carries the note; the editor is named by its cell; Esc returns the focus to the grid. Moving with the arrows opens nothing. Delete is in the palette |
-| Hidden row or column | No mark, no card; the note stays with its cell. `Shift+F2` on a hidden active cell: to be measured in Excel |
+| Hidden row or column | No mark, no card; the note stays with its cell. `Shift+F2` on a hidden active cell does nothing |
 | Merged cell | The note is of the top left cell; mark and hover use the whole merged area |
 | Frozen pane | The card may cross the divider. A cell scrolled under the pane shows no mark. An open editor stays at the edge if its cell scrolls away |
 | Read-only workbook | Hover works. `Shift+F2` on a note opens it to read. New, edit and delete give `notice.read_only_refused`; no row is greyed |
@@ -47,21 +47,50 @@ No direction has a title bar, buttons, resize handles or an arrow line. Card: 28
 | --- | --- | --- |
 | `menu.new_note` / `menu.edit_note` | `New note` / `Edit note` | `Nueva nota` / `Editar nota` |
 | `menu.delete_note` / `menu.show_comment` | `Delete note` / `Show comment` | `Eliminar nota` / `Ver comentario` |
-| `palette.edit_note` | `New note or edit note` | `Nueva nota o editar nota` |
+| `palette.edit_note` | `New or edit note` | `Crear o editar nota` |
 | `palette.delete_note` | `Delete the notes of the selected cells` | `Eliminar las notas de las celdas seleccionadas` |
 | `note.placeholder` / `note.close_hint` | `Write a note…` / `Esc to save and close` | `Escribe una nota…` / `Esc para guardar y cerrar` |
 | `note.editor_label` | `Note of cell {cell}` | `Nota de la celda {cell}` |
 | `note.cell_description` / `note.cell_description_by` | `Note: {text}` / `Note by {author}: {text}` | `Nota: {text}` / `Nota de {author}: {text}` |
 | `note.deleted.one` | `Deleted the note of {cell}. Ctrl+Z to undo` | `Se eliminó la nota de {cell}. Ctrl+Z para deshacer` |
 | `note.deleted.other` | `Deleted {count} notes. Ctrl+Z to undo` | `Se eliminaron {count} notas. Ctrl+Z para deshacer` |
+| `note.unreadable` | `Zenkai cannot read the notes of this sheet, so it leaves them as they are.` | `Zenkai no puede leer las notas de esta hoja y las deja como están.` |
+| `note.cell_gone` | `The cell of this note was deleted. Copy its text to keep it.` | `Se eliminó la celda de esta nota. Copia el texto para conservarlo.` |
+| `note.changed_meanwhile` | `An agent changed this note while you were writing. Replace it with yours?` | `Un agente cambió esta nota mientras escribías. ¿Reemplazarla por la tuya?` |
+| `note.cut_to_limit` | `A note holds {max} characters; the rest was left out.` | `Una nota admite {max} caracteres; el resto quedó fuera.` |
+| `note.threads_kept` | `{count} Excel 365 comments were kept` | `Se conservaron {count} comentarios de Excel 365` |
+| `note.style_title` / `note.style_body` | `This note has styled text` / `If you change it, its text becomes plain.` | `Esta nota tiene texto con formato` / `Si la cambias, el texto quedará sin formato.` |
+| `note.style_go_on` | `Edit anyway` | `Editar igualmente` |
 | `note.comment_description` / `note.threaded` | `Comment: {text}` / `Excel 365 comment, read-only` | `Comentario: {text}` / `Comentario de Excel 365, solo lectura` |
+
+## An open editor
+| Case | Rule |
+| --- | --- |
+| Any other command | Save, close, quit, an update, another sheet or workbook, the palette and a rest first write the open note, through the same path that commits a cell being typed |
+| The workbook is busy | The editor does not open and `notice.still_calculating` shows. If it cannot be written when it closes, the editor stays open with its text, and the switch or the close stops |
+| The cell moves | An agent, a sort or inserted rows can move it: the editor follows its cell. If the cell or the sheet is gone, a notice says so and offers to copy the text. If an agent changed that note, a notice says so before writing over it |
+| Keys | The editor has its own key context: undo, redo, copy, cut, paste, select all, arrows, Home, End, Enter and Delete act on its text only. `Shift+Tab` closes as Tab. `Shift+F2` and `Ctrl+Enter` close and save. Other shortcuts of the app write the note and then run |
+| Composing text (IME) | Esc and Tab belong to the composition first. A click elsewhere ends it and then saves |
+| Recovery copy | It has the notes already written, not the text still in the editor, as with a cell being typed |
+| Length | 32,767 characters, as in Excel. A longer paste is cut and a notice says so |
+
+## Notes and other commands
+| Case | Rule |
+| --- | --- |
+| Cut, copy, sort | As in Excel: cut moves the note, copy copies it over the one of the target, a cell without a note removes it, sort and Remove Duplicates move it with its row, fill does not copy it. One undo step with the command |
+| Merge | Only the note of the first cell stays, as in Excel; it is written on the merged area's first cell |
+| Protected sheet | New, edit and delete are refused with the notice of a protected sheet; hover works |
+| Notes Zenkai cannot read | The sheet has a comments part that was not understood: no marks, and `New note`, `Edit note` and `Delete note` are refused with `note.unreadable`. The file keeps them |
+| CSV and TSV | The warning before a save that loses content names the notes |
+| Threaded comments | `Edit note` and `Delete note` leave them. A `Delete note` on a range says how many it kept. `Clear all` keeps them too until Excel is measured; deleting their row or sheet removes them |
+| Zoom | The card and its text do not change with the zoom, only the mark |
 
 ## Notes from Excel
 - **Author:** when the text starts with the note's own author and a colon, that line is drawn small and grey, not as
   text. It is not editable and is written back as it was. Other notes show no author line.
 - **Size and colours:** ignored on screen; every note looks the same. The file keeps them while the note is untouched.
   Today a row or column move already resets size and place (`sheet_notes.rs`). Bold or colour inside the text shows plain.
-- **Threaded comments (proposal):** shown with the same mark and card, every author and reply, read-only; the menu has
+- **Threaded comments:** shown with the same mark and card, every author and reply, read-only; the menu has
   only `Show comment`. The placeholder text Excel leaves for old versions is never shown. The file keeps the thread.
 
 ## Contrast (computed, WCAG 2.1)
@@ -81,7 +110,8 @@ Not colour alone: note and error differ by corner; the mark is also said in the 
 - A new note has no author. The author of a note that comes from Excel is shown small and grey.
 - Threaded comments of Excel 365 are shown read-only.
 - Notes that Excel keeps always visible show on hover only, and the file keeps the flag.
-- Before editing a note with bold or coloured text, Zenkai warns that it becomes plain.
+- A note with styled text warns that it becomes plain, at the first change and not when it opens. Cancel keeps the original
+  and gives the focus back. The usual style of Excel (the author in bold, one font for the rest) does not count as styled.
 
 ## Not drawn, for later
 `Show/Hide note`, a list of notes, Notes in Paste special, a click on a card to edit it, replying to comments.
