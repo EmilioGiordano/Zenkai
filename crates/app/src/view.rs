@@ -1755,6 +1755,7 @@ impl Workspace {
             return;
         };
         let mut layouts = document.take_layouts_before_batch();
+        let sheet_to_show = document.sheet_to_show();
         let generation = document.generation();
         let stale = StaleRequest {
             slot: document.stale_slot(),
@@ -1769,7 +1770,7 @@ impl Workspace {
         }
         let started = Instant::now();
         cx.spawn(async move |this, cx| {
-            let (errors, layouts, wrote_nothing) = cx
+            let (errors, layouts, wrote_nothing, sheet_after_batch) = cx
                 .background_executor()
                 .spawn(async move {
                     let count = edits.len();
@@ -1778,7 +1779,8 @@ impl Workspace {
                     let workbook = document::read_shared(&shared);
                     let wrote_nothing = before.nothing_written(&workbook, count, &errors);
                     layouts.follow(&workbook);
-                    (errors, layouts, wrote_nothing)
+                    let sheet_after_batch = sheet_to_show.take(&workbook);
+                    (errors, layouts, wrote_nothing, sheet_after_batch)
                 })
                 .await;
             let update = this.update(cx, |this, cx| {
@@ -1803,7 +1805,6 @@ impl Workspace {
                 };
                 let sheets_before = document.sheets.len();
                 let sheet_before = document.sheet;
-                let sheet_after_batch = document.take_sheet_after_batch();
                 let lossy_state = |document: &Document| {
                     document
                         .csv
@@ -4146,15 +4147,15 @@ impl Workspace {
         if !self.enter_typed_text(window, cx) {
             return;
         }
-        let Some(sheet) = self.active_sheet() else {
+        let Some(document) = self.documents.active() else {
             return;
         };
-        if self.edit_on(sheet, window, cx, move |wb, sheet| {
-            wb.duplicate_sheet(sheet)
-        }) && let Some(document) = self.documents.active_mut()
-        {
-            document.show_sheet_after_edit(SheetId(sheet.0 + 1));
-        }
+        let (sheet, to_show) = (document.sheet, document.sheet_to_show());
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
+            wb.duplicate_sheet(sheet)?;
+            to_show.note(wb, SheetId(sheet.0 + 1));
+            Ok(())
+        });
     }
 
     fn add_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4164,12 +4165,12 @@ impl Workspace {
         let Some(document) = self.documents.active() else {
             return;
         };
-        let new_sheet = SheetId(u32::try_from(document.sheets.len()).unwrap_or(0));
-        if self.edit(window, cx, |wb| wb.add_sheet().map(|_| ()))
-            && let Some(document) = self.documents.active_mut()
-        {
-            document.show_sheet_after_edit(new_sheet);
-        }
+        let to_show = document.sheet_to_show();
+        self.edit(window, cx, move |wb| {
+            let added = wb.add_sheet()?;
+            to_show.note(wb, added);
+            Ok(())
+        });
     }
 
     fn open_go_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4374,12 +4375,12 @@ impl Workspace {
         let Some(target) = sheet_tabs::move_target(&document.sheets, sheet, left) else {
             return;
         };
-        if self.edit_on(sheet, window, cx, move |wb, sheet| {
-            wb.move_sheet(sheet, target)
-        }) && let Some(document) = self.documents.active_mut()
-        {
-            document.show_sheet_after_edit(SheetId(target));
-        }
+        let to_show = document.sheet_to_show();
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
+            wb.move_sheet(sheet, target)?;
+            to_show.note(wb, SheetId(target));
+            Ok(())
+        });
     }
 
     // Opening a large file takes seconds; the status bar text alone went unnoticed.

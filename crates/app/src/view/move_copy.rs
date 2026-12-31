@@ -184,26 +184,26 @@ impl Workspace {
         let listed = dialog.listed_ids();
         let sheets = document.sheets.len();
         let (from, row) = (dialog.sheet, dialog.selected);
+        let to_show = document.sheet_to_show();
         if dialog.copy {
             let to = sheet_tabs::copy_slot(&listed, sheets, row);
-            if self.edit_on(from, window, cx, move |wb, from| {
+            self.edit_on(from, window, cx, move |wb, from| {
                 wb.as_one_undo_step(|wb| {
                     wb.duplicate_sheet(from)?;
                     wb.move_sheet(SheetId(from.0 + 1), to)
-                })
-            }) && let Some(document) = self.documents.active_mut()
-            {
-                document.show_sheet_after_edit(SheetId(to));
-            }
+                })?;
+                to_show.note(wb, SheetId(to));
+                Ok(())
+            });
         } else {
             let Some(to) = sheet_tabs::move_slot(&listed, from, sheets, row) else {
                 return;
             };
-            if self.edit_on(from, window, cx, move |wb, from| wb.move_sheet(from, to))
-                && let Some(document) = self.documents.active_mut()
-            {
-                document.show_sheet_after_edit(SheetId(to));
-            }
+            self.edit_on(from, window, cx, move |wb, from| {
+                wb.move_sheet(from, to)?;
+                to_show.note(wb, SheetId(to));
+                Ok(())
+            });
         }
     }
 
