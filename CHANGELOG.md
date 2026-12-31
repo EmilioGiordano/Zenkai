@@ -62,6 +62,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#1005](https://github.com/EmilioGiordano/Zenkai/issues/1005))
 - Zenkai warns of another program's data in a sheet that a save would drop, also when the file has to be read by its slower reader.
   ([#1041](https://github.com/EmilioGiordano/Zenkai/issues/1041))
+- A workbook with unsaved work that comes back after a restart keeps its charts, images and links when it is saved.
+  ([#1026](https://github.com/EmilioGiordano/Zenkai/issues/1026))
+- A workbook opens on the sheet it was saved on, and a save keeps the sheet on screen as the one it opens on, in Zenkai and in Excel.
+  ([#1013](https://github.com/EmilioGiordano/Zenkai/issues/1013))
+- A workbook that rested to free memory no longer shows its open warnings again when you come back to it.
+  ([#1073](https://github.com/EmilioGiordano/Zenkai/issues/1073))
 
 ### Editing
 
@@ -145,6 +151,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - In Spanish, the list of a filter shows and searches dates with the month names the cells show, such as `ene` instead of `Jan`.
   ([#637](https://github.com/EmilioGiordano/Zenkai/issues/637))
+
+### Sheets
+
+- A zoom chosen while the workbook is busy is kept by a copy of the sheet, and by the sheet when Undo brings it back.
+  ([#706](https://github.com/EmilioGiordano/Zenkai/issues/706))
+- Duplicate, New sheet, Delete and Move show the right tab, also when another change of the sheets was still waiting.
+  ([#1034](https://github.com/EmilioGiordano/Zenkai/issues/1034))
 
 ## [0.1.5]
 
