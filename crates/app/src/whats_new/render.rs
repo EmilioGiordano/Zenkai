@@ -47,7 +47,7 @@ impl NotesView {
         let update = shortcut_button(
             "whats-new-update",
             t!("update.now"),
-            ButtonLook::CompactPrimary,
+            ButtonLook::CompactPrimaryOnWash,
             window,
             cx,
             || Box::new(UpdateNow),
@@ -237,6 +237,7 @@ fn link_button(
     activate: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let id: ElementId = id.into();
+    let selector = id.clone();
     let focus = stop_of(id.clone(), window, cx);
     let calm = Calm::of(cx);
     let label: SharedString = label.into();
@@ -259,7 +260,7 @@ fn link_button(
     } else {
         link
     };
-    pressable(link, &focus, activate)
+    in_place(pressable(link, &focus, activate)).debug_selector(move || selector.to_string())
 }
 
 fn label_of(link: &NoteLink) -> String {

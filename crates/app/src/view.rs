@@ -580,6 +580,7 @@ pub struct Workspace {
     shown_settings_problem: Option<SettingsError>,
     // A settings.json change that gives agents more power, as last shown for confirmation.
     shown_held: Option<HeldChange>,
+    held_shown_at: Instant,
     held_focus: FocusHandle,
     held_return_focus: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
@@ -873,6 +874,7 @@ impl Workspace {
             chat: ChatDock::default(),
             shown_settings_problem: None,
             shown_held: None,
+            held_shown_at: cx.background_executor().now(),
             held_focus: cx.focus_handle(),
             held_return_focus: None,
             _subscriptions: vec![
