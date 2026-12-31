@@ -324,7 +324,7 @@ impl ElementBudget {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Elements {
     linked: Linked,
     standalone: Vec<Element>,
@@ -340,6 +340,21 @@ pub struct Elements {
     links_unread: bool,
     // The sheet had validations that are not among the elements above any more, or never were.
     validations_lost: bool,
+}
+
+// What was not read is no part of what a save writes, so it never makes one write the sheet.
+impl Hash for Elements {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let Elements {
+            linked,
+            standalone,
+            notes,
+            notes_unread: _,
+            links_unread: _,
+            validations_lost,
+        } = self;
+        (linked, standalone, notes, validations_lost).hash(state);
+    }
 }
 
 impl Elements {
