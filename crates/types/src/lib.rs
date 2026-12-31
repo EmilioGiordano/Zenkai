@@ -363,6 +363,20 @@ pub struct CellView {
     pub style: CellStyle,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteKind {
+    Note,
+    Threaded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellNote {
+    pub at: CellPos,
+    pub author: Option<String>,
+    pub text: String,
+    pub kind: NoteKind,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SheetVisibility {
     #[default]

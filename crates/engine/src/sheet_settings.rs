@@ -14,7 +14,7 @@ use ironcalc::base::LostColumns;
 use ironcalc::base::types::{Color, DefaultSizes, Table, Workbook};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
-use zenkai_types::{CellPos, Language, LineAxis, LineOp, SheetZoom};
+use zenkai_types::{CellNote, CellPos, Language, LineAxis, LineOp, SheetZoom};
 use zenkai_xlsx_reader::{DocumentDetails, ReadError, SheetRenames};
 
 use crate::carried_moves::{
@@ -691,6 +691,13 @@ impl Carried {
         self.sheets.get(&sheet_id)
     }
 
+    pub(crate) fn cell_notes(&self, sheet_id: u32) -> Arc<[CellNote]> {
+        match self.get(sheet_id) {
+            Some(settings) => settings.elements.cell_notes(),
+            None => crate::sheet_notes::empty_notes(),
+        }
+    }
+
     fn file_zoom(&self, sheet_id: u32) -> SheetZoom {
         self.get(sheet_id)
             .map_or_else(SheetZoom::default, |settings| zoom_of(&settings.view))
@@ -1350,7 +1357,7 @@ impl Carried {
 
     fn texts_still_held(&self, sheet_id: u32, weight: &mut Weight) {
         if let Some(settings) = self.sheets.get(&sheet_id) {
-            weight.still_held(settings.elements.texts());
+            settings.elements.still_held(weight);
         }
         if let Some(tables) = self.tables.get(&sheet_id) {
             weight.still_held(tables.texts());

@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use roxmltree::Node;
-use zenkai_types::{GoToTarget, LineAxis, LineOp, Range, parse_go_to};
+use zenkai_types::{CellNote, GoToTarget, LineAxis, LineOp, Range, parse_go_to};
 use zenkai_xlsx_reader::{
     BesideNotes, NoteParts, SheetLink, SheetLinks, SheetNotes, with_sheets_renamed_in_xml,
 };
@@ -24,7 +24,7 @@ use crate::kept_beside::Weight;
 use crate::preflight::element_kind;
 use crate::row_moves::{Landing, RowMoves};
 use crate::saved::Remains;
-use crate::sheet_notes::{Notes, ref_value, spliced};
+use crate::sheet_notes::{Notes, empty_notes, ref_value, spliced};
 
 pub(crate) const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 pub(crate) const RELATIONSHIPS: &str =
@@ -469,6 +469,13 @@ impl Elements {
     pub(crate) fn texts(&self) -> impl Iterator<Item = &Arc<str>> {
         let notes = self.notes.iter().flat_map(Notes::texts);
         self.all().map(|element| &element.xml).chain(notes)
+    }
+
+    pub(crate) fn still_held(&self, weight: &mut Weight) {
+        weight.still_held(self.texts());
+        if let Some(notes) = &self.notes {
+            notes.still_held(weight);
+        }
     }
 
     pub(crate) fn weigh(&self, weight: &mut Weight) {
@@ -954,6 +961,24 @@ impl Elements {
             SheetNotes::Absent | SheetNotes::Unread => None,
         };
         self.notes_unread = self.notes.is_none() && *notes != SheetNotes::Absent;
+    }
+
+    // For workbooks whose saves write whole: shows readable notes without refusing sorts.
+    pub(crate) fn notes_read_if_understood(&mut self, notes: &SheetNotes) {
+        if let SheetNotes::Read(parts) = notes {
+            self.notes = self.shown_notes(parts);
+        }
+    }
+
+    pub(crate) fn has_legacy_drawing(&self) -> bool {
+        self.all().any(|element| element.name == LEGACY_DRAWING)
+    }
+
+    pub(crate) fn cell_notes(&self) -> Arc<[CellNote]> {
+        match &self.notes {
+            Some(notes) => notes.shown(),
+            None => empty_notes(),
+        }
     }
 
     // None unless the sheet's legacyDrawing shows them and its tableParts lists the tables

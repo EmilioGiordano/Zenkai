@@ -1,35 +1,38 @@
 use std::borrow::Cow;
 
 // Excel's `_xHHHH_` escapes for characters XML 1.0 cannot carry, decoded as IronCalc does.
+fn xlsx_escape_at(s: &str) -> Option<char> {
+    let bytes = s.as_bytes();
+    if bytes.len() >= 7
+        && bytes[0] == b'_'
+        && bytes[1] == b'x'
+        && bytes[6] == b'_'
+        && let Some(hex) = s.get(2..6)
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+    }
+    None
+}
+
+pub fn decoded_xlsx_chars(s: &str) -> impl Iterator<Item = char> + '_ {
+    let mut rest = s;
+    std::iter::from_fn(move || {
+        if let Some(c) = xlsx_escape_at(rest) {
+            rest = &rest[7..];
+            return Some(c);
+        }
+        let c = rest.chars().next()?;
+        rest = &rest[c.len_utf8()..];
+        Some(c)
+    })
+}
+
 pub(crate) fn decode_xlsx_escapes(s: &str) -> String {
     if !s.contains("_x") {
         return s.to_string();
     }
-    let bytes = s.as_bytes();
-    let mut result = String::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if i + 6 < bytes.len()
-            && bytes[i] == b'_'
-            && bytes[i + 1] == b'x'
-            && bytes[i + 6] == b'_'
-            && let Some(hex) = s.get(i + 2..i + 6)
-            && hex.chars().all(|c| c.is_ascii_hexdigit())
-            && let Some(c) = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
-        {
-            result.push(c);
-            i += 7;
-            continue;
-        }
-        match s.get(i..).and_then(|rest| rest.chars().next()) {
-            Some(c) => {
-                result.push(c);
-                i += c.len_utf8();
-            }
-            None => break,
-        }
-    }
-    result
+    decoded_xlsx_chars(s).collect()
 }
 
 // XML reads a CR LF or a lone CR of the file as one LF; quick-xml leaves that to its caller.
