@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files and saving
 
+- Notes of Excel files are now shown: a red corner on the cell and a card with the text on hover.
+  ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
 - A text with a word in bold, or in another font or color, keeps it after an edit and a save, also in files that hold their texts in the cells, as openpyxl writes them, and when Zenkai writes the whole file. The same letters typed in another cell no longer take that font.
   ([#960](https://github.com/EmilioGiordano/Zenkai/issues/960)), ([#971](https://github.com/EmilioGiordano/Zenkai/issues/971))
 - Saving names the form controls, embedded objects and other sheet content it cannot keep, instead of dropping them with nothing said.
