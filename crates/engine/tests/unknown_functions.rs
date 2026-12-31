@@ -765,3 +765,108 @@ fn no_save_after_one_that_wrote_its_own_metadata_part_writes_a_value_metadata_in
         assert_eq!(reopened.input(sheet, pos("B1")), "=BDQ(A1)");
     }
 }
+
+// The cells that follow the first one of a shared formula hold no text of their own.
+#[test]
+fn a_shared_formula_that_does_not_parse_follows_each_cell() {
+    let sheet = SheetId(0);
+    let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:D3"/><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="D1"><f t="shared" ref="D1:D3" si="1">SUM((A1,$A$1))&amp;"A1"</f><v>2</v></c></row><row r="2"><c r="A2"><v>2</v></c><c r="B2"><f t="shared" ref="B2:C3" si="0">A2+Missing[Qty]</f><v>7</v></c><c r="C2"><f t="shared" si="0"/><v>9</v></c><c r="D2"><f t="shared" si="1"/><v>3</v></c></row><row r="3"><c r="A3"><v>3</v></c><c r="B3"><f t="shared" si="0"/><v>8</v></c><c r="D3"><f t="shared" si="1"/><v>4</v></c></row></sheetData></worksheet>"#;
+    let expected = [
+        ("D1", "SUM((A1,$A$1))&\"A1\"", "2"),
+        ("B2", "A2+Missing[Qty]", "7"),
+        ("C2", "B2+Missing[Qty]", "9"),
+        ("D2", "SUM((A2,$A$1))&\"A1\"", "3"),
+        ("B3", "A3+Missing[Qty]", "8"),
+        ("D3", "SUM((A3,$A$1))&\"A1\"", "4"),
+    ];
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.xlsx");
+        std::fs::write(&path, build_xlsx(xml)).unwrap();
+        let opened = open_xlsx_with(&path, reader).unwrap();
+        assert_eq!(opened.fallback, None);
+        let book = opened.workbook;
+        for (cell, formula, _) in expected {
+            assert_eq!(
+                book.input(sheet, pos(cell)),
+                format!("={formula}"),
+                "{cell}"
+            );
+        }
+
+        // Another kind of file makes the save write every part.
+        let path = path.with_extension("xlsm");
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let saved = read_sheet1_xml(&path);
+        for (cell, formula, value) in expected {
+            let formula = formula.replace('&', "&amp;").replace('"', "&quot;");
+            let written = format!(r#"<c r="{cell}"><f>{formula}</f><v>{value}</v></c>"#);
+            assert!(saved.contains(&written), "{written} in {saved}");
+        }
+    }
+}
+
+fn sheet_of(rows: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>"#
+    )
+}
+
+#[test]
+fn a_shared_formula_number_used_again_starts_another_group() {
+    let xml = sheet_of(
+        r#"<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">A1+Missing[Qty]</f></c></row><row r="2"><c r="B2"><f t="shared" si="0"/></c></row><row r="5"><c r="B5"><f t="shared" ref="B5:B6" si="0">C5*2</f></c></row><row r="6"><c r="B6"><f t="shared" si="0"/></c></row>"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("again.xlsx");
+    std::fs::write(&path, build_xlsx(&xml)).unwrap();
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let book = open_xlsx_with(&path, reader).unwrap().workbook;
+        for (cell, formula) in [
+            ("B1", "=A1+Missing[Qty]"),
+            ("B2", "=A2+Missing[Qty]"),
+            ("B5", "=C5*2"),
+            ("B6", "=C6*2"),
+        ] {
+            assert_eq!(book.input(SheetId(0), pos(cell)), formula, "{cell}");
+        }
+    }
+}
+
+#[test]
+fn a_shared_formula_whose_first_cell_comes_later_moves_no_other() {
+    let xml = sheet_of(
+        r#"<row r="1"><c r="A1"><f t="shared" si="0"/></c><c r="B1"><f>1+1</f></c><c r="C1"><f>2+2</f></c></row><row r="2"><c r="A2"><f t="shared" ref="A1:A2" si="0">D2*2</f></c><c r="B2"><f>3+3</f></c></row>"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("later.xlsx");
+    std::fs::write(&path, build_xlsx(&xml)).unwrap();
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let book = open_xlsx_with(&path, reader).unwrap().workbook;
+        for (cell, formula) in [
+            ("A1", "=D1*2"),
+            ("B1", "=1+1"),
+            ("C1", "=2+2"),
+            ("A2", "=D2*2"),
+            ("B2", "=3+3"),
+        ] {
+            assert_eq!(book.input(SheetId(0), pos(cell)), formula, "{cell}");
+        }
+    }
+}
+
+// A save would write it, and the file would not open again.
+#[test]
+fn a_shared_formula_too_long_for_one_of_its_cells_is_refused() {
+    let long = "A1+".repeat(2_700);
+    let xml = sheet_of(&format!(
+        r#"<row r="1"><c r="B1"><f t="shared" ref="B1:B100" si="0">{long}</f></c></row><row r="100"><c r="B100"><f t="shared" si="0"/></c></row>"#
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long.xlsx");
+    std::fs::write(&path, build_xlsx(&xml)).unwrap();
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let refused = open_xlsx_with(&path, reader).err().unwrap();
+        assert!(refused.to_string().contains("8192"), "{refused}");
+    }
+}

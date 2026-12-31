@@ -115,7 +115,7 @@ fn sheet(data: &str) -> String {
     )
 }
 
-const QUIRKS: [(&str, &str); 25] = [
+const QUIRKS: [(&str, &str); 27] = [
     (
         "formulas without cached values",
         r#"<row r="1"><c r="A1"><f>1+1</f></c><c r="B1"><f>A1*2</f><v/></c><c r="C1"><f>B1+1</f><v></v></c><c r="D1" t="n"><f>C1</f><v/></c><c r="E1" t="str"><f>""</f><v></v></c></row>"#,
@@ -165,6 +165,14 @@ const QUIRKS: [(&str, &str); 25] = [
     (
         "shared formulas",
         r#"<row r="1"><c r="A1"><f t="shared" ref="A1:A3" si="0">B1*2</f><v>0</v></c><c r="B1"><v>1</v></c></row><row r="2"><c r="A2"><f t="shared" si="0"/><v>0</v></c></row><row r="3"><c r="A3"><f t="shared" si="0"/><v>0</v></c><c r="B3"><f>B2*2</f></c></row>"#,
+    ),
+    (
+        "shared formulas that do not parse",
+        r#"<row r="1"><c r="A1"><f t="shared" ref="A1:B3" si="0">C1*(2</f></c><c r="B1"><f t="shared" si="0"/></c><c r="D1"><f>C2*(2</f></c></row><row r="2"><c r="A2"><f t="shared" si="0"/></c><c r="B2"><f>C1*(2</f></c><c r="D2"><f>1+1</f></c></row><row r="3"><c r="A3"><f t="shared" ref="A3:B3" si="1">E1*2</f></c><c r="B3"><f t="shared" si="1"/></c></row>"#,
+    ),
+    (
+        "shared children without an anchor",
+        r#"<row r="1"><c r="A1"><f t="shared" si="0"/></c><c r="B1"><f></f></c><c r="C1"><f t="shared" si="1"/></c><c r="D1"><f></f></c><c r="E1"><f>1+1</f></c></row>"#,
     ),
     (
         "shared child before anchor",
