@@ -745,6 +745,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Excel does; upstream compares it as FALSE, 0 and "" (`compare_neighbours` in `src/functions/util.rs`).
   The blanks after the data of a whole column or row count too (`neighbour_in_whole`). Needs the
   exact match patch above. Tests: `src/test/lookup_and_reference/test_neighbour_lookups.rs`.
+- VLOOKUP, HLOOKUP, LOOKUP and MATCH (match types 1 and -1) search sorted values passing over
+  blanks, errors and values of another type than the one searched, as Excel does. They
+  find the last of equal values, and MATCH -1 the first. A blank searched counts as 0
+  (#1089). Upstream compared a blank as 0, "" or FALSE, so a range longer than
+  its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
+  match patch above. Tests in
+  `src/test/lookup_and_reference/test_sorted_lookups.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
   step, so a sparse selection clears only the cells it holds instead of every cell of its
   box; an array formula may span areas as long as it lies inside the given bounds
@@ -791,11 +798,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `UserModel::abandon_edit_group` ends an edit group by taking back what was edited in it,
   recording nothing, so a cancelled command leaves the undo and redo lists as they were.
   A group that evaluated nothing and changed no cell leaves the results as they stand
-  instead of evaluating again: the group keeps a copy of what was pending when it began
-  (`src/user_model/common.rs`, `src/user_model/recalculation.rs`). Needs the edit group
-  patch above. Tests: `an_abandoned_group_takes_back_its_edits_and_keeps_both_lists` in
+  instead of evaluating again, unless taking the edits back failed: the group keeps a copy of
+  what was pending when it began (`src/user_model/common.rs`,
+  `src/user_model/recalculation.rs`). Needs the edit group patch above. Tests:
+  `an_abandoned_group_takes_back_its_edits_and_keeps_both_lists` in
   `src/test/user_model/test_fill_formula.rs`,
-  `abandoning_rule_changes_evaluates_only_what_the_group_evaluated` in
+  `abandoning_rule_changes_evaluates_only_what_the_group_evaluated` and
+  `abandoning_what_cannot_be_undone_evaluates_what_is_left` in
   `src/test/test_recalculation_fallbacks.rs`.
 - `UserModel::end_edit_group` does not evaluate again a group that `evaluate` already
   evaluated after its last edit, so a caller can evaluate before choosing to end or

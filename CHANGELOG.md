@@ -34,6 +34,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#811](https://github.com/EmilioGiordano/Zenkai/issues/811))
 - Hiding or deleting a sheet of a workbook with two windows, or with a chart sheet selected along with others, no longer leaves the wrong tabs selected when Excel opens the file.
   ([#880](https://github.com/EmilioGiordano/Zenkai/issues/880))
+- Deleting a sheet no longer drops the charts whose data labels take their text from it.
+  ([#822](https://github.com/EmilioGiordano/Zenkai/issues/822))
+- When a workbook has more links to other workbooks than Zenkai can keep, the message of the save says how many it has and how many fit.
+  ([#779](https://github.com/EmilioGiordano/Zenkai/issues/779))
+- A copy saved in another folder keeps its relative links to other files working, as in Excel. Before, they pointed next to the copy.
+  ([#771](https://github.com/EmilioGiordano/Zenkai/issues/771))
+- No more warning that data validations are lost after a duplicated sheet was saved and then undone.
+  ([#739](https://github.com/EmilioGiordano/Zenkai/issues/739))
 
 ### Editing
 
@@ -59,9 +67,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#356](https://github.com/EmilioGiordano/Zenkai/issues/356))
 - Filling a series is faster on a sheet with a great many tall merged areas and hidden rows.
   ([#527](https://github.com/EmilioGiordano/Zenkai/issues/527))
+- The size of a row or column shows as soon as its border is pressed, and a click on the border of a very narrow one no longer changes its size.
+  ([#514](https://github.com/EmilioGiordano/Zenkai/issues/514))
+- Pressing Esc just after a conditional format was added or cleared no longer takes it back.
+  ([#539](https://github.com/EmilioGiordano/Zenkai/issues/539))
+- On Windows, a link of a Markdown document that hides a drive or a system path behind escapes is refused, like the same link written plainly.
+  ([#242](https://github.com/EmilioGiordano/Zenkai/issues/242))
 
 ### Formulas
 
+- `VLOOKUP`, `HLOOKUP`, `LOOKUP` and `MATCH` with an approximate match give the row that Excel gives when the range has blanks, a header, errors or repeated values, as a whole column does. Many gave 0, the last row of the range or `#N/A`, and a save kept that value: calculate the workbooks that use them again and save them.
+  ([#1089](https://github.com/EmilioGiordano/Zenkai/issues/1089))
 - LEFTB, RIGHTB, MIDB, FORMULATEXT, MUNIT, INFO, CELL and the field of DSUM and the other database functions answer every value of a range or a list.
   ([#743](https://github.com/EmilioGiordano/Zenkai/issues/743))
 - AND, OR, XOR, NPV, SUMPRODUCT, ROWS and COLUMNS read an OFFSET or INDIRECT with several positions as Excel does, also through IF, CHOOSE and IFERROR.
@@ -71,6 +87,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Agents
 
+- Links in the answers of the agent chat are checked before they open, as in a Markdown document: the web asks first, a workbook opens in Zenkai and anything else is refused. The chat no longer draws the pictures of an answer.
+  ([#1078](https://github.com/EmilioGiordano/Zenkai/pull/1078))
 - Keeping or rejecting an agent's formula also keeps or rejects the cells it fills, so the old values no longer turn it into `#SPILL!`.
   ([#800](https://github.com/EmilioGiordano/Zenkai/issues/800))
 - The connection for agents takes at most 32 clients and lets go the silent ones, folders are checked before an agent's workbook creates them, and only the exact names of known agents get their usual name.

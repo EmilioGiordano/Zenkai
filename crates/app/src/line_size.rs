@@ -28,6 +28,15 @@ pub fn display_value(axis: LineAxis, pixels: f32) -> f64 {
     }
 }
 
+// A visible line never shows as zero, nor as less than the smallest size.
+pub fn visible_value(axis: LineAxis, pixels: f32) -> f64 {
+    let smallest = match axis {
+        LineAxis::Row => MIN_ROW_PIXELS,
+        LineAxis::Column => MIN_COLUMN_PIXELS,
+    };
+    display_value(axis, pixels.max(smallest as f32))
+}
+
 // Excel stores whole pixels: a row is a multiple of 0.75 points, a column a whole number
 // of pixels.
 fn snapped_pixels(axis: LineAxis, value: f64) -> f32 {
@@ -326,15 +335,7 @@ impl Prefill {
 
     pub fn text(self, axis: LineAxis, separator: Separator) -> String {
         match self {
-            Prefill::Uniform(pixels) => {
-                // A visible line never shows as zero, nor as less than the smallest size.
-                let smallest = match axis {
-                    LineAxis::Row => MIN_ROW_PIXELS,
-                    LineAxis::Column => MIN_COLUMN_PIXELS,
-                };
-                let shown = pixels.max(smallest as f32);
-                format_number(display_value(axis, shown), separator)
-            }
+            Prefill::Uniform(pixels) => format_number(visible_value(axis, pixels), separator),
             Prefill::Hidden => "0".to_string(),
             Prefill::Mixed => String::new(),
         }

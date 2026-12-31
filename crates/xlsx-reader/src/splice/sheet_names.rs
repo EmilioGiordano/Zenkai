@@ -434,6 +434,7 @@ pub(crate) struct Renamed<'r, R> {
     place: Place,
     text: Text,
     in_pivot_source: bool,
+    in_label_cells: bool,
     // The prefix of the root, which tells its own elements from those of an extension.
     root_prefix: Vec<u8>,
     in_utf8: bool,
@@ -456,6 +457,7 @@ impl<'r, R: Read> Renamed<'r, R> {
             place: Place::Start,
             text: Text::Unknown,
             in_pivot_source: false,
+            in_label_cells: false,
             root_prefix: Vec::new(),
             in_utf8: true,
             split: false,
@@ -645,9 +647,11 @@ impl<'r, R: Read> Renamed<'r, R> {
             Markup::End => {
                 self.text = Text::Unknown;
                 self.in_pivot_source &= name != b"pivotSource";
+                self.in_label_cells &= name != b"datalabelsRange";
             }
             Markup::Start => {
                 self.in_pivot_source |= name == b"pivotSource";
+                self.in_label_cells |= name == b"datalabelsRange";
                 self.text = match name {
                     b"name" if self.in_pivot_source => Text::PivotSource,
                     _ if PROSE_ELEMENTS.contains(&name) => Text::Prose,
@@ -655,7 +659,8 @@ impl<'r, R: Read> Renamed<'r, R> {
                     _ if self.renames.named == Named::Lost
                         && name != b"sqref"
                         && !(name == b"f"
-                            && prefix(tag_name(&self.scan.tag)) == self.root_prefix) =>
+                            && (self.in_label_cells
+                                || prefix(tag_name(&self.scan.tag)) == self.root_prefix)) =>
                     {
                         Text::Unknown
                     }

@@ -117,12 +117,7 @@ fn each_run_or_none(
     runs: &[Lines],
     mut apply: impl FnMut(&mut Workbook, Lines) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
-    let depth = wb.undo_depth();
-    let applied = wb.as_one_undo_step(|wb| runs.iter().try_for_each(|run| apply(wb, *run)));
-    if applied.is_err() {
-        wb.take_back_past(depth)?;
-    }
-    applied
+    wb.as_one_undo_step_or_nothing(|wb| runs.iter().try_for_each(|run| apply(wb, *run)))
 }
 
 #[cfg(test)]

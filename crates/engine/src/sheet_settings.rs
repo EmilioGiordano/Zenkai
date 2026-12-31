@@ -577,6 +577,10 @@ impl Carried {
         Carried { links, ..self }
     }
 
+    pub(crate) fn read_links_of(&mut self, file: Option<&std::path::Path>) {
+        self.links.read_from(file);
+    }
+
     pub(crate) fn links(&self) -> &CarriedLinks {
         &self.links
     }

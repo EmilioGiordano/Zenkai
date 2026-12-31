@@ -15,8 +15,8 @@ use ironcalc::export::{
     LoadCalculation, ValueMetadata, get_package_parts, get_rules_for_excel, write_worksheet_xml,
 };
 use zenkai_xlsx_reader::{
-    DocumentDetails, EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART,
-    TextUsers, Written, shared_strings_part,
+    DocumentDetails, EndSpaces, ExternalLink, MovedLinks, NamesPlace, PackageLists,
+    SHARED_STRINGS_PART, TextUsers, Written, shared_strings_part,
 };
 
 use crate::carried_moves::{Counts, Restored};
@@ -318,22 +318,24 @@ fn full_links(
     book: &Workbook,
     carried: &Carried,
     target: SaveTarget,
+    links_of: Option<&Path>,
 ) -> Result<Vec<ExternalLink>, EngineError> {
     let mut named = NamedLinks::default();
     named.add_names(book);
     for job in sheets {
         named.add_formulas(&job.formulas);
     }
-    let links = carried.links().with_missing(&named);
+    let links = carried.links().with_missing(&named, links_of);
     if target == SaveTarget::Document {
-        named.check_listed(links.len(), || {
+        let checked = named.check_listed(links.len(), || {
             let mut written = NamedLinks::default();
             written.add_names(book);
             for job in sheets {
                 job.add_links_in_cells(&mut written);
             }
             written
-        })?;
+        });
+        checked.map_err(|error| carried.links().tell_too_many(error))?;
     }
     Ok(links)
 }
@@ -439,7 +441,7 @@ fn with_links(
 pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan, EngineError> {
     let data = ModelData::of(model);
     let sheets = run_with_engine_stack(|| full_sheets(data, carried))?;
-    let links = full_links(&sheets, data.book, carried, SaveTarget::Document)?;
+    let links = full_links(&sheets, data.book, carried, SaveTarget::Document, None)?;
     let (plan, _) = package_plan(
         model,
         sheets,
@@ -530,6 +532,12 @@ fn choose(
 ) -> Result<Choice, EngineError> {
     let Asked { path, target, .. } = asked;
     let source = slot.current();
+    // Only Zenkai reads a copy for recovery, and it knows which file the copy is of.
+    let read_from = slot.links_of();
+    let links_of = match target {
+        SaveTarget::Document => Some(path),
+        SaveTarget::Copy => read_from.as_deref(),
+    };
     let through = source
         .as_ref()
         .map_or(0, |file| file.contents.losses_through);
@@ -568,7 +576,7 @@ fn choose(
     let base = source.clone().filter(|base| base.same_kind(path));
     if base.is_none() && target == SaveTarget::Copy {
         let sheets = full_sheets(data, carried)?;
-        let links = full_links(&sheets, data.book, carried, target)?;
+        let links = full_links(&sheets, data.book, carried, target, links_of)?;
         return Ok(Choice {
             fate: whole_fate(&sheets),
             chosen: Chosen::Full(sheets, links),
@@ -601,7 +609,7 @@ fn choose(
     };
     let (chosen, mut contents, fate) = match patched {
         Some(Patched {
-            plan,
+            mut plan,
             contents,
             dropped,
         }) => {
@@ -609,11 +617,15 @@ fn choose(
                 dropped: dropped.union(&lost).copied().collect(),
                 kept: contents.held.all().into_iter().collect(),
             };
+            plan.moved_links = read_from
+                .as_deref()
+                .zip(links_of)
+                .and_then(|(from, to)| MovedLinks::between(from, to));
             (Chosen::Patch(Box::new(plan)), contents, fate)
         }
         None => {
             let sheets = full_sheets(data, carried)?;
-            let links = full_links(&sheets, data.book, carried, target)?;
+            let links = full_links(&sheets, data.book, carried, target, links_of)?;
             let contents = full_contents(data, carried, book, prints, links.len())?;
             let fate = whole_fate(&sheets);
             (Chosen::Full(sheets, links), contents, fate)
@@ -857,6 +869,7 @@ fn verify(
 }
 
 fn adopt(slot: &SavedSlot, path: &Path, contents: Contents) {
+    slot.links_moved_to(path);
     match Stamp::of(path) {
         Ok(stamp) => {
             slot.set_known(Some(KnownFile {
