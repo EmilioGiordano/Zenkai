@@ -64,7 +64,9 @@ pub use links::{SheetLink, SheetLinks, SheetTablePart, normalized_part_name, rel
 pub use load_calculation::with_full_calculation;
 pub use moved_links::MovedLinks;
 pub use nesting::check_joined_nesting;
-pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
+pub use notes::{
+    BesideNotes, MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts, SheetNotes,
+};
 pub use package::{ChartSheet, TextUsers};
 pub use rich_errors::importer_rich_errors;
 pub use shared_strings::{SHARED_STRINGS_PART, StringChanges};
@@ -114,7 +116,7 @@ pub struct OpenedBook {
     pub sheet_tables: Vec<Option<Vec<SheetTablePart>>>,
     pub layout: PackageLayout,
     // By position, as the layout's worksheets.
-    pub notes: Vec<Option<NoteParts>>,
+    pub notes: Vec<SheetNotes>,
     // The positions of the sheets read without all their conditional formatting rules.
     pub sheets_with_rules_cut: Vec<usize>,
 }

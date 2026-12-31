@@ -1,8 +1,8 @@
 // A sheet's notes: its comments part, the threaded comments beside it and the VML shapes
 // that show them. A row or column move takes them to the cells they moved to, as Excel does,
 // and the next save into the file writes the three parts again. They are kept only when
-// every part reads back with certainty; otherwise the sheet has none here, and a move drops
-// its relationships and reports the loss (`sheet_elements`).
+// every part reads back with certainty; otherwise the sheet has none here, a row or column
+// move drops its relationships and reports the loss, and a sort is refused (`sheet_elements`).
 //
 // The three are written as read, with each ref, shape and box moved and the notes of deleted
 // cells cut out.
@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use roxmltree::{Document, Node};
 use zenkai_types::{CellPos, ColIdx, LineAxis, LineChange, LineOp, RowIdx};
-use zenkai_xlsx_reader::{NotePart, NoteParts};
+use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts};
 
 use crate::error::EngineError;
 use crate::kept_beside::Weight;
@@ -54,6 +54,8 @@ pub(crate) struct Notes {
     drawing: Part,
     // Of the sheet's relationships to the three parts.
     rel_ids: Vec<String>,
+    // In the relationships of the sheet.
+    pub(crate) beside: BesideNotes,
     // In the order of the comments part.
     notes: Vec<Note>,
     // Of the parts' text, taken once when read.
@@ -140,6 +142,7 @@ impl Notes {
             threaded: parts.threaded.as_ref().map(Part::of),
             drawing: Part::of(&parts.drawing),
             rel_ids: parts.note_ids.clone(),
+            beside: parts.beside,
             notes,
             digest: hasher.finish(),
         })
@@ -315,7 +318,7 @@ fn spliced(text: &str, mut edits: Vec<Replaced>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use zenkai_types::{LineAxis, LineChange, LineOp};
-    use zenkai_xlsx_reader::{NotePart, NoteParts};
+    use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts};
 
     use super::{Notes, moved_line};
 
@@ -382,6 +385,7 @@ mod tests {
             threaded: threaded.map(|text| part("xl/threadedcomments/threadedcomment1.xml", text)),
             note_ids: vec!["rId1".to_string(), "rId2".to_string()],
             table_ids: Vec::new(),
+            beside: BesideNotes::AtMostTables,
         }
     }
 

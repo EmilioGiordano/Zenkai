@@ -308,9 +308,7 @@ fn read_streaming(
             let mut settings = sheet_settings::read_checked(config, &mut budget)?;
             settings.elements.links_read(links);
             settings.elements.linked_kinds_read(&held.linked(index));
-            if let Some(notes) = notes {
-                settings.elements.notes_read(notes);
-            }
+            settings.elements.notes_read(notes);
             Ok(settings)
         })
         .collect::<Result<_, ReadError>>()?;

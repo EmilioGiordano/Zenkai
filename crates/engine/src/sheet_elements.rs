@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use roxmltree::Node;
 use zenkai_types::{GoToTarget, LineAxis, LineOp, parse_go_to};
-use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks, with_sheets_renamed_in_xml};
+use zenkai_xlsx_reader::{
+    BesideNotes, NoteParts, SheetLink, SheetLinks, SheetNotes, with_sheets_renamed_in_xml,
+};
 
 use crate::data_validations::{self, SheetEdit, VALIDATIONS};
 use crate::file::Unsupported;
@@ -307,10 +309,12 @@ impl ElementBudget {
 pub struct Elements {
     linked: Linked,
     standalone: Vec<Element>,
-    // The notes the relationships point at, which a move takes to their new cells. Only
-    // while `linked` is `Kept`, and then holds nothing else but the tables beside them, or
-    // `WithNotes`.
+    // The notes the relationships point at, which a sort takes to their new cells, and an
+    // inserted or deleted row too while they are `movable_notes`. Only while `linked` is
+    // `Kept` or `WithNotes`.
     notes: Option<Notes>,
+    // While `linked` is `Kept`, it may point at notes that are not among those above.
+    notes_unread: bool,
     // The sheet had validations that are not among the elements above any more, or never were.
     validations_lost: bool,
 }
@@ -425,6 +429,7 @@ impl Elements {
             }),
             standalone,
             notes: None,
+            notes_unread: false,
             validations_lost: false,
         }
     }
@@ -708,8 +713,7 @@ impl Elements {
         let standalone = self.standalone.len();
         self.standalone.retain(|element| element.name != name);
         if self.standalone.len() == standalone {
-            self.linked = Linked::Dropped;
-            self.notes = None;
+            self.link(Linked::Dropped);
         }
     }
 
@@ -794,7 +798,7 @@ impl Elements {
     // What stays linked once only the tables of `rel_ids` do: them, and the notes beside them.
     fn linked_to(&self, rel_ids: &[String]) -> Linked {
         let table_parts = table_parts_element(rel_ids);
-        match (&self.linked, &self.notes) {
+        match (&self.linked, self.movable_notes()) {
             (
                 Linked::Kept {
                     elements, kinds, ..
@@ -814,6 +818,20 @@ impl Elements {
                 table_parts,
             }),
         }
+    }
+
+    fn relinked(&self, linked: Linked) -> Elements {
+        let mut relinked = self.clone();
+        relinked.link(linked);
+        relinked
+    }
+
+    // `linked` is of `linked_to`, which leaves out notes beside anything but tables.
+    fn link(&mut self, linked: Linked) {
+        if !matches!(linked, Linked::WithNotes { .. }) {
+            self.notes = None;
+        }
+        self.linked = linked;
     }
 
     // What a save may write into a file that holds `remains` of the sheet.
@@ -836,20 +854,16 @@ impl Elements {
                 },
                 standalone: self.standalone.clone(),
                 notes: None,
+                notes_unread: false,
                 validations_lost: self.validations_lost,
             },
-            Remains::NotesOnly => Elements {
-                linked: self.linked_to(&[]),
-                ..self.clone()
-            },
-            Remains::NotesAndTables => Elements {
-                linked: self.linked_to(&self.table_part_rel_ids()),
-                ..self.clone()
-            },
+            Remains::NotesOnly => self.relinked(self.linked_to(&[])),
+            Remains::NotesAndTables => self.relinked(self.linked_to(&self.table_part_rel_ids())),
             Remains::Unlinked => Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
                 notes: None,
+                notes_unread: false,
                 validations_lost: self.validations_lost,
             },
             // Zenkai keeps these in step with the model, so a whole save writes them too.
@@ -862,6 +876,7 @@ impl Elements {
                     .cloned()
                     .collect(),
                 notes: None,
+                notes_unread: false,
                 validations_lost: self.validations_lost,
             },
         }
@@ -882,11 +897,7 @@ impl Elements {
         if kept.len() == existing.len() {
             return (self.clone(), false);
         }
-        let elements = Elements {
-            linked: self.linked_to(&kept),
-            ..self.clone()
-        };
-        (elements, true)
+        (self.relinked(self.linked_to(&kept)), true)
     }
 
     // The file's relationships for this sheet point at `links`, as the package was read.
@@ -925,30 +936,48 @@ impl Elements {
         }
     }
 
-    // The note parts the relationships point at, as the package was read. Kept only when
-    // nothing else points into the relationships but the legacyDrawing that shows them and
-    // the tables tableParts lists: a table the relationships hold beside them is loaded too,
-    // and only listed tables shift with a move.
-    pub fn notes_read(&mut self, parts: &NoteParts) {
+    // The note parts the relationships point at, as the package was read.
+    pub fn notes_read(&mut self, notes: &SheetNotes) {
+        self.notes = match notes {
+            SheetNotes::Read(parts) => self.shown_notes(parts),
+            SheetNotes::Absent | SheetNotes::Unread => None,
+        };
+        self.notes_unread = self.notes.is_none() && *notes != SheetNotes::Absent;
+    }
+
+    // None unless the sheet's legacyDrawing shows them and its tableParts lists the tables
+    // beside them: a table the relationships hold is loaded too, and only listed tables shift
+    // with a move.
+    fn shown_notes(&self, parts: &NoteParts) -> Option<Notes> {
         let Linked::Kept { elements, .. } = &self.linked else {
-            return;
+            return None;
         };
-        let drawing = match elements.as_slice() {
-            [drawing] => drawing,
-            [drawing, tables] if tables.name == TABLE_PARTS => drawing,
-            _ => return,
-        };
-        if drawing.name != LEGACY_DRAWING
-            || relationship_id(&drawing.xml).as_deref() != Some(parts.drawing_id.as_str())
+        let drawing = elements.iter().find(|e| e.name == LEGACY_DRAWING)?;
+        if relationship_id(&drawing.xml).as_deref() != Some(parts.drawing_id.as_str())
             || !same_ids(&self.table_part_rel_ids(), &parts.table_ids)
         {
-            return;
+            return None;
         }
-        self.notes = Notes::read(parts);
+        let alone = elements
+            .iter()
+            .all(|e| [LEGACY_DRAWING, TABLE_PARTS].contains(&e.name));
+        let mut notes = Notes::read(parts)?;
+        if !alone {
+            notes.beside = BesideNotes::Others;
+        }
+        Some(notes)
     }
 
     pub(crate) fn notes(&self) -> Option<&Notes> {
         self.notes.as_ref()
+    }
+
+    // Those an inserted or deleted row or column takes along: anything but tables beside them
+    // would be left wrong, so its relationships go, and the notes with them.
+    fn movable_notes(&self) -> Option<&Notes> {
+        self.notes
+            .as_ref()
+            .filter(|notes| notes.beside == BesideNotes::AtMostTables)
     }
 
     // Rows or columns were inserted or deleted on this sheet. The parts the relationships
@@ -978,12 +1007,11 @@ impl Elements {
                 .iter()
                 .any(|e| !e.reach.survives(axis, from));
         let before = changed.then(|| self.clone());
-        match (&mut self.notes, notes) {
-            (Some(notes), NotesOnMove::Shift) => notes.shift(op),
-            _ => {
-                self.linked = Linked::Dropped;
-                self.notes = None;
-            }
+        let shifts = self.movable_notes().is_some() && notes == NotesOnMove::Shift;
+        if shifts && let Some(notes) = &mut self.notes {
+            notes.shift(op);
+        } else {
+            self.link(Linked::Dropped);
         }
         self.keep_standalone(|e| e.reach.survives(axis, from));
         before
@@ -998,7 +1026,7 @@ impl Elements {
         op: LineOp,
         rel_ids: &[String],
     ) -> Option<Elements> {
-        if self.notes.is_some() && same_ids(rel_ids, &self.table_part_rel_ids()) {
+        if self.movable_notes().is_some() && same_ids(rel_ids, &self.table_part_rel_ids()) {
             return self.moved_carrying_notes(op, NotesOnMove::Shift);
         }
         let next_linked = self.linked_to(rel_ids);
@@ -1018,7 +1046,7 @@ impl Elements {
                 .iter()
                 .any(|e| !e.reach.survives(axis, from));
         let before = changed.then(|| self.clone());
-        self.linked = next_linked;
+        self.link(next_linked);
         if let Some(notes) = &mut self.notes {
             notes.shift(op);
         }
@@ -1035,8 +1063,7 @@ impl Elements {
         let changed = !linked_stays || !lost.is_empty();
         let before = changed.then(|| self.clone());
         if !linked_stays {
-            self.linked = Linked::Dropped;
-            self.notes = None;
+            self.link(Linked::Dropped);
         }
         self.keep_standalone(|e| !lost.contains(&e.name));
         before
@@ -1049,7 +1076,8 @@ impl Elements {
         all_survived: bool,
         rel_ids: &[String],
     ) -> Option<Elements> {
-        if self.linked == Linked::Dropped || (rel_ids.is_empty() && self.notes.is_none()) {
+        if self.linked == Linked::Dropped || (rel_ids.is_empty() && self.movable_notes().is_none())
+        {
             return self.moved_elsewhere(moved);
         }
         let linked_stays = all_survived
@@ -1067,7 +1095,7 @@ impl Elements {
         let changed = next_linked.is_some() || !lost.is_empty();
         let before = changed.then(|| self.clone());
         if let Some(next_linked) = next_linked {
-            self.linked = next_linked;
+            self.link(next_linked);
         }
         self.keep_standalone(|e| !lost.contains(&e.name));
         before
@@ -1463,7 +1491,7 @@ mod tests {
     use std::sync::Arc;
 
     use zenkai_types::{LineAxis, LineChange, LineOp};
-    use zenkai_xlsx_reader::{NotePart, NoteParts, SheetLink, SheetLinks};
+    use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts, SheetLink, SheetLinks, SheetNotes};
 
     use super::{
         ElementBudget, Elements, MAX_ELEMENT_BYTES, MAX_WORKBOOK_ELEMENT_BYTES, Place,
@@ -2381,12 +2409,12 @@ mod tests {
         }
     }
 
-    fn note_parts(drawing_id: &str, table_ids: &[&str]) -> NoteParts {
+    fn note_parts(drawing_id: &str, table_ids: &[&str]) -> SheetNotes {
         let part = |name: &str, text: &str| NotePart {
             name: name.to_string(),
             text: text.to_string(),
         };
-        NoteParts {
+        SheetNotes::Read(Box::new(NoteParts {
             comments: part(
                 "xl/comments1.xml",
                 concat!(
@@ -2410,7 +2438,8 @@ mod tests {
             threaded: None,
             note_ids: vec![drawing_id.to_string(), "rId9".to_string()],
             table_ids: table_ids.iter().map(|id| id.to_string()).collect(),
-        }
+            beside: BesideNotes::AtMostTables,
+        }))
     }
 
     fn noted(body: &str, drawing_id: &str) -> Elements {
@@ -2440,9 +2469,10 @@ mod tests {
             r#"<drawing r:id="rId2"/><legacyDrawing r:id="rId1"/>"#,
             "rId1",
         );
-        assert_eq!(beside.notes(), None);
+        assert!(beside.notes().is_some());
         beside.moved(rows_from(1));
         assert_eq!(beside.relationships(), Relationships::Dropped);
+        assert_eq!(beside.notes(), None);
         let other_id = noted(r#"<legacyDrawing r:id="rId2"/>"#, "rId1");
         assert_eq!(other_id.notes(), None);
         let header = noted(r#"<legacyDrawingHF r:id="rId1"/>"#, "rId1");
