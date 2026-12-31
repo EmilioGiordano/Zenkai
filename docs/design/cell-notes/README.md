@@ -57,8 +57,10 @@ No direction has a title bar, buttons, resize handles or an arrow line. Card: 28
 | `note.unreadable` | `Zenkai cannot read the notes of this sheet, so it leaves them as they are.` | `Zenkai no puede leer las notas de esta hoja y las deja como están.` |
 | `note.cell_gone` | `The cell of this note was deleted. Copy its text to keep it.` | `Se eliminó la celda de esta nota. Copia el texto para conservarlo.` |
 | `note.changed_meanwhile` | `An agent changed this note while you were writing. Replace it with yours?` | `Un agente cambió esta nota mientras escribías. ¿Reemplazarla por la tuya?` |
+| `note.keep_mine` / `note.keep_theirs` | `Replace` / `Keep theirs and copy mine` | `Reemplazar` / `Conservar la suya y copiar la mía` |
+| `note.copy_text` / `note.discard_text` | `Copy the text` / `Discard it` | `Copiar el texto` / `Descartarlo` |
 | `note.cut_to_limit` | `A note holds {max} characters; the rest was left out.` | `Una nota admite {max} caracteres; el resto quedó fuera.` |
-| `note.threads_kept` | `{count} Excel 365 comments were kept` | `Se conservaron {count} comentarios de Excel 365` |
+| `note.threads_kept.one` / `.other` | `1 Excel 365 comment was kept` / `{count} Excel 365 comments were kept` | `Se conservó 1 comentario de Excel 365` / `Se conservaron {count} comentarios de Excel 365` |
 | `note.style_title` / `note.style_body` | `This note has styled text` / `If you change it, its text becomes plain.` | `Esta nota tiene texto con formato` / `Si la cambias, el texto quedará sin formato.` |
 | `note.style_go_on` | `Edit anyway` | `Editar igualmente` |
 | `note.comment_description` / `note.threaded` | `Comment: {text}` / `Excel 365 comment, read-only` | `Comentario: {text}` / `Comentario de Excel 365, solo lectura` |
@@ -68,7 +70,7 @@ No direction has a title bar, buttons, resize handles or an arrow line. Card: 28
 | --- | --- |
 | Any other command | Save, close, quit, an update, another sheet or workbook, the palette and a rest first write the open note, through the same path that commits a cell being typed |
 | The workbook is busy | The editor does not open and `notice.still_calculating` shows. If it cannot be written when it closes, the editor stays open with its text, and the switch or the close stops |
-| The cell moves | An agent, a sort or inserted rows can move it: the editor follows its cell. If the cell or the sheet is gone, a notice says so and offers to copy the text. If an agent changed that note, a notice says so before writing over it |
+| The cell moves | An agent, a sort or inserted rows can move it: the editor follows its cell. If the cell or the sheet is gone, or an agent changed that note, a dialog says so (`note.cell_gone`, `note.changed_meanwhile`). A save, a close, a quit or a switch waits for the answer. Esc goes back to the editor with its text; the focus starts on the button that copies, so no answer loses the text |
 | Keys | The editor has its own key context: undo, redo, copy, cut, paste, select all, arrows, Home, End, Enter and Delete act on its text only. `Shift+Tab` closes as Tab. `Shift+F2` and `Ctrl+Enter` close and save. Other shortcuts of the app write the note and then run |
 | Composing text (IME) | Esc and Tab belong to the composition first. A click elsewhere ends it and then saves |
 | Recovery copy | It has the notes already written, not the text still in the editor, as with a cell being typed |
@@ -77,9 +79,9 @@ No direction has a title bar, buttons, resize handles or an arrow line. Card: 28
 ## Notes and other commands
 | Case | Rule |
 | --- | --- |
-| Cut, copy, sort | As in Excel: cut moves the note, copy copies it over the one of the target, a cell without a note removes it, sort and Remove Duplicates move it with its row, fill does not copy it. One undo step with the command |
+| Cut, copy, sort | As in Excel: cut moves the note, copy copies it over the one of the target and a cell without a note removes it, sort and Remove Duplicates move it with its row, fill does not copy it. One undo step with the command. Copy does so only in a full paste of cells copied in Zenkai: Paste values, Paste formats and text from another program leave the notes of the target. A threaded comment moves with a cut and a sort, is not copied, and a paste over it keeps it |
 | Merge | Only the note of the first cell stays, as in Excel; it is written on the merged area's first cell |
-| Protected sheet | New, edit and delete are refused with the notice of a protected sheet; hover works |
+| Protected sheet | As the cells: Zenkai warns that it does not apply the protection, and lets notes be written. Excel refuses; notes follow when the cells do |
 | Notes Zenkai cannot read | The sheet has a comments part that was not understood: no marks, and `New note`, `Edit note` and `Delete note` are refused with `note.unreadable`. The file keeps them |
 | CSV and TSV | The warning before a save that loses content names the notes |
 | Threaded comments | `Edit note` and `Delete note` leave them. A `Delete note` on a range says how many it kept. `Clear all` keeps them too until Excel is measured; deleting their row or sheet removes them |
