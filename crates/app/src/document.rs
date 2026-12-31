@@ -176,6 +176,10 @@ pub fn unknown_functions_notice(names: &[String]) -> Option<String> {
     Some(t!("notice.unknown_functions", names = list))
 }
 
+pub fn unparsed_formulas_notice(count: usize) -> Option<String> {
+    (count > 0).then(|| t!("notice.unparsed_formulas", count = count))
+}
+
 fn unsupported_label(unsupported: Unsupported) -> &'static str {
     match unsupported {
         Unsupported::Charts => t!("unsupported.charts"),

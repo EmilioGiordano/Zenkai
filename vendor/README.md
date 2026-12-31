@@ -1372,7 +1372,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   dependents read the kept value; replacing a cell evaluates normally and undoing restores
   the kept value and not-recalculable state; `Model::unknown_functions` and
   `UserModel::unknown_functions` report the deduplicated, uppercase, sorted names found on
-  open; `stringify` keeps the original spelling of `NamedFunctionKind` instead of
+  open, and `unparsed_formulas` in both how many cells kept their value because their formula
+  did not parse; `stringify` keeps the original spelling of `NamedFunctionKind` instead of
   lowercasing it (`src/unknown_functions.rs`, `src/types.rs`, `src/cell.rs`,
   `src/cell_store.rs`, `src/model.rs`, `src/incremental.rs`, `src/criteria_ranges.rs`,
   `src/actions.rs`, `src/new_empty.rs`, `src/open_budget.rs`,
