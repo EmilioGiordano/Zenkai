@@ -286,6 +286,7 @@ fn boxes(bytes: &[u8]) -> Vec<(CellPos, [i64; 8])> {
     document
         .descendants()
         .filter(|node| node.tag_name().name() == "ClientData")
+        .filter(|node| node.attribute("ObjectType") == Some("Note"))
         .map(|data| {
             let text = |name: &str| {
                 data.children()
@@ -672,6 +673,195 @@ fn a_sort_that_would_split_a_link_is_refused() {
         over_two_rows,
         |error| matches!(error, EngineError::LinkWouldSplit(range) if range.to_string() == "C3:C4"),
     );
+}
+
+const HEADER_DRAWING: &str = "xl/drawings/vmlDrawing9.vml";
+const HEADER_DRAWING_RELS: &str = "xl/drawings/_rels/vmlDrawing9.vml.rels";
+const HEADER_IMAGE: &str = "xl/media/image9.png";
+const RELATIONSHIPS_PART: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+
+// A picture in the page header, as Excel writes it: in a VML part of its own.
+fn with_header_picture(path: &Path) {
+    edit_part(path, SHEET_PART, |xml| {
+        let at = xml.find("<legacyDrawing ").unwrap();
+        let end = at + xml[at..].find("/>").unwrap() + 2;
+        format!(
+            r#"{}<legacyDrawingHF r:id="rIdHeader"/>{}"#,
+            &xml[..end],
+            &xml[end..]
+        )
+    });
+    edit_part(path, SHEET_RELS, |rels| {
+        rels.replace(
+            "</Relationships>",
+            &format!(
+                r#"<Relationship Id="rIdHeader" Type="{RELATIONSHIPS}/vmlDrawing" Target="../drawings/vmlDrawing9.vml"/></Relationships>"#
+            ),
+        )
+    });
+    edit_part(path, "[Content_Types].xml", |types| {
+        types.replacen(
+            "<Override ",
+            r#"<Default Extension="png" ContentType="image/png"/><Override "#,
+            1,
+        )
+    });
+    let mut parts = entries(&std::fs::read(path).unwrap());
+    let drawing = concat!(
+        r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" "#,
+        r#"xmlns:o="urn:schemas-microsoft-com:office:office" "#,
+        r#"xmlns:x="urn:schemas-microsoft-com:office:excel">"#,
+        r#"<v:shape id="CH" o:spid="_x0000_s9025" style='width:96pt;height:48pt'>"#,
+        r#"<v:imagedata o:relid="rId1" o:title="logo"/></v:shape></xml>"#
+    );
+    let image = format!(
+        r#"<Relationships xmlns="{RELATIONSHIPS_PART}"><Relationship Id="rId1" Type="{RELATIONSHIPS}/image" Target="../media/image9.png"/></Relationships>"#
+    );
+    for (name, content) in [
+        (HEADER_DRAWING, drawing.as_bytes()),
+        (HEADER_DRAWING_RELS, image.as_bytes()),
+        (HEADER_IMAGE, b"\x89PNG\r\n\x1a\n".as_slice()),
+    ] {
+        parts.push((name.to_string(), content.to_vec()));
+    }
+    std::fs::write(path, zipped(&parts)).unwrap();
+}
+
+// A button as Excel writes it, in the drawing of the notes.
+const BUTTON: &str = concat!(
+    r##"<v:shape id="_x0000_s1990" type="#_x0000_t201" "##,
+    r##"style='position:absolute;margin-left:300pt;width:60pt' o:button="t">"##,
+    r#"<v:textbox><div style='text-align:center'>Run</div></v:textbox>"#,
+    r#"<x:ClientData ObjectType="Button"><x:Anchor>5, 1, 1, 2, 6, 3, 3, 4</x:Anchor>"#,
+    r#"<x:PrintObject>False</x:PrintObject><x:FmlaMacro>[0]!Run</x:FmlaMacro>"#,
+    r#"<x:TextHAlign>Center</x:TextHAlign></x:ClientData></v:shape>"#
+);
+
+fn with_button(path: &Path) {
+    edit_part(path, DRAWING, |vml| {
+        vml.replacen("<v:shape ", &format!("{BUTTON}<v:shape "), 1)
+    });
+}
+
+fn opened_with(sheet: &Sheet, dir: &Path, edit: impl Fn(&Path)) -> (Workbook, Vec<u8>) {
+    let source = dir.join("source.xlsx");
+    sheet.write(&source);
+    edit(&source);
+    let book = open_xlsx(&source).unwrap().workbook;
+    (book, std::fs::read(&source).unwrap())
+}
+
+fn assert_sorted_and_back(edit: impl Fn(&Path), assert_kept: impl Fn(&[u8], &[u8])) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let sheet = five_records();
+    let expected = sheet.labels();
+    let (mut book, original) = opened_with(&sheet, dir.path(), edit);
+    let check = |book: &Workbook| {
+        let saved = save(book, &path);
+        assert_beside(book, &saved, &expected, &path);
+        assert_kept(&saved.bytes, &original);
+        saved
+    };
+    book.sort(SHEET, range("A1:C5"), col("A"), false).unwrap();
+    assert_eq!(book.input(SHEET, at("B5")), "ana");
+    let sorted = check(&book);
+    book.undo().unwrap();
+    let undone = check(&book);
+    for name in [COMMENTS, THREADED, DRAWING, SHEET_RELS] {
+        assert_eq!(part(&undone.bytes, name), part(&original, name), "{name}");
+    }
+    book.redo().unwrap();
+    let redone = check(&book);
+    assert_eq!(part(&redone.bytes, DRAWING), part(&sorted.bytes, DRAWING));
+
+    let mut reopened = open_xlsx(&path).unwrap().workbook;
+    reopened
+        .sort(SHEET, range("A1:C5"), col("A"), true)
+        .unwrap();
+    check(&reopened);
+}
+
+#[test]
+fn a_sort_takes_notes_beside_a_picture_in_the_page_header() {
+    assert_sorted_and_back(with_header_picture, |saved, original| {
+        let parts = entries(saved);
+        for name in [HEADER_DRAWING, HEADER_DRAWING_RELS, HEADER_IMAGE] {
+            let of = |parts: &[(String, Vec<u8>)]| {
+                parts
+                    .iter()
+                    .find(|(held, _)| held == name)
+                    .unwrap()
+                    .1
+                    .clone()
+            };
+            assert_eq!(of(&parts), of(&entries(original)), "{name}");
+        }
+        assert!(part(saved, SHEET_PART).contains("<legacyDrawingHF "));
+    });
+}
+
+#[test]
+fn a_sort_takes_notes_and_leaves_the_button_in_their_drawing() {
+    assert_sorted_and_back(with_button, |saved, _| {
+        assert_eq!(part(saved, DRAWING).matches(BUTTON).count(), 1);
+    });
+}
+
+#[test]
+fn a_sort_is_refused_when_nothing_tells_the_drawing_of_the_notes() {
+    let unnamed_header = |path: &Path| {
+        with_header_picture(path);
+        edit_part(path, SHEET_PART, |xml| {
+            xml.replace(r#"<legacyDrawingHF r:id="rIdHeader"/>"#, "")
+        });
+    };
+    assert_refused(&six_cities_on_one_page(), unnamed_header, |error| {
+        matches!(error, EngineError::NotesCannotMove)
+    });
+}
+
+#[test]
+fn a_sort_is_refused_beside_a_control_of_an_unknown_kind() {
+    let unknown = |path: &Path| {
+        with_button(path);
+        edit_part(path, DRAWING, |vml| {
+            vml.replace(r#"ObjectType="Button""#, r#"ObjectType="Gadget""#)
+        });
+    };
+    assert_refused(&six_cities_on_one_page(), unknown, |error| {
+        matches!(error, EngineError::NotesCannotMove)
+    });
+}
+
+// Zenkai cannot shift the header or the button's box, so the relationships go and the save
+// says what went with them.
+#[test]
+fn an_inserted_row_still_drops_notes_beside_a_header_picture_or_a_button() {
+    let edits: [(&str, &dyn Fn(&Path)); 2] =
+        [("header", &with_header_picture), ("button", &with_button)];
+    for (case, edit) in edits {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut sheet = five_records();
+        sheet
+            .carried
+            .retain(|(_, kind)| matches!(kind, Kind::Note | Kind::Thread));
+        let (mut book, _) = opened_with(&sheet, dir.path(), edit);
+        book.insert_rows(SHEET, at("A2").row, 1).unwrap();
+        let saved = save(&book, &path);
+        assert!(
+            saved.dropped.contains(&Unsupported::Comments),
+            "{case}: {:?}",
+            saved.dropped
+        );
+        let names: Vec<String> = entries(&saved.bytes).into_iter().map(|e| e.0).collect();
+        assert!(!names.iter().any(|name| name == SHEET_RELS), "{case}");
+        assert!(!part(&saved.bytes, SHEET_PART).contains("<legacyDrawing"));
+        book.undo().unwrap();
+        book.sort(SHEET, range("A1:C5"), col("A"), false).unwrap();
+        assert_eq!(book.input(SHEET, at("B5")), "ana", "{case}");
+    }
 }
 
 // Steps of other kinds around the sort find the notes where that step left them.
