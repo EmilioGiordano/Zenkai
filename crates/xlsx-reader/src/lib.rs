@@ -732,10 +732,10 @@ pub fn sheet_configs_from_bytes(bytes: &[u8]) -> Result<Vec<String>, ReadError> 
 
 // None when the package's sheet list does not match `sheet_names`, as when IronCalc
 // loaded a different set of sheets than `read_package` sees.
-pub fn sheet_links_and_notes_from_bytes(
+pub fn sheet_notes_from_bytes(
     bytes: &[u8],
     sheet_names: &[&str],
-) -> Result<Option<(Vec<SheetLinks>, Vec<SheetNotes>)>, ReadError> {
+) -> Result<Option<Vec<SheetNotes>>, ReadError> {
     let meter = CompressedMeter::new();
     let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes)))
         .map_err(|e| ReadError::Unreadable(e.to_string()))?;
@@ -756,16 +756,9 @@ pub fn sheet_links_and_notes_from_bytes(
         .iter()
         .map(|part| part.path.clone())
         .collect();
-    let sheet_links =
+    let links =
         links::sheet_links_and_tables(&mut archive, &meter, &budgets, &worksheet_paths)?.links;
-    let notes = notes::sheet_notes(
-        &mut archive,
-        &meter,
-        &budgets,
-        &worksheet_paths,
-        &sheet_links,
-    )?;
-    Ok(Some((sheet_links, notes)))
+    notes::sheet_notes(&mut archive, &meter, &budgets, &worksheet_paths, &links).map(Some)
 }
 
 fn sheet_configs_from<R: Read + Seek>(

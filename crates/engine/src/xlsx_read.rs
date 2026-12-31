@@ -147,11 +147,9 @@ pub(crate) fn read_xlsx_file(
                 .iter()
                 .map(|ws| ws.name.as_str())
                 .collect();
-            match zenkai_xlsx_reader::sheet_links_and_notes_from_bytes(bytes, &names) {
-                Ok(Some((sheet_links, notes))) if settings.len() == notes.len() => {
-                    for ((sheet, links), notes) in settings.iter_mut().zip(&sheet_links).zip(&notes)
-                    {
-                        sheet.elements.links_read(links);
+            match zenkai_xlsx_reader::sheet_notes_from_bytes(bytes, &names) {
+                Ok(Some(notes)) if settings.len() == notes.len() => {
+                    for (sheet, notes) in settings.iter_mut().zip(&notes) {
                         sheet.elements.notes_read_if_understood(notes);
                     }
                 }
