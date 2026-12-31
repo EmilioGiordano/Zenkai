@@ -559,6 +559,24 @@ mod tests {
         assert_eq!(written[1].1, two_shapes().replace(&second, &moved));
     }
 
+    // What only whoever shows the notes reads is written back as odd as the file had it.
+    #[test]
+    fn a_drawing_with_repeated_numbers_or_an_odd_visible_changes_only_where_its_note_is() {
+        let vml = drawing(&format!(
+            "{}{}",
+            shape(1025, 1, 1, "<x:Visible>maybe</x:Visible>"),
+            shape(1025, 4, 2, "<x:Visible/><x:Visible>False</x:Visible>")
+        ))
+        .replace(r#" data="1""#, "");
+        let mut notes = Notes::read(&parts(COMMENTS, &vml, None)).unwrap();
+        assert_eq!(parts_written(&notes)[1].1, vml);
+        notes.shift(op(LineAxis::Row, LineChange::Insert, 2, 3));
+        let moved = vml.replace("<x:Row>4<", "<x:Row>7<");
+        let (first, second) = moved.split_at(moved.find("<x:Row>1<").unwrap());
+        let second = second.replace("1, 2, 3, 4, 5, 6, 7, 8", "1, 2, 6, 4, 5, 6, 10, 8");
+        assert_eq!(parts_written(&notes)[1].1, format!("{first}{second}"));
+    }
+
     #[test]
     fn a_shape_without_a_box_moves_without_one() {
         let anchor = "<x:Anchor>1, 2, 3, 4, 5, 6, 7, 8</x:Anchor>";
