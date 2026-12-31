@@ -577,6 +577,17 @@ impl Document {
             .before_queued
             .take()
             .map(|before| (before, self.edit_count));
+        let waiting = self.waiting_zooms();
+        if !waiting.is_empty() {
+            // Before the edits, as one of them can copy or delete the sheet of a zoom.
+            edits.insert(
+                0,
+                Box::new(move |workbook| {
+                    waiting.give_to(workbook);
+                    Ok(())
+                }),
+            );
+        }
         if let Some(review) = self.review.follow_up() {
             let left = Arc::clone(&self.review_followed);
             edits.push(Box::new(move |workbook| {
@@ -1843,6 +1854,49 @@ mod tests {
         drop(guard);
         document.sync_sheets();
         assert!(!document.sheets_stale());
+    }
+
+    // Chooses 70 % for the first of two sheets while a job reads the workbook, then runs `edit`.
+    fn edited_after_a_zoom_that_waits(edit: Edit) -> Document {
+        use zenkai_engine::Engine;
+        let mut book = Workbook::new_empty().unwrap();
+        book.add_sheet().unwrap();
+        let mut document = Document::new(WorkbookId(0), SpaceId(0), 1, book, None, Vec::new());
+        let reader = document.begin_read().unwrap();
+        let reading = read_shared(&reader);
+        document.set_zoom(SheetZoom::new(70).unwrap());
+        document.queue(edit);
+        let (shared, edits) = document.take_batch().unwrap();
+        assert_eq!(reading.zoom(SheetId(0)).percent(), 100);
+        drop(reading);
+        assert!(run_batch_serving(&shared, edits, None).is_empty());
+        assert!(document.finish_batch(document.generation()));
+        document
+    }
+
+    fn percents(document: &Document) -> Vec<u16> {
+        let zooms = document.zooms().all();
+        zooms.iter().map(|zoom| zoom.percent()).collect()
+    }
+
+    #[test]
+    fn a_copy_of_a_sheet_opens_at_the_zoom_that_waited_for_the_workbook() {
+        use zenkai_engine::Engine;
+        let document =
+            edited_after_a_zoom_that_waits(Box::new(|book| book.duplicate_sheet(SheetId(0))));
+        assert_eq!(percents(&document), [70, 70, 100]);
+        assert!(document.waiting_zooms().is_empty());
+    }
+
+    #[test]
+    fn a_deleted_sheet_comes_back_at_the_zoom_that_waited_for_the_workbook() {
+        use zenkai_engine::Engine;
+        let mut document =
+            edited_after_a_zoom_that_waits(Box::new(|book| book.delete_sheet(SheetId(0))));
+        assert_eq!(percents(&document), [100]);
+        document.workbook_mut().unwrap().undo().unwrap();
+        document.sync_sheets();
+        assert_eq!(percents(&document), [70, 100]);
     }
 
     #[test]
