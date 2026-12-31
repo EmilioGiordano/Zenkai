@@ -332,8 +332,8 @@ pub struct Elements {
     // inserted or deleted row too while they are `movable_notes`. Only while `linked` is
     // `Kept` or `WithNotes`.
     notes: Option<Notes>,
-    // The sheet was read with notes that are not held above. A save that writes the whole sheet
-    // writes them back while `linked` is `Kept`; otherwise only the file has them.
+    // The sheet was read with notes that are not held above. Only the file has them, and a save
+    // that writes the whole sheet leaves them there while `linked` is `Kept`.
     notes_unread: bool,
     // The sheet was read with links that are not among the elements above. Only the file has
     // them.
@@ -1073,8 +1073,7 @@ impl Elements {
         if moves.is_empty() {
             return Ok(None);
         }
-        let writes_notes_back = matches!(self.linked, Linked::Kept { .. });
-        if self.notes_unread && (writes_notes_back || copied.notes) {
+        if self.notes_unread && copied.notes {
             return Err(EngineError::NotesCannotMove);
         }
         if self.links_unread && copied.links {
@@ -2873,12 +2872,19 @@ mod tests {
         }
         let mut unread = elements(r#"<legacyDrawing r:id="rId1"/>"#);
         unread.notes_read(&SheetNotes::Unread);
+        let in_file = CopiedAround {
+            notes: true,
+            links: false,
+        };
         assert!(matches!(
-            unread.following_rows(&moves, CopiedAround::default()),
+            unread.following_rows(&moves, in_file),
             Err(EngineError::NotesCannotMove)
         ));
+        // A save left them out of the file.
+        let left_out = unread.following_rows(&moves, CopiedAround::default());
+        assert!(left_out.unwrap().is_none());
         let nothing = RowMoves::removed(Range::parse_a1("A1:B3").unwrap(), &[]);
-        let followed = unread.following_rows(&nothing, CopiedAround::default());
+        let followed = unread.following_rows(&nothing, in_file);
         assert!(followed.unwrap().is_none());
         // A move that dropped the relationships took the notes with them.
         unread.moved(rows_from(1));
