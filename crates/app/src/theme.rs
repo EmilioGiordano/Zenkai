@@ -8,6 +8,8 @@ use zenkai_grid::HighContrast;
 use zenkai_agent::preferences::{AppearanceSettings, ColorMode, DarkTheme, ThemeChoice};
 
 use crate::agent_settings;
+use crate::calm::{TEXT_CONTRAST, readable_on_all};
+use crate::contrast::composite;
 
 // What is on screen now, and the appearance settings the theme in force was last derived from.
 #[derive(Default)]
@@ -73,9 +75,31 @@ fn draw(choice: ThemeChoice, cx: &mut App) {
         apply_high_contrast(cx);
     } else {
         crate::theme_palettes::apply(choice, cx);
+        keep_muted_text_readable(cx);
     }
     crate::calm::refresh(cx);
     cx.update_global::<OnScreen, _>(|screen, _| screen.shown = Some(choice));
+}
+
+// Muted text is also drawn on rows under the mouse or the arrow keys, where the grey of
+// several themes is too faint.
+fn keep_muted_text_readable(cx: &mut App) {
+    Theme::update(cx, |theme| {
+        let colors = &mut theme.colors;
+        let surfaces = [
+            colors.background,
+            colors.popover,
+            colors.table_head,
+            colors.status_bar,
+            colors.sidebar,
+            colors.accent,
+            colors.sidebar_accent,
+            composite(colors.list_hover, colors.background),
+        ];
+        let ink = colors.foreground;
+        colors.muted_foreground =
+            readable_on_all(colors.muted_foreground, &surfaces, ink, |_| TEXT_CONTRAST);
+    });
 }
 
 pub fn sync_with_settings(cx: &mut App) {

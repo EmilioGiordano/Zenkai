@@ -1,3 +1,4 @@
+use gpui_kit::component::button::Button;
 use gpui_kit::{Action, Bounds, FocusHandle, Pixels, TestAppContext, point, px, size};
 
 use zenkai_agent::preferences::InterfaceScale;
@@ -5,8 +6,9 @@ use zenkai_engine::Workbook;
 
 use super::harness::Harness;
 use super::pane_focus_paths::{focused, in_grid, numbers, pane, press_f6_until};
-use super::title_bar::{CommandField, PalettePlace};
+use super::title_bar::{CommandField, PalettePlace, bar_button};
 use crate::actions;
+use crate::focus_ring::{InputMode, take_lines_given};
 use crate::interface_scale;
 use crate::pane_cycle::Pane;
 use crate::theme;
@@ -452,6 +454,32 @@ fn a_larger_interface_moves_the_breakpoints_and_keeps_the_field_centred(cx: &mut
         "{field:?}"
     );
     assert!((field.center().x.as_f32() - 640.0).abs() < 1.0, "{field:?}");
+}
+
+#[gpui_kit::test]
+fn a_button_of_the_bar_gets_its_focus_line_for_the_keyboard_only(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    for (mode, lines) in [(InputMode::Keyboard, 1), (InputMode::Pointer, 0)] {
+        app.set_input_mode(mode);
+        app.update_app(|cx| {
+            take_lines_given();
+            bar_button(Button::new("bar"), cx);
+            assert_eq!(take_lines_given(), lines, "{mode:?}");
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn both_buttons_of_the_interface_size_popup_get_the_focus_line(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    let larger = InterfaceScale::default().larger();
+    app.update_app(|cx| interface_scale::show_for_test(larger, cx));
+    app.resize(1600.0, 800.0);
+    app.set_input_mode(InputMode::Keyboard);
+    let closed = app.lines_given();
+    app.click_center("interface-size");
+    app.set_input_mode(InputMode::Keyboard);
+    assert_eq!(app.lines_given(), closed + 2);
 }
 
 #[gpui_kit::test]
