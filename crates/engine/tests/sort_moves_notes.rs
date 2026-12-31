@@ -647,14 +647,15 @@ fn six_cities_on_one_page() -> Sheet {
     sheet
 }
 
+fn with_foreign_shape(path: &Path) {
+    edit_part(path, DRAWING, |vml| {
+        vml.replace("</xml>", r#"<v:rect id="other"></v:rect></xml>"#)
+    });
+}
+
 #[test]
 fn a_sort_is_refused_when_the_notes_cannot_be_moved() {
-    let foreign_shape = |path: &Path| {
-        edit_part(path, DRAWING, |vml| {
-            vml.replace("</xml>", r#"<v:rect id="other"></v:rect></xml>"#)
-        });
-    };
-    assert_refused(&six_cities_on_one_page(), foreign_shape, |error| {
+    assert_refused(&six_cities_on_one_page(), with_foreign_shape, |error| {
         matches!(error, EngineError::NotesCannotMove)
     });
 }
@@ -1013,7 +1014,7 @@ fn assert_left_out(saved: &Saved, kinds: &[Unsupported]) {
 }
 
 // The save after an inserted row writes every row, leaves out what the workbook does not hold
-// and says so: nothing is left for a sort to part from its cells.
+// and says so. Until then an undo makes the sheet equal to the file, which a save copies whole.
 #[test]
 fn unread_notes_and_links_do_not_stop_a_sort_once_a_save_leaves_them_out() {
     let dir = tempfile::tempdir().unwrap();
@@ -1023,20 +1024,133 @@ fn unread_notes_and_links_do_not_stop_a_sort_once_a_save_leaves_them_out() {
     let (mut book, _) = opened_with(&sheet, dir.path(), with_foreign_links);
     assert!(sort_a_few(&mut book).is_err());
     book.insert_rows(SHEET, at("A500").row, 1).unwrap();
-    sort_a_few(&mut book).unwrap();
-    // The save after the undo of an insertion writes every row too.
+    assert!(sort_a_few(&mut book).is_err());
     book.undo().unwrap();
-    book.undo().unwrap();
-    sort_a_few(&mut book).unwrap();
+    assert!(sort_a_few(&mut book).is_err());
+    book.redo().unwrap();
+    assert!(sort_a_few(&mut book).is_err());
     let saved = save(&book, &path);
     assert_left_out(&saved, &[Unsupported::Comments, Unsupported::Hyperlinks]);
 
+    sort_a_few(&mut book).unwrap();
+    book.undo().unwrap();
     book.undo().unwrap();
     sort_a_few(&mut book).unwrap();
     book.set_input(SHEET, at("A5"), "7").unwrap();
     let again = save(&book, &path);
     assert!(again.dropped.is_empty(), "{:?}", again.dropped);
     assert_left_out(&again, &[]);
+}
+
+type SourceEdit = fn(&Path);
+
+// Undone, the edit changed nothing, so the save copies the sheet with all the workbook does not
+// hold of it, and a sort would still part that from its cells.
+fn assert_undone_whole(edit: impl Fn(&mut Workbook)) {
+    let notes = vec![(at("B4"), Kind::Note), (at("B7"), Kind::Thread)];
+    let both = vec![(at("B4"), Kind::Note), (at("C6"), Kind::WebLink)];
+    let places = vec![(at("C6"), Kind::PlaceLink)];
+    let sources: [(_, SourceEdit); 4] = [
+        (both.clone(), with_foreign_links),
+        (both, with_foreign_shape),
+        (notes, with_foreign_drawing),
+        (places, with_foreign_links),
+    ];
+    for (carried, unread) in sources {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.xlsx");
+        let (mut book, original) = opened_with(&thousand_records(carried), dir.path(), unread);
+        let of_sheet = |bytes: &[u8]| {
+            let mut parts = entries(bytes);
+            parts.retain(|(name, _)| {
+                [SHEET_PART, SHEET_RELS, COMMENTS, DRAWING, THREADED].contains(&name.as_str())
+            });
+            parts.sort();
+            parts
+        };
+        let check = |book: &Workbook| {
+            let saved = save(book, &path);
+            assert!(saved.dropped.is_empty(), "{:?}", saved.dropped);
+            assert!(of_sheet(&saved.bytes) == of_sheet(&original));
+        };
+        edit(&mut book);
+        book.undo().unwrap();
+        check(&book);
+        assert!(sort_a_few(&mut book).is_err());
+        book.redo().unwrap();
+        book.undo().unwrap();
+        assert!(sort_a_few(&mut book).is_err());
+        check(&book);
+    }
+}
+
+#[test]
+fn an_undone_inserted_row_leaves_what_is_not_read_as_it_was() {
+    assert_undone_whole(|book| book.insert_rows(SHEET, at("A2").row, 1).unwrap());
+}
+
+#[test]
+fn an_undone_deleted_row_leaves_what_is_not_read_as_it_was() {
+    assert_undone_whole(|book| book.delete_rows(SHEET, at("A2").row, 1).unwrap());
+}
+
+#[test]
+fn an_undone_inserted_column_leaves_what_is_not_read_as_it_was() {
+    assert_undone_whole(|book| book.insert_columns(SHEET, col("B"), 1).unwrap());
+}
+
+#[test]
+fn an_undone_deleted_column_leaves_what_is_not_read_as_it_was() {
+    assert_undone_whole(|book| book.delete_columns(SHEET, col("A"), 1).unwrap());
+}
+
+// Below the last row nothing moves, so a save copies the sheet with what is not read of it.
+#[test]
+fn a_row_inserted_below_the_cells_still_leaves_a_sort_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.xlsx");
+    let sheet = thousand_records(vec![(at("B4"), Kind::Note), (at("C6"), Kind::WebLink)]);
+    let (mut book, _) = opened_with(&sheet, dir.path(), with_foreign_links);
+    book.insert_rows(SHEET, at("A2000").row, 1).unwrap();
+    for _ in 0..2 {
+        assert!(sort_a_few(&mut book).is_err());
+        assert_beside(&book, &save(&book, &path), &sheet.labels(), &path);
+    }
+}
+
+// The oldest steps go once the history is full, and what followed their rows goes with them.
+#[test]
+fn a_sort_the_history_dropped_leaves_them_beside_their_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.xlsx");
+    let sheet = five_records();
+    let mut book = opened(&sheet, dir.path());
+    let sort = |book: &mut Workbook, descending: bool| {
+        book.sort(SHEET, range("A1:C5"), col("A"), descending)
+            .unwrap();
+    };
+    let check = |book: &Workbook, first: &str| {
+        assert_eq!(book.input(SHEET, at("B1")), first);
+        assert_beside(book, &save(book, &path), &sheet.labels(), &path);
+    };
+    // Only the newest step stays.
+    book.limit_undo_history(1);
+    sort(&mut book, false);
+    sort(&mut book, true);
+    check(&book, "ana");
+    assert!(book.dropped_undo_steps() > 0);
+    book.undo().unwrap();
+    check(&book, "eva");
+    assert!(!book.can_undo());
+    book.undo().unwrap();
+    check(&book, "eva");
+    book.redo().unwrap();
+    check(&book, "ana");
+    book.set_input(SHEET, at("F1"), "typed").unwrap();
+    book.undo().unwrap();
+    assert!(!book.can_undo());
+    book.undo().unwrap();
+    check(&book, "ana");
 }
 
 #[test]
