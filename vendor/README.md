@@ -481,10 +481,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   such as `hidden` and `comment`, and the export writes them back with their `_xHHHH_` sequences as
   the file had them; both dropped them, so a hidden name showed. One with a value outside the schema
   is left out, and the export leaves out those that say which macro a name is (`function`,
-  `vbProcedure`, `xlm`, `functionGroupId`, `shortcutKey`), as it writes no macros. The name of a sheet's AutoFilter is still written
-  from the filter (`src/import/workbook.rs`, `src/export/workbook.rs`, `src/export/escape.rs`).
-  Needs `DefinedName::attributes` of the `ironcalc_base` patch. Tests:
-  `the_attributes_of_a_name_are_read_as_they_were_written` and
+  `vbProcedure`, `xlm`, `functionGroupId`, `shortcutKey`), as it writes no macros. The name of a
+  sheet's AutoFilter is still written from the filter (`src/import/workbook.rs`,
+  `src/export/workbook.rs`, `src/export/escape.rs`). Needs `DefinedName::attributes` of the
+  `ironcalc_base` patch. Tests: `the_attributes_of_a_name_are_read_as_they_were_written` and
   `the_name_of_a_macro_is_written_as_a_plain_one` in `src/export/test/test_export.rs`,
   `an_attribute_of_a_name_outside_the_schema_is_not_kept` in `src/import/workbook.rs` and
   `crates/engine/src/name_attributes_tests.rs`.
