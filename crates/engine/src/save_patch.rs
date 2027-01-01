@@ -24,6 +24,7 @@ use crate::external_links::NamedLinks;
 use crate::file::Unsupported;
 use crate::fingerprint::{BookPrint, DynamicArrays, SheetPrint, filter_areas, name_formulas};
 use crate::held::Held;
+use crate::old_parts::write_while_checking;
 use crate::save::{
     Asked, History, ModelData, SHEET_BUFFER_BYTES, SaveTarget, SheetJob, rejected, sheet_job,
     write_sheet,
@@ -129,7 +130,6 @@ pub(crate) struct PatchPlan {
     // For a file that goes to another folder.
     pub(crate) moved_links: Option<MovedLinks>,
     // The old part of a sheet written whole is looked through meanwhile from this many bytes on.
-    #[expect(dead_code)]
     pub(crate) read_beside_from: u64,
 }
 
@@ -1606,7 +1606,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
         let from_the_model = tables.contains(&name)
             || matches!(sheets.get(&name), Some(SheetPatch::Whole(_)))
             || notes.contains_key(&normalized_part_name(&name));
-        if from_the_model {
+        let checked_meanwhile = renames
+            && matches!(sheets.get(&name), Some(SheetPatch::Whole(_)))
+            && base.declared_bytes(&name).map_err(copy_failed)? >= plan.read_beside_from;
+        if from_the_model && !checked_meanwhile {
             base.check_renamed(&name, rows)
                 .map_err(|error| list_failed(saved, refused, &error))?;
         }
@@ -1615,7 +1618,13 @@ pub(crate) fn write_patch<W: Write + Seek>(
                 SheetPatch::Whole(job) => {
                     let _span =
                         tracing::debug_span!("save_part", kind = "whole", part = %name).entered();
-                    write_sheet(&mut parts, *job, value_metadata)?
+                    let write = || write_sheet(&mut parts, *job, value_metadata);
+                    match checked_meanwhile {
+                        true => write_while_checking(&mut base, &name, write, |error| {
+                            list_failed(saved, refused, &error)
+                        })?,
+                        false => write()?,
+                    }
                 }
                 SheetPatch::Rows(job) => {
                     let _span =
