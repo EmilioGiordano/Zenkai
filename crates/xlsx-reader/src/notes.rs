@@ -360,7 +360,13 @@ pub(crate) fn sheet_notes<R: Read + Seek>(
             continue;
         };
         if !point_at_notes(found) {
-            all.push(SheetNotes::Absent);
+            // A relationships part under a name this reader does not resolve is known to `links`.
+            let known = matches!(links, SheetLinks::Known(_)) && may_have_notes(links);
+            all.push(if known {
+                SheetNotes::Unread
+            } else {
+                SheetNotes::Absent
+            });
             continue;
         }
         let read = match note_targets(found).filter(|targets| all_known && alone(targets)) {
@@ -589,6 +595,9 @@ mod tests {
         let image = relationship(1, "image", "../media/image1.png");
         let read = sheet_notes_of(&entries(rels(&image)), &[SheetLink::Image]);
         assert_eq!(read, SheetNotes::Absent);
+        let mut elsewhere = entries(rels(&noted()));
+        elsewhere[1].0 = "xl/worksheets/../worksheets/_rels/sheet1.xml.rels";
+        assert_eq!(sheet_notes_of(&elsewhere, &NOTES), SheetNotes::Unread);
     }
 
     #[test]

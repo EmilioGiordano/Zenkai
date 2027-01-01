@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::{Formula, Note, Table, TableColumn, Workbook as Source};
 use zenkai_engine::{
-    Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+    Engine, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
 };
 use zenkai_types::{CellPos, CellView, SheetId};
 
@@ -179,15 +179,19 @@ fn a_sheet_written_whole_leaves_no_relationship_to_its_table_behind() {
             let case = format!("{index}, note {with_note}");
             let spelled = spelled(&plain, index);
             let mut book = open_xlsx(&spelled).unwrap().workbook;
+            let readable = book.cell_notes(DATA).map_or(0, |notes| notes.len());
             book.set_input(DATA, pos("A1"), "=\"Renamed\"").unwrap();
             let target = dir.path().join(format!("renamed{index}.xlsx"));
-            save_xlsx(book.save_snapshot(&target, SaveTarget::Document).unwrap()).unwrap();
+            let snapshot = book.save_snapshot(&target, SaveTarget::Document).unwrap();
+            let told = snapshot.dropped().contains(&Unsupported::Comments);
+            assert_eq!(told, with_note && readable == 0, "{case}");
+            save_xlsx(snapshot).unwrap();
             let left: Vec<String> = entries(&std::fs::read(&target).unwrap())
                 .into_iter()
                 .filter(|(name, _)| name.to_ascii_lowercase().ends_with("_rels/sheet1.xml.rels"))
                 .map(|(_, content)| String::from_utf8(content).unwrap())
                 .collect();
-            assert_eq!(left.len(), usize::from(with_note), "{case}: {left:?}");
+            assert_eq!(left.len(), readable, "{case}: {left:?}");
             assert!(
                 left.iter()
                     .all(|links| !links.contains("relationships/table")),
@@ -195,8 +199,7 @@ fn a_sheet_written_whole_leaves_no_relationship_to_its_table_behind() {
             );
             let reopened = open_xlsx(&target).unwrap().workbook;
             assert_eq!(reopened.cell(DATA, pos("A1")).text, "Renamed", "{case}");
-            let notes = reopened.cell_notes(DATA).unwrap();
-            assert_eq!(notes.len(), usize::from(with_note), "{case}");
+            assert_eq!(reopened.cell_notes(DATA).unwrap().len(), readable, "{case}");
         }
     }
 }
