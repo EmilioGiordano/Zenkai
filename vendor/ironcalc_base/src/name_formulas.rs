@@ -736,6 +736,7 @@ mod tests {
                 name: format!("n_{index}"),
                 formula,
                 sheet_id: None,
+                attributes: Vec::new(),
             });
         }
         model.reset_parsed_structures();

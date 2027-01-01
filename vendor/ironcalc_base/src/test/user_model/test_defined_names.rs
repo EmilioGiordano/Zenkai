@@ -174,6 +174,42 @@ fn a_deleted_sheet_read_back_from_bytes_returns_with_its_names() {
     assert_eq!(restored.get_defined_name_list(), before);
 }
 
+// Only a file gives a name attributes.
+#[test]
+fn the_attributes_of_a_name_follow_it() {
+    let mut model = new_empty_user_model();
+    model
+        .new_defined_name("local", Some(0), "Sheet1!$A$1")
+        .unwrap();
+    let comment = [("comment".to_string(), "Of the bank".to_string())];
+    model.model.workbook.defined_names[0].attributes = comment.to_vec();
+    let names = |model: &crate::UserModel| -> Vec<String> {
+        let names = model.model.workbook.defined_names.iter();
+        names
+            .inspect(|name| assert_eq!(name.attributes, comment, "{}", name.name))
+            .map(|name| name.name.clone())
+            .collect()
+    };
+
+    model
+        .update_defined_name("local", Some(0), "rate", Some(0), "Sheet1!$B$1")
+        .unwrap();
+    assert_eq!(names(&model), ["rate"]);
+    model.rename_sheet(0, "Data").unwrap();
+    assert_eq!(names(&model), ["rate"]);
+    model.duplicate_sheet(0).unwrap();
+    assert_eq!(names(&model), ["rate", "rate"]);
+    model.delete_defined_name("rate", Some(0)).unwrap();
+    assert_eq!(names(&model), ["rate"]);
+
+    let bytes = model.to_bytes_with_history().unwrap();
+    let mut model = crate::UserModel::from_bytes_with_history(&bytes, "en").unwrap();
+    for expected in [&["rate", "rate"][..], &["rate"], &["rate"], &["local"]] {
+        model.undo().unwrap();
+        assert_eq!(names(&model), expected);
+    }
+}
+
 // A file can scope a name to a chart sheet, which is not among the worksheets.
 #[test]
 fn a_new_sheet_does_not_take_a_name_whose_sheet_is_not_a_worksheet() {
@@ -184,6 +220,7 @@ fn a_new_sheet_does_not_take_a_name_whose_sheet_is_not_a_worksheet() {
         name: "local".to_string(),
         formula: "Sheet1!$A$1".to_string(),
         sheet_id: Some(chart_sheet_id),
+        attributes: Vec::new(),
     });
     model.new_sheet().unwrap();
     let added = &model.get_model().workbook.worksheets[1];

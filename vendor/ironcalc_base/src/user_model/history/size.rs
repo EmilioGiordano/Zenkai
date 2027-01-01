@@ -14,15 +14,16 @@ use crate::{
         CfRule, Cfvo, ColorScaleThreshold, ConditionalFormatting, DataBarLook, Icon, IconThreshold,
     },
     cut_paste::FormulaChange,
+    data_table::{DataTable, DataTableAttribute},
     expressions::parser::structured_reference::TableMoves,
     line_edit::{ColumnRenames, LineLosses, LostFormula, LostName},
     name_rename::{RenamedFormula, RenamedTexts},
     sheet_references::{FormulaRun, LostRuleFormula, SheetLosses},
     types::{
-        Alignment, ArrayFormulaCell, AutoFilter, Border, BorderItem, CachedValue, Cell, Col, Color,
-        Comment, DefinedName, ErrorValue, Fill, FilterColumn, FilterCriteria, Font, FormulaValue,
-        Row, SortCondition, SortState, SpillCellValue, SpillValue, StoredValue, Style, Theme,
-        Worksheet, WorksheetView,
+        Alignment, ArrayFormulaCell, ArrayKind, AutoFilter, Border, BorderItem, CachedValue, Cell,
+        Col, Color, Comment, DefinedName, ErrorValue, Fill, FilterColumn, FilterCriteria, Font,
+        FormulaValue, Row, SortCondition, SortState, SpillCellValue, SpillValue, StoredValue,
+        Style, Theme, Worksheet, WorksheetView,
     },
 };
 
@@ -62,6 +63,7 @@ holds_nothing!(
     Alignment,
     CellStyleChange,
     Col,
+    DataTableAttribute,
     FilledStyle,
     FormulaChange,
     FormulaRun,
@@ -153,10 +155,21 @@ impl HeapBytes for ArrayFormulaCell {
             f: _,
             s: _,
             r: _,
-            kind: _,
+            kind,
             v,
         } = self;
-        v.heap_bytes()
+        let of_kind = match kind {
+            ArrayKind::Cse | ArrayKind::Dynamic => 0,
+            ArrayKind::DataTable(table) => table.heap_bytes(),
+        };
+        of_kind + v.heap_bytes()
+    }
+}
+
+impl HeapBytes for DataTable {
+    fn heap_bytes(&self) -> usize {
+        let DataTable { attributes } = self;
+        attributes.heap_bytes()
     }
 }
 
@@ -316,8 +329,9 @@ impl HeapBytes for DefinedName {
             name,
             formula,
             sheet_id: _,
+            attributes,
         } = self;
-        name.heap_bytes() + formula.heap_bytes()
+        name.heap_bytes() + formula.heap_bytes() + attributes.heap_bytes()
     }
 }
 
@@ -973,7 +987,8 @@ impl HeapBytes for Diff {
                 name,
                 scope: _,
                 old_value,
-            } => name.heap_bytes() + old_value.heap_bytes(),
+                old_attributes,
+            } => name.heap_bytes() + old_value.heap_bytes() + old_attributes.heap_bytes(),
             Diff::UpdateDefinedName {
                 name,
                 scope: _,

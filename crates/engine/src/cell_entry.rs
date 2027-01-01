@@ -308,7 +308,7 @@ impl Workbook {
             EntryContent::Array { size, .. } => size != (1, 1),
             EntryContent::Stored(stored) => stored
                 .array
-                .is_some_and(|(kind, size)| kind == ArrayKind::Cse && size != (1, 1)),
+                .is_some_and(|(kind, size)| kind != ArrayKind::Dynamic && size != (1, 1)),
             EntryContent::ArrayPart(_) | EntryContent::StoredPart { .. } => true,
             EntryContent::Input(_) | EntryContent::Spilled(_) => false,
         }

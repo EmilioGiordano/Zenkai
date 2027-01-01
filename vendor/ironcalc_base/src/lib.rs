@@ -34,6 +34,7 @@ pub mod cell;
 pub mod cell_store;
 pub mod cf_types;
 pub mod colors;
+pub mod data_table;
 pub mod expressions;
 pub mod formatter;
 pub mod language;
@@ -125,7 +126,7 @@ pub use model::FmtSettings;
 pub use model::Model;
 pub use trace::Dependents;
 pub use unknown_functions::{
-    has_parse_error, may_keep_stored_value, reads_a_link, reads_a_name_over_names,
+    has_parse_error, may_keep_stored_value, reads_a_link, reads_a_name_over_names, LeftToExcel,
 };
 pub use user_model::BorderArea;
 pub use user_model::ClipboardData;

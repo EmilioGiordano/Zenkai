@@ -215,6 +215,10 @@ pub fn unparsed_formulas_notice(count: usize) -> Option<String> {
     (count > 0).then(|| t!("notice.unparsed_formulas", count = count))
 }
 
+pub fn data_tables_notice(count: usize) -> Option<String> {
+    (count > 0).then(|| t!("notice.data_tables", count = count))
+}
+
 // What a recovery copy lacks of the document's file. It counts only for the copy `written` at
 // that time: a crash can leave a newer one than the session knows of.
 #[derive(Clone, Debug, PartialEq, Eq)]

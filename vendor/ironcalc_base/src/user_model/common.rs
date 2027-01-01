@@ -41,7 +41,7 @@ use crate::user_model::history::{
 };
 
 use super::border_utils::is_max_border;
-use super::recalculation::{Edits, PendingRecalculation};
+use super::recalculation::{changes_cells, Edits, PendingRecalculation};
 use super::set_inputs::entered_height;
 
 #[derive(Serialize, Deserialize)]
@@ -597,6 +597,11 @@ impl<'a> UserModel<'a> {
         self.model.unparsed_formulas()
     }
 
+    /// See [Model::data_tables()].
+    pub fn data_tables(&self) -> usize {
+        self.model.data_tables()
+    }
+
     /// See [Model::conditional_formatting_rules_left_out()].
     pub fn conditional_formatting_rules_left_out(&self) -> usize {
         self.model.conditional_formatting_rules_left_out()
@@ -798,6 +803,13 @@ impl<'a> UserModel<'a> {
     /// after others are dropped, so changes kept outside the history stay in their place.
     pub fn undo_depth(&self) -> usize {
         self.history.dropped() + self.history.undo_stack.len()
+    }
+
+    /// Whether some step that is not undone may have changed what a cell holds or gives. Those
+    /// that [UserModel::limit_history] dropped count as such.
+    pub fn has_cell_edits(&self) -> bool {
+        let mut steps = self.history.undo_stack.iter();
+        self.history.dropped() > 0 || steps.any(|step| changes_cells(&step.diffs))
     }
 
     /// Returns how many steps [UserModel::limit_history] dropped, the [UserModel::undo_depth]
@@ -1708,17 +1720,26 @@ impl<'a> UserModel<'a> {
         sheet: u32,
         cells: Vec<(i32, i32, Option<String>, Cell)>,
     ) -> Result<(), String> {
+        // All of them before the first is written, as one that is refused leaves nothing behind.
+        let cells = cells
+            .into_iter()
+            .map(|(row, column, formula, cell)| {
+                self.model
+                    .cell_with_formula(sheet, row, column, formula.as_deref(), cell)
+                    .map(|cell| (row, column, cell))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let mut diff_list = Vec::with_capacity(cells.len());
-        for (row, column, formula, cell) in cells {
+        for (row, column, cell) in cells {
             let old_value = self
                 .model
                 .workbook
                 .worksheet(sheet)?
                 .cell(row, column)
                 .cloned();
-            let new_value =
-                self.model
-                    .place_cached_cell(sheet, row, column, formula.as_deref(), cell)?;
+            let new_value = self
+                .model
+                .place_cached_cell(sheet, row, column, None, cell)?;
             diff_list.push(Diff::SetCell {
                 sheet,
                 row,
@@ -3634,7 +3655,9 @@ impl<'a> UserModel<'a> {
             }
             Cell::ArrayFormula(array) => Ok(match array.kind {
                 ArrayKind::Dynamic => CellArrayStructure::DynamicAnchor(array.r.0, array.r.1),
-                ArrayKind::Cse => CellArrayStructure::ArrayAnchor(array.r.0, array.r.1),
+                ArrayKind::Cse | ArrayKind::DataTable(_) => {
+                    CellArrayStructure::ArrayAnchor(array.r.0, array.r.1)
+                }
             }),
         }
     }
@@ -3737,12 +3760,12 @@ impl<'a> UserModel<'a> {
 
     /// Delete an existing defined name
     pub fn delete_defined_name(&mut self, name: &str, scope: Option<u32>) -> Result<(), String> {
-        let old_value = self.model.get_defined_name_formula(name, scope)?;
-        self.model.delete_defined_name(name, scope)?;
+        let deleted = self.model.take_defined_name(name, scope)?;
         let mut diff_list = vec![Diff::DeleteDefinedName {
             name: name.to_string(),
             scope,
-            old_value,
+            old_value: deleted.formula,
+            old_attributes: deleted.attributes,
         }];
         diff_list.extend(self.release_outdated_values()?);
         self.push_diff_list(diff_list);

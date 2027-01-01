@@ -687,9 +687,11 @@ impl<'a> UserModel<'a> {
                     name,
                     scope,
                     old_value,
+                    old_attributes,
                 } => {
                     needs_evaluation = true;
-                    self.model.restore_defined_name(name, *scope, old_value)?;
+                    self.model
+                        .restore_defined_name(name, *scope, old_value, old_attributes)?;
                 }
                 Diff::UpdateDefinedName {
                     name,
@@ -1422,12 +1424,13 @@ impl<'a> UserModel<'a> {
                 }
                 Diff::CreateDefinedName { name, scope, value } => {
                     needs_evaluation = true;
-                    self.model.restore_defined_name(name, *scope, value)?;
+                    self.model.restore_defined_name(name, *scope, value, &[])?;
                 }
                 Diff::DeleteDefinedName {
                     name,
                     scope,
                     old_value: _,
+                    old_attributes: _,
                 } => {
                     needs_evaluation = true;
                     self.model.delete_defined_name(name, *scope)?;
