@@ -1209,6 +1209,8 @@ fn a_comment_closes_when_its_row_hides_or_the_focus_leaves_it(cx: &mut TestAppCo
     assert!(!app.is_focused(&grid_focus));
     assert!(app.update(|ws, _| !ws.note_card_is_keyboard_open()));
     assert!(app.drawn_bounds("note-card").is_none());
+    app.press("shift-f6");
+    assert!(app.is_focused(&grid_focus));
 
     app.select("B80");
     app.press("shift-f2");
