@@ -208,6 +208,12 @@ impl<'a> UserModel<'a> {
                         old_cells,
                     )?;
                 }
+                Diff::RemoveCells {
+                    sheet, old_cells, ..
+                } => {
+                    needs_evaluation = true;
+                    self.put_back_cells(*sheet, old_cells)?;
+                }
                 Diff::RemoveDuplicateRows {
                     sheet,
                     row,
@@ -415,6 +421,12 @@ impl<'a> UserModel<'a> {
                     column,
                     old_value,
                     name: _,
+                }
+                | Diff::CellClearFormatting {
+                    sheet,
+                    row,
+                    column,
+                    old_style: old_value,
                 } => {
                     if let Some(old_style) = old_value.as_ref() {
                         self.model
@@ -422,31 +434,18 @@ impl<'a> UserModel<'a> {
                     } else {
                         // The cell had no explicit style before this operation.
                         // If it still holds formula/value content, only give it back the
-                        // style of its row or column — never touch content, and never call
-                        // range_clear_all (which would expand across a dynamic spill range).
+                        // style of its row or column and never touch content.
                         // If it is truly empty, remove it from sheet_data so that
                         // row/column styles are inherited again.
-                        let has_content = self
-                            .model
-                            .workbook
-                            .worksheet(*sheet)
-                            .ok()
-                            .and_then(|ws| ws.cell(*row, *column))
-                            .map(|c| !matches!(c, Cell::EmptyCell { .. }))
-                            .unwrap_or(false);
+                        let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
+                        let has_content = worksheet
+                            .cell(*row, *column)
+                            .is_some_and(|cell| !matches!(cell, Cell::EmptyCell { .. }));
                         if has_content {
-                            let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
                             let line_style = worksheet.get_row_column_style(*row, *column);
                             worksheet.set_cell_style(*row, *column, line_style)?;
                         } else {
-                            let area = Area {
-                                sheet: *sheet,
-                                row: *row,
-                                column: *column,
-                                width: 1,
-                                height: 1,
-                            };
-                            self.model.range_clear_all(&area)?;
+                            worksheet.remove_cell(*row, *column)?;
                         }
                     }
                 }
@@ -494,6 +493,8 @@ impl<'a> UserModel<'a> {
                     count,
                 } => {
                     self.shift_lines(&LineEdit::delete(*sheet, Axis::Column, *column, *count))?;
+                    let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
+                    worksheet.sheet_data.give_room_back();
                     needs_evaluation = true;
                 }
                 Diff::DeleteColumns {
@@ -692,25 +693,6 @@ impl<'a> UserModel<'a> {
                     old_value,
                     new_value: _,
                 } => self.model.set_sheet_state(*index, old_value.clone())?,
-                Diff::CellClearFormatting {
-                    sheet,
-                    row,
-                    column,
-                    old_style,
-                } => {
-                    if let Some(value) = old_style.as_ref() {
-                        self.model.set_cell_style(*sheet, *row, *column, value)?;
-                    } else {
-                        let area = Area {
-                            sheet: *sheet,
-                            row: *row,
-                            column: *column,
-                            width: 1,
-                            height: 1,
-                        };
-                        self.model.range_clear_all(&area)?;
-                    }
-                }
                 Diff::DeleteSheet {
                     sheet,
                     old_data,
@@ -1012,6 +994,15 @@ impl<'a> UserModel<'a> {
                         height: *height,
                     };
                     self.fill_formula_again((*source_row, *source_column), &area, *style)?;
+                }
+                Diff::RemoveCells {
+                    sheet, old_cells, ..
+                } => {
+                    needs_evaluation = true;
+                    self.model
+                        .workbook
+                        .worksheet_mut(*sheet)?
+                        .remove_cells(old_cells);
                 }
                 Diff::RemoveDuplicateRows {
                     sheet,

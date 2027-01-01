@@ -298,6 +298,71 @@ fn a_side_a_rule_leaves_alone_shows_as_it_did() {
     );
 }
 
+// B2 has the value 1 and a green box, and nothing else does.
+fn green_box_with_rule(format: DxfBorder) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, pos("B2"), "1").unwrap();
+    let green: ironcalc::base::BorderArea = serde_json::from_value(serde_json::json!({
+        "item": { "style": "thin", "color": "#00FF00" },
+        "type": "All",
+    }))
+    .unwrap();
+    let cell = crate::workbook::area(SHEET, Range::single(pos("B2")));
+    book.model.set_area_with_border(&cell, &green).unwrap();
+    let rule = CfRuleInput::Formula {
+        formula: "B2=1".to_string(),
+        format: Dxf {
+            border: Some(format),
+            ..Dxf::default()
+        },
+        stop_if_true: false,
+    };
+    book.model
+        .add_conditional_formatting(SHEET.0, "B2", rule)
+        .unwrap();
+    book
+}
+
+// The left, right, top and bottom of B2, as it shows them and as the cells around it do.
+fn sides_of_b2(book: &Workbook) -> [[Option<Rgb>; 4]; 2] {
+    let of = |cell: &str| book.shown_style(SHEET, pos(cell)).unwrap().border_colors;
+    let own = of("B2");
+    [
+        [own.left, own.right, own.top, own.bottom],
+        [of("A2").right, of("C2").left, of("B1").bottom, of("B3").top],
+    ]
+}
+
+#[test]
+fn a_side_a_rule_takes_away_is_not_shown_by_the_next_cell() {
+    let green = Some(Rgb(0x00_FF_00));
+    let empty = Some(DxfBorderSide::Empty);
+    let mut book = green_box_with_rule(DxfBorder {
+        left: empty.clone(),
+        right: empty.clone(),
+        top: empty.clone(),
+        bottom: empty,
+    });
+    assert_eq!(sides_of_b2(&book), [[None; 4]; 2]);
+    book.set_input(SHEET, pos("B2"), "2").unwrap();
+    assert_eq!(sides_of_b2(&book), [[green; 4]; 2]);
+}
+
+#[test]
+fn a_side_a_rule_sets_is_shown_by_the_next_cell_too() {
+    let green = Some(Rgb(0x00_FF_00));
+    let red = Some(Rgb(0xFF_00_00));
+    let book = green_box_with_rule(DxfBorder {
+        left: Some(DxfBorderSide::Line(BorderItem {
+            style: BorderStyle::Thin,
+            color: Color::Rgb("#FF0000".to_string()),
+        })),
+        right: Some(DxfBorderSide::Empty),
+        ..DxfBorder::default()
+    });
+    assert_eq!(sides_of_b2(&book), [[red, None, green, green]; 2]);
+}
+
 #[test]
 fn a_cell_a_rule_formats_has_the_style_it_shows() {
     let mut book = column_a(&["1", "20"]);

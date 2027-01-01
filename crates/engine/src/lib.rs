@@ -5,6 +5,8 @@ mod auto_filter;
 mod carried_moves;
 mod cell_entry;
 mod cell_moves;
+#[cfg(test)]
+mod cell_notes_tests;
 mod circular_errors;
 mod column_units;
 mod conditional_format;
@@ -70,6 +72,7 @@ mod ragged_inputs;
 mod range_set;
 mod rectangles;
 mod replaced_errors;
+mod row_moves;
 mod row_split;
 mod save;
 mod save_parts;
@@ -89,7 +92,10 @@ mod sheet_settings;
 mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
+#[cfg(test)]
+mod spare_room_tests;
 mod stale_temps;
+mod stored_rows;
 mod streamed_write;
 mod style_growth;
 #[cfg(test)]
@@ -162,6 +168,7 @@ pub use saved::Stamp;
 pub use series::{DateUnit, SeriesIn, SeriesRefusal, SeriesRequest, SeriesType};
 pub use series_fill::{SeriesPlan, SeriesReach};
 pub use shown_cells::{FileCell, FileCells, ShownCells};
+pub use stored_rows::StoredRows;
 pub use streamed_write::write_atomic_streaming;
 pub use text_convert::{
     ColumnFormat, Converted, ImportDateOrder, MarksError, NumberMarks, TrailingMinus, convert,
@@ -181,3 +188,4 @@ pub use xlsx_read::{
     sheet_names_of,
 };
 pub use yearless_date::YearlessDates;
+pub use zenkai_xlsx_reader::limits::FormulaTooBig;

@@ -50,6 +50,13 @@ pub struct CopyStamp {
 pub struct RunningCopy {
     request: u64,
     cancel: Arc<AtomicBool>,
+    // Until it ends.
+    reading: Option<Reading>,
+}
+
+struct Reading {
+    document: WorkbookId,
+    cut: bool,
 }
 
 impl RunningCopy {
@@ -58,6 +65,29 @@ impl RunningCopy {
         self.request += 1;
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::default();
+        self.reading = None;
+    }
+
+    pub fn start(&mut self, document: WorkbookId, cut: bool) {
+        self.reading = Some(Reading { document, cut });
+    }
+
+    pub fn end(&mut self) {
+        self.reading = None;
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    pub fn reads(&self, document: WorkbookId) -> bool {
+        self.reading
+            .as_ref()
+            .is_some_and(|reading| reading.document == document)
+    }
+
+    pub fn is_cut(&self) -> bool {
+        self.reading.as_ref().is_some_and(|reading| reading.cut)
     }
 
     pub fn request(&self) -> u64 {
@@ -150,12 +180,19 @@ impl InternalClip {
         if let Some(refused) = refused_for_areas(used.block_count(), cut) {
             return Ok(refused);
         }
+        // What reads whole lines, or cells of them past the used area, follows their cut too.
+        let cut_whole =
+            (cut && is_whole_line(range) && shape == CopyShape::whole(range)).then_some(range);
         let blocks = used
             .blocks()
             .into_iter()
             .map(|block| {
                 Ok(ClipBlock {
-                    copied: workbook.copy_unless_cancelled(sheet, block.source, cancel)?,
+                    copied: workbook.copy_unless_cancelled(
+                        sheet,
+                        cut_whole.unwrap_or(block.source),
+                        cancel,
+                    )?,
                     source: block.source,
                     row_offset: block.row_offset,
                     col_offset: block.col_offset,

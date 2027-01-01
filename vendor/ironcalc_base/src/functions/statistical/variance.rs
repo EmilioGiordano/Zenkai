@@ -22,7 +22,9 @@ impl<'a> Model<'a> {
             *count += 1;
         }
 
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(value) => {
                     accumulate(&mut sum, &mut sumsq, &mut count, value);
@@ -146,7 +148,9 @@ impl<'a> Model<'a> {
             *count += 1;
         }
 
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(value) => {
                     accumulate(&mut sum, &mut sumsq, &mut count, value);
@@ -270,7 +274,9 @@ impl<'a> Model<'a> {
             *count += 1;
         }
 
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(value) => {
                     accumulate(&mut sum, &mut sumsq, &mut count, value);
@@ -401,7 +407,9 @@ impl<'a> Model<'a> {
             *count += 1;
         }
 
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(value) => {
                     accumulate(&mut sum, &mut sumsq, &mut count, value);

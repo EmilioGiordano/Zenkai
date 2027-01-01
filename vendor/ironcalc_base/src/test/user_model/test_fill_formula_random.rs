@@ -246,6 +246,37 @@ fn a_fill_with_its_format_matches_filling_the_formula_and_then_the_format() {
     );
 }
 
+// The formula as typed, then the format each cell had.
+fn fill_and_give_back_formats(model: &mut UserModel, source: (i32, i32), target: &Area) {
+    let formats: Vec<Vec<Style>> = (target.row..target.row + target.height)
+        .map(|row| {
+            (target.column..target.column + target.width)
+                .map(|column| Style {
+                    quote_prefix: false,
+                    ..model.get_cell_style(0, row, column).unwrap()
+                })
+                .collect()
+        })
+        .collect();
+    model.begin_edit_group().unwrap();
+    assert!(model.fill_formula(source, target).unwrap());
+    model.set_selected_sheet(0).unwrap();
+    model.set_selected_cell(target.row, target.column).unwrap();
+    model.on_paste_styles(&formats).unwrap();
+    model.end_edit_group().unwrap();
+}
+
+#[test]
+fn a_fill_that_keeps_the_formats_matches_giving_each_cell_its_own_back() {
+    assert_same_fills(
+        |_, _| true,
+        |model, source, target| {
+            assert!(model.fill_formula_keeping_styles(source, target).unwrap());
+        },
+        fill_and_give_back_formats,
+    );
+}
+
 fn copy_of(model: &mut UserModel, text: &str, source: (i32, i32), target: (i32, i32)) -> String {
     let at = |(row, column)| CellReferenceIndex {
         sheet: 0,

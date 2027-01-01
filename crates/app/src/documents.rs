@@ -1,14 +1,14 @@
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use zenkai_agent::protected_view::FileOrigin;
 use zenkai_engine::{FormatEdits, Kept, Unsupported, Workbook};
 use zenkai_types::{SheetId, WorkbookId};
 
 use crate::csv_options::{CsvBinding, Losses};
-use crate::document::{self, Document, FileJob, SharedWorkbook};
+use crate::document::{self, CopyLacks, Document, FileJob, SharedWorkbook};
 use crate::edit_log::EditLog;
-use crate::entry::{CsvLoad, Entry, Link, LinkStatus, Slot};
+use crate::entry::{CsvLoad, Entry, FileSeen, Link, LinkStatus, Slot};
 use crate::files;
 use crate::pdf_tab::PdfTab;
 use crate::spaces::{SpaceId, Spaces};
@@ -136,6 +136,11 @@ impl Loaded {
         } else {
             self.unsupported
         };
+        let copy_lacks = match self.provenance {
+            Provenance::File => None,
+            Provenance::Recovery => Some(lacks_of_copy(&self.workbook, link)),
+            Provenance::Dump => link.copy_lacks.clone(),
+        };
         let mut document = Document::new(
             link.id,
             link.space,
@@ -145,19 +150,22 @@ impl Loaded {
             unsupported,
         );
         document.restored = match self.provenance {
-            Provenance::File => false,
-            Provenance::Recovery => true,
+            Provenance::File => None,
+            Provenance::Recovery => copy_lacks.as_ref().map(|lacks| lacks.kinds.clone()),
             Provenance::Dump => link
                 .rested
                 .as_ref()
                 .and_then(|rested| rested.hibernation.as_ref())
-                .is_some_and(|hibernation| hibernation.restored),
+                .and_then(|hibernation| hibernation.restored.clone()),
         };
+        document.copy_lacks = copy_lacks;
         document.read_only = self.read_only || (from_copy && link.read_only);
         document.announced = link.rested.as_ref().is_some_and(|rested| rested.announced);
         document.dirty = from_copy && link.dirty;
         if from_copy && let Some(rested) = &link.rested {
             document.guard_file(rested.file);
+        } else if from_copy && link.path.is_some() {
+            document.guard_file(FileSeen::unknown());
         }
         if self.provenance == Provenance::Dump && link.recovery.is_some() {
             // The recovery copy was written from this very work, and the new document has
@@ -177,6 +185,21 @@ impl Loaded {
         document.sheet = SheetId(link.sheet.0.min(last));
         document.keep_sheet_shown();
         document
+    }
+}
+
+// A session that does not know this very copy leaves open what it lacks, so everything the file
+// holds counts as lacking.
+fn lacks_of_copy(copy: &Workbook, link: &Link) -> CopyLacks {
+    let written = copy
+        .file_stamp()
+        .map_or(SystemTime::UNIX_EPOCH, |stamp| stamp.modified());
+    match &link.copy_lacks {
+        Some(lacks) if lacks.written == written => lacks.clone(),
+        _ => CopyLacks {
+            kinds: link.unsupported.clone(),
+            written,
+        },
     }
 }
 
@@ -920,6 +943,7 @@ mod tests {
             pdf: Default::default(),
             text_zoom: Default::default(),
             unsupported: Vec::new(),
+            copy_lacks: None,
             active: false,
             sheet: 0,
             view: ViewRecord {

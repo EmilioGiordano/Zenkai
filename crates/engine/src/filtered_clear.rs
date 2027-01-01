@@ -233,17 +233,11 @@ impl Workbook {
         skipped_rows.sort_unstable();
         let columns = col_i32(range.start.col)..=col_i32(range.end.col);
         let whole_sheet = range.start.col == ColIdx::default() && range.end.col == ColIdx::LAST;
-        let too_many = || {
-            EngineError::Rejected(format!(
-                "Clear All here would give more than {MAX_WRITTEN_CELLS} cells a format of \
-                 their own; clear the filter or select fewer columns first"
-            ))
-        };
         let ws = worksheet(self.model.get_model(), sheet)?;
         let row_styles = row_styles(ws);
         let segments = styled_columns(ws, &columns)?;
         let kept = kept_runs(ws, &skipped_rows, &segments, &row_styles, MAX_WRITTEN_CELLS)
-            .ok_or_else(too_many)?;
+            .ok_or(EngineError::ClearKeepsTooMuch)?;
         // Over the whole sheet the rows shown lose their styles; elsewhere they keep them, so
         // the cells of the columns get style 0. A spill cell may go with its anchor, so it is
         // counted among them.
@@ -252,7 +246,7 @@ impl Workbook {
                 !is_spill(cell)
             });
             if cell_count(&kept) + cell_count(&shown) > MAX_WRITTEN_CELLS {
-                return Err(too_many());
+                return Err(EngineError::ClearKeepsTooMuch);
             }
         }
         self.as_one_undo_step(|book| {

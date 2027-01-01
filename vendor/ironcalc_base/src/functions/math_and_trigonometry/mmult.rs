@@ -116,6 +116,9 @@ impl<'a> Model<'a> {
             }
         }
 
+        if let Err(error) = self.room_for_array(m, n, cell) {
+            return error;
+        }
         let mut result: Vec<Vec<ArrayNode>> = Vec::with_capacity(m);
         // Classic matrix multiplication: C[i][j] = sum over p of A[i][p] * B[p][j].
         // Clippy can't see that i and j each address both matrices in the inner

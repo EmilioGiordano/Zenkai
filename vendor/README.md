@@ -99,6 +99,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   cells too (`DxfBorder` in `src/types.rs` and `src/styles.rs` of `ironcalc_base`,
   `src/import/styles.rs`, `src/export/styles_util.rs`). Test:
   `test_each_side_of_a_rule_border_is_decided_on_its_own` in `tests/test.rs`.
+- The 13 line styles of a border are read and written with the names of the format, which are in
+  camel case (`BorderStyle` in `src/types.rs` of `ironcalc_base`, `src/import/styles.rs`). Test:
+  `test_every_line_style_of_a_border_survives_a_round_trip` in `tests/test.rs`. No Border takes away the
+  line of the next cell whatever its style (`src/user_model/border.rs`). Test:
+  `crates/engine/tests/border_styles.rs`.
+- `get_extended_cell_style` takes the sides of the cells around with their rules applied
+  (`src/user_model/common.rs` of `ironcalc_base`). Test:
+  `crates/engine/src/conditional_format/tests.rs`.
 - A data bar keeps the lengths, border, direction, axis and colours of its extension, and is
   written with them (`src/import/conditional_formatting.rs`,
   `src/export/conditional_formatting.rs`). Needs `DataBarLook` in `ironcalc_base`
@@ -209,6 +217,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - An empty `<t/>` in a comment reads as no text instead of a panic
   (`src/import/worksheets.rs`). Stands on its own. Test:
   `a_workbook_with_an_empty_comment_opens_with_its_formulas` in Zenkai's
+  `crates/engine/tests/odd_texts.rs`.
+- `_xHHHH_` is decoded in the text of an inline string and of a comment, as in a shared string,
+  and the white space between two comments is not taken for one (`src/import/worksheets.rs`).
+  Stands on its own. Tests: `an_escaped_character_of_a_text_inside_its_cell_is_read_and_saved`
+  and `a_workbook_with_line_breaks_between_its_comments_opens_with_its_formulas` in Zenkai's
   `crates/engine/tests/odd_texts.rs`.
 - The export writes a hidden, sheet-scoped `_xlnm._FilterDatabase` defined name for each
   sheet with an AutoFilter, from the filter, so it follows the filter's range; the import
@@ -455,6 +468,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `#CALC!` and 2 as `#SPILL!`, which it still does when given none (`src/import/rich_errors.rs`,
   `src/import/mod.rs`, `src/import/worksheets.rs`). Needs the patch above. Test:
   `an_index_stands_for_the_error_of_its_rich_value` in `src/import/rich_errors.rs`.
+- A workbook that neither holds nor names a styles part, which the format allows, opens with the
+  styles of a new one instead of failing. `DEFAULT_STYLES` is exposed so a caller can add the part
+  when it saves (`src/import/styles.rs`, `src/import/mod.rs`). Tests:
+  `the_default_styles_are_those_of_a_part_without_lists` in `src/import/styles.rs` and
+  `crates/engine/tests/no_styles_part.rs`.
+- `LoadedWorkbook` tells when a column has a style past `cellXfs`, which the import reads as the
+  default one, so a caller does not copy the index beside new styles (`src/import/worksheets.rs`,
+  `src/import/mod.rs`). Test: `a_column_style_past_cell_xfs_is_not_copied_beside_new_styles` in
+  `crates/engine/tests/no_styles_part.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -777,6 +799,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
   match patch above. Tests in
   `src/test/lookup_and_reference/test_sorted_lookups.rs`.
+- VLOOKUP, HLOOKUP and MATCH with an exact match look for 0 when the value searched is blank or
+  omitted, as Excel does (`blank_as_zero` in `src/functions/lookup_and_reference/mod.rs`, #632).
+  Upstream gave `#N/A`. Tests in `src/test/test_lookup_indexes.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
   step, so a sparse selection clears only the cells it holds instead of every cell of its
   box; an array formula may span areas as long as it lies inside the given bounds
@@ -872,6 +897,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   shared, as it has to be evaluated first. Depends on the `fill_formula` patch above.
   Tests: `copies_that_share_a_formula_match_each_copy_entered` and
   `copies_that_are_stored_apart_do_not_share_a_formula` in
+  `src/test/user_model/test_fill_formula_random.rs`.
+- `UserModel::fill_formula_keeping_styles` fills a formula and leaves each cell the format it
+  has, as Excel's Paste Special does with formulas, instead of the number format the cell would
+  take from what the formula reads (`FilledStyle::Kept` in `src/user_model/history.rs`,
+  `UnquotedStyles` in `src/formula_styles.rs`, `src/user_model/fill_formula.rs`). Depends on the
+  `fill_formula` and `fill_formula_and_style` patches above. Test:
+  `a_fill_that_keeps_the_formats_matches_giving_each_cell_its_own_back` in
   `src/test/user_model/test_fill_formula_random.rs`.
 - Redoing a fill never fails for what an array covers or a formula gives at that moment, as
   neither is part of the step: an array in the area gives up its cells as when something is typed
@@ -1065,6 +1097,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `UserModel::set_user_input` grows the row of a multi-line text through the same fit, so the
   row is not marked as set by hand and a row with its own height keeps it. Test:
   `entering_several_lines_grows_the_row_without_marking_it_set_by_hand`.
+  A row that keeps its height is told apart before the plan, which goes over every row entry;
+  `a_write_into_a_hidden_row_leaves_its_entry_as_it_was` guards that the result is the same.
 - `UserModel::clear_column_styles` and `UserModel::clear_row_styles` take the style off many
   columns or rows in one pass and one diff and leave every cell alone, so a caller can clear
   the formats of whole columns in time that follows the sheet's entries and cells, where
@@ -1277,7 +1311,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `cuts_count_characters_not_bytes` and `broadcast_cuts_walk_only_what_they_need` in
   `src/test/text_functions/fn_left_right_mid_arrays.rs`.
 - CONCAT, and TEXTJOIN when an empty cell adds nothing to its text, read only the cells a
-  range holds (`RangeCells` in `src/range_cells.rs`, `CellStore::next_column` and
+  range holds (`RangeCells` in `src/range_cells.rs`, `CellStore::next_run` and
   `CellStore::last_row`), instead of evaluating every cell of it, 1.7e10 for a whole sheet.
   The worksheet is read as the walk goes, so a spill written while it runs is read as before.
   TEXTJOIN with `ignore_empty` FALSE and a delimiter reads every cell until its text passes
@@ -1286,7 +1320,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   with `ignore_empty` FALSE (`src/functions/text/common.rs`). Needs the text limit patch and
   `LimitedText::is_too_long` from the ARRAYTOTEXT patch. Tests: `src/test/test_range_walk.rs`
   (each function over a range against the same cells listed one by one, on random sheets
-  with spills), `next_column_and_last_row` in `src/cell_store.rs`.
+  with spills), `next_run_ends_at_a_gap_or_at_the_last_column` in `src/cell_store.rs`.
 - TEXTJOIN with `ignore_empty` TRUE skips empty texts, such as a cell holding `=""`, as Excel
   does, not only empty cells (`src/functions/text/common.rs`). Stands on its own. Test:
   `ignore_empty_skips_empty_texts` in `src/test/text_functions/fn_textjoin.rs`.
@@ -1310,6 +1344,45 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   toward the same budget as they are copied, since every cell holding one shared string got
   its own copy: a million cells of one 32,767 character string took 32 GB. A range holding
   more than about 200 MiB of text is now `#VALUE!` where Excel gives a result.
+- An array that a formula builds takes at most 1 GiB, and past it the function is `#VALUE!`
+  before the array is built, a limit Excel does not have (`src/array_room.rs`,
+  `max_array_bytes` in `src/model.rs`). It counts what the array holds: 24 bytes for each
+  element, 40 more for each row, and each text with 16 more, so about 41 whole columns of
+  numbers fit. Asked by the operators over two arrays, IF, IFERROR, IFNA, DATE, MMULT, CHOOSE,
+  EXPAND, WRAPROWS, WRAPCOLS, HSTACK, VSTACK, CHOOSECOLS, CHOOSEROWS, TOCOL, TRANSPOSE,
+  TEXTSPLIT, TEXT, UPPER, LOWER, MAP, SCAN, BYROW, BYCOL and MAKEARRAY, so EXPAND, WRAPROWS
+  and WRAPCOLS, whose sizes come from their arguments, are limited too. The same limit holds
+  for the numbers read from a reference by the functions that pair two of them by position
+  (`values_from_range` in `src/functions/statistical/chisq.rs`: CORREL, SLOPE, COVARIANCE.P,
+  SUMX2MY2, T.TEST and others) and by LINEST, LOGEST, TREND and GROWTH
+  (`collect_matrix_from_node` in `src/functions/statistical/linest.rs`), at 16 and 8 bytes for
+  each cell. LARGE, SMALL, MODE, FREQUENCY, PROB, TRIMMEAN, Z.TEST, F.TEST and those of ranks,
+  percentiles and quartiles keep only the numbers (`numbers_from_range`, tests in
+  `src/test/test_numbers_of_ranges.rs`), so blank cells take no room and there is no limit.
+  It is not a limit of every vector that a function builds. Rows are also reserved
+  at their size (`Model::evaluate_range`, `src/arithmetic.rs`, `src/functions/macros.rs`), as
+  one that grows reserves four elements for a single one. Stands on its own. Tests:
+  `src/test/test_array_room.rs`.
+- The 1 GiB is for the arrays that a formula holds at once, and not for each one: `live_bytes` in
+  `src/model.rs` counts them, the arrays of LET variables, waiting operands and the result being
+  built included. `Model::evaluate_node_in_context` leaves only the value of a node counted once
+  it ends (`leave_only` in `src/array_room.rs`), and so must any other way to read an argument
+  (`src/reference_operand.rs`, `evaluate_noting_cell` in `src/functions/logical/let.rs`,
+  `read_first_cells` in `src/functions/one_value.rs`). `Model::evaluate_formula_node` starts each
+  cell from 0, so a value does not depend on which formula evaluated the cell. What a node takes
+  is counted until it ends, so a function that is done with an argument before the next one (SUM,
+  MAX, AND, CONCAT and the like), with a step (REDUCE, SCAN, MAP, BYROW, BYCOL, MAKEARRAY, CHOOSE)
+  or with an element (`Model::lift_values`) must set `live_bytes` back, or formulas that fit are
+  refused. A refused array makes its formula `#VALUE!` whatever the functions around it do with
+  the error (`is_array_refused` in `src/model.rs`), as COUNT would skip it and ISNUMBER give a
+  value for it. Only IFERROR, ISERROR, ISERR and ERROR.TYPE take it (`Model::take_refusal`), and a
+  refused variable of LET or LAMBDA counts only where it is read. SORT, SORTBY, UNIQUE, FILTER,
+  TAKE, DROP and TRIMRANGE move the rows they keep, and INDEX and XLOOKUP count what they copy.
+  MULTINOMIAL and XIRR count one number for each cell of a range, blank or not. Other limits hold
+  elsewhere. Needs the patch above. Tests: `src/test/test_live_bytes.rs`.
+- MAP, REDUCE, SCAN and MAKEARRAY move their values into the parameters of the LAMBDA instead of
+  copying them (`src/functions/logical/lambda.rs`). Stands on its own. Test: the steps of REDUCE
+  in `src/test/test_live_bytes.rs`.
 - The `errors` test of `src/test/user_model/test_to_from_bytes.rs` checks only IronCalc's
   `Error parsing workbook: ` prefix, since bitcode replaces its reason with `bitcode error`
   without debug assertions, so the test failed under `cargo test --release`. Stands on its own.
@@ -1595,7 +1668,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `UserModel::insert_rows` and `insert_columns` give the new lines the format of the row above
   or of the column on the left, as Excel does (#778), where IronCalc left them without one:
   the style of the row or column, and an empty cell where a cell has another one
-  (`src/line_edit/formats.rs`, `CellStore::insert_empty_run` in `src/cell_store.rs`). The
+  (`src/line_edit/formats.rs`, `CellStore::insert_empty_runs` in `src/cell_store.rs`). The
   quote prefix is left out, as it belongs to the text. `Diff::InsertRows` and
   `Diff::InsertColumns` keep no format: redo reads the same line again, and undo deletes the
   new ones with what they hold. `UserModel::insert_rows_with_formats` takes the columns whose
@@ -1610,6 +1683,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   as set by hand. The column entries go in a `Diff::SetColumnEntries` of the same step.
   `Model::insert_rows` and `insert_columns`, and undoing a deletion, give neither. Needs the patch above that moves cells as they are stored. Tests:
   in the module, `crates/engine/tests/line_formats.rs` and `crates/engine/tests/line_edits.rs`.
+- `CellStore` gives the room of its rows back when an undo takes cells out and more than one cell
+  for each row of a full sheet (`SPARE_CELLS`, 38 MB) would stay empty: after undoing an insertion
+  of columns, and every 1,048,576 cells undone one by one, which can leave just under 76 MB. Both
+  come on top of the slack of rows that grew cell by cell. Before, each row kept the capacity it
+  grew to (#925). An edit that deletes cells keeps the room: its undo step holds them, and growing
+  the rows again made that undo 66 % slower. `CellStore::move_columns` and `insert_empty_runs` run
+  over up to eight threads, which pays for it, and `CellStore::spare_cells` counts that room
+  (`src/cell_store.rs`, `src/user_model/undo_redo.rs`). The count of cells undone is not encoded.
+  Needs the patches that split the rows into blocks and give inserted lines a format. Tests: in
+  the module and `crates/engine/src/spare_room_tests.rs`.
 - `ironcalc::export::get_defined_name_formulas` gives the text of a `<definedName>` element,
   split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
   workbook part can write the names that moved. Stands on its own. Test:
@@ -1666,6 +1749,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
   `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
   Tests: `src/test/user_model/test_cached_arrays.rs`.
+- `UserModel::paste_cut_lines` pastes a cut of whole rows or columns: the clipboard holds their
+  used part, but the references to all of them follow, their sizes and formats move, and nothing
+  stays of the lines they land on (`Diff::RemoveCells`). A name of whole rows or columns is
+  written as `$D:$D` after a cut, and `arrays_inside` reads only the cells there are
+  (`src/user_model/clipboard.rs`, `src/user_model/cut_lines.rs`, `src/line_entries.rs`,
+  `src/cut_paste.rs`, `src/model.rs`). Needs the cut patches above. Tests:
+  `crates/engine/tests/cut_formulas.rs`.
 - A paste refuses a formula that would be longer than the 8,192 characters Excel takes, before
   it writes any cell: references grow as a copy moves, and a cut to another sheet adds the name
   of the old one. A cut that makes a formula reading the moved cells, a name or a rule of a
@@ -1726,6 +1816,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/user_model/remove_duplicates.rs`, `src/user_model/history.rs`,
   `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`). Needs the
   `remove_duplicate_rows` patch. Tests: `src/test/user_model/test_reorder_rows.rs`.
+- `UserModel::duplicate_rows` tells the rows `remove_duplicate_rows` would remove, so a caller
+  can move or refuse what it keeps beside the cells before anything is written; the removal
+  reads its rows through it (`src/user_model/remove_duplicates.rs`). Needs the
+  `remove_duplicate_rows` patch. Test: `the_rows_to_remove_are_told_without_removing_them` in
+  `src/test/user_model/test_remove_duplicates.rs`.
 - A row that `remove_duplicate_rows` or `reorder_rows` moves leaves the references to another
   workbook as they are in a cell that keeps the value of the file, as that value came from the
   cells they name, and moves those of this workbook as usual
@@ -2675,9 +2770,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   both suffixes. In a plain formula they read one cell of a range they compute on, as SUM does,
   which needs the reference arguments (`is_reference_argument`) of the plain formulas above. Tests:
   `src/test/engineering/test_complex.rs`, `src/test/test_arrays_in_one_value_arguments.rs`.
+- An `@` inside a function leaves one cell of a range or one value of an array, as it does at the
+  start of a formula (`Model::intersect` in `src/reference_operand.rs`), so `SUM(IF(TRUE,@A1:A3))`
+  reads one cell. SUBTOTAL refuses any other value under it. LET gives the cell its last argument
+  names, also to FORMULATEXT and ISFORMULA, and a plain ISFORMULA of a range is read whole with the
+  `@` before it. INDEX takes a reference of one cell and a single value too. Tests in
+  `src/test/test_intersection_in_functions.rs`.
 - FORMULATEXT, MUNIT, INFO, the first argument of CELL and the field of the D functions give one
   answer for each element, as in Excel, which refuses a range as the field; FORMULATEXT takes the
-  `@` of a plain formula on the whole call (`static_analysis_formulatext` in
+  `@` of a plain formula on the whole call (`static_analysis_of_each_cell` in
   `src/expressions/parser/static_analysis.rs`, `src/functions/one_value.rs`). LEFTB, RIGHTB and
   MIDB are known to spill. Tests: `src/test/test_functions_over_ranges.rs`.
 

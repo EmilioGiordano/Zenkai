@@ -36,5 +36,6 @@ pub use grid::{
 pub use header_select::{spans_all_columns, spans_all_rows};
 pub use layout::Layout;
 pub use paint::{
-    Colors, HighContrast, PENDING_COLOR, filter_blue, frozen_divider, hover_face, selection_accent,
+    Colors, HighContrast, NoteColors, PENDING_COLOR, filter_blue, frozen_divider, hover_face,
+    selection_accent,
 };

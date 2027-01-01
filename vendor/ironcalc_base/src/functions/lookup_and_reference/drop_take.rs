@@ -1,10 +1,7 @@
 use crate::{
     calc_result::CalcResult,
-    expressions::{
-        parser::{ArrayNode, Node},
-        token::Error,
-        types::CellReferenceIndex,
-    },
+    expressions::{parser::Node, token::Error, types::CellReferenceIndex},
+    functions::spill_functions::keep_part,
     model::Model,
 };
 
@@ -69,12 +66,7 @@ impl<'a> Model<'a> {
             0..num_cols
         };
 
-        let result: Vec<Vec<ArrayNode>> = data[row_range]
-            .iter()
-            .map(|row| row[col_range.clone()].to_vec())
-            .collect();
-
-        CalcResult::Array(result)
+        CalcResult::Array(keep_part(data, row_range, col_range))
     }
 
     // ── DROP ──────────────────────────────────────────────────────────────────
@@ -138,11 +130,6 @@ impl<'a> Model<'a> {
             );
         }
 
-        let result: Vec<Vec<ArrayNode>> = data[row_range]
-            .iter()
-            .map(|row| row[col_range.clone()].to_vec())
-            .collect();
-
-        CalcResult::Array(result)
+        CalcResult::Array(keep_part(data, row_range, col_range))
     }
 }

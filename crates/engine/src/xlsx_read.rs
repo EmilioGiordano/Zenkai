@@ -136,10 +136,33 @@ pub(crate) fn read_xlsx_file(
             true => CarriedLinks::read(Cursor::new(bytes)),
             false => CarriedLinks::default(),
         };
+        let mut settings = read_settings(bytes)?;
+        if settings
+            .iter()
+            .any(|sheet| sheet.elements.has_legacy_drawing())
+        {
+            let names: Vec<&str> = read
+                .book
+                .worksheets
+                .iter()
+                .map(|ws| ws.name.as_str())
+                .collect();
+            match zenkai_xlsx_reader::sheet_notes_from_bytes(bytes, &names) {
+                Ok(Some(notes)) if settings.len() == notes.len() => {
+                    for (sheet, notes) in settings.iter_mut().zip(&notes) {
+                        sheet.elements.notes_read_if_understood(notes);
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::debug!(%error, "notes could not be read from the archive");
+                }
+            }
+        }
         Ok(FileRead {
             read,
             beside: ReadBeside {
-                settings: read_settings(bytes)?,
+                settings,
                 tables: Vec::new(),
                 links,
                 details: read_details(Cursor::new(bytes)),
@@ -293,9 +316,9 @@ fn read_streaming(
         .iter()
         .filter_map(|&index| opened.layout.worksheets.get(index));
     found.extend(cut.map(|part| (part.clone(), Unsupported::ExcessConditionalFormats)));
-    let held = Held::of(&found, &opened.layout);
+    let mut held = Held::of(&found, &opened.layout);
     let mut budget = ElementBudget::workbook();
-    let settings = opened
+    let settings: Vec<SheetSettings> = opened
         .sheet_configs
         .iter()
         .zip(&opened.layout.sheet_links)
@@ -308,12 +331,15 @@ fn read_streaming(
             let mut settings = sheet_settings::read_checked(config, &mut budget)?;
             settings.elements.links_read(links);
             settings.elements.linked_kinds_read(&held.linked(index));
-            if let Some(notes) = notes {
-                settings.elements.notes_read(notes);
-            }
+            settings.elements.notes_read(notes);
             Ok(settings)
         })
         .collect::<Result<_, ReadError>>()?;
+    for (index, settings) in settings.iter().enumerate() {
+        if settings.elements.links_unread() {
+            held.element_found(index, Unsupported::Hyperlinks);
+        }
+    }
     let unsupported = kinds(&found);
     let links = match unsupported.contains(&Unsupported::ExternalLinks) {
         true => {

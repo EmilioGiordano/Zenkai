@@ -1059,8 +1059,14 @@ impl<'a> UserModel<'a> {
 
         let row_height = self.model.get_row_height(sheet, row)?;
         let cell_height = entered_height(value, style.font.sz);
-        if cell_height > row_height {
-            // Entered text is a fit, not a height set by hand: a row with its own height keeps it.
+        // Entered text is a fit, not a height set by hand: a row with its own height keeps it.
+        let keeps_its_height = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .row_entry(row)
+            .is_some_and(|entry| entry.custom_height || entry.hidden);
+        if cell_height > row_height && !keeps_its_height {
             let changes = self
                 .model
                 .workbook
@@ -2950,7 +2956,8 @@ impl<'a> UserModel<'a> {
 
     /// Returns the full extended style for a cell, including any conditional formatting overlay.
     ///
-    /// Identical border-adjacency logic as [`Self::get_cell_style`] but applied to the CF-overlaid style.
+    /// Identical border-adjacency logic as [`Self::get_cell_style`] but applied to the CF-overlaid style
+    /// of the cell and of those around it.
     /// Use this when you need icon-set or data-bar decorations in addition to the base style.
     pub fn get_extended_cell_style(
         &self,
@@ -2962,7 +2969,8 @@ impl<'a> UserModel<'a> {
 
         let border_top = if row > 1 {
             self.model
-                .get_style_for_cell(sheet, row - 1, column)?
+                .get_extended_style_for_cell(sheet, row - 1, column)?
+                .style
                 .border
                 .bottom
         } else {
@@ -2971,7 +2979,8 @@ impl<'a> UserModel<'a> {
 
         let border_right = if column < LAST_COLUMN {
             self.model
-                .get_style_for_cell(sheet, row, column + 1)?
+                .get_extended_style_for_cell(sheet, row, column + 1)?
+                .style
                 .border
                 .left
         } else {
@@ -2980,7 +2989,8 @@ impl<'a> UserModel<'a> {
 
         let border_bottom = if row < LAST_ROW {
             self.model
-                .get_style_for_cell(sheet, row + 1, column)?
+                .get_extended_style_for_cell(sheet, row + 1, column)?
+                .style
                 .border
                 .top
         } else {
@@ -2989,7 +2999,8 @@ impl<'a> UserModel<'a> {
 
         let border_left = if column > 1 {
             self.model
-                .get_style_for_cell(sheet, row, column - 1)?
+                .get_extended_style_for_cell(sheet, row, column - 1)?
+                .style
                 .border
                 .right
         } else {

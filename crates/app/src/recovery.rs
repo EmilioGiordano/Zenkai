@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
+use std::time::SystemTime;
 
 use zenkai_engine::{EngineError, SaveSnapshot, Workbook, save_xlsx};
 use zenkai_types::WorkbookId;
@@ -224,6 +225,13 @@ pub fn write(snapshot: SaveSnapshot) -> Result<(), EngineError> {
         })?;
     }
     save_xlsx(snapshot)
+}
+
+pub fn written_at(copy: &Path) -> Option<SystemTime> {
+    std::fs::metadata(copy)
+        .and_then(|metadata| metadata.modified())
+        .inspect_err(|error| tracing::warn!(?copy, %error, "could not date the recovery copy"))
+        .ok()
 }
 
 // Moves a dead session's copy under this session's name; the copy stays where it was when the

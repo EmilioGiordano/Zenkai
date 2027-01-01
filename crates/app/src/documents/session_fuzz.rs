@@ -27,6 +27,11 @@ fn file(path: Option<&str>, recovery: Option<&str>, active: bool) -> FileRecord 
         pdf: Default::default(),
         text_zoom: Default::default(),
         unsupported: vec!["charts".to_string(), "macros".to_string()],
+        copy_lacks: Some(crate::session::CopyLacksRecord {
+            kinds: vec!["charts".to_string()],
+            written: std::time::SystemTime::UNIX_EPOCH
+                + std::time::Duration::from_secs(1_700_000_000),
+        }),
         active,
         sheet: 1,
         view: ViewRecord {

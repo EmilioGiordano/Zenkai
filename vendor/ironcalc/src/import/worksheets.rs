@@ -191,6 +191,19 @@ fn known_style(attribute: &str, style_count: usize) -> i32 {
     }
 }
 
+// A save that copies the sheet keeps such an index, which the next format added would answer to.
+fn has_column_of_unknown_style(ws: Node, style_count: usize) -> bool {
+    ws.children()
+        .filter(|n| n.has_tag_name("cols"))
+        .flat_map(|cols| cols.children())
+        .filter_map(|col| col.attribute("style"))
+        .any(|style| {
+            !style
+                .parse::<usize>()
+                .is_ok_and(|style| style < style_count)
+        })
+}
+
 fn load_columns(ws: Node, style_count: usize) -> Result<Vec<Col>, XlsxError> {
     // cols
     // <cols>
@@ -298,11 +311,15 @@ fn load_comments<R: Read + std::io::Seek>(
         .filter(|n| n.has_tag_name("commentList"))
         .collect::<Vec<Node>>();
     if comment_list.len() == 1 {
-        for comment in comment_list[0].children() {
+        for comment in comment_list[0]
+            .children()
+            .filter(|n| n.has_tag_name("comment"))
+        {
             let text = comment
                 .descendants()
                 .filter(|n| n.has_tag_name("t"))
                 .filter_map(|n| n.text())
+                .map(decode_xlsx_escapes)
                 .collect::<String>();
             let cell_ref = get_attribute(&comment, "ref")?.to_string();
             // TODO: Read author_name from the list of authors
@@ -1021,7 +1038,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                     .descendants()
                     .filter(|n| n.has_tag_name("t") && !is_phonetic_run_text(*n))
                     .filter_map(|n| n.text())
-                    .map(|s| s.to_string())
+                    .map(decode_xlsx_escapes)
                     .collect();
 
                 Some(InlineText {
@@ -1341,6 +1358,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         worksheet,
         is_selected: sheet_view.is_selected,
         rules_cut,
+        unknown_column_style: has_column_of_unknown_style(ws, style_count),
     })
 }
 
@@ -1348,6 +1366,7 @@ pub(super) struct LoadedSheet {
     worksheet: Worksheet,
     is_selected: bool,
     rules_cut: bool,
+    unknown_column_style: bool,
 }
 
 pub(super) struct LoadedSheets {
@@ -1355,6 +1374,7 @@ pub(super) struct LoadedSheets {
     pub(super) selected: u32,
     /// The positions of those read without all their conditional formatting rules.
     pub(super) rules_cut: Vec<usize>,
+    pub(super) unknown_column_style: bool,
 }
 
 pub(super) fn load_sheets<R: Read + std::io::Seek>(
@@ -1386,6 +1406,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     let worksheets: &Vec<String> = &workbook.worksheets.iter().map(|s| s.name.clone()).collect();
     let mut sheets: Vec<Worksheet> = Vec::new();
     let mut rules_cut = Vec::new();
+    let mut unknown_column_style = false;
     let mut room_for_rules = RuleRoom::workbook();
     let mut shared_texts = SharedTexts::default();
     let mut in_front = None;
@@ -1439,6 +1460,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
             if loaded.rules_cut {
                 rules_cut.push(sheets.len());
             }
+            unknown_column_style |= loaded.unknown_column_style;
             sheets.push(loaded.worksheet);
             sheet_index += 1;
         }
@@ -1447,6 +1469,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
         worksheets: sheets,
         selected: in_front.or(first_selected).or(first_visible).unwrap_or(0),
         rules_cut,
+        unknown_column_style,
     })
 }
 

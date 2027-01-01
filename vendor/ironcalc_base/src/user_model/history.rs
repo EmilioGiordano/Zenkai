@@ -43,6 +43,8 @@ pub(crate) enum FilledStyle {
     OfEachCell,
     // All of them this one.
     Whole(i32),
+    // Each its own as it is, but for a quote prefix.
+    Kept,
 }
 
 /// What the cells of an area held, row by row.
@@ -208,6 +210,15 @@ pub(crate) enum Diff {
         height: i32,
         old_value: Vec<Vec<Option<Cell>>>,
         old_style: Vec<Vec<Style>>,
+    },
+    // The cells of an area taken away with their formats, as they were.
+    RemoveCells {
+        sheet: u32,
+        row: i32,
+        column: i32,
+        width: i32,
+        height: i32,
+        old_cells: Vec<KeptCell>,
     },
     CellClearFormatting {
         sheet: u32,
@@ -795,6 +806,14 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
                 ..
             }
             | Diff::RangeClearAll {
+                sheet,
+                row,
+                column,
+                width,
+                height,
+                ..
+            }
+            | Diff::RemoveCells {
                 sheet,
                 row,
                 column,

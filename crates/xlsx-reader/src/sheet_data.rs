@@ -553,7 +553,8 @@ impl<'a> Scanner<'a, '_> {
         // The preflight checker used to refuse hostile formulas before the rows were
         // read; with the rows streaming, each formula is checked as it arrives, with
         // the same refusal instead of a fallback.
-        limits::check_formula_text(&text).map_err(ReadError::Unsafe)?;
+        limits::check_formula_text(&text)
+            .map_err(|too_big| ReadError::Unsafe(too_big.to_string()))?;
         let (row, column) = formula_context(cell_ref)?;
         let Some(key) = self.shapes.key(&text, row, column, array) else {
             return Ok(self.push_job(text, row, column, array, Sharing::PerCell));
@@ -706,7 +707,7 @@ mod tests {
         let cells = scan(&rows).unwrap();
         let read = "a\nb\nc\nd\r\ne\n\nf";
         let strings: Vec<&str> = cells.strings.iter().map(|string| &*string.text).collect();
-        assert_eq!(strings, [format!("{read}_x000D_\n"), format!("{read}\r\n")]);
+        assert_eq!(strings, [format!("{read}\r\n")]);
     }
 
     #[test]
@@ -872,8 +873,8 @@ mod tests {
         let kept = [
             (
                 r#"<r><t>a </t></r><r><rPr><b val="1" /><rFont val="A:B"></rFont></rPr><t>b&amp;_x0041_</t></r><phoneticPr fontId="1"/>"#,
-                "a b&_x0041_",
-                r#"<r><t xml:space="preserve">a </t></r><r><rPr><b val="1"/><rFont val="A:B"></rFont></rPr><t>b&amp;_x005F_x0041_</t></r>"#,
+                "a b&A",
+                r#"<r><t xml:space="preserve">a </t></r><r><rPr><b val="1"/><rFont val="A:B"></rFont></rPr><t>b&amp;A</t></r>"#,
             ),
             (
                 r#"<r><rPr/><t/></r><r><rPr><i/></rPr><t>c</t></r>"#,

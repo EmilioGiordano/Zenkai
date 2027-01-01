@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use zenkai_agent::preferences::CloseWithUnsaved;
-use zenkai_engine::{EngineError, SaveTarget, Unsupported, open_xlsx};
+use zenkai_engine::{EngineError, SaveTarget, open_xlsx};
 use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
@@ -13,7 +13,7 @@ use super::text_save::write_recovery;
 use super::{Severity, Workspace};
 use crate::autosave::{self, Due};
 use crate::close_prompt::{CloseGoal, ClosePlan};
-use crate::document::{self, FileJob, SharedWorkbook, SnapshotOutcome};
+use crate::document::{self, ChosenInWindow, FileJob, SharedWorkbook, SnapshotOutcome};
 use crate::documents::Intent;
 use crate::entry::Entry;
 use crate::job_pill::LongJob;
@@ -23,7 +23,6 @@ use zenkai_agent::settings_file::{self, SettingsPaths};
 
 use crate::agent_settings;
 use crate::session::{self, Loaded, Session};
-use crate::sheet_zooms::WaitingZooms;
 use crate::space_settings;
 use crate::text_disk::Writing;
 use crate::text_file::Format;
@@ -45,7 +44,7 @@ pub(super) enum Persistence {
     Off,
 }
 
-struct RecoveryBatch {
+pub(super) struct RecoveryBatch {
     writes: Vec<RecoveryWrite>,
     texts: Vec<TextRecoveryWrite>,
     edits: Vec<(WorkbookId, u64)>,
@@ -62,7 +61,7 @@ struct RecoveryWrite {
     id: WorkbookId,
     generation: u64,
     workbook: SharedWorkbook,
-    zooms: WaitingZooms,
+    chosen: ChosenInWindow,
     target: PathBuf,
 }
 
@@ -227,7 +226,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn autosave_all(&mut self, every: Duration, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn autosave_all(
+        &mut self,
+        every: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Closing writes its own copies; a stray autosave could outlive a discarded workbook.
         if self.lifecycle == Lifecycle::Closing {
             return;
@@ -287,7 +291,7 @@ impl Workspace {
             Due::Overdue => Arc::new(AtomicBool::new(false)),
             Due::AfterPause | Due::No => document.autosave_cancel(),
         };
-        let zooms = document.waiting_zooms();
+        let chosen = document.chosen_in_window();
         let copied_zooms = document.zooms().all();
         let edits = document.edit_count();
         let generation = document.generation();
@@ -296,15 +300,21 @@ impl Workspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    zooms.settle(&shared);
-                    document::write_snapshot_unless(
+                    chosen.settle(&shared);
+                    let outcome = document::write_snapshot_unless(
                         &shared,
                         FileJob::Autosaving,
                         &target,
                         SaveTarget::Copy,
                         &cancelled,
                         recovery::write,
-                    )
+                    )?;
+                    Ok::<_, EngineError>(match outcome {
+                        SnapshotOutcome::Written { lacks } => {
+                            Some((lacks, recovery::written_at(&target)))
+                        }
+                        SnapshotOutcome::Abandoned => None,
+                    })
                 })
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
@@ -318,15 +328,15 @@ impl Workspace {
                 }
                 let follow_up = document.settle_save(generation, JobEnd::Autosaved);
                 match result {
-                    Ok(SnapshotOutcome::Written { lacks }) => {
+                    Ok(Some((lacks, written))) => {
                         document.recovery_written(edits);
                         document.compare_recovery_zooms(&copied_zooms);
                         // A restored copy must not be saved over a file it lacks content of.
-                        if document.recovery_lacks(&lacks) {
+                        if document.recovery_lacks(&lacks, written) {
                             this.persist_session(cx);
                         }
                     }
-                    Ok(SnapshotOutcome::Abandoned) => {}
+                    Ok(None) => {}
                     Err(error) => this.notify(
                         Severity::Warning,
                         t!("notice.autosave_failed", error = error),
@@ -537,7 +547,7 @@ impl Workspace {
                     let workbooks = writes
                         .into_iter()
                         .map(|write| {
-                            write.zooms.settle(&write.workbook);
+                            write.chosen.settle(&write.workbook);
                             document::write_snapshot(
                                 &write.workbook,
                                 FileJob::Autosaving,
@@ -545,8 +555,9 @@ impl Workspace {
                                 SaveTarget::Copy,
                                 recovery::write,
                             )
+                            .map(|lacks| (lacks, recovery::written_at(&write.target)))
                         })
-                        .collect::<Vec<Result<Vec<Unsupported>, EngineError>>>();
+                        .collect::<Vec<Result<_, EngineError>>>();
                     let texts = texts
                         .into_iter()
                         .map(|write| write_recovery(&write.target, &write.text, write.format))
@@ -559,9 +570,9 @@ impl Workspace {
                     if let Some(document) = this.documents.get_mut(*id) {
                         document.end_file_job(*generation);
                         document.clear_pending_save();
-                        if let Ok(lacks) = result {
+                        if let Ok((lacks, written)) = result {
                             document.mark_recovery_adopted();
-                            document.recovery_lacks(lacks);
+                            document.recovery_lacks(lacks, *written);
                         }
                     }
                 }
@@ -618,8 +629,16 @@ impl Workspace {
             .collect()
     }
 
-    // `None` while a recalculation or an autosave still holds a workbook that needs saving.
-    fn begin_recovery_writes(&mut self, plan: &ClosePlan, cx: &App) -> Option<RecoveryBatch> {
+    // `None` while a recalculation or an autosave still holds a workbook that needs saving, or
+    // a copy has not reached the clipboard.
+    pub(super) fn begin_recovery_writes(
+        &mut self,
+        plan: &ClosePlan,
+        cx: &App,
+    ) -> Option<RecoveryBatch> {
+        if self.running_copy.is_running() {
+            return None;
+        }
         // A workbook the plan discards must be idle too: an autosave finishing after its copy
         // was deleted would leave a file the next start offers as crash recovery.
         if self
@@ -653,7 +672,7 @@ impl Workspace {
                     id: document.id,
                     generation: document.generation(),
                     workbook,
-                    zooms: document.waiting_zooms(),
+                    chosen: document.chosen_in_window(),
                     target: recovery::document_file(&directory, document.id),
                 }),
                 None => {
@@ -968,6 +987,7 @@ mod tests {
             pdf: Default::default(),
             text_zoom: Default::default(),
             unsupported: Vec::new(),
+            copy_lacks: None,
             active: true,
             sheet: 0,
             view: ViewRecord {

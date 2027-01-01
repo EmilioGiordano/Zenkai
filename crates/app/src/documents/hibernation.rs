@@ -102,7 +102,7 @@ fn unsaved_work_leaves_memory_as_a_link_and_comes_back_with_its_history() {
     });
     let document = documents.get_mut(id).unwrap();
     assert!(document.dirty);
-    assert!(!document.restored);
+    assert_eq!(document.restored, None);
     assert!(document.recovery_is_current());
     assert!(document.has_recovery_copy());
     let mut workbook = document.workbook_mut().unwrap();

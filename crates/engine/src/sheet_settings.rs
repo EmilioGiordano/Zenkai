@@ -14,7 +14,7 @@ use ironcalc::base::types::{Color, DefaultSizes, Table, Workbook};
 use ironcalc::base::{ColumnRenames, LostColumns};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
-use zenkai_types::{CellPos, Language, LineAxis, LineOp, Range, SheetZoom};
+use zenkai_types::{CellNote, CellPos, Language, LineAxis, LineOp, Range, SheetZoom};
 use zenkai_xlsx_reader::{DocumentDetails, ReadError, SheetRenames};
 
 use crate::carried_moves::{
@@ -22,14 +22,18 @@ use crate::carried_moves::{
 };
 use crate::column_units;
 use crate::data_validations::{ChangedElement, SheetChange, SheetChangeHistory, SheetEdit};
+use crate::error::EngineError;
 use crate::external_links::CarriedLinks;
 use crate::file::Unsupported;
 use crate::kept_beside::Weight;
 use crate::model::HistoryStep;
+use crate::row_moves::RowMoves;
 use crate::saved::Remains;
 use crate::sheet_elements::{
-    ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML, holder_after_rules,
+    CopiedAround, ElementBudget, Elements, Followed, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML,
+    holder_after_rules,
 };
+use crate::sheet_notes::weigh_shown;
 use crate::sheet_zoom::zoom_of;
 use crate::table_cells::{TablesAsCells, defined_tables};
 use crate::table_columns::lost_columns;
@@ -303,10 +307,11 @@ impl SheetSettings {
     }
 
     pub fn is_empty(&self) -> bool {
-        let written = SheetSettings {
+        let mut written = SheetSettings {
             tab_color_read: String::new(),
             ..self.clone()
         };
+        written.elements.clear_display_notes();
         written == SheetSettings::default()
     }
 
@@ -692,6 +697,13 @@ impl Carried {
         self.sheets.get(&sheet_id)
     }
 
+    pub(crate) fn cell_notes(&self, sheet_id: u32) -> Arc<[CellNote]> {
+        match self.get(sheet_id) {
+            Some(settings) => settings.elements.cell_notes(),
+            None => crate::sheet_notes::empty_notes(),
+        }
+    }
+
     fn file_zoom(&self, sheet_id: u32) -> SheetZoom {
         self.get(sheet_id)
             .map_or_else(SheetZoom::default, |settings| zoom_of(&settings.view))
@@ -926,6 +938,7 @@ impl Carried {
                 } else {
                     settings.elements.moved(op)
                 };
+                gone.display_notes = settings.elements.shift_display_notes(op);
             }
             if !gone.is_empty() {
                 taken.push((*id, gone));
@@ -1116,6 +1129,51 @@ impl Carried {
         self.deleted_tables_undone.clear();
         self.undeleted.clear();
         self.changes.redo_emptied();
+    }
+
+    // Whether the sheet keeps something on its cells that goes with them.
+    pub(crate) fn may_follow_rows(&self, sheet_id: u32) -> bool {
+        self.get(sheet_id)
+            .is_some_and(|settings| settings.elements.may_follow_rows())
+    }
+
+    pub(crate) fn following_rows(
+        &self,
+        sheet_id: u32,
+        moves: &RowMoves,
+        copied: CopiedAround,
+    ) -> Result<Option<Followed>, EngineError> {
+        match self.get(sheet_id) {
+            Some(settings) => settings.elements.following_rows(moves, copied),
+            None => Ok(None),
+        }
+    }
+
+    // The rows moved, in the step after the depth `model_depth`.
+    pub(crate) fn follow_rows(&mut self, sheet_id: u32, followed: Followed, model_depth: usize) {
+        let Some(settings) = self.sheets.get_mut(&sheet_id) else {
+            return;
+        };
+        let (elements, display_notes) = settings.elements.follow_rows(followed);
+        let before = Taken {
+            elements,
+            display_notes,
+            ..Taken::default()
+        };
+        self.taken.push(MoveTaken {
+            from: model_depth,
+            sheets: vec![(sheet_id, before)],
+            ..MoveTaken::default()
+        });
+    }
+
+    // Whether the step replayed to the depth `model_depth` moved what follows the rows.
+    pub(crate) fn rows_followed_by(&self, step: HistoryStep, model_depth: usize) -> bool {
+        let from = match step {
+            HistoryStep::Undo => Some(model_depth),
+            HistoryStep::Redo => model_depth.checked_sub(1),
+        };
+        from.is_some_and(|from| self.taken.of_step(step, from).is_some())
     }
 
     fn element_bytes_left(&self) -> usize {
@@ -1353,6 +1411,9 @@ impl Carried {
             if let Some(elements) = &taken.elements {
                 elements.weigh(weight);
             }
+            if let Some(Some(shown)) = &taken.display_notes {
+                weigh_shown(shown, weight);
+            }
         }
         weight.list(tables);
         for held in tables.iter().filter_map(|(_, tables)| tables.as_ref()) {
@@ -1363,7 +1424,7 @@ impl Carried {
 
     fn texts_still_held(&self, sheet_id: u32, weight: &mut Weight) {
         if let Some(settings) = self.sheets.get(&sheet_id) {
-            weight.still_held(settings.elements.texts());
+            settings.elements.still_held(weight);
         }
         if let Some(tables) = self.tables.get(&sheet_id) {
             weight.still_held(tables.texts());
@@ -1988,7 +2049,8 @@ fn end_tag_at(part: &str, from: usize, at: usize) -> Option<usize> {
 }
 
 // Read the way an XML reader reads it: `<` only ever opens markup, and comments, CDATA
-// sections and processing instructions are skipped whole.
+// sections and processing instructions are skipped whole. No search goes past the next `<`, or a
+// part full of tags that never close would take a search to its end for each.
 fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
     let mut found = None;
     let mut offset = from;
@@ -2004,7 +2066,7 @@ fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
             continue;
         };
         let name_end = tag
-            .find(|c: char| c.is_ascii_whitespace() || c == '>')
+            .find(|c: char| c.is_ascii_whitespace() || matches!(c, '<' | '>'))
             .unwrap_or(tag.len());
         let (prefix, local) = tag[..name_end]
             .rsplit_once(':')
@@ -2012,11 +2074,9 @@ fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
         if local != "sheetData" || prefix.is_empty() {
             continue;
         }
-        let Some(close) = tag[name_end..].find('>') else {
-            return found;
-        };
-        if tag[name_end..name_end + close].trim().is_empty() {
-            found = Some((start, start + 2 + name_end + close + 1));
+        let after_name = tag[name_end..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+        if after_name.starts_with('>') {
+            found = Some((start, start + 2 + tag.len() - after_name.len() + 1));
         }
     }
     found
@@ -2335,6 +2395,20 @@ mod tests {
         assert_eq!(after, "<!-- </x:sheetData> -->");
         let commented = format!("<sheetData>{data}<!-- </sheetData> -->");
         assert_eq!(split_at_cell_data(&commented), (commented.as_str(), "", ""));
+    }
+
+    #[test]
+    fn end_tags_that_never_close_take_one_pass() {
+        for unclosed in ["</sheetData ", "</x:sheetData", "</"] {
+            let many = unclosed.repeat(2_000_000 / unclosed.len());
+            let part = sheet(&format!("<sheetData>1</sheetData>{many}/><!-- -->"));
+            let started = std::time::Instant::now();
+            let (_, cells, after) = split_at_cell_data(&part);
+            assert_eq!(cells, "1", "{unclosed}");
+            assert!(after.starts_with(unclosed), "{unclosed}");
+            let limit = std::time::Duration::from_secs(10);
+            assert!(started.elapsed() < limit, "{unclosed}");
+        }
     }
 
     // Each holds a whole tag before the lookalike, so the `>` of that tag does not end the markup.

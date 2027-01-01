@@ -7,7 +7,7 @@ mod tests;
 mod write_tests;
 
 use ironcalc::base::UserModel;
-use ironcalc::base::types::{Dxf, Style, Worksheet};
+use ironcalc::base::types::{Border, BorderItem, Dxf, Worksheet};
 use zenkai_types::{CellPos, CellStyle, Range, SheetId};
 
 use crate::error::EngineError;
@@ -57,6 +57,48 @@ pub struct ClearedRules {
 enum RuleChange {
     Remove(u32),
     Trim(u32, String),
+}
+
+type Side = fn(&mut Border) -> &mut Option<BorderItem>;
+
+fn left(border: &mut Border) -> &mut Option<BorderItem> {
+    &mut border.left
+}
+
+fn right(border: &mut Border) -> &mut Option<BorderItem> {
+    &mut border.right
+}
+
+fn top(border: &mut Border) -> &mut Option<BorderItem> {
+    &mut border.top
+}
+
+fn bottom(border: &mut Border) -> &mut Option<BorderItem> {
+    &mut border.bottom
+}
+
+// The rows down and columns right to the next cell, the side shared with it and the one it has
+// there.
+const EDGES: [(i32, i32, Side, Side); 4] = [
+    (0, -1, left, right),
+    (0, 1, right, left),
+    (-1, 0, top, bottom),
+    (1, 0, bottom, top),
+];
+
+// The borders of a cell without its rules and with them.
+struct RuleBorders {
+    own: Border,
+    ruled: Border,
+}
+
+impl RuleBorders {
+    // What the rules leave on a side, `None` when they do not change it.
+    fn changed(&self, side: Side) -> Option<Option<BorderItem>> {
+        let of = |border: &Border| side(&mut border.clone()).take();
+        let ruled = of(&self.ruled);
+        (ruled != of(&self.own)).then_some(ruled)
+    }
 }
 
 struct ClearPlan {
@@ -200,63 +242,70 @@ impl Workbook {
         Ok(self.style_view(&own))
     }
 
-    // `None` for a cell no rule formats, which shows its own style: no style is read for it.
+    // `None` for a cell that shows its own style: no rule formats it or changes a side it shares
+    // with another cell.
     pub fn rule_style(
         &self,
         sheet: SheetId,
         pos: CellPos,
     ) -> Result<Option<CellStyle>, EngineError> {
-        self.rules_sheet(sheet)?;
-        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
-        if !self
-            .model
-            .get_model()
-            .is_conditionally_formatted(sheet.0, row, col)
-        {
+        if self.rules_sheet(sheet)?.conditional_formatting.is_empty() {
             return Ok(None);
         }
-        let mut extended = self
+        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
+        let formatted = |down, right| {
+            let model = self.model.get_model();
+            model.is_conditionally_formatted(sheet.0, row + down, col + right)
+        };
+        if !formatted(0, 0) && !EDGES.iter().any(|edge| formatted(edge.0, edge.1)) {
+            return Ok(None);
+        }
+        let unreadable = |reason| EngineError::UnreadableStyle { pos, reason };
+        let own = self.rule_borders(sheet, row, col).map_err(unreadable)?;
+        let mut edges = Vec::with_capacity(EDGES.len());
+        for (down, right, side, facing) in EDGES {
+            let next = self
+                .rule_borders(sheet, row + down, col + right)
+                .map_err(unreadable)?;
+            let ruled = own.as_ref().and_then(|own| own.changed(side));
+            let next_ruled = next.as_ref().and_then(|next| next.changed(facing));
+            edges.push((side, ruled, next_ruled));
+        }
+        if own.is_none() && edges.iter().all(|(_, _, next)| next.is_none()) {
+            return Ok(None);
+        }
+        let mut shown = self
             .model
             .get_extended_cell_style(sheet.0, row, col)
-            .map_err(|reason| EngineError::UnreadableStyle { pos, reason })?;
-        self.restore_rule_borders(sheet, pos, &mut extended.style)?;
-        Ok(Some(self.style_view(&extended.style)))
-    }
-
-    // IronCalc lets a darker neighbour side replace a side on the shared edge, which would turn
-    // a rule's Red Border into the neighbour's black: the sides the rule sets stay the rule's.
-    fn restore_rule_borders(
-        &self,
-        sheet: SheetId,
-        pos: CellPos,
-        merged: &mut Style,
-    ) -> Result<(), EngineError> {
-        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
-        let model = self.model.get_model();
-        let unreadable = |reason| EngineError::UnreadableStyle { pos, reason };
-        let own = model
-            .get_style_for_cell(sheet.0, row, col)
-            .map_err(unreadable)?;
-        let ruled = model
-            .get_extended_style_for_cell(sheet.0, row, col)
             .map_err(unreadable)?
-            .style
-            .border;
-        if ruled == own.border {
-            return Ok(());
-        }
-        let shown = &mut merged.border;
-        for (shown, ruled, own) in [
-            (&mut shown.top, ruled.top, own.border.top),
-            (&mut shown.left, ruled.left, own.border.left),
-            (&mut shown.bottom, ruled.bottom, own.border.bottom),
-            (&mut shown.right, ruled.right, own.border.right),
-        ] {
-            if ruled.is_some() && ruled != own {
-                *shown = ruled;
+            .style;
+        // IronCalc lets a darker own side replace the other on the shared edge, which would turn
+        // a rule's Red Border into the neighbour's black: a line only one rule sets stays.
+        for (side, ruled, next_ruled) in edges {
+            if let (Some(line), None) | (None, Some(line)) = (ruled.flatten(), next_ruled.flatten())
+            {
+                *side(&mut shown.border) = Some(line);
             }
         }
-        Ok(())
+        Ok(Some(self.style_view(&shown)))
+    }
+
+    // `None` for a cell no rule formats, for which no style is read.
+    fn rule_borders(
+        &self,
+        sheet: SheetId,
+        row: i32,
+        col: i32,
+    ) -> Result<Option<RuleBorders>, String> {
+        let model = self.model.get_model();
+        if !model.is_conditionally_formatted(sheet.0, row, col) {
+            return Ok(None);
+        }
+        let shown = model.get_extended_style_for_cell(sheet.0, row, col)?;
+        Ok(Some(RuleBorders {
+            own: model.get_style_for_cell(sheet.0, row, col)?.border,
+            ruled: shown.style.border,
+        }))
     }
 
     pub fn clear_rules_outlook(

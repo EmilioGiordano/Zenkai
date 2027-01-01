@@ -109,13 +109,9 @@ impl<'a> Model<'a> {
             bound_ids.push(raw_id);
         }
 
-        for (i, raw_id) in bound_ids.iter().enumerate() {
-            let val = if i < values.len() {
-                values[i].clone()
-            } else {
-                CalcResult::EmptyArg
-            };
-            self.set_variable(*raw_id, val);
+        let mut values = values.into_iter();
+        for raw_id in &bound_ids {
+            self.set_variable(*raw_id, values.next().unwrap_or(CalcResult::EmptyArg));
         }
 
         let result = self.evaluate_lambda_body(&patched_body, &lambda, cell);

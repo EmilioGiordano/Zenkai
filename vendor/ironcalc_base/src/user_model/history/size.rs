@@ -828,6 +828,14 @@ impl HeapBytes for Diff {
                 old_value,
                 old_style,
             } => old_value.heap_bytes() + old_style.heap_bytes(),
+            Diff::RemoveCells {
+                sheet: _,
+                row: _,
+                column: _,
+                width: _,
+                height: _,
+                old_cells,
+            } => old_cells.heap_bytes(),
             Diff::CellClearFormatting {
                 sheet: _,
                 row: _,
