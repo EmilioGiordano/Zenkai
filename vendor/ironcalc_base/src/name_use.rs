@@ -163,6 +163,13 @@ impl Model<'_> {
         self.name_use.work = self.name_use.work.saturating_add(units);
     }
 
+    /// Whether the name that is being evaluated was evaluated before for the same cell, so that
+    /// each cell it reads counts as work.
+    #[inline]
+    pub(crate) fn is_repeating_a_name(&self) -> bool {
+        self.name_use.is_repeating
+    }
+
     /// For a cell that is read without [`Model::evaluate_cell`].
     #[inline]
     pub(crate) fn count_cell_read(&mut self) {

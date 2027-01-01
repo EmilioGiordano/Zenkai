@@ -19,6 +19,7 @@ mod scale_fill;
 mod scale_filter;
 mod scale_hibernate;
 mod scale_memory;
+mod scale_ranks;
 mod scale_reads;
 mod scale_replace;
 mod scale_rows;
