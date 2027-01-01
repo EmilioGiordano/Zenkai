@@ -55,20 +55,23 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
     // reports its filter.
     let mut found = match root_start_tag(text) {
         Some("worksheet") => kinds_outside_cells(text, &names)?,
-        Some("workbook") if names.contains("ext") || names.contains("fileSharing") => {
-            lost_settings(text)
-        }
         _ => Vec::new(),
     };
+    let holds_settings = root_start_tag(text) == Some("workbook")
+        && (names.contains("ext") || names.contains("fileSharing"));
     // Shared strings with phonetic runs, or a sheet without formulas, are judged by their tag
     // names alone, so a large part is never built into a tree for them.
     if !names.iter().any(|name| PARSED_ELEMENTS.contains(name)) {
         let protected = names.contains("workbookProtection") && is_workbook_locked(text);
+        let loses_settings = holds_settings
+            && roxmltree::Document::parse(text)
+                .is_ok_and(|workbook| loses_workbook_settings(&workbook));
         let kinds: BTreeSet<Unsupported> = names
             .into_iter()
             .filter_map(element_kind)
             .chain(found)
             .chain(protected.then_some(Unsupported::WorkbookProtection))
+            .chain(loses_settings.then_some(Unsupported::UnknownExtensions))
             .collect();
         return Ok(kinds.into_iter().collect());
     }
@@ -81,6 +84,9 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
             return Ok(found);
         }
     };
+    if holds_settings && loses_workbook_settings(&document) {
+        found.push(Unsupported::UnknownExtensions);
+    }
     let data_bar_ids = extended_rules::data_bar_ids(&document);
     for node in document.descendants().filter(roxmltree::Node::is_element) {
         let name = node.tag_name().name();
@@ -241,16 +247,6 @@ fn loses_nothing(namespace: &str) -> bool {
         || namespace.ends_with("/relationships")
         || of_excel == "2009/9/ac"
         || after_year.starts_with("/revision")
-}
-
-// Those that a save writing the workbook part again cannot put in it.
-fn lost_settings(workbook: &str) -> Vec<Unsupported> {
-    match roxmltree::Document::parse(workbook) {
-        Ok(document) if loses_workbook_settings(&document) => {
-            vec![Unsupported::UnknownExtensions]
-        }
-        _ => Vec::new(),
-    }
 }
 
 // Only a workbook part is built into a tree for its protection; any other part naming one,
