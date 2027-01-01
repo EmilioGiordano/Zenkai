@@ -101,12 +101,12 @@ fn a_threshold_is_refused_past_the_limits_of_a_formula_and_not_before() {
         for (formula, refused) in &cases {
             write(&path, rule, formula);
             for reader in READERS {
-                assert_eq!(
-                    is_refused(open_xlsx_with(&path, reader)),
-                    *refused,
-                    "{rule:?}, {reader:?}, {} characters",
-                    formula.len()
-                );
+                let opened = open_xlsx_with(&path, reader);
+                let what = format!("{rule:?}, {reader:?}, {} characters", formula.len());
+                match refused {
+                    true => assert!(is_refused(opened), "{what}"),
+                    false => assert!(opened.is_ok(), "{what}"),
+                }
             }
         }
     }
