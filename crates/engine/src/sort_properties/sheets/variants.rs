@@ -57,6 +57,8 @@ impl Case {
         let first = case.above as usize + 1;
         for row in &mut case.rows[first..first + 2] {
             row.carried = None;
+            // A hidden one stays when the filter sorts.
+            row.hidden = false;
             for cell in row
                 .cells
                 .iter_mut()
@@ -79,6 +81,14 @@ impl Case {
         };
         Case {
             key,
+            ..self.clone()
+        }
+    }
+
+    // The same sort from the list of a filter.
+    pub(in crate::sort_properties) fn of_filter(&self) -> Case {
+        Case {
+            command: Command::OfFilter,
             ..self.clone()
         }
     }

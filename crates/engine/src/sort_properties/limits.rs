@@ -25,6 +25,21 @@ fn a_sort_takes_the_most_cells_allowed_and_not_one_more() {
     assert_eq!(first_difference(&before, &SheetState::of_all(&book)), None);
     assert_eq!(book.undo_depth(), depth);
 
+    // Its first row is the header, so it takes one more.
+    let one_more = Range::new(pos(0, 0), pos(most + 1, 0));
+    book.toggle_auto_filter(DATA, one_more).unwrap();
+    let filtered = SheetState::of_all(&book);
+    assert!(matches!(
+        book.sort_filter(DATA, key, false),
+        Err(EngineError::SortTooManyCells)
+    ));
+    assert_eq!(
+        first_difference(&filtered, &SheetState::of_all(&book)),
+        None
+    );
+    assert_eq!(book.undo_depth(), depth + 1);
+    book.undo().unwrap();
+
     let allowed = Range::new(pos(0, 0), pos(most - 1, 0));
     book.sort(DATA, allowed, key, false).unwrap();
     assert_eq!(inputs(&book), ["1", "3", "", "2"]);
