@@ -35,8 +35,8 @@ mod renamed_columns;
 pub use formats::RowInsert;
 pub use lost_columns::LostColumns;
 pub(crate) use name_text::{
-    is_of_another_workbook, may_read_a_name, reads_another_workbook, reads_lost_cells,
-    reads_several_at_once,
+    called_functions, is_of_another_workbook, may_read_a_name, reads_another_workbook,
+    reads_lost_cells, reads_several_at_once,
 };
 pub use name_text::{with_sheet_lost, with_sheet_renamed, with_sheets_renamed};
 pub(crate) use names::LostName;

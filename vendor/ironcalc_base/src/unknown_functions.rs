@@ -6,6 +6,7 @@ use std::{
 use crate::{
     expressions::{
         parser::{
+            is_known_function,
             static_analysis::StaticResult,
             stringify::to_localized_string,
             structured_reference::{any_node, push_children_mut},
@@ -16,7 +17,8 @@ use crate::{
     functions::Function,
     language::get_default_language,
     line_edit::{
-        is_of_another_workbook, may_read_a_name, reads_another_workbook, reads_several_at_once,
+        called_functions, is_of_another_workbook, may_read_a_name, reads_another_workbook,
+        reads_several_at_once,
     },
     model::{Model, ParsedDefinedName},
     name_formulas::NameKey,
@@ -35,6 +37,23 @@ type ParsedNames = HashMap<NameKey, ParsedDefinedName>;
 struct UnreadName {
     reads_link: bool,
     reads_several: bool,
+    may_call_foreign: bool,
+}
+
+// Functions that every Excel has had since 2016, that need nothing but the workbook, and that are
+// not known here.
+const LEFT_TO_EXCEL: [&str; 5] = ["AGGREGATE", "BAHTTEXT", "DBCS", "HYPERLINK", "USDOLLAR"];
+
+fn is_left_to_excel(function: &str) -> bool {
+    let upper = function.to_uppercase();
+    LEFT_TO_EXCEL.contains(&upper.strip_prefix("_XLFN.").unwrap_or(&upper))
+}
+
+// Whether a text that does not parse may call a function that Excel does not know either.
+fn may_call_foreign(text: &str) -> bool {
+    let is_foreign =
+        |name: &&str| !is_left_to_excel(name) && !is_known_function(get_default_language(), name);
+    called_functions(text).is_none_or(|called| called.iter().any(is_foreign))
 }
 
 fn is_unread_name(name: &ParsedDefinedName) -> bool {
@@ -79,7 +98,7 @@ impl<'m> Names<'m> {
             Some(_) => UnreadName::default(),
             None => UnreadName {
                 reads_link: reads_another_workbook(formula),
-                reads_several: false,
+                ..UnreadName::default()
             },
         }
     }
@@ -100,6 +119,7 @@ impl<'m> Names<'m> {
                 let read = UnreadName {
                     reads_link: reads_another_workbook(&name.formula),
                     reads_several: reads_several_at_once(&name.formula),
+                    may_call_foreign: may_call_foreign(&name.formula),
                 };
                 unread.insert(key, read);
             }
@@ -120,6 +140,8 @@ enum Step<'n> {
 // the value the file holds is kept, but there is no function name to report. `reads_link` marks
 // one that reads another workbook, whose cells are not here to evaluate it, and `reads_several` one
 // that reads several sheets or areas at once, which the evaluation does not know how to.
+// `calls_excel` marks one with a function that Excel is known to have, and `may_call_foreign` one
+// that may have a function of an add-in or a macro.
 #[derive(Default)]
 struct Calls {
     unknown: Vec<String>,
@@ -127,6 +149,8 @@ struct Calls {
     unparsed: bool,
     reads_link: bool,
     reads_several: bool,
+    calls_excel: bool,
+    may_call_foreign: bool,
 }
 
 impl Calls {
@@ -136,6 +160,10 @@ impl Calls {
 
     fn is_unread(&self) -> bool {
         self.unparsed || self.reads_several
+    }
+
+    fn is_left_to_excel(&self) -> bool {
+        self.reads_several || self.calls_excel
     }
 }
 
@@ -260,7 +288,13 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &Names) ->
                     if !is_bound {
                         match lambda_key(name, sheet, names.parsed) {
                             Some(key) => calls.names.push(key),
-                            None => calls.unknown.push(normalize_unknown_name(name)),
+                            None => {
+                                calls.unknown.push(normalize_unknown_name(name));
+                                match is_left_to_excel(name) {
+                                    true => calls.calls_excel = true,
+                                    false => calls.may_call_foreign = true,
+                                }
+                            }
                         }
                     }
                     for arg in args.iter().rev() {
@@ -269,6 +303,7 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &Names) ->
                 }
                 // Recognized, but the stub only ever gives #N/IMPL!, so the file's value is kept.
                 Node::FunctionKind { kind, args } if kind.is_stub() => {
+                    calls.calls_excel = true;
                     calls
                         .unknown
                         .push(kind.to_localized_name(get_default_language()));
@@ -358,6 +393,7 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &Names) ->
                         let unread = names.unread(&key, formula);
                         calls.reads_link |= unread.reads_link;
                         calls.reads_several |= unread.reads_several;
+                        calls.may_call_foreign |= unread.may_call_foreign;
                     }
                 }
                 Node::WrongReferenceKind {
@@ -371,7 +407,10 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &Names) ->
                     calls.reads_link |= is_of_another_workbook(sheet);
                     calls.reads_several |= is_several_sheets(sheet);
                 }
-                Node::ParseErrorKind { .. } => calls.unparsed = true,
+                Node::ParseErrorKind { formula, .. } => {
+                    calls.unparsed = true;
+                    calls.may_call_foreign |= may_call_foreign(formula);
+                }
                 Node::BooleanKind(_)
                 | Node::NumberKind(_)
                 | Node::StringKind(_)
@@ -476,12 +515,14 @@ fn names_that_reach(
 }
 
 // The names with a formula a sheet's formulas reach through any chain of calls, each body walked
-// once, those among them that reach a function IronCalc does not know, and those that reach what
-// it does not read.
+// once, those among them that reach a function IronCalc does not know, those that reach what
+// it does not read, and those that reach what Excel can calculate and what it may not.
 struct NameReach {
     calls: HashMap<NameKey, Calls>,
     tainted: HashSet<NameKey>,
     unread: HashSet<NameKey>,
+    left_to_excel: HashSet<NameKey>,
+    foreign: HashSet<NameKey>,
 }
 
 impl NameReach {
@@ -513,10 +554,14 @@ impl NameReach {
         }
         let tainted = names_that_reach(&calls, &callers, Calls::keeps_cached_value);
         let unread = names_that_reach(&calls, &callers, Calls::is_unread);
+        let left_to_excel = names_that_reach(&calls, &callers, Calls::is_left_to_excel);
+        let foreign = names_that_reach(&calls, &callers, |calls| calls.may_call_foreign);
         NameReach {
             calls,
             tainted,
             unread,
+            left_to_excel,
+            foreign,
         }
     }
 
@@ -526,6 +571,18 @@ impl NameReach {
 
     fn is_unread(&self, calls: &Calls) -> bool {
         calls.is_unread() || calls.names.iter().any(|key| self.unread.contains(key))
+    }
+
+    fn is_left_to_excel(&self, calls: &Calls) -> bool {
+        calls.is_left_to_excel()
+            || calls
+                .names
+                .iter()
+                .any(|key| self.left_to_excel.contains(key))
+    }
+
+    fn may_call_foreign(&self, calls: &Calls) -> bool {
+        calls.may_call_foreign || calls.names.iter().any(|key| self.foreign.contains(key))
     }
 
     fn unknown_reached_from<'k>(
@@ -584,6 +641,42 @@ impl Model<'_> {
             .filter(|(_, calls)| reach.keeps_value_of(calls))
             .map(|(index, _)| index)
             .collect()
+    }
+
+    /// Whether some cell has a formula that Excel can calculate and the evaluation here does not,
+    /// over several sheets or areas at once or with a function of Excel that is not known here,
+    /// whatever the cell shows. Not when another keeps the value of a formula that Excel may not
+    /// calculate either, as one with a function of an add-in: asked to, it would lose it.
+    pub fn leaves_formulas_to_excel(&self) -> bool {
+        let names = self.names_as_written();
+        let mut leaves_any = false;
+        for ((sheet, worksheet), parsed) in (0u32..)
+            .zip(&self.workbook.worksheets)
+            .zip(&self.parsed_formulas)
+        {
+            let (per_formula, reach) = calls_of_sheet(parsed, sheet, &names);
+            let matters =
+                |calls: &Calls| reach.is_left_to_excel(calls) || reach.may_call_foreign(calls);
+            if !per_formula.iter().any(matters) {
+                continue;
+            }
+            for (_, _, cell) in worksheet.sheet_data.iter() {
+                let index = cell
+                    .get_formula()
+                    .and_then(|index| usize::try_from(index).ok());
+                let Some(calls) = index.and_then(|index| per_formula.get(index)) else {
+                    continue;
+                };
+                if cell.is_cached_value()
+                    && !cell.is_circular_value()
+                    && reach.may_call_foreign(calls)
+                {
+                    return false;
+                }
+                leaves_any |= reach.is_left_to_excel(calls);
+            }
+        }
+        leaves_any
     }
 
     /// The formula of a cell for the row it moves to together with the value it keeps: as
@@ -1110,6 +1203,77 @@ mod tests {
         assert_eq!(user.get_formatted_cell_value(0, 2, 1).unwrap(), "#REF!");
         user.undo().unwrap();
         assert_eq!(user.get_formatted_cell_value(0, 8, 1).unwrap(), "1890");
+    }
+
+    // A book opened from a file that stores a 5 for each of `formulas`.
+    fn opened_with(formulas: &[&str]) -> Model<'static> {
+        let mut seed = Model::new_empty("left", "en", "UTC", "en").unwrap();
+        seed.add_sheet("Sheet2").unwrap();
+        let cells: Vec<_> = (1..)
+            .zip(formulas)
+            .map(|(row, formula)| (row, 1, *formula, FormulaValue::Number(5.0)))
+            .collect();
+        let mut book = with_cached(seed, &cells);
+        for (name, formula) in [
+            ("Twice", "SUM(Sheet1:Sheet2!$B$1)*2"),
+            ("Over", "Twice+1"),
+            ("Areas", "Sheet1!$B$1,Sheet1!$C$1:$C$2"),
+            ("Added", "MYADDIN(1)+1"),
+        ] {
+            book.defined_names.push(DefinedName {
+                name: name.to_string(),
+                formula: formula.to_string(),
+                sheet_id: None,
+            });
+        }
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        model.evaluate_opened().unwrap();
+        model
+    }
+
+    #[test]
+    fn formulas_left_to_excel_are_told() {
+        for formula in [
+            "=SUM(Sheet1:Sheet2!B1)",
+            "=Twice",
+            "=Over",
+            "=SUM(Areas)",
+            "=AGGREGATE(9,6,B1:B2)",
+            "=_xlfn.AGGREGATE(9,6,B1:B2)",
+            "=FORECAST.ETS(3,B1:B2,C1:C2)",
+        ] {
+            let mut model = opened_with(&[formula, "=B1*2"]);
+            assert!(model.leaves_formulas_to_excel(), "{formula}");
+            model.set_user_input(0, 1, 1, "5".to_string()).unwrap();
+            assert!(!model.leaves_formulas_to_excel(), "{formula}");
+        }
+        for formula in ["=B1*2", "=[1]Sheet1!A1", "=SUM(B1:B2 B2:B3)"] {
+            let model = opened_with(&[formula]);
+            assert!(!model.leaves_formulas_to_excel(), "{formula}");
+        }
+    }
+
+    #[test]
+    fn formulas_excel_may_not_know_are_not_left_to_it() {
+        let several = "=SUM(Sheet1:Sheet2!B1)";
+        for formula in [
+            "=MYADDIN(1)",
+            "=Added",
+            "=_xll.MYADDIN(1)",
+            "=RTD(\"server\",,\"topic\")",
+            "=SUM(B1:B2 B2:B3)+MYADDIN(1)",
+        ] {
+            assert!(!opened_with(&[formula]).leaves_formulas_to_excel());
+            let model = opened_with(&[formula, several]);
+            assert!(!model.leaves_formulas_to_excel(), "{formula}");
+        }
+        // Typed here, it keeps no value that could be lost.
+        let mut model = opened_with(&[several]);
+        model
+            .set_user_input(0, 2, 1, "=MYADDIN(1)".to_string())
+            .unwrap();
+        model.evaluate();
+        assert!(model.leaves_formulas_to_excel());
     }
 
     #[test]
