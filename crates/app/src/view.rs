@@ -195,6 +195,8 @@ mod remove_duplicates_warning;
 mod rotation;
 #[cfg(test)]
 mod rotation_paths;
+#[cfg(test)]
+mod rules_notice_paths;
 mod save_flow;
 #[cfg(test)]
 mod save_session_paths;
