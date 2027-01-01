@@ -892,6 +892,8 @@ impl Model<'_> {
             cf_sheet.remove_results(at);
             cf_sheet.runs[at].blanks = Vec::new();
         }
+        cf_sheet.runs[at].results.give_places_back();
+        cf_sheet.index.give_places_back();
         self.cf_room.take(cf_sheet.bytes_with(at));
         fits
     }

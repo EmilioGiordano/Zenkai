@@ -1979,7 +1979,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   lists that hold the results (`src/cf_results.rs`), of the index of their cells, once for all the
   rules of a sheet, and of the areas of the rules that format blanks, and what is known of each rule,
   which is never refused, as the file bounds it. Results go to their place as they are found, so
-  evaluating a rule keeps no second copy of them. An edit that passes the limit evaluates every
+  evaluating a rule keeps no second copy of them, and a table or list that lost many gives its room
+  back. An edit that passes the limit evaluates every
   rule again to tell which to leave out, as does one after which a rule of an earlier sheet may take
   the place of those of a later one, and one that gives room back tries the first rule left out
   again: at once for a short rule, after more changed cells or at the next whole pass for a long one.

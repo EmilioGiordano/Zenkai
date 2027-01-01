@@ -46,6 +46,14 @@ pub(crate) fn growth_with<L>(cells: &HashMap<(i32, i32), L>, cell: (i32, i32)) -
     }
 }
 
+/// Gives back the places of a table that lost many of its entries, as it is counted by the ones it
+/// has. It may keep up to twice those places, so that moving the rest costs less than what was lost.
+pub(crate) fn give_places_back<L>(cells: &mut HashMap<(i32, i32), L>) {
+    if table_places(cells.capacity()) > 2 * table_places(cells.len()) {
+        cells.shrink_to_fit();
+    }
+}
+
 /// What a list of `places` takes.
 pub(crate) fn list_bytes<T>(places: usize) -> usize {
     match places {
@@ -121,6 +129,10 @@ impl CfResults {
         let texts = results.iter().map(|(result, _)| text_bytes(result));
         self.listed -= given_bytes(results.len()) + texts.sum::<usize>();
         true
+    }
+
+    pub(crate) fn give_places_back(&mut self) {
+        give_places_back(&mut self.cells);
     }
 
     pub(crate) fn get(&self, cell: (i32, i32)) -> Option<&Vec<Given>> {

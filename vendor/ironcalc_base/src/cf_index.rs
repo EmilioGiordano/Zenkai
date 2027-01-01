@@ -7,7 +7,7 @@ use std::mem::size_of;
 use crate::cf_parts::{Parts, FORMAT_PARTS};
 #[cfg(test)]
 use crate::cf_results::allocated_cells_bytes;
-use crate::cf_results::{cells_bytes, growth_with, list_bytes, list_places};
+use crate::cf_results::{cells_bytes, give_places_back, growth_with, list_bytes, list_places};
 use crate::cf_runs::{bounding_box, inside, Rect};
 
 // Splitting fewer areas than this saves no check worth the box it needs.
@@ -48,10 +48,17 @@ impl CfIndex {
             self.listed -= runs_bytes(runs);
             runs.remove(at);
             self.listed += runs_bytes(runs);
+            if runs.capacity() > 2 * list_places(runs.len()) {
+                runs.shrink_to(list_places(runs.len()));
+            }
         }
         if runs.is_empty() {
             entry.remove();
         }
+    }
+
+    pub(crate) fn give_places_back(&mut self) {
+        give_places_back(&mut self.cells);
     }
 
     pub(crate) fn growth_with(&self, cell: (i32, i32)) -> usize {

@@ -134,6 +134,48 @@ fn ten_rules_over_the_same_cells_take_less_than_ten_times_what_one_does() {
 }
 
 #[test]
+fn results_given_back_do_not_keep_their_memory() {
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+    for _ in 0..40 {
+        let positive = cell_is(ValueOperator::GreaterThan, "$C$1", None);
+        model
+            .add_conditional_formatting(0, "A1:A1000", positive)
+            .unwrap();
+    }
+    for range in ["A1:A1000", "B1:B1000"] {
+        let positive = cell_is(ValueOperator::GreaterThan, "0", None);
+        model
+            .add_conditional_formatting(0, range, positive)
+            .unwrap();
+    }
+    let counted_and_allocated = |model: &UserModel| {
+        let (counted, allocated) = model.get_model().cf_counted_and_allocated_bytes();
+        assert!(allocated >= counted);
+        assert!(allocated <= 2 * counted, "{allocated} for {counted}");
+        counted
+    };
+    let fill = |column: i32, rows: i32, input: &str| {
+        let inputs = (1..=rows).map(|row| (row, column, input.to_string()));
+        inputs.collect::<Vec<_>>()
+    };
+    for column in 1..=2 {
+        model.set_user_inputs(0, fill(column, 1000, "1")).unwrap();
+    }
+    let all = counted_and_allocated(&model);
+    // Forty rules give nothing more, in the cells where two go on.
+    model.set_user_input(0, 1, 3, "1").unwrap();
+    assert!(counted_and_allocated(&model) < all / 10);
+    for (column, rows) in [(1, 990), (2, 700), (2, 999), (1, 1000), (2, 1000)] {
+        model.set_user_inputs(0, fill(column, rows, "0")).unwrap();
+        counted_and_allocated(&model);
+        assert_eq!(
+            model.get_model().last_recalculation(),
+            Recalculation::Incremental
+        );
+    }
+}
+
+#[test]
 fn past_the_limit_the_rules_of_lowest_priority_are_left_out_whole() {
     for seed in 0..4 {
         let workbook = model_without_circles(seed).to_bytes();
