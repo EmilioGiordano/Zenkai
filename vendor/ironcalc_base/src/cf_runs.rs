@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use crate::{
@@ -703,10 +704,13 @@ impl Model<'_> {
     fn keep_cf_results(&mut self, cf_sheet: &mut CfSheet, at: usize) {
         let run = &mut cf_sheet.runs[at];
         for (row, column, result, stop_if_true) in std::mem::take(&mut self.cf_sink) {
-            run.results
-                .entry((row, column))
-                .or_default()
-                .push((result, stop_if_true));
+            match run.results.entry((row, column)) {
+                Entry::Occupied(mut results) => results.get_mut().push((result, stop_if_true)),
+                // Almost every cell gets one result, and a list that grows starts with four places.
+                Entry::Vacant(place) => {
+                    place.insert(vec![(result, stop_if_true)]);
+                }
+            }
             cf_sheet.index.add((row, column), at as u32);
         }
     }
