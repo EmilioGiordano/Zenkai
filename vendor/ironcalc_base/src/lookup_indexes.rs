@@ -7,7 +7,7 @@ use crate::{
     expressions::types::CellReferenceIndex,
     functions::util::{has_wildcards, LookupKey},
     model::Model,
-    spill_writes::SpillWrite,
+    spill_writes::{SpillWrite, MAX_COMPARED},
     types::Cell,
 };
 
@@ -21,9 +21,6 @@ const ENTRY_BYTES: usize = (size_of::<LookupKey>() + size_of::<Span>() + 1) * 8 
 // What remembering a vector costs, with its place among the indexes.
 const VECTOR_BYTES: usize =
     (2 * size_of::<Vector>() + size_of::<Kept>() + size_of::<Index>() + 2) * 8 / 7;
-// Each spill is compared with every index, a few nanoseconds each, so this many cost about
-// what evaluating a formula that spills does. Past it a spill drops them all.
-const MAX_COMPARED: usize = 4096;
 
 /// A single row or column of cells searched by a lookup function.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -355,12 +352,10 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{
-        LookupIndexes, SearchFrom, Vector, Wildcards, ENTRY_BYTES, MAX_COMPARED, VECTOR_BYTES,
-    };
+    use super::{LookupIndexes, SearchFrom, Vector, Wildcards, ENTRY_BYTES, VECTOR_BYTES};
     use crate::calc_result::CalcResult;
     use crate::expressions::types::CellReferenceIndex;
-    use crate::spill_writes::SpillWrite;
+    use crate::spill_writes::{SpillWrite, MAX_COMPARED};
     use crate::test::util::new_empty_model;
     use crate::Model;
 

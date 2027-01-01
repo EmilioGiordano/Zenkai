@@ -12,7 +12,7 @@ use crate::{
     functions::util::{criterion_keys, value_keys, MatchKey},
     locale::Locale,
     model::{CellState, Model},
-    spill_writes::SpillWrite,
+    spill_writes::{SpillWrite, MAX_COMPARED},
     types::{Cell, DateSystem},
 };
 
@@ -317,6 +317,10 @@ impl CriteriaRanges {
         }
         let kept = &self.kept;
         self.indexes.retain(|area, _| kept.contains_key(area));
+        if self.totals.len() > MAX_COMPARED {
+            self.totals = HashMap::new();
+            return;
+        }
         self.totals
             .retain(|key, _| key.areas().all(|area| kept.contains_key(&area)));
     }
@@ -550,7 +554,7 @@ mod tests {
     use crate::expressions::types::CellReferenceIndex;
     use crate::functions::util::MatchKey;
     use crate::locale::get_locale;
-    use crate::spill_writes::SpillWrite;
+    use crate::spill_writes::{SpillWrite, MAX_COMPARED};
     use crate::test::util::new_empty_model;
     use crate::types::DateSystem;
 
@@ -764,6 +768,31 @@ mod tests {
         let kept = values.kept.as_deref().unwrap();
         let filled = kept.iter().filter(|slot| slot.get().is_some()).count();
         assert_eq!(filled, 10);
+    }
+
+    #[test]
+    fn a_spill_that_drops_an_area_is_compared_with_a_bounded_number_of_totals() {
+        let cell = CellReferenceIndex {
+            sheet: 0,
+            row: 1,
+            column: 9,
+        };
+        for (count, left) in [(MAX_COMPARED, MAX_COMPARED), (MAX_COMPARED + 1, 0)] {
+            let mut model = new_empty_model();
+            model.criteria_ranges = reading(KEPT_BYTES);
+            let [beside, reached] = [1, 4].map(|column| model.area_values(0, 1, column, 1024, 1));
+            let cases = std::slice::from_ref(&beside);
+            for number in (0_i32..).take(count) {
+                let criteria = [CalcResult::Number(f64::from(number))];
+                let key = TotalKey::new(cases, &criteria, None).unwrap();
+                model.keep_total(key, cases, None, ExactSum::default(), 0, cell);
+            }
+            assert_eq!(model.criteria_ranges.totals.len(), count);
+            model.criteria_ranges.forget_reached(&spill_into_d5());
+            assert!(!model.criteria_ranges.holds(&reached));
+            assert!(model.criteria_ranges.holds(&beside));
+            assert_eq!(model.criteria_ranges.totals.len(), left);
+        }
     }
 
     // Keeps the count of A1:A1024 within `bytes`; returns the budget left over after the

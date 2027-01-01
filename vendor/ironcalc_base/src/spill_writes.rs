@@ -1,5 +1,9 @@
 use crate::{cell_areas::CellArea, expressions::types::CellReferenceIndex, model::Model};
 
+/// The most indexes, and the most totals, that a spill is compared with, a few nanoseconds each:
+/// this many cost about what evaluating a formula that spills does. Past it the spill drops them all.
+pub(crate) const MAX_COMPARED: usize = 4096;
+
 /// The cells an array formula writes or clears around its anchor, the first cell of `area`. The
 /// anchor is left out: as the cell of any formula, its value is read only once it is final.
 #[derive(Clone, Copy)]

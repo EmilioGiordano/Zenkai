@@ -2495,10 +2495,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - A spill drops only the lookup indexes and the kept criteria ranges, with their indexes and totals,
   that hold a cell it writes or clears besides its anchor, instead of all of them, and an array of one
   cell drops none (`src/spill_writes.rs`, `src/lookup_indexes.rs`, `src/criteria_ranges.rs`,
-  `src/criteria_totals.rs`, the hooks in `src/model.rs`). Past 4,096 lookup indexes it drops them all,
-  which bounds the work of each spill. What a call still holds of a dropped range makes no index and
-  no total. The totals of SUM and the functions like it are still all dropped, and no total passes to
-  the next evaluation after a spill. Needs the lookup index, criteria ranges, criteria totals,
+  `src/criteria_totals.rs`, the hooks in `src/model.rs`). Past 4,096 lookup indexes, or totals when
+  it drops a range, it drops them all, which bounds the work of each spill. What a call still holds
+  of a dropped range makes no index and no total. The totals of SUM and the functions like it are
+  still all dropped, and no total passes to the next evaluation after a spill. Needs the lookup index, criteria ranges, criteria totals,
   criteria index and range totals patches above. Tests: `src/test/test_indexes_over_spills.rs` (every
   answer against a model that keeps nothing, and how many indexes are built), `src/spill_writes.rs`,
   `src/lookup_indexes.rs` and `src/criteria_ranges.rs`.
