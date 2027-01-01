@@ -220,17 +220,19 @@ fn is_cell_name(text: &str) -> bool {
 
 fn range_of_size(row: i32, column: i32, (width, height): (i32, i32)) -> Option<String> {
     let first = cell_name(row, column)?;
+    if (width, height) == (1, 1) {
+        return Some(first);
+    }
     let last = cell_name(row + height - 1, column + width - 1)?;
     Some(format!("{first}:{last}"))
 }
 
-// None for a single cell: whether Excel writes it as `C5` or as `C5:C5` is not known.
 fn size_of_range(range: &str, row: i32, column: i32) -> Option<(i32, i32)> {
-    let (_, last) = range.split_once(':')?;
+    let last = range.split_once(':').map_or(range, |(_, last)| last);
     let last = parse_reference_a1(last)?;
     let size = (last.column - column + 1, last.row - row + 1);
-    let has_cells = size.0 > 0 && size.1 > 0 && size != (1, 1);
-    (has_cells && range_of_size(row, column, size)? == range).then_some(size)
+    let is_forward = size.0 > 0 && size.1 > 0;
+    (is_forward && range_of_size(row, column, size)? == range).then_some(size)
 }
 
 #[cfg(test)]
@@ -270,11 +272,11 @@ mod tests {
     #[test]
     fn the_attributes_are_written_as_they_were_read() {
         let by_row = [("ca", "true"), ("r1", "AB7"), ("dtr", "1")];
-        let by_row = [by_row.as_slice(), &[("ref", "S2:T2"), ("t", "dataTable")]].concat();
+        let by_row = [by_row.as_slice(), &[("ref", "S2"), ("t", "dataTable")]].concat();
         for (attributes, size, formula) in [
             (TWO_INPUTS.to_vec(), (2, 3), "TABLE(Q1,Q2)"),
             (ONE_INPUT.to_vec(), (1, 3), "TABLE(,Q1)"),
-            (by_row, (2, 1), "TABLE(AB7,)"),
+            (by_row, (1, 1), "TABLE(AB7,)"),
         ] {
             let read = DataTable::read(attributes.iter().copied(), 2, 19).unwrap();
             assert_eq!((read.size, read.formula.as_str()), (size, formula));
@@ -293,7 +295,6 @@ mod tests {
         for (name, value) in [
             ("t", "array"),
             ("ref", "S2:$T$4"),
-            ("ref", "S2"),
             ("ref", "S2:S2"),
             ("ref", "S3:T4"),
             ("ref", "S2:R4"),
