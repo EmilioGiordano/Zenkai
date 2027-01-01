@@ -162,6 +162,15 @@ pub(crate) struct TakenOut {
     held: BTreeSet<Unsupported>,
 }
 
+// Note parts created by Zenkai for a sheet whose `Carried` does not name the file's own parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AllocatedNotes {
+    pub(crate) comments: String,
+    pub(crate) drawing: String,
+    pub(crate) drawing_rel_id: String,
+    pub(crate) comments_rel_id: String,
+}
+
 // What a save knows about the file it writes before the rename gives it a stamp.
 #[derive(Clone, Debug)]
 pub(crate) struct Contents {
@@ -197,6 +206,9 @@ pub(crate) struct Contents {
     pub(crate) table_digests: HashMap<String, u64>,
     // For sheets whose `.rels` was pruned, the table relationship IDs still present in it.
     pub(crate) kept_table_rels: Vec<Option<BTreeSet<String>>>,
+    // By position, as `worksheets`: note parts written for sheets whose carried notes did not
+    // come from those parts of the file on disk.
+    pub(crate) allocated_notes: Vec<Option<AllocatedNotes>>,
     // The losses `Carried` counted when the file was written: it lacks those, and only
     // later ones are still in it.
     pub(crate) losses_through: u64,
@@ -312,6 +324,7 @@ impl Contents {
             held: self.held.arranged(origins),
             remains: arranged(&self.remains, origins, Remains::Nothing),
             kept_table_rels: arranged(&self.kept_table_rels, origins, None),
+            allocated_notes: arranged(&self.allocated_notes, origins, None),
             refused_by_excel: arranged(&self.refused_by_excel, origins, false),
             stored_errors: arranged(
                 &self.stored_errors,
@@ -401,6 +414,30 @@ impl Contents {
                 .map(|(number, item)| (number, item.into()));
             Arc::make_mut(&mut file.taken).extend(items);
         }
+    }
+
+    pub(crate) fn record_allocated_notes(&mut self, added: Vec<(String, AllocatedNotes)>) {
+        for (sheet_part, alloc) in added {
+            if let Some(index) = self
+                .worksheets
+                .iter()
+                .position(|part| part.eq_ignore_ascii_case(&sheet_part))
+            {
+                self.held.note_parts_added(index, &alloc.drawing);
+                if let Some(slot) = self.allocated_notes.get_mut(index) {
+                    *slot = Some(alloc);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn set_allocated_notes(&mut self, allocated: Vec<Option<AllocatedNotes>>) {
+        for (index, alloc) in allocated.iter().enumerate() {
+            if let Some(alloc) = alloc {
+                self.held.note_parts_added(index, &alloc.drawing);
+            }
+        }
+        self.allocated_notes = allocated;
     }
 
     // For the sheets in `parts`, whose zoom could not be written over that of `file`.
@@ -863,6 +900,7 @@ pub(crate) fn opened(
                 sheet_names: sheet_names(data.book),
                 sheet_states: sheet_states(data.book),
                 kept_table_rels: vec![None; layout.worksheets.len()],
+                allocated_notes: vec![None; layout.worksheets.len()],
                 table_digests: carried.table_digests(),
                 worksheets: layout.worksheets,
                 strings,

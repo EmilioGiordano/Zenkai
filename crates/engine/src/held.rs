@@ -238,6 +238,14 @@ impl Held {
         self
     }
 
+    pub(crate) fn note_parts_added(&mut self, index: usize, drawing: &str) {
+        if let Some(owned) = self.sheets.get_mut(index) {
+            owned.linked.extend(OF_NOTES);
+        }
+        self.book.extend(OF_NOTES);
+        self.image_parts.insert(drawing.to_ascii_lowercase());
+    }
+
     pub(crate) fn in_other_parts(&self, kind: Unsupported) -> bool {
         self.book.contains(&kind)
     }
