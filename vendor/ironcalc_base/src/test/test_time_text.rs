@@ -107,6 +107,14 @@ fn value_reads_a_date_with_a_time_and_money_as_the_locale_writes_them() {
 }
 
 #[test]
+fn value_does_not_take_a_point_for_the_decimal_mark_of_a_locale_with_a_comma() {
+    let mut model = Model::new_empty("model", "de", "UTC", "en").unwrap();
+    assert_eq!(value_of(&mut model, "=VALUE(\"1,5\")*2"), "3");
+    let same = value_of(&mut model, "=VALUE(\"1.5\")=VALUE(\"1,5\")");
+    assert_ne!(same, "TRUE");
+}
+
+#[test]
 fn a_comparison_and_a_criterion_keep_a_time_as_they_read_it() {
     let mut model = with_text("12:30");
     model._set("A2", "=12.5/24");
