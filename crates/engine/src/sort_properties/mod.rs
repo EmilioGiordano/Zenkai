@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod formulas;
+mod hidden_rows;
 mod landed_formula;
 mod limits;
 mod order;
