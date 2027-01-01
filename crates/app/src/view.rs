@@ -223,6 +223,8 @@ mod sheet_zoom_paths;
 mod size_dialog;
 #[cfg(test)]
 mod sort_hidden_paths;
+#[cfg(test)]
+mod sort_selection_paths;
 mod sort_warning;
 #[cfg(test)]
 mod sort_warning_paths;
@@ -3873,22 +3875,24 @@ impl Workspace {
         }
     }
 
-    // With a single cell selected, Excel sorts its current region.
+    // With a single cell selected, Excel sorts its current region, leaves the cell selected and
+    // scrolls back to it when it is out of view.
     fn sort(&mut self, descending: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        // Taken before the region is selected, which moves the active cell to its corner.
         let key = self.grid.read(cx).selection().active.col;
         let Some(range) = self.single_area(cx) else {
             return;
         };
         if range.cell_count() == 1 {
-            self.select_current_region_then(
+            self.find_current_region_then(
                 window,
                 cx,
                 sort_verdict,
                 move |this, region, window, cx| {
+                    // First, as the edit keeps the rows in view to draw them while it runs.
+                    this.grid.update(cx, |grid, cx| grid.scroll_to_active(cx));
                     this.sort_range(sheet, region, key, descending, window, cx)
                 },
             );
@@ -5182,7 +5186,10 @@ impl Render for Workspace {
                 this.style(StyleChange::Borders(BorderPreset::None), window, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectCurrentRegion, window, cx| {
-                this.select_current_region_then(window, cx, any_time, |_, _, _, _| {});
+                this.find_current_region_then(window, cx, any_time, |this, region, _, cx| {
+                    this.grid
+                        .update(cx, |grid, cx| grid.select(region.start, region.end, cx));
+                });
             }))
             // The palette is a sibling of the grid, so its commands reach the workspace, not the grid.
             .on_action(cx.listener(|this, _: &ScrollToActive, _, cx| {
