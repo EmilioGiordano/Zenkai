@@ -711,7 +711,7 @@ impl<'a> Model<'a> {
         };
         // In i64: an i32 product overflows for a long text, and would let its result past
         // the limit.
-        let text_len = text.len() as i64;
+        let text_len = text_length(&text) as i64;
 
         // We normally don't follow Excel's sometimes archaic size's restrictions
         // But this might be a security issue
@@ -789,7 +789,7 @@ impl<'a> Model<'a> {
                 message: "instance_num must be <> 0".to_string(),
             };
         }
-        if delimiter.len() > text.len() {
+        if text_length(&delimiter) > text_length(&text) {
             // so this is fun(!)
             // if the function was provided with two arguments is a #VALUE!
             // if it had more is a #N/A (irrespective of their values)
@@ -894,7 +894,7 @@ impl<'a> Model<'a> {
                 message: "instance_num must be <> 0".to_string(),
             };
         }
-        if delimiter.len() > text.len() {
+        if text_length(&delimiter) > text_length(&text) {
             // so this is fun(!)
             // if the function was provided with two arguments is a #VALUE!
             // if it had more is a #N/A (irrespective of their values)
