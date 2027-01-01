@@ -4,6 +4,7 @@ use roxmltree::Node;
 use zenkai_types::{
     CellPos, ColIdx, LineAxis, LineChange, LineOp, MAX_COLS, MAX_ROWS, Range, RowIdx,
 };
+use zenkai_xlsx_reader::decode_xlsx_escapes;
 use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
 
 use crate::table_formula::{RowAnchor, shift_formula};
@@ -31,6 +32,11 @@ pub(crate) fn parse_table_range(text: &str) -> Option<Range> {
     Range::parse_a1(text.trim())
 }
 
+// As its header cell holds it: the part writes a line break as `_x000a_`.
+pub(crate) fn column_name(column: Node<'_, '_>) -> Option<String> {
+    Some(decode_xlsx_escapes(column.attribute("name")?).into_owned())
+}
+
 pub(crate) fn parse_table(xml: &str) -> Option<ParsedTable> {
     let doc = roxmltree::Document::parse(xml).ok()?;
     let root = doc.root_element();
@@ -56,7 +62,7 @@ pub(crate) fn parse_table(xml: &str) -> Option<ParsedTable> {
     let cols_node = root.children().find(|n| is_main(*n, "tableColumns"))?;
     let mut columns = Vec::new();
     for col in cols_node.children().filter(|n| is_main(*n, "tableColumn")) {
-        columns.push(col.attribute("name")?.to_string());
+        columns.push(column_name(col)?);
     }
     if columns.len() != usize::from(range.cols()) {
         return None;
