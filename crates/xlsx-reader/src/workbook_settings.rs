@@ -2,7 +2,6 @@ use roxmltree::{Attribute, Document, Node};
 
 use crate::ReadError;
 use crate::base::{MAIN_NAMESPACE, tag_prefix};
-use crate::external_links::OFFICE_RELATIONSHIPS;
 use crate::splice::escaped;
 
 const COMPATIBILITY: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
@@ -106,14 +105,16 @@ enum Extensions {
 struct Room(usize);
 
 impl Room {
+    fn fits(&self, length: usize) -> bool {
+        length <= self.0
+    }
+
     fn takes(&mut self, text: &str) -> bool {
-        match self.0.checked_sub(text.len()) {
-            Some(left) => {
-                self.0 = left;
-                true
-            }
-            None => false,
+        let fits = self.fits(text.len());
+        if fits {
+            self.0 -= text.len();
         }
+        fits
     }
 }
 
@@ -270,6 +271,9 @@ fn skippable_namespaces<'a>(root: Node<'a, '_>, room: &mut Room) -> (String, Vec
         let Some(namespace) = root.lookup_namespace_uri(Some(prefix)) else {
             continue;
         };
+        if !room.fits(namespace.len()) {
+            break;
+        }
         let written = declaration((prefix, namespace));
         if !room.takes(&written) {
             break;
@@ -303,6 +307,9 @@ fn attributes(
 ) -> String {
     let mut text = String::new();
     for attribute in node.attributes() {
+        if !room.fits(attribute.name().len() + attribute.value().len()) {
+            continue;
+        }
         let prefix = skippable
             .iter()
             .find(|(_, namespace)| attribute.namespace() == Some(*namespace))
@@ -359,20 +366,23 @@ fn extensions(
         .flat_map(|list| list.children())
         .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "ext")))
     {
-        match whole_extension(extension, skippable) {
-            Some(text) if room.takes(&text) => kept.push_str(&text),
-            // The ones after it are not even written out, as there may be many.
-            Some(_) => {
+        if is_bound_to_its_file(extension) {
+            let mut elements = extension.children().filter(Node::is_element);
+            if elements.any(|node| !REPORTED_BY_PARTS.contains(&node.tag_name().name())) {
                 lost = Extensions::SomeLost;
-                break;
             }
-            None => {
-                let mut elements = extension.children().filter(Node::is_element);
-                if elements.any(|node| !REPORTED_BY_PARTS.contains(&node.tag_name().name())) {
-                    lost = Extensions::SomeLost;
-                }
-            }
+            continue;
         }
+        let written = room
+            .fits(extension.range().len())
+            .then(|| written_extension(extension, skippable))
+            .filter(|text| room.takes(text));
+        // The ones after it are not even written out, as there may be many.
+        let Some(text) = written else {
+            lost = Extensions::SomeLost;
+            break;
+        };
+        kept.push_str(&text);
     }
     match kept.is_empty() {
         true => (kept, lost),
@@ -380,11 +390,9 @@ fn extensions(
     }
 }
 
-// None for one that means nothing away from its file.
-fn whole_extension(extension: Node<'_, '_>, skippable: &[Declared<'_>]) -> Option<String> {
+// Whether it would say something else, or nothing, in another file.
+fn is_bound_to_its_file(extension: Node<'_, '_>) -> bool {
     let text = extension.document().input_text();
-    let uri = extension.attribute("uri")?;
-    let inside = || extension.descendants().skip(1);
     // A name without a prefix is of the main namespace in the part the engine writes.
     let is_main = extension.default_namespace() == Some(MAIN_NAMESPACE);
     let is_bound = |node: Node<'_, '_>| {
@@ -392,33 +400,35 @@ fn whole_extension(extension: Node<'_, '_>, skippable: &[Declared<'_>]) -> Optio
         let takes_outer = node.default_namespace() == extension.default_namespace();
         points_elsewhere(node) || (is_unnamed && takes_outer && !is_main)
     };
-    if extension.attributes().len() > 1 || inside().any(is_bound) {
-        return None;
-    }
-    let namespaces: String = extension
-        .namespaces()
-        .filter_map(|namespace| Some((namespace.name()?, namespace.uri())))
-        .filter(|declared| {
-            declared.0 != "xml"
-                && *declared != ("r", OFFICE_RELATIONSHIPS)
-                && !skippable.contains(declared)
-        })
-        .map(declaration)
-        .collect();
+    let has_uri_alone = extension.attributes().len() == 1 && extension.has_attribute("uri");
+    !has_uri_alone || extension.descendants().skip(1).any(is_bound)
+}
+
+fn written_extension(extension: Node<'_, '_>, skippable: &[Declared<'_>]) -> String {
+    let text = extension.document().input_text();
+    let uri = extension.attribute("uri").unwrap_or_default();
     let elements: String = extension
         .children()
         .filter(Node::is_element)
         .map(|node| &text[node.range()])
         .collect();
-    Some(format!(
-        "<ext uri=\"{}\"{namespaces}>{elements}</ext>",
-        escaped(uri)
-    ))
+    // An open refuses an element with too many attributes around it, so only the prefixes the
+    // text can use are declared: in a name, or in a list as the one of mc:Ignorable.
+    let namespaces: String = extension
+        .namespaces()
+        .filter_map(|namespace| Some((namespace.name()?, namespace.uri())))
+        .filter(|declared| {
+            declared.0 != "xml" && !skippable.contains(declared) && elements.contains(declared.0)
+        })
+        .map(declaration)
+        .collect();
+    format!("<ext uri=\"{}\"{namespaces}>{elements}</ext>", escaped(uri))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::external_links::OFFICE_RELATIONSHIPS;
 
     const WRITTEN: &str = r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="0"/></bookViews><sheets/><calcPr/></workbook>"#;
 
@@ -441,9 +451,21 @@ mod tests {
         );
         assert_eq!(
             written_after_names(&source),
-            format!(
-                r#"<extLst><ext uri="1" xmlns:x="{MAIN_NAMESPACE}" xmlns:n="urn:n&amp;m"><n:on a="1"/></ext></extLst>"#
-            )
+            format!(r#"<extLst><ext uri="1" xmlns:n="urn:n&amp;m"><n:on a="1"/></ext></extLst>"#)
+        );
+    }
+
+    #[test]
+    fn a_prefix_that_an_extension_does_not_use_is_not_declared_again() {
+        let unused: String = (0..200)
+            .map(|n| format!(r#" xmlns:unused{n}="urn:{n}""#))
+            .collect();
+        let source = format!(
+            r#"<workbook xmlns="{MAIN_NAMESPACE}" xmlns:mc="{COMPATIBILITY}" xmlns:n="urn:n"{unused}><extLst><ext uri="1"><n:on a="1"/></ext></extLst></workbook>"#
+        );
+        assert_eq!(
+            written_after_names(&source),
+            r#"<extLst><ext uri="1" xmlns:n="urn:n"><n:on a="1"/></ext></extLst>"#
         );
     }
 
