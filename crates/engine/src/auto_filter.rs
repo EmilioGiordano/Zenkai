@@ -555,12 +555,9 @@ impl Workbook {
         Ok(written)
     }
 
-    // Excel refuses to paste over rows a filter hides: they would land in the hidden rows.
-    pub(crate) fn check_paste_rows(
-        &self,
-        sheet: SheetId,
-        target: Range,
-    ) -> Result<(), EngineError> {
+    // Excel writes over the rows a filter hides and says nothing. Refused here on purpose: nobody
+    // would see what those rows lose.
+    pub fn check_paste_rows(&self, sheet: SheetId, target: Range) -> Result<(), EngineError> {
         let Some(span) = self.skipped_span(sheet, target)? else {
             return Ok(());
         };

@@ -479,8 +479,7 @@ impl InternalClip {
     }
 
     // The values shown in the copied cells, with no formula and no format, as Paste Values.
-    // Returns the areas it cleared past them: the rest of whole lines, which is blank, around the
-    // rows a filter hides.
+    // Returns the areas it cleared past them: the rest of whole lines, which is blank.
     pub fn paste_values(
         &self,
         workbook: &mut Workbook,
@@ -498,13 +497,16 @@ impl InternalClip {
             clipboard::enter_values(workbook, sheet, origin, rows)?;
             return Ok(blank);
         }
+        blank
+            .iter()
+            .try_for_each(|range| workbook.check_paste_rows(sheet, *range))?;
         workbook.as_one_undo_step_or_nothing(|workbook| {
             clipboard::enter_values(workbook, sheet, origin, rows)?;
             blank
                 .iter()
                 .try_for_each(|range| workbook.clear(sheet, *range))
         })?;
-        workbook.areas_around_skipped(sheet, &blank)
+        Ok(blank)
     }
 
     // Where the cells of whole lines past the values land from `origin`; nowhere if the lines do
