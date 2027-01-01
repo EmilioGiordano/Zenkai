@@ -48,6 +48,7 @@ impl Workspace {
                 self.fill_series,
                 FillSeriesSession::Entry(_) | FillSeriesSession::Warning(_)
             )
+            || self.note_editor_has_dialog()
     }
 
     fn the_csv_preview_is_open(&self) -> bool {
@@ -70,7 +71,8 @@ impl Workspace {
             ToggleShrinkToFit, RotateCCW, RotateCW, RotateVerticalText, RotateUp, RotateDown,
             FormatGeneral, FormatNumber, FormatCurrency, FormatPercent, FormatDate,
             IncreaseDecimal, DecreaseDecimal, BordersAll, BordersOutside, BorderBottom,
-            BordersNone, ClearFormats, ClearAll, DeleteNote, InsertRows, DeleteRows, InsertColumns,
+            BordersNone, ClearFormats, ClearAll, EditNote, DeleteNote,
+            InsertRows, DeleteRows, InsertColumns,
             DeleteColumns, InsertSelection, DeleteSelection, HideRows, UnhideRows, HideColumns,
             UnhideColumns, AutoFitRowHeight, AutoFitColumnWidth, FillDown, FillRight,
             FillDownToData, AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax,

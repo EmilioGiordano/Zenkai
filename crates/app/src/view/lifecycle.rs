@@ -453,7 +453,9 @@ impl Workspace {
             return;
         }
         // Nobody would see the notice of a refused text, so the text stops the close.
-        if !self.commit_open_edit(window, cx) && self.can_enter_text() {
+        if !self.commit_open_edit(window, cx)
+            && (self.can_enter_text() || self.note_editor.is_some())
+        {
             window.activate_window();
             return;
         }

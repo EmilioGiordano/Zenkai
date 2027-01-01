@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use zenkai_i18n::t;
@@ -15,13 +16,108 @@ pub const FONT_SIZE: f32 = 13.0;
 pub const LINE_HEIGHT: f32 = 19.0;
 const MAX_LINES: usize = 12;
 pub const MAX_BODY_HEIGHT: f32 = LINE_HEIGHT * MAX_LINES as f32;
+pub const MAX_EDITOR_LINES: usize = MAX_LINES;
 pub const AUTHOR_FONT_SIZE: f32 = 12.0;
 pub const AUTHOR_LINE_HEIGHT: f32 = 18.0;
+pub const HINT_FONT_SIZE: f32 = 11.0;
+pub const HINT_LINE_HEIGHT: f32 = 16.0;
+pub const HINT_GAP: f32 = 4.0;
 pub const PADDING_X: f32 = 12.0;
 pub const PADDING_Y: f32 = 9.0;
 pub const BORDER: f32 = 1.0;
 pub const RADIUS: f32 = 8.0;
 pub const MAX_DESCRIPTION_CHARS: usize = 1_000;
+pub const MAX_NOTE_UTF16: usize = 32_767;
+
+pub fn find_active_note(
+    notes: &[CellNote],
+    active: CellPos,
+    merge: Option<Range>,
+) -> Option<&CellNote> {
+    match merge {
+        Some(range) => find_note_in_range(notes, range),
+        None => find_note(notes, active),
+    }
+}
+
+pub fn cut_to_utf16_limit(text: &str, max_utf16: usize) -> Option<String> {
+    let mut utf16 = 0;
+    let mut cut_at = None;
+    for (index, ch) in text.char_indices() {
+        let units = ch.len_utf16();
+        if utf16 + units > max_utf16 {
+            cut_at = Some(index);
+            break;
+        }
+        utf16 += units;
+    }
+    cut_at.map(|index| text[..index].to_string())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteFollow {
+    At(CellPos),
+    ChangedMeanwhile {
+        at: CellPos,
+        text: Arc<str>,
+        author: Option<Arc<str>>,
+        styled: bool,
+    },
+    Gone,
+}
+
+fn note_author(note: &CellNote) -> Option<&str> {
+    note.author.as_deref().filter(|author| !author.is_empty())
+}
+
+fn matches_original(note: &CellNote, author: Option<&str>, text: &str) -> bool {
+    note.kind == NoteKind::Note && note.text.as_ref() == text && note_author(note) == author
+}
+
+// Finds the note the editor opened on in the refreshed list: first at the cell the
+// document's move log points to, else by its original author and text.
+pub fn relocate_note(
+    notes: &[CellNote],
+    current: CellPos,
+    moved: Option<CellPos>,
+    original_author: Option<&str>,
+    original_text: &str,
+) -> NoteFollow {
+    if let Some(target) = moved {
+        let Some(note) = find_note(notes, target).filter(|note| note.kind == NoteKind::Note) else {
+            return NoteFollow::Gone;
+        };
+        if matches_original(note, original_author, original_text) {
+            return NoteFollow::At(note.at);
+        }
+        return NoteFollow::ChangedMeanwhile {
+            at: note.at,
+            text: Arc::clone(&note.text),
+            author: note.author.clone(),
+            styled: note.styled,
+        };
+    }
+    if let Some(note) = find_note(notes, current)
+        && matches_original(note, original_author, original_text)
+    {
+        return NoteFollow::At(note.at);
+    }
+    if let Some(note) = notes
+        .iter()
+        .find(|note| matches_original(note, original_author, original_text))
+    {
+        return NoteFollow::At(note.at);
+    }
+    if let Some(note) = find_note(notes, current).filter(|note| note.kind == NoteKind::Note) {
+        return NoteFollow::ChangedMeanwhile {
+            at: note.at,
+            text: Arc::clone(&note.text),
+            author: note.author.clone(),
+            styled: note.styled,
+        };
+    }
+    NoteFollow::Gone
+}
 
 pub fn find_note(notes: &[CellNote], pos: CellPos) -> Option<&CellNote> {
     notes
@@ -459,7 +555,8 @@ mod tests {
 
     use super::{
         CardPlacement, EDGE, FADE_IN, GAP, HOVER_DELAY, LEAVE_DELAY, MAX_DESCRIPTION_CHARS,
-        NoteHover, Rect, Side, find_note, find_note_in_range, note_description, place,
+        NoteFollow, NoteHover, Rect, Side, cut_to_utf16_limit, find_note, find_note_in_range,
+        note_description, place, relocate_note,
     };
 
     fn pos(a1: &str) -> CellPos {
@@ -724,6 +821,52 @@ mod tests {
         assert_eq!(
             find_note_in_range(&sorted, Range::parse_a1("B4:F9").unwrap()).map(|n| n.at),
             Some(pos("B4"))
+        );
+    }
+
+    #[test]
+    fn utf16_limit_cuts_without_splitting_surrogate_pairs() {
+        assert_eq!(cut_to_utf16_limit("abc", 3), None);
+        assert_eq!(cut_to_utf16_limit("abcd", 3), Some("abc".to_string()));
+        // A 4-byte emoji takes 2 UTF-16 code units.
+        assert_eq!(cut_to_utf16_limit("a😀b", 3), Some("a😀".to_string()));
+        assert_eq!(cut_to_utf16_limit("a😀b", 2), Some("a".to_string()));
+    }
+
+    #[test]
+    fn relocate_note_follows_moved_cell_sort_fallback_agent_edit_and_delete() {
+        let make = |a1: &str, author: Option<&str>, text: &str| CellNote {
+            at: pos(a1),
+            author: author.map(Arc::from),
+            text: Arc::from(text),
+            kind: NoteKind::Note,
+            styled: false,
+        };
+        let shifted = [make("B4", Some("Alice"), "old")];
+        assert_eq!(
+            relocate_note(&shifted, pos("B2"), Some(pos("B4")), Some("Alice"), "old"),
+            NoteFollow::At(pos("B4"))
+        );
+        // Sort loses exact move mapping, so original author and text locate it.
+        assert_eq!(
+            relocate_note(&shifted, pos("B2"), None, Some("Alice"), "old"),
+            NoteFollow::At(pos("B4"))
+        );
+        // Agent changed the text at the tracked cell.
+        let edited = [make("B2", Some("Alice"), "theirs")];
+        assert_eq!(
+            relocate_note(&edited, pos("B2"), Some(pos("B2")), Some("Alice"), "old"),
+            NoteFollow::ChangedMeanwhile {
+                at: pos("B2"),
+                text: Arc::from("theirs"),
+                author: Some(Arc::from("Alice")),
+                styled: false,
+            }
+        );
+        // Note deleted at tracked cell.
+        assert_eq!(
+            relocate_note(&[], pos("B2"), Some(pos("B2")), Some("Alice"), "old"),
+            NoteFollow::Gone
         );
     }
 }
