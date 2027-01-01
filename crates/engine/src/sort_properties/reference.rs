@@ -1,5 +1,5 @@
-// A sort written apart from the one it checks: where each row goes, by counting the rows that go
-// before it, and what the sheet holds afterwards.
+// A sort written apart from the one it checks: the order of the rows, where each goes, and what
+// the sheet holds afterwards.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -36,12 +36,14 @@ fn ascending(one: &Value, two: &Value) -> Ordering {
     }
 }
 
-fn goes_before(one: &Value, two: &Value, descending: bool) -> bool {
+// Blanks go last either way.
+fn in_order(one: &Value, two: &Value, descending: bool) -> Ordering {
     match (kind(one), kind(two)) {
-        (None, _) => false,
-        (Some(_), None) => true,
-        _ if descending => ascending(one, two) == Ordering::Greater,
-        _ => ascending(one, two) == Ordering::Less,
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        _ if descending => ascending(two, one),
+        _ => ascending(one, two),
     }
 }
 
@@ -76,22 +78,10 @@ pub(super) fn landings(case: &Case, before: &SheetState) -> BTreeMap<i32, i32> {
             .get(&(row, key))
             .map_or(&Value::Nothing, |cell| &cell.value)
     };
-    rows.iter()
-        .map(|row| {
-            let own = value(*row);
-            let earlier = rows
-                .iter()
-                .filter(|other| {
-                    let (other_first, own_first) = (
-                        goes_before(value(**other), own, case.descending),
-                        goes_before(own, value(**other), case.descending),
-                    );
-                    other_first || (!own_first && *other < row)
-                })
-                .count();
-            (*row, rows[earlier])
-        })
-        .collect()
+    let mut sources = rows.clone();
+    sources
+        .sort_by(|one, two| in_order(value(*one), value(*two), case.descending).then(one.cmp(two)));
+    sources.into_iter().zip(rows).collect()
 }
 
 // The cells of the sheet after the sort, the results of its formulas left as they were.
