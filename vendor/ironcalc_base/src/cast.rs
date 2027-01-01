@@ -65,17 +65,18 @@ pub(crate) fn array_node_to_string(node: &ArrayNode) -> Result<String, Error> {
 impl<'a> Model<'a> {
     /// The number a text is worth where one is needed: also a time, or a date with a time.
     pub(crate) fn cast_number(&self, s: &str) -> Option<f64> {
-        self.cast_number_or_date(s).or_else(|| self.time_or_date(s))
+        // Excel takes the spaces after a date or a time here, and in VALUE also those before it.
+        self.cast_number_or_date(s)
+            .or_else(|| self.time_or_date(s.trim_end_matches(' ')))
     }
 
     pub(crate) fn value_of_text(&self, s: &str) -> Option<f64> {
-        self.formatted_number(s).or_else(|| self.time_or_date(s))
+        self.formatted_number(s)
+            .or_else(|| self.time_or_date(s.trim_matches(' ')))
     }
 
-    fn time_or_date(&self, s: &str) -> Option<f64> {
-        // Excel takes the spaces after a date or a time and nothing else around it, where a
-        // criterion takes any.
-        let text = s.trim_end_matches(' ');
+    pub(crate) fn time_or_date(&self, text: &str) -> Option<f64> {
+        // Excel takes no other blank around it, where a criterion takes any.
         if text.trim() != text {
             return None;
         }
