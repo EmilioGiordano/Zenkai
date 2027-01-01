@@ -96,12 +96,13 @@ fn rewrite(path: &Path, change: impl Fn(&str, String) -> String, added: &[(&str,
     std::fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
 }
 
-// A workbook of three sheets whose workbook part has each of `changes`.
+// A workbook of three sheets, open on the first, whose workbook part has each of `changes`.
 fn file_with(dir: &Path, changes: &[(&str, &str)]) -> PathBuf {
     let path = dir.join("book.xlsx");
     let mut book = Workbook::new_empty().unwrap();
     book.add_sheet().unwrap();
     book.add_sheet().unwrap();
+    book.select_sheet(SheetId(0));
     save(&book, &path);
     let change = |name: &str, mut text: String| {
         if name == WORKBOOK_PART {
