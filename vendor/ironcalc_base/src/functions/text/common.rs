@@ -18,7 +18,7 @@ use crate::{
     functions::{
         lift::{ElementError, ElementResult},
         math_and_trigonometry::array_size::check_array_size,
-        text::util::{substitute, text_after, text_before, Case},
+        text::util::{lowered_in_place, substitute, text_after, text_before, Case},
         util::from_wildcard_to_regex,
     },
     model::Model,
@@ -511,13 +511,13 @@ impl<'a> Model<'a> {
             let start = find_start(model, elements.get(2), &text)?;
             if !matches!(&compiled, Some((last, _)) if *last == *wanted) {
                 // SEARCH is case insensitive
-                let pattern = from_wildcard_to_regex(&wanted.to_lowercase(), false).ok();
+                let pattern = from_wildcard_to_regex(&lowered_in_place(&wanted), false).ok();
                 compiled = Some((wanted.into_owned(), pattern));
             }
             let position = compiled
                 .as_ref()
                 .and_then(|(_, pattern)| pattern.as_ref())
-                .and_then(|pattern| search(pattern, &text.to_lowercase(), start));
+                .and_then(|pattern| search(pattern, &lowered_in_place(&text), start));
             found_at(position)
         })
     }

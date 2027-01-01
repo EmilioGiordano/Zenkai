@@ -71,3 +71,15 @@ fn a_letter_that_takes_other_bytes_in_lower_case_moves_no_match() {
         assert_eq!(model._get_text(cell), *text, "{formula}");
     }
 }
+
+#[test]
+fn search_counts_the_letters_of_the_text_and_not_of_its_lower_case() {
+    let mut model = new_empty_model();
+    model._set("A1", "=SEARCH(\"A\",\"İa\")");
+    model._set("A2", "=SEARCH(\"a\",\"İaİA\",3)");
+    model._set("A3", "=SEARCH(\"s?ς\",\"1 SaΣ\")");
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), *"2");
+    assert_eq!(model._get_text("A2"), *"4");
+    assert_eq!(model._get_text("A3"), *"3");
+}
