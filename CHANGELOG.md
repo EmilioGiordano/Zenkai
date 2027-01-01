@@ -278,6 +278,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formatting
 
+- Sheets with very many conditional formatting rules over the same cells draw much faster.
+  ([#1153](https://github.com/EmilioGiordano/Zenkai/pull/1153))
+- Conditional formatting that would take too much memory no longer exhausts it: the rules of lowest priority are not shown, a notice says so, and all rules are still saved.
+  ([#1156](https://github.com/EmilioGiordano/Zenkai/pull/1156))
+- Scrolling sheets with whole rows set to Center Across Selection is faster.
+  ([#1154](https://github.com/EmilioGiordano/Zenkai/pull/1154))
 - A border that a conditional format takes away is no longer drawn on screen.
   ([#1082](https://github.com/EmilioGiordano/Zenkai/issues/1082))
 - Vertical text with line breaks shows each line in a column of its own, as Excel does.
