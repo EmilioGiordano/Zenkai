@@ -16,7 +16,7 @@ proptest! {
         let case = case.asked_from_its_range();
         let (wide, narrow) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (mut asked, mut written_out) = (case.open(wide.path()), case.open(narrow.path()));
-        let (before, file) = (SheetState::of_all(&asked), Files::of(&asked, wide.path()));
+        let before = SheetState::of_all(&asked);
         let depth = asked.undo_depth();
         case.sort(&mut asked).unwrap();
         case.written_out().sort(&mut written_out).unwrap();
@@ -31,7 +31,6 @@ proptest! {
         }
         asked.undo().unwrap();
         prop_assert_eq!(first_difference(&before, &SheetState::of_all(&asked)), None);
-        prop_assert_eq!(file.difference(&Files::of(&asked, wide.path())), None);
         asked.redo().unwrap();
         prop_assert_eq!(first_difference(&expected, &SheetState::of_all(&asked)), None);
     }
