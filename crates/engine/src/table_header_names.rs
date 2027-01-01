@@ -12,6 +12,7 @@ use zenkai_types::{CellPos, Language, Range, SheetId};
 use crate::error::EngineError;
 use crate::table_columns::{new_names, with_column_formulas};
 use crate::table_shift::CarriedTable;
+use crate::table_xml::column_name;
 use crate::table_xml_edit::{escape_xml_text, find_attribute_value_range, is_main, splice_edits};
 use crate::workbook::{DroppedTables, Workbook, col_i32, row_i32};
 
@@ -328,7 +329,7 @@ fn column_names_edited(xml: &str, renames: &ColumnRenames) -> Option<String> {
         .find(|node| is_main(*node, "tableColumns"))?;
     let mut edits = Vec::new();
     for column in list.children().filter(|node| is_main(*node, "tableColumn")) {
-        if let Some(new) = renames.new_name(column.attribute("name")?) {
+        if let Some(new) = renames.new_name(&column_name(column)?) {
             let name = escape_xml_text(new)
                 .replace('"', "&quot;")
                 .replace('\'', "&apos;");

@@ -477,6 +477,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   default one, so a caller does not copy the index beside new styles (`src/import/worksheets.rs`,
   `src/import/mod.rs`). Test: `a_column_style_past_cell_xfs_is_not_copied_beside_new_styles` in
   `crates/engine/tests/no_styles_part.rs`.
+- The import decodes the `_xHHHH_` escapes in the name of a table column, such as the `_x000a_` of
+  a line break, which a formula and the header cell hold as the character. Test:
+  `a_column_name_is_read_without_its_escapes` in `src/import/tables.rs`.
 
 Zenkai-only, not for upstream:
 
