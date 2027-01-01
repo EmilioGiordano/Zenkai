@@ -744,7 +744,12 @@ impl<'a> Parser<'a> {
     fn first_sheet_named(&self, left: &Node, right: &Node) -> Option<Node> {
         let name = match left {
             Node::DefinedNameKind((name, ..)) => name,
+            // A table without rows of data names no cells.
             Node::RangeKind {
+                structured: Some(table),
+                ..
+            }
+            | Node::WrongRangeKind {
                 structured: Some(table),
                 ..
             } if table.specifier.is_none() && table.table_reference.is_none() => &table.table_name,
