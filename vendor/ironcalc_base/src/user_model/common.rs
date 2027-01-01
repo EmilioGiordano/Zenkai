@@ -597,6 +597,16 @@ impl<'a> UserModel<'a> {
         self.model.data_tables()
     }
 
+    /// See [Model::conditional_formatting_rules_left_out()].
+    pub fn conditional_formatting_rules_left_out(&self) -> usize {
+        self.model.conditional_formatting_rules_left_out()
+    }
+
+    /// See [Model::limit_conditional_formatting()].
+    pub fn limit_conditional_formatting(&mut self, bytes: u64) {
+        self.model.limit_conditional_formatting(bytes);
+    }
+
     /// Extends `value`, as typed at `source`, to `target`: a formula is shifted, anything else
     /// is returned as it is. Unlike [Model::extend_to()] it reads no cell, so nothing has to be
     /// written to `source` first.
@@ -968,6 +978,7 @@ impl<'a> UserModel<'a> {
             &mut self.pending_recalculation,
             PendingRecalculation::nothing(),
         );
+        self.model.cf_room.set_history(self.history.bytes() as u64);
         self.model.with_room_for_lambdas(|model| match &pending {
             PendingRecalculation::Workbook => model.evaluate_indexed(),
             PendingRecalculation::Cells(edits) => model.evaluate_incremental(edits),

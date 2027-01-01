@@ -83,11 +83,18 @@ pub struct Losses {
     // Cells that were moved in a way no inserted or deleted row or column explains: sorted,
     // cut and pasted, or too many operations to follow.
     pub moved_cells: bool,
+    // Notes and comments of Excel 365.
+    pub notes: bool,
 }
 
 impl Losses {
     pub fn any(self) -> bool {
-        self.sheets || self.formulas || self.formatting || self.number_formats || self.moved_cells
+        self.sheets
+            || self.formulas
+            || self.formatting
+            || self.number_formats
+            || self.moved_cells
+            || self.notes
     }
 
     // The kinds in `self` that `accepted` does not cover.
@@ -98,6 +105,7 @@ impl Losses {
             formatting: self.formatting && !accepted.formatting,
             number_formats: self.number_formats && !accepted.number_formats,
             moved_cells: self.moved_cells && !accepted.moved_cells,
+            notes: self.notes && !accepted.notes,
         }
     }
 
@@ -108,6 +116,7 @@ impl Losses {
             formatting: self.formatting || other.formatting,
             number_formats: self.number_formats || other.number_formats,
             moved_cells: self.moved_cells || other.moved_cells,
+            notes: self.notes || other.notes,
         }
     }
 }
@@ -263,6 +272,7 @@ mod tests {
         let found = Losses {
             sheets: true,
             formatting: true,
+            notes: true,
             ..Losses::default()
         };
         let accepted = Losses {
@@ -270,10 +280,22 @@ mod tests {
             ..Losses::default()
         };
         let new = found.beyond(accepted);
-        assert!(new.sheets && !new.formatting);
+        assert!(new.sheets && new.notes && !new.formatting);
         assert!(!found.beyond(found).any());
         assert!(!found.beyond(accepted.with(found)).any());
-        assert!(accepted.with(found).sheets);
+        assert!(accepted.with(found).sheets && accepted.with(found).notes);
+        let notes_only = new.beyond(Losses {
+            sheets: true,
+            ..Losses::default()
+        });
+        assert!(notes_only.any());
+    }
+
+    #[test]
+    fn a_session_written_before_notes_were_told_accepts_none_of_them() {
+        let old = r#"{"sheets":true,"formulas":false,"formatting":true,"number_formats":false,"moved_cells":false}"#;
+        let accepted: Losses = serde_json::from_str(old).unwrap();
+        assert!(accepted.sheets && accepted.formatting && !accepted.notes);
     }
 
     #[test]

@@ -386,6 +386,19 @@ impl<'a> Model<'a> {
         }
     }
 
+    // XLOOKUP and XMATCH look for an empty argument as for a blank cell. The older lookups take
+    // both as 0.
+    pub(crate) fn evaluate_sought_value(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        match self.evaluate_lookup_value(node, cell) {
+            CalcResult::EmptyArg => CalcResult::EmptyCell,
+            value => value,
+        }
+    }
+
     // INDEX(array, row_num, [column_num])
     // INDEX(range, row_num, [column_num], [area_num])
     // At the moment IronCalc does not support references with multiple areas,

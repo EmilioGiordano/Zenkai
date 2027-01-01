@@ -441,6 +441,7 @@ impl Workspace {
         if let Some(version) = self.notices.clear_on_open() {
             crate::updates::mark_announced(cx, version);
         }
+        self.withdraw_rules_off_screen(cx);
         if let Some(id) = self.documents.shown_text().map(|text| text.id) {
             self.present_text(id, window, cx);
             return;
@@ -472,6 +473,11 @@ impl Workspace {
         window.set_window_title(&self.window_title());
         let focus = self.grid.focus_handle(cx);
         self.focus_unless_held_strip_has_it(focus, window, cx);
+        // After whoever shows it gave its own warnings, which would take the card from this one.
+        let since = self.notices.next_id();
+        cx.defer_in(window, move |this, _, cx| {
+            this.tell_rules_left_out(since, cx)
+        });
     }
 
     fn show_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -726,18 +732,18 @@ impl Workspace {
             Some(workbook) => workbook.unshown_unsupported(&document.unsupported),
             None => document.unsupported.clone(),
         };
-        if document.read_only && !announced {
-            let text = with_time(t!("notice.opened_read_only").to_string(), started);
-            self.notify_until_open(Severity::Warning, text, cx);
+        let warning = if document.read_only && !announced {
+            Some(t!("notice.opened_read_only").to_string())
         } else if !unshown.is_empty() {
-            let text = t!(
-                "notice.opened_unsupported",
-                list = document::labels(&unshown)
-            );
-            self.notify_until_open(Severity::Warning, with_time(text.to_string(), started), cx);
+            let list = document::labels(&unshown);
+            Some(t!("notice.opened_unsupported", list = list))
         } else if document.origin == FileOrigin::Internet && opened == Opened::Requested {
-            let text = with_time(t!("notice.protected_view").to_string(), started);
-            self.notify_until_open(Severity::Warning, text, cx);
+            Some(t!("notice.protected_view").to_string())
+        } else {
+            None
+        };
+        if let Some(warning) = warning {
+            self.notify_until_open(Severity::Warning, with_time(warning, started), cx);
         } else if let Some(started) = started.filter(|_| kept.is_none()) {
             let text = t!("notice.opened_in", ms = started.elapsed().as_millis());
             self.notify(Severity::Info, text, cx);
@@ -812,7 +818,7 @@ impl Workspace {
         .detach();
     }
 
-    fn finish_load(
+    pub(super) fn finish_load(
         &mut self,
         id: WorkbookId,
         load: LinkLoad,
@@ -852,6 +858,7 @@ impl Workspace {
                     && let Some(document) = self.documents.get_mut(id)
                 {
                     document.announced = false;
+                    document.rules_left_out_told = false;
                 }
                 self.refuse_orphaned_agent_change(window, cx);
                 if let Some(copy) = copy {
@@ -1109,6 +1116,7 @@ mod tests {
                 }),
                 zooms: Vec::new(),
                 announced: false,
+                rules_left_out_told: false,
             })),
         };
         Setup {
@@ -1305,6 +1313,7 @@ mod tests {
             hibernation,
             zooms: Vec::new(),
             announced: false,
+            rules_left_out_told: false,
         }));
         let Some(LinkLoad::Loaded { file_changed, .. }) = read(&setup.link) else {
             panic!("the link did not load");
@@ -1323,6 +1332,7 @@ mod tests {
             hibernation,
             zooms: Vec::new(),
             announced: false,
+            rules_left_out_told: false,
         }));
         let Some(LinkLoad::Loaded {
             file_changed,
@@ -1421,6 +1431,7 @@ mod tests {
             hibernation: None,
             zooms: Vec::new(),
             announced: false,
+            rules_left_out_told: false,
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::fs::write(&path, b"second, longer").unwrap();
@@ -1441,6 +1452,7 @@ mod tests {
             hibernation: None,
             zooms: Vec::new(),
             announced: false,
+            rules_left_out_told: false,
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1481,6 +1493,7 @@ mod tests {
             hibernation,
             zooms: Vec::new(),
             announced: false,
+            rules_left_out_told: false,
         }));
         setup.link.path = Some(file);
         setup.link.recovery = None;
