@@ -30,7 +30,7 @@ use crate::fill_formats::{SourceFormat, WrittenLine, is_dollar_amount};
 use crate::fill_moments::Moments;
 use crate::fonts::underline_of;
 use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
-use crate::inputs_plan::{holds_cached_array, plan_inputs};
+use crate::inputs_plan::{holds_fixed_array, plan_inputs};
 use crate::model::{
     CachedModel, HistoryStep, content_cells_within, for_each_within, position, walk_within,
 };
@@ -1695,7 +1695,7 @@ impl Workbook {
             .worksheet(sheet.0)
             .map_err(|_| EngineError::UnknownSheet(sheet))?
             .sheet_data;
-        if holds_cached_array(sheet_data, range) {
+        if holds_fixed_array(sheet_data, range) {
             return Err(EngineError::ArrayCellsKept);
         }
         let moves = order
