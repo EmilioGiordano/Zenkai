@@ -65,6 +65,15 @@ proptest! {
             without_results(cells)
         };
         prop_assert_eq!(outside(&before), outside(&after));
+        // The filter remembers the last sort it was given.
+        let around = |state: &SheetState| {
+            let mut around = state.around.clone();
+            if let Some(filter) = &mut around.auto_filter {
+                filter.sort_state = None;
+            }
+            around
+        };
+        prop_assert_eq!(around(&before), around(&after));
         prop_assert_eq!(&before.rows, &after.rows);
         for (before, after) in others.iter().zip(SheetState::of_all(&book)).skip(1) {
             let of = |state: &SheetState| without_results(state.cells.clone());
