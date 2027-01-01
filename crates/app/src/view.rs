@@ -140,6 +140,8 @@ mod formula_bar_click;
 #[cfg(test)]
 mod formula_bar_paths;
 mod goal_seek;
+#[cfg(test)]
+mod long_formula_paths;
 mod goal_seek_dialog;
 #[cfg(test)]
 mod goal_seek_paths;
