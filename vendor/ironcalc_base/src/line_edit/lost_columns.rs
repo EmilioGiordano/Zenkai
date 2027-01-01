@@ -183,7 +183,12 @@ fn columns_in(inside: &str) -> Vec<String> {
         }
     }
     if !nested && is_column {
-        columns.push(item.to_lowercase());
+        let column = item.to_lowercase();
+        // Or the column called `@Price`, as a file writes it.
+        if inside.starts_with('@') {
+            columns.push(format!("@{column}"));
+        }
+        columns.push(column);
     }
     columns
 }

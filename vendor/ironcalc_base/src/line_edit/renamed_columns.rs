@@ -74,6 +74,15 @@ impl ColumnRenames {
         };
         let inside = brackets.strip_suffix(']').unwrap_or(brackets);
         if !holds_brackets(inside) {
+            // A file writes `Sales[@x]` for the column called `@x`.
+            if inside.starts_with('@') {
+                if let Some(new) = self.in_brackets(inside) {
+                    return match new.trim() == new {
+                        true => format!("{table}[{new}]"),
+                        false => format!("{table}[[{new}]]"),
+                    };
+                }
+            }
             let (row, column) = match inside.strip_prefix('@') {
                 Some(column) => ("@", column),
                 None => ("", inside),
@@ -302,6 +311,21 @@ mod tests {
         let renamed = renames(&[("a\nb", "Plain"), ("a_x000a_c", "Other")]);
         let found = renamed.in_formula("Sales[a_x000a_b]+Sales[[a_x005F_x000a_c]]", None);
         assert_eq!(found.as_deref(), Some("Sales[Plain]+Sales[[Other]]"));
+    }
+
+    #[test]
+    fn a_name_with_an_at_sign_is_told_from_the_row_of_the_formula() {
+        let renamed = renames(&[("@x", "Plain"), ("y", "@y")]);
+        for (formula, after) in [
+            ("Sales[@x]", "Sales[Plain]"),
+            ("Sales[[#This Row],[@x]]", "Sales[[#This Row],[Plain]]"),
+            ("Sales['@x]", "Sales[Plain]"),
+            ("Sales[y]", "Sales[@y]"),
+            ("Sales[@y]", "Sales[@[@y]]"),
+        ] {
+            let found = renamed.in_formula(formula, None);
+            assert_eq!(found.as_deref(), Some(after), "{formula}");
+        }
     }
 
     #[test]
