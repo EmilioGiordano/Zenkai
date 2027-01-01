@@ -10,7 +10,8 @@ use crate::expressions::utils::{quote_name, quote_sheets};
 pub struct SheetTaken<'a> {
     // All of them by name, in their order before.
     sheets: &'a [String],
-    // By the name in upper case.
+    by_name: HashMap<&'a str, usize>,
+    // By the name in upper case, which two sheets of a file can share: the first has it.
     places: HashMap<String, usize>,
     sheet: usize,
     // In upper case.
@@ -37,13 +38,14 @@ impl<'a> SheetTaken<'a> {
     }
 
     fn new(sheets: &'a [String], sheet: usize, to: Option<usize>) -> SheetTaken<'a> {
+        let mut places = HashMap::with_capacity(sheets.len());
+        for (place, name) in sheets.iter().enumerate() {
+            places.entry(name.to_uppercase()).or_insert(place);
+        }
         SheetTaken {
             sheets,
-            places: sheets
-                .iter()
-                .enumerate()
-                .map(|(place, name)| (name.to_uppercase(), place))
-                .collect(),
+            by_name: sheets.iter().map(String::as_str).zip(0..).collect(),
+            places,
             sheet,
             name: sheets
                 .get(sheet)
@@ -56,15 +58,20 @@ impl<'a> SheetTaken<'a> {
         self.to.is_none()
     }
 
+    // As the parser finds a sheet: the one spelled so, else the first in any case.
     fn place(&self, name: &str) -> Option<usize> {
-        self.places.get(&name.to_uppercase()).copied()
+        let exact = self.by_name.get(name);
+        exact
+            .or_else(|| self.places.get(&name.to_uppercase()))
+            .copied()
     }
 
-    // Asked of every reference, so it makes no copy of the name.
+    // Asked of every reference, so it makes no copy of the name of another sheet.
     pub(crate) fn is_named(&self, name: &str) -> bool {
         name.chars()
             .flat_map(char::to_uppercase)
             .eq(self.name.chars())
+            && self.place(name) == Some(self.sheet)
     }
 
     // Whether the sheet leaves the span it ends, whose other end is at `other`.
@@ -237,6 +244,24 @@ mod tests {
         ] {
             let left = SheetTaken::deleted(&sheets, 0).in_formula(before);
             assert_eq!(left.as_deref(), after, "{before}");
+        }
+    }
+
+    #[test]
+    fn of_two_names_alike_in_upper_case_the_one_spelled_so_is_meant() {
+        let sheets = ["Straße", "STRASSE", "Last"].map(str::to_string);
+        for (sheet, before, after) in [
+            (0, "Straße:Last!A1", Some("STRASSE:Last!A1")),
+            (0, "STRASSE:Last!A1", None),
+            (0, "strasse:Last!A1", Some("STRASSE:Last!A1")),
+            (1, "STRASSE:Last!A1", Some("Last!A1")),
+            (1, "Straße:Last!A1", None),
+            (1, "strasse:Last!A1", None),
+            (1, "STRASSE!A1", Some("#REF!")),
+            (1, "Straße!A1", None),
+        ] {
+            let left = SheetTaken::deleted(&sheets, sheet).in_formula(before);
+            assert_eq!(left.as_deref(), after, "{before} without {sheet}");
         }
     }
 
