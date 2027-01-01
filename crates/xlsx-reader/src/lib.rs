@@ -85,6 +85,7 @@ pub use splice::{
 };
 pub use strings_listing::shared_strings_part;
 pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
+pub use text::decoded_xlsx_chars;
 pub use verify::{PartDigest, Written, check_written, check_xml};
 
 use crate::formulas::Names;
@@ -739,6 +740,37 @@ pub fn sheet_configs_from_bytes(bytes: &[u8]) -> Result<Vec<String>, ReadError> 
     let archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes)))
         .map_err(|e| ReadError::Unreadable(e.to_string()))?;
     sheet_configs_from(archive, &meter)
+}
+
+// None when the package's sheet list does not match `sheet_names`, as when IronCalc
+// loaded a different set of sheets than `read_package` sees.
+pub fn sheet_notes_from_bytes(
+    bytes: &[u8],
+    sheet_names: &[&str],
+) -> Result<Option<Vec<SheetNotes>>, ReadError> {
+    let meter = CompressedMeter::new();
+    let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes)))
+        .map_err(|e| ReadError::Unreadable(e.to_string()))?;
+    limits::check_archive(&mut archive)?;
+    let budgets = Budgets::production();
+    let package = read_package(&mut archive, &meter, &budgets)?;
+    let same_sheets = package.worksheets.len() == sheet_names.len()
+        && package
+            .worksheets
+            .iter()
+            .zip(sheet_names)
+            .all(|(part, name)| part.name == *name);
+    if !same_sheets {
+        return Ok(None);
+    }
+    let worksheet_paths: Vec<String> = package
+        .worksheets
+        .iter()
+        .map(|part| part.path.clone())
+        .collect();
+    let links =
+        links::sheet_links_and_tables(&mut archive, &meter, &budgets, &worksheet_paths)?.links;
+    notes::sheet_notes(&mut archive, &meter, &budgets, &worksheet_paths, &links).map(Some)
 }
 
 fn sheet_configs_from<R: Read + Seek>(

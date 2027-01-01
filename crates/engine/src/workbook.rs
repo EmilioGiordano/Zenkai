@@ -58,11 +58,11 @@ use crate::unused_texts::TextLimits;
 use crate::watch::Watch;
 use crate::xlsx_read::ReadBeside;
 use zenkai_types::{
-    BorderColors, BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan,
-    Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, Language, LineAxis,
-    LineChange, LineOp, LineSize, MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange,
-    SheetId, SheetInfo, SheetSizes, SheetVisibility, SheetZoom, ShownValues, StyleChange, VAlign,
-    ValueKind,
+    BorderColors, BorderPreset, CellNote, CellPos, CellStyle, CellView, ColIdx, ColumnSpan,
+    ContentSpan, Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, Language,
+    LineAxis, LineChange, LineOp, LineSize, MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx,
+    SheetChange, SheetId, SheetInfo, SheetSizes, SheetVisibility, SheetZoom, ShownValues,
+    StyleChange, VAlign, ValueKind,
 };
 
 const LOCALE: &str = "en";
@@ -363,6 +363,7 @@ pub trait Engine: Send {
     fn delete_columns(&mut self, sheet: SheetId, at: ColIdx, count: u16)
     -> Result<(), EngineError>;
     fn merged(&self, sheet: SheetId) -> Vec<Range>;
+    fn cell_notes(&self, sheet: SheetId) -> Result<Arc<[CellNote]>, EngineError>;
     fn used_end(&self, sheet: SheetId) -> CellPos;
     fn defined_names(&self) -> Vec<DefinedName>;
     fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)>;
@@ -3949,6 +3950,13 @@ impl Engine for Workbook {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn cell_notes(&self, sheet: SheetId) -> Result<Arc<[CellNote]>, EngineError> {
+        let id = self
+            .sheet_key(sheet)
+            .ok_or(EngineError::UnknownSheet(sheet))?;
+        Ok(self.carried.cell_notes(id))
     }
 
     fn number_text_flag(&self, sheet: SheetId, pos: CellPos) -> bool {

@@ -405,6 +405,7 @@ impl Workspace {
         }
         self.error_menu = None;
         self.error_state = None;
+        self.reset_note_hover(cx);
         self.disarm_format_painter(crate::format_painter::Input::WorkbookClosedOrSwitched, cx);
         self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
         self.format_dialog = None;
@@ -445,11 +446,13 @@ impl Workspace {
         };
         self.filter_list = None;
         self.forget_find_results();
+        self.reset_note_hover(cx);
         let sheet = self.shown_sheet_view(cx);
         self.grid.update(cx, |grid, cx| {
             grid.reset(sheet, cx);
             grid.restore_view(view, cx);
         });
+        self.sync_active_note_description(cx);
         self.sync_pending_highlight(cx);
         self.sync_review_marks(cx);
         self.refresh_cells(cx);
@@ -462,6 +465,7 @@ impl Workspace {
         self.clear_stats();
         self.filter_list = None;
         self.filter_bar = None;
+        self.clear_sheet_notes(cx);
         self.forget_find_results();
         window.set_window_title(&self.window_title());
         self.focus_unless_held_strip_has_it(self.focus.clone(), window, cx);

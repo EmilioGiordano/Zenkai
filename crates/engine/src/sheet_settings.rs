@@ -14,7 +14,7 @@ use ironcalc::base::LostColumns;
 use ironcalc::base::types::{Color, DefaultSizes, Table, Workbook};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
-use zenkai_types::{CellPos, Language, LineAxis, LineOp, SheetZoom};
+use zenkai_types::{CellNote, CellPos, Language, LineAxis, LineOp, SheetZoom};
 use zenkai_xlsx_reader::{DocumentDetails, ReadError, SheetRenames};
 
 use crate::carried_moves::{
@@ -33,6 +33,7 @@ use crate::sheet_elements::{
     CopiedAround, ElementBudget, Elements, Followed, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML,
     holder_after_rules,
 };
+use crate::sheet_notes::weigh_shown;
 use crate::sheet_zoom::zoom_of;
 use crate::table_cells::{TablesAsCells, defined_tables};
 use crate::table_columns::lost_columns;
@@ -303,10 +304,11 @@ impl SheetSettings {
     }
 
     pub fn is_empty(&self) -> bool {
-        let written = SheetSettings {
+        let mut written = SheetSettings {
             tab_color_read: String::new(),
             ..self.clone()
         };
+        written.elements.clear_display_notes();
         written == SheetSettings::default()
     }
 
@@ -692,6 +694,13 @@ impl Carried {
         self.sheets.get(&sheet_id)
     }
 
+    pub(crate) fn cell_notes(&self, sheet_id: u32) -> Arc<[CellNote]> {
+        match self.get(sheet_id) {
+            Some(settings) => settings.elements.cell_notes(),
+            None => crate::sheet_notes::empty_notes(),
+        }
+    }
+
     fn file_zoom(&self, sheet_id: u32) -> SheetZoom {
         self.get(sheet_id)
             .map_or_else(SheetZoom::default, |settings| zoom_of(&settings.view))
@@ -926,6 +935,7 @@ impl Carried {
                 } else {
                     settings.elements.moved(op)
                 };
+                gone.display_notes = settings.elements.shift_display_notes(op);
             }
             if !gone.is_empty() {
                 taken.push((*id, gone));
@@ -1141,8 +1151,10 @@ impl Carried {
         let Some(settings) = self.sheets.get_mut(&sheet_id) else {
             return;
         };
+        let (elements, display_notes) = settings.elements.follow_rows(followed);
         let before = Taken {
-            elements: Some(settings.elements.follow_rows(followed)),
+            elements,
+            display_notes,
             ..Taken::default()
         };
         self.taken.push(MoveTaken {
@@ -1342,6 +1354,9 @@ impl Carried {
             if let Some(elements) = &taken.elements {
                 elements.weigh(weight);
             }
+            if let Some(Some(shown)) = &taken.display_notes {
+                weigh_shown(shown, weight);
+            }
         }
         weight.list(tables);
         for held in tables.iter().filter_map(|(_, tables)| tables.as_ref()) {
@@ -1352,7 +1367,7 @@ impl Carried {
 
     fn texts_still_held(&self, sheet_id: u32, weight: &mut Weight) {
         if let Some(settings) = self.sheets.get(&sheet_id) {
-            weight.still_held(settings.elements.texts());
+            settings.elements.still_held(weight);
         }
         if let Some(tables) = self.tables.get(&sheet_id) {
             weight.still_held(tables.texts());

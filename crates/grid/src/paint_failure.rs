@@ -11,6 +11,7 @@ pub enum PaintFailure {
     EditorText,
     FilterGlyph,
     ErrorTriangle,
+    NoteTriangle,
 }
 
 static CELL_TEXT: AtomicBool = AtomicBool::new(false);
@@ -20,6 +21,7 @@ static HEADER_LABEL: AtomicBool = AtomicBool::new(false);
 static EDITOR_TEXT: AtomicBool = AtomicBool::new(false);
 static FILTER_GLYPH: AtomicBool = AtomicBool::new(false);
 static ERROR_TRIANGLE: AtomicBool = AtomicBool::new(false);
+static NOTE_TRIANGLE: AtomicBool = AtomicBool::new(false);
 
 impl PaintFailure {
     pub fn first_occurrence(self) -> bool {
@@ -31,6 +33,7 @@ impl PaintFailure {
             Self::EditorText => &EDITOR_TEXT,
             Self::FilterGlyph => &FILTER_GLYPH,
             Self::ErrorTriangle => &ERROR_TRIANGLE,
+            Self::NoteTriangle => &NOTE_TRIANGLE,
         };
         !reported.swap(true, Ordering::Relaxed)
     }
