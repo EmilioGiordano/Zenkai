@@ -254,7 +254,8 @@ impl<'a> Model<'a> {
                 match self.parse_internal_formula(formula_body, &dummy_ref) {
                     Node::LambdaDefKind { parameters, body } => {
                         ParsedDefinedName::LambdaDefinition(Arc::new(Lambda::new(
-                            parameters, *body,
+                            parameters,
+                            body.into_node(),
                         )))
                     }
                     Node::WrongReferenceKind { .. }

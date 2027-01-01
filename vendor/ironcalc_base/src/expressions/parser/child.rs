@@ -14,6 +14,14 @@ impl Child {
     pub fn new(node: Node) -> Child {
         Child(Box::new(node))
     }
+
+    pub fn into_node(mut self) -> Node {
+        self.take_node()
+    }
+
+    fn take_node(&mut self) -> Node {
+        std::mem::replace(&mut *self.0, Node::EmptyArgKind)
+    }
 }
 
 impl Deref for Child {
@@ -57,7 +65,7 @@ impl PartialEq for Child {
 impl Drop for Child {
     fn drop(&mut self) {
         if is_short() {
-            take_apart(std::mem::replace(&mut *self.0, Node::EmptyArgKind));
+            take_apart(self.take_node());
         }
     }
 }
@@ -66,9 +74,7 @@ impl Drop for Child {
 fn take_apart(node: Node) {
     let mut pending = vec![node];
     while let Some(mut node) = pending.pop() {
-        let mut take = |child: &mut Child| {
-            pending.push(std::mem::replace(&mut *child.0, Node::EmptyArgKind));
-        };
+        let mut take = |child: &mut Child| pending.push(child.take_node());
         match &mut node {
             Node::OpRangeKind { left, right }
             | Node::OpConcatenateKind { left, right }
