@@ -109,6 +109,7 @@ impl<'a> Scanner<'a, '_> {
             inline: None,
             formulas: 0,
             formula: None,
+            has_data_table: false,
         };
         loop {
             match self.next()? {
@@ -124,6 +125,7 @@ impl<'a> Scanner<'a, '_> {
                     b"f" => {
                         let formula = self.formula(&start, false)?;
                         content.formulas += 1;
+                        content.has_data_table |= !formula.all_attributes.is_empty();
                         if content.formulas == 1 {
                             content.formula = Some(formula);
                         }
@@ -148,6 +150,7 @@ impl<'a> Scanner<'a, '_> {
                     b"f" => {
                         let formula = self.formula(&start, true)?;
                         content.formulas += 1;
+                        content.has_data_table |= !formula.all_attributes.is_empty();
                         if content.formulas == 1 {
                             content.formula = Some(formula);
                         }

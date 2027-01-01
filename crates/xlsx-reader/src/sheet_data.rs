@@ -279,6 +279,7 @@ struct CellXml<'a> {
     inline: Option<InlineText>,
     formulas: usize,
     formula: Option<FormulaXml<'a>>,
+    has_data_table: bool,
 }
 
 struct InlineText {
@@ -428,10 +429,14 @@ impl<'a> Scanner<'a, '_> {
                 inline: None,
                 formulas: 0,
                 formula: None,
+                has_data_table: false,
             }
         } else {
             self.cell_content()?
         };
+        if content.formulas > 1 && content.has_data_table {
+            return Err(unread_data_table());
+        }
         let value = if content.values == 1 {
             Some(content.value.unwrap_or(Cow::Borrowed("")))
         } else {
