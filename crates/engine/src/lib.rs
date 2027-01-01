@@ -69,6 +69,7 @@ mod note_drawing;
 #[cfg(test)]
 mod notes_test_fixture;
 mod number_text;
+mod old_parts;
 #[cfg(test)]
 mod paint_format_tests;
 #[cfg(test)]
