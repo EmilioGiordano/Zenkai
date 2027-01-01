@@ -5,7 +5,7 @@ use crate::{
         parser::{
             static_analysis::StaticResult,
             stringify::to_localized_string,
-            structured_reference::{any_node, change_leaves},
+            structured_reference::{any_node, push_children_mut},
             NamedVariable, Node,
         },
         types::CellReferenceRC,
@@ -311,34 +311,69 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
     calls
 }
 
-// Makes the references to another workbook of a formula that goes `rows` down name the cells they
-// named where it was.
-fn hold_links(formula: &mut Node, rows: i32) {
+// Makes the references to another workbook, or to several sheets, of a formula that goes `rows` down
+// name the cells they named where it was.
+fn hold_unread_references(formula: &mut Node, rows: i32) {
+    let mut pending = vec![formula];
+    while let Some(node) = pending.pop() {
+        if let Node::OpRangeKind { left, right } = node {
+            if first_of_several_sheets(left, right).is_some() {
+                hold_rows(right, rows);
+                continue;
+            }
+        }
+        let Some(leaf) = push_children_mut(node, &mut |child| pending.push(child)) else {
+            continue;
+        };
+        let is_unread = match leaf {
+            Node::WrongReferenceKind {
+                sheet_name: Some(sheet),
+                ..
+            }
+            | Node::WrongRangeKind {
+                sheet_name: Some(sheet),
+                ..
+            } => is_of_another_workbook(sheet) || is_several_sheets(sheet),
+            _ => false,
+        };
+        if is_unread {
+            hold_rows(leaf, rows);
+        }
+    }
+}
+
+fn hold_rows(reference: &mut Node, rows: i32) {
     let hold = |absolute: bool, row: &mut i32| {
         if !absolute {
             *row -= rows;
         }
     };
-    change_leaves(formula, &mut |leaf| match leaf {
-        Node::WrongReferenceKind {
-            sheet_name: Some(sheet),
-            absolute_row,
-            row,
-            ..
-        } if is_of_another_workbook(sheet) => hold(*absolute_row, row),
-        Node::WrongRangeKind {
-            sheet_name: Some(sheet),
+    match reference {
+        Node::ReferenceKind {
+            absolute_row, row, ..
+        }
+        | Node::WrongReferenceKind {
+            absolute_row, row, ..
+        } => hold(*absolute_row, row),
+        Node::RangeKind {
             absolute_row1,
             row1,
             absolute_row2,
             row2,
             ..
-        } if is_of_another_workbook(sheet) => {
+        }
+        | Node::WrongRangeKind {
+            absolute_row1,
+            row1,
+            absolute_row2,
+            row2,
+            ..
+        } => {
             hold(*absolute_row1, row1);
             hold(*absolute_row2, row2);
         }
         _ => {}
-    });
+    }
 }
 
 // The names of `calls` that `is_marked` tells, and those that call one of them in any chain.
@@ -465,8 +500,8 @@ impl Model<'_> {
     }
 
     /// The formula of a cell for the row it moves to together with the value it keeps: as
-    /// [Model::extend_to()], but its references to another workbook stay, as the value came from
-    /// the cells they name.
+    /// [Model::extend_to()], but its references to another workbook or to several sheets stay, as
+    /// the value came from the cells they name.
     pub(crate) fn formula_moved_with_kept_value(
         &self,
         sheet: u32,
@@ -478,7 +513,7 @@ impl Model<'_> {
             .parsed_formula_node(sheet, row, column)
             .ok_or("The cell has no formula")?
             .clone();
-        hold_links(&mut formula, target_row - row);
+        hold_unread_references(&mut formula, target_row - row);
         let target = CellReferenceRC {
             sheet: self.workbook.worksheet(sheet)?.get_name(),
             row: target_row,
