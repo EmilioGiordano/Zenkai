@@ -205,6 +205,13 @@ impl Held {
             .is_some_and(|owned| owned.elements.contains(&kind))
     }
 
+    // The settings of a sheet found an element that the scan of its part could not tell.
+    pub(crate) fn element_found(&mut self, index: usize, kind: Unsupported) {
+        if let Some(owned) = self.sheets.get_mut(index) {
+            owned.elements.insert(kind);
+        }
+    }
+
     pub(crate) fn linked(&self, index: usize) -> BTreeSet<Unsupported> {
         self.sheets
             .get(index)
