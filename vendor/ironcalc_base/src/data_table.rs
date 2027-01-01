@@ -11,6 +11,10 @@ use crate::expressions::{
 use crate::model::Model;
 use crate::types::{ArrayKind, Cell};
 
+/// Why an edit that deletes or moves away an input cell of a data table is refused: the table
+/// could not be written without it.
+pub(crate) const INPUT_LOST: &str = "Cannot leave a data table without its input cells";
+
 /// The attributes a file gives to the formula element of a data table, in its order. The range
 /// and the inputs have no text here: they are those of the cell and of its formula.
 #[derive(Encode, Decode, Debug, Clone, PartialEq)]
@@ -206,6 +210,13 @@ impl Cell {
             },
             _ => None,
         }
+    }
+
+    /// Whether this is the first cell of a data table whose inputs `formula`, at (`row`,
+    /// `column`), does not read.
+    pub(crate) fn loses_data_table_input(&self, row: i32, column: i32, formula: &Node) -> bool {
+        self.data_table()
+            .is_some_and(|table| table.inputs(row, column, formula).is_none())
     }
 }
 

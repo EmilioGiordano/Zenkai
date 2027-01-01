@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::constants::{LAST_COLUMN, LAST_ROW};
+use crate::data_table::INPUT_LOST;
 use crate::dependency_index::{precedent_rects, CellKey};
 use crate::expressions::parser::displace::{displace, CellMove, Displaced};
 use crate::expressions::parser::static_analysis::{run_static_analysis_on_node, StaticResult};
@@ -156,6 +157,15 @@ impl SheetPlanner<'_> {
             steady,
             keeps_value: steady || self.ignores_new_lines(node, from, from),
         })
+    }
+
+    // The formula that `store` gave this index.
+    fn node_of<'n>(&'n self, index: i32, parsed: &'n [(Node, StaticResult)]) -> Option<&'n Node> {
+        let index = usize::try_from(index).ok()?;
+        match index.checked_sub(self.formulas.len()) {
+            Some(added) => self.plan.added.get(added).map(|(_, node, _)| node),
+            None => parsed.get(index).map(|(node, _)| node),
+        }
     }
 
     // What becomes of the formula in the stretch that holds `at`.
@@ -620,6 +630,13 @@ impl Model<'_> {
                     lossy,
                 } = outcome.change
                 {
+                    let loses_input = cell.data_table().is_some()
+                        && planner
+                            .node_of(stored, parsed)
+                            .is_none_or(|node| cell.loses_data_table_input(to.0, to.1, node));
+                    if loses_input {
+                        return Err(INPUT_LOST.to_string());
+                    }
                     planner.plan.changed.push((row, column, stored));
                     if lossy {
                         // It may have become #REF! while the edit leaves the cells it read.
