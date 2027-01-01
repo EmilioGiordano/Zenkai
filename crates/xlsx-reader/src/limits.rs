@@ -271,25 +271,200 @@ pub fn check_formula_text(formula: &str) -> Result<(), FormulaTooBig> {
     Ok(())
 }
 
+// Where the brackets are only characters. A doubled quote closes and opens again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quoted {
+    No,
+    Text,
+    SheetName,
+    ColumnName,
+    // `Table[[One],[Two]]`.
+    ListedColumnName,
+    BetweenListedColumns,
+}
+
+// IronCalc's lexer decides what is quoted, and this must never count less than its tokens nest.
+// It is not used here because it reads ahead of a number by recursion.
 fn max_depth(formula: &str) -> usize {
     let mut depth = 0usize;
     let mut deepest = 0usize;
-    for c in formula.chars() {
-        match c {
-            '(' => {
+    let mut quoted = Quoted::No;
+    let mut after_name = false;
+    let mut chars = formula.chars().peekable();
+    while let Some(c) = chars.next() {
+        quoted = match (quoted, c) {
+            (Quoted::No, '"') => Quoted::Text,
+            (Quoted::No, '\'') => Quoted::SheetName,
+            // Any other bracket is that of an optional name of LAMBDA or of a linked workbook.
+            (Quoted::No, '[') if after_name => match chars.next_if_eq(&'[') {
+                Some(_) => Quoted::ListedColumnName,
+                None => Quoted::ColumnName,
+            },
+            (Quoted::BetweenListedColumns, '[') => Quoted::ListedColumnName,
+            (Quoted::ListedColumnName, ']') => Quoted::BetweenListedColumns,
+            (Quoted::Text, '"')
+            | (Quoted::SheetName, '\'')
+            | (Quoted::ColumnName | Quoted::BetweenListedColumns, ']') => Quoted::No,
+            (Quoted::ColumnName | Quoted::ListedColumnName, '\'') => {
+                chars.next();
+                quoted
+            }
+            (Quoted::No | Quoted::BetweenListedColumns, '(' | '{') => {
                 depth += 1;
                 deepest = deepest.max(depth);
+                quoted
             }
-            ')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
+            (Quoted::No, ')' | '}') => {
+                depth = depth.saturating_sub(1);
+                quoted
+            }
+            _ => quoted,
+        };
+        after_name = c.is_alphanumeric() || matches!(c, '_' | '.');
     }
     deepest
 }
 
 #[cfg(test)]
 mod tests {
+    use ironcalc::base::expressions::lexer::{Lexer, LexerMode};
+    use ironcalc::base::expressions::token::TokenType;
+    use ironcalc::base::language::get_default_language;
+    use ironcalc::base::locale::get_default_locale;
+    use proptest::prelude::*;
+
     use super::*;
+
+    // How deep the tokens nest, and whether the lexer read the whole formula. The parser goes no
+    // deeper after a token it does not accept, and it accepts a bracket of its own only where a
+    // name of LAMBDA starts.
+    fn depth_of_tokens(formula: &str) -> (usize, bool) {
+        let (locale, language) = (get_default_locale(), get_default_language());
+        let mut lexer = Lexer::new(formula, LexerMode::A1, locale, language);
+        let (mut depth, mut deepest) = (0usize, 0usize);
+        let mut starts_name = false;
+        loop {
+            let token = lexer.next_token();
+            match token {
+                TokenType::LeftParenthesis | TokenType::LeftBrace => {
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                }
+                TokenType::RightParenthesis | TokenType::RightBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                TokenType::EOF => return (deepest, true),
+                TokenType::Illegal(_) => return (deepest, false),
+                TokenType::LeftBracket if !starts_name => return (deepest, false),
+                _ => {}
+            }
+            starts_name = matches!(token, TokenType::LeftParenthesis | TokenType::Comma);
+        }
+    }
+
+    fn formula_pieces() -> impl Strategy<Value = String> {
+        let piece = prop::sample::select(vec![
+            "(",
+            ")",
+            "{",
+            "}",
+            "\"",
+            "'",
+            "[",
+            "]",
+            "T[",
+            "T[[",
+            "]]",
+            "#All]",
+            "[#This Row],",
+            "[1]S!",
+            "S!",
+            "A1",
+            ",",
+            ":",
+            ";",
+            "&",
+            "@",
+            "!",
+            " ",
+            "1",
+            "x",
+            "\"(\"",
+            "\")\"",
+            "'a(b'!A1",
+            "'a)''b'!A1",
+            "T[a'](]",
+            "T[[a)]]",
+            "LAMBDA([",
+            "LAMBDA(x,[",
+            "T[[a],",
+            "T[a(]",
+        ]);
+        prop::collection::vec(piece, 0..24).prop_map(|pieces| pieces.concat())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        #[test]
+        fn the_nesting_is_never_less_than_that_of_the_tokens(formula in formula_pieces()) {
+            let (tokens, whole) = depth_of_tokens(&formula);
+            let counted = max_depth(&formula);
+            prop_assert!(counted >= tokens, "{formula}: {counted} under {tokens}");
+            prop_assert!(!whole || counted == tokens, "{formula}: {counted} for {tokens}");
+        }
+    }
+
+    #[test]
+    fn the_optional_names_of_a_lambda_nest_as_any_expression() {
+        let nested = |pairs: usize| {
+            let (open, close) = ("(".repeat(pairs), ")".repeat(pairs));
+            format!("=LAMBDA(a,[{open}x{close}],a)")
+        };
+        assert!(check_formula_text(&nested(MAX_FORMULA_DEPTH - 1)).is_ok());
+        assert!(check_formula_text(&nested(MAX_FORMULA_DEPTH)).is_err());
+    }
+
+    #[test]
+    fn brackets_inside_texts_and_names_do_not_nest() {
+        let many = MAX_FORMULA_DEPTH + 1;
+        let (open, close) = ("(".repeat(many), ")".repeat(many));
+        for quoted in [
+            format!("\"{open}\""),
+            format!("\"a\"\"{open}\""),
+            format!("'a''{open}'!A1"),
+            format!("T['[{open}]"),
+            format!("T[[a']{open}]:[b]]"),
+        ] {
+            assert!(
+                check_formula_text(&format!("={quoted}&1")).is_ok(),
+                "{quoted}"
+            );
+            let closing = quoted.replace(&open, &close);
+            let most = "(".repeat(MAX_FORMULA_DEPTH);
+            let fits = format!("={closing}&{most}1");
+            assert!(check_formula_text(&fits).is_ok(), "{closing}");
+            let past = format!("={most}{closing}&(1");
+            assert!(check_formula_text(&past).is_err(), "{closing}");
+        }
+    }
+
+    #[test]
+    fn braces_nest_as_parentheses_do() {
+        let nested = |open: &str, close: &str, pairs: usize| {
+            format!("{}1{}", open.repeat(pairs), close.repeat(pairs))
+        };
+        for (open, close, pairs) in [
+            ("(", ")", MAX_FORMULA_DEPTH),
+            ("{", "}", MAX_FORMULA_DEPTH),
+            ("({", "})", MAX_FORMULA_DEPTH / 2),
+        ] {
+            assert!(check_formula_text(&nested(open, close, pairs)).is_ok());
+            assert!(check_formula_text(&nested(open, close, pairs + 1)).is_err());
+        }
+        let side_by_side = format!("SUM({})", vec!["{1,2;3,4}"; 800].join(","));
+        assert!(check_formula_text(&side_by_side).is_ok());
+    }
 
     #[test]
     fn small_parts_pass_on_the_other_budgets_alone() {
