@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::OnceCell,
     collections::{BTreeSet, HashMap, HashSet},
 };
 
@@ -20,7 +20,7 @@ use crate::{
     },
     model::{Model, ParsedDefinedName},
     name_formulas::NameKey,
-    types::FormulaValue,
+    types::{DefinedName, FormulaValue, Worksheet},
 };
 
 pub(crate) enum UnknownFunctionOpen {
@@ -30,35 +30,81 @@ pub(crate) enum UnknownFunctionOpen {
 
 type ParsedNames = HashMap<NameKey, ParsedDefinedName>;
 
+// What a name with neither cells nor a formula here reads, by its text.
+#[derive(Clone, Copy, Default)]
+struct UnreadName {
+    reads_link: bool,
+    reads_several: bool,
+}
+
+fn is_unread_name(name: &ParsedDefinedName) -> bool {
+    matches!(
+        name,
+        ParsedDefinedName::MissingReference | ParsedDefinedName::InvalidDefinedNameFormula
+    )
+}
+
 // The names of a workbook for a walk over its formulas.
 struct Names<'m> {
     parsed: &'m ParsedNames,
-    // What `reads_several_at_once` tells of each name without a formula that was asked for: many
-    // formulas can read one, whose text may be long.
-    reads_several: RefCell<HashMap<NameKey, bool>>,
+    written: &'m [DefinedName],
+    // By the place of each sheet.
+    sheet_ids: Vec<u32>,
+    // Worked out once, when a formula reads one of them.
+    unread: OnceCell<HashMap<NameKey, UnreadName>>,
 }
 
 impl<'m> Names<'m> {
-    fn new(parsed: &'m ParsedNames) -> Self {
+    fn new(
+        parsed: &'m ParsedNames,
+        written: &'m [DefinedName],
+        worksheets: &[Worksheet],
+    ) -> Names<'m> {
         Names {
             parsed,
-            reads_several: RefCell::default(),
+            written,
+            sheet_ids: worksheets.iter().map(|sheet| sheet.sheet_id).collect(),
+            unread: OnceCell::new(),
         }
     }
 
-    fn reads_several(&self, key: NameKey, formula: &str) -> bool {
-        let has_no_cells = matches!(
-            self.parsed.get(&key),
-            Some(
-                ParsedDefinedName::MissingReference | ParsedDefinedName::InvalidDefinedNameFormula
-            )
-        );
-        has_no_cells
-            && *self
-                .reads_several
-                .borrow_mut()
-                .entry(key)
-                .or_insert_with(|| reads_several_at_once(formula))
+    // `formula` is the text the name has in a node that reads it, which only counts when the
+    // workbook is not at hand: a line edit changes the text of a name and not those nodes.
+    fn unread(&self, key: &NameKey, formula: &str) -> UnreadName {
+        match self.parsed.get(key) {
+            Some(name) if is_unread_name(name) => {
+                let unread = self.unread.get_or_init(|| self.unread_names());
+                unread.get(key).copied().unwrap_or_default()
+            }
+            Some(_) => UnreadName::default(),
+            None => UnreadName {
+                reads_link: reads_another_workbook(formula),
+                reads_several: false,
+            },
+        }
+    }
+
+    fn unread_names(&self) -> HashMap<NameKey, UnreadName> {
+        let sheet_of = |id: u32| {
+            let place = self.sheet_ids.iter().position(|sheet| *sheet == id)?;
+            u32::try_from(place).ok()
+        };
+        let mut unread = HashMap::new();
+        for name in self.written {
+            let scope = name.sheet_id.map(sheet_of);
+            if scope == Some(None) {
+                continue;
+            }
+            let key = (scope.flatten(), name.name.to_lowercase());
+            if self.parsed.get(&key).is_some_and(is_unread_name) {
+                let read = UnreadName {
+                    reads_link: reads_another_workbook(&name.formula),
+                    reads_several: reads_several_at_once(&name.formula),
+                };
+                unread.insert(key, read);
+            }
+        }
+        unread
     }
 }
 
@@ -197,7 +243,7 @@ fn normalize_unknown_name(name: &str) -> String {
 }
 
 fn calls_without_names(root: &Node) -> Calls {
-    calls_in(root, &[], 0, &Names::new(&HashMap::new()))
+    calls_in(root, &[], 0, &Names::new(&HashMap::new(), &[], &[]))
 }
 
 fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &Names) -> Calls {
@@ -309,8 +355,9 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &Names) ->
                     } else {
                         // A name that is a link has no formula: it reads a sheet that is missing,
                         // or does not parse.
-                        calls.reads_link |= reads_another_workbook(formula);
-                        calls.reads_several |= names.reads_several(key, formula);
+                        let unread = names.unread(&key, formula);
+                        calls.reads_link |= unread.reads_link;
+                        calls.reads_several |= unread.reads_several;
                     }
                 }
                 Node::WrongReferenceKind {
@@ -515,6 +562,14 @@ fn calls_of_sheet(
 }
 
 impl Model<'_> {
+    fn names_as_written(&self) -> Names<'_> {
+        Names::new(
+            &self.parsed_defined_names,
+            &self.workbook.defined_names,
+            &self.workbook.worksheets,
+        )
+    }
+
     /// Which of `formulas`, of the sheet, lead to a function that is not known here, to another
     /// workbook or to several sheets or areas at once, themselves or through names, by index:
     /// opening a file keeps the value it holds for them. Each name is looked at once.
@@ -523,8 +578,7 @@ impl Model<'_> {
         sheet: u32,
         formulas: &[(Node, StaticResult)],
     ) -> HashSet<i32> {
-        let (per_formula, reach) =
-            calls_of_sheet(formulas, sheet, &Names::new(&self.parsed_defined_names));
+        let (per_formula, reach) = calls_of_sheet(formulas, sheet, &self.names_as_written());
         (0i32..)
             .zip(&per_formula)
             .filter(|(_, calls)| reach.keeps_value_of(calls))
@@ -561,7 +615,7 @@ impl Model<'_> {
     // The cells that keep a value of the file which their formula now gives by itself, as a name
     // no longer leads it to a function that is not known. With each array come the cells it fills.
     pub(crate) fn cells_with_outdated_values(&self) -> Vec<(u32, i32, i32)> {
-        let names = Names::new(&self.parsed_defined_names);
+        let names = self.names_as_written();
         let mut outdated = Vec::new();
         for ((sheet, worksheet), parsed) in (0u32..)
             .zip(&self.workbook.worksheets)
@@ -607,7 +661,12 @@ impl Model<'_> {
         let mut reported = BTreeSet::new();
         let mut unparsed_formulas = 0;
         let mut keeps_file_values = false;
-        let names = Names::new(&self.parsed_defined_names);
+        // Borrowed apart from the sheets, whose cells change below.
+        let names = Names::new(
+            &self.parsed_defined_names,
+            &self.workbook.defined_names,
+            &self.workbook.worksheets,
+        );
         for (sheet_index, (worksheet, parsed)) in self
             .workbook
             .worksheets
@@ -1302,6 +1361,77 @@ mod tests {
         // One that only moves keeps it.
         user.insert_rows(0, 5, 1).unwrap();
         assert_shown(&user, ["8", "16"]);
+    }
+
+    // Line edits change the text of a name and not the formulas that were parsed with the one it
+    // had, so the formulas typed before and after one hold different texts of the same name.
+    #[test]
+    fn a_kept_value_goes_by_the_text_its_name_has_now() {
+        let mut seed = Model::new_empty("areas", "en", "UTC", "en").unwrap();
+        for name in ["Sheet2", "Cells", "Last"] {
+            seed.add_sheet(name).unwrap();
+        }
+        let in_areas = "=INDEX(Areas,1,1,2)";
+        seed.set_user_input(1, 1, 1, in_areas.to_string()).unwrap();
+        let unknown = ("=BDP(\"IBM\",\"PX\")", FormulaValue::Number(7.0));
+        let mut book = with_cached(seed, &[(1, 1, unknown.0, unknown.1)]);
+        let kept = book.worksheets[1].sheet_data.get_mut(1, 1).unwrap();
+        *kept.formula_value_mut().unwrap() = FormulaValue::Number(8.0);
+        for (name, formula) in [
+            ("Areas", "Last!$B$1,Cells!$C$5:$D$6"),
+            ("Single", "Cells!$H$20"),
+        ] {
+            book.defined_names.push(DefinedName {
+                name: name.to_string(),
+                formula: formula.to_string(),
+                sheet_id: None,
+            });
+        }
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        model.evaluate_opened().unwrap();
+        let mut user = UserModel::from_model(model);
+        let assert_shown = |user: &UserModel, cells: &[(u32, i32, &str)]| {
+            for (sheet, column, text) in cells {
+                let value = user.get_formatted_cell_value(*sheet, 1, *column).unwrap();
+                assert_eq!(value, *text, "sheet {sheet}, column {column}");
+            }
+        };
+        let as_opened = [(0, 1, "7"), (1, 1, "8")];
+        let without_an_area = [
+            (0, 1, "7"),
+            (0, 2, "#REF!"),
+            (1, 1, "#REF!"),
+            (1, 2, "#REF!"),
+        ];
+        let deletions: [fn(&mut UserModel) -> Result<(), String>; 3] = [
+            |user| user.delete_rows(2, 5, 2),
+            |user| user.delete_columns(2, 3, 2),
+            |user| user.delete_sheet(3),
+        ];
+        for delete in deletions {
+            delete(&mut user).unwrap();
+            // One that is read before the formula with the kept value, and one after it.
+            for sheet in [0, 1] {
+                user.set_user_input(sheet, 1, 2, "=INDEX(Areas,1,1,1)")
+                    .unwrap();
+            }
+            assert_shown(&user, &without_an_area);
+            for _ in 0..3 {
+                user.undo().unwrap();
+            }
+            assert_shown(&user, &as_opened);
+            for _ in 0..3 {
+                user.redo().unwrap();
+            }
+            assert_shown(&user, &without_an_area);
+            for _ in 0..3 {
+                user.undo().unwrap();
+            }
+            // Another name loses its cell.
+            user.delete_rows(2, 20, 1).unwrap();
+            assert_shown(&user, &as_opened);
+            user.undo().unwrap();
+        }
     }
 
     #[test]
