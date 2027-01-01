@@ -83,6 +83,8 @@ pub enum EngineError {
     NotesCannotMove,
     #[error("the notes of this sheet could not be read, so nothing was deleted")]
     NotesUnreadable,
+    #[error("the notes of this sheet are only shown and a save would not keep them")]
+    NotesNotSaved,
     #[error("there is no editable note on this cell")]
     NoteGone,
     #[error("the links of the sheet cannot be moved with their cells, so its rows were not moved")]

@@ -311,6 +311,13 @@ fn names_own_sheet_only(link: SheetLink) -> bool {
 // The notes only shown, as they were before a move. None when the move left them alone.
 pub(crate) type ShownBefore = Option<Option<Arc<[CellNote]>>>;
 
+pub(crate) enum NotesShown<'a> {
+    NoNotes,
+    // Every note of the sheet is a plain one Zenkai shows.
+    Plain { drawing: Option<&'a str> },
+    NotAll,
+}
+
 // What of a sheet's elements a sort or Remove Duplicates takes along, already moved.
 #[derive(Clone, Debug)]
 pub(crate) struct Followed {
@@ -363,13 +370,6 @@ pub struct Elements {
 }
 
 // What was not read is no part of what a save writes, so it never makes one write the sheet.
-pub(crate) enum NotesShown<'a> {
-    NoNotes,
-    // Every note of the sheet is a plain one Zenkai shows.
-    Plain { drawing: Option<&'a str> },
-    NotAll,
-}
-
 impl Hash for Elements {
     fn hash<H: Hasher>(&self, state: &mut H) {
         let Elements {
@@ -1166,35 +1166,31 @@ impl Elements {
         Ok((NotesDeleted::default(), None, None))
     }
 
+    pub(crate) fn saves_notes(&self) -> bool {
+        self.notes.is_some()
+    }
+
     pub(crate) fn set_note_text(
         &mut self,
         at: CellPos,
         text: &str,
-    ) -> Result<(NoteEdit, Option<Elements>, ShownBefore), EngineError> {
+    ) -> Result<(NoteEdit, Option<Elements>), EngineError> {
         if self.notes_unread {
             return Err(EngineError::NotesUnreadable);
         }
-        if let Some(notes) = &self.notes {
-            let author_utf16 = notes.author_utf16_at(at);
-            let (edit, next) = edit_shown(notes.shown_slice(), at, text, author_utf16)?;
-            let Some(next) = next else {
-                return Ok((edit, None, None));
-            };
-            let before = self.snapshot_without_display();
-            if let Some(notes) = &mut self.notes {
-                notes.apply_edited(at, next);
-            }
-            return Ok((edit, Some(before), None));
+        let Some(notes) = &self.notes else {
+            return Err(EngineError::NotesNotSaved);
+        };
+        let author_utf16 = notes.author_utf16_at(at);
+        let (edit, next) = edit_shown(notes.shown_slice(), at, text, author_utf16)?;
+        let Some(next) = next else {
+            return Ok((edit, None));
+        };
+        let before = self.snapshot_without_display();
+        if let Some(notes) = &mut self.notes {
+            notes.apply_edited(at, next);
         }
-        if let Some(shown) = self.display_notes.as_deref() {
-            let (edit, next) = edit_shown(shown, at, text, None)?;
-            let taken = next.map(|next| {
-                let replacement = (!next.is_empty()).then_some(next);
-                std::mem::replace(&mut self.display_notes, replacement)
-            });
-            return Ok((edit, None, taken));
-        }
-        Err(EngineError::NoteGone)
+        Ok((edit, Some(before)))
     }
 
     pub(crate) fn has_legacy_drawing(&self) -> bool {
@@ -1269,7 +1265,8 @@ impl Elements {
                 drawing: notes.drawing_of_notes_alone(),
             },
             None if shown.is_empty() => NotesShown::NoNotes,
-            None => NotesShown::Plain { drawing: None },
+            // Read from a file whose notes a save drops.
+            None => NotesShown::NotAll,
         }
     }
 

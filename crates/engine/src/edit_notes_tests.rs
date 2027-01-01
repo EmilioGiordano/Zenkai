@@ -28,7 +28,7 @@ fn reopen_summary(path: &Path) -> Vec<(zenkai_types::CellPos, NoteKind, String)>
 }
 
 #[test]
-fn write_undo_redo_noop_empty_and_refusals_in_both_readers() {
+fn write_undo_redo_noop_empty_and_refusals() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("basic.xlsx");
     let comments = concat!(
@@ -52,126 +52,128 @@ fn write_undo_redo_noop_empty_and_refusals_in_both_readers() {
         },
     );
 
-    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
-        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
 
-        book.set_input(SHEET, at("E5"), "redo-guard").unwrap();
-        book.undo().unwrap();
-        assert!(book.can_redo());
-        assert_eq!(book.undo_depth(), 0);
+    book.set_input(SHEET, at("E5"), "redo-guard").unwrap();
+    book.undo().unwrap();
+    assert!(book.can_redo());
+    assert_eq!(book.undo_depth(), 0);
 
-        // Same text (including CRLF/CR variants) leaves no step and keeps redo.
-        for same in ["first\nline", "first\r\nline", "first\rline"] {
-            assert_eq!(
-                book.set_note_text(SHEET, at("A1"), same).unwrap(),
-                NoteEdit::Unchanged
-            );
-            assert_eq!(book.undo_depth(), 0);
-            assert!(book.can_redo());
-        }
-
-        // Empty text on an already-empty note is Unchanged and keeps redo.
+    // Same text (including CRLF/CR variants) leaves no step and keeps redo.
+    for same in ["first\nline", "first\r\nline", "first\rline"] {
         assert_eq!(
-            book.set_note_text(SHEET, at("A2"), "").unwrap(),
+            book.set_note_text(SHEET, at("A1"), same).unwrap(),
             NoteEdit::Unchanged
         );
         assert_eq!(book.undo_depth(), 0);
         assert!(book.can_redo());
-
-        // Missing note, top-left of a merge without its own note, threaded comment, unknown sheet.
-        for missing in [at("E5"), at("F1"), at("B3")] {
-            assert!(matches!(
-                book.set_note_text(SHEET, missing, "new"),
-                Err(EngineError::NoteGone)
-            ));
-            assert_eq!(book.undo_depth(), 0);
-            assert!(book.can_redo());
-        }
-        assert!(matches!(
-            book.set_note_text(SheetId(9), at("A1"), "new"),
-            Err(EngineError::UnknownSheet(SheetId(9)))
-        ));
-
-        // Writing new text creates one undo step and clears redo.
-        assert_eq!(
-            book.set_note_text(SHEET, at("A1"), "updated\r\ntext")
-                .unwrap(),
-            NoteEdit::Written
-        );
-        assert_eq!(book.undo_depth(), 1);
-        assert!(!book.can_redo());
-        assert_eq!(
-            book.cell_notes(SHEET).unwrap()[0].text.as_ref(),
-            "updated\ntext"
-        );
-
-        book.undo().unwrap();
-        assert_eq!(
-            book.cell_notes(SHEET).unwrap()[0].text.as_ref(),
-            "first\nline"
-        );
-        book.redo().unwrap();
-        assert_eq!(
-            book.cell_notes(SHEET).unwrap()[0].text.as_ref(),
-            "updated\ntext"
-        );
-
-        // Blank spaces alone are text, not empty.
-        assert_eq!(
-            book.set_note_text(SHEET, at("A1"), "   ").unwrap(),
-            NoteEdit::Written
-        );
-        assert_eq!(book.cell_notes(SHEET).unwrap()[0].text.as_ref(), "   ");
-
-        // Empty text on a non-empty note deletes it in one undo step.
-        let depth = book.undo_depth();
-        assert_eq!(
-            book.set_note_text(SHEET, at("A1"), "").unwrap(),
-            NoteEdit::Deleted
-        );
-        assert_eq!(book.undo_depth(), depth + 1);
-        assert!(
-            book.cell_notes(SHEET)
-                .unwrap()
-                .iter()
-                .all(|note| note.at != at("A1"))
-        );
-        book.undo().unwrap();
-        assert_eq!(book.cell_notes(SHEET).unwrap()[0].text.as_ref(), "   ");
-        book.redo().unwrap();
-        assert!(
-            book.cell_notes(SHEET)
-                .unwrap()
-                .iter()
-                .all(|note| note.at != at("A1"))
-        );
-
-        // Editing the exact cell G2 inside a merged area works.
-        assert_eq!(
-            book.set_note_text(SHEET, at("G2"), "inner edited").unwrap(),
-            NoteEdit::Written
-        );
-        assert_eq!(
-            book.cell_notes(SHEET)
-                .unwrap()
-                .iter()
-                .find(|note| note.at == at("G2"))
-                .unwrap()
-                .text
-                .as_ref(),
-            "inner edited"
-        );
     }
 
-    // Standard reader changes only what is shown and keeps the comments save warning.
+    // Empty text on an already-empty note is Unchanged and keeps redo.
+    assert_eq!(
+        book.set_note_text(SHEET, at("A2"), "").unwrap(),
+        NoteEdit::Unchanged
+    );
+    assert_eq!(book.undo_depth(), 0);
+    assert!(book.can_redo());
+
+    // Missing note, top-left of a merge without its own note, threaded comment, unknown sheet.
+    for missing in [at("E5"), at("F1"), at("B3")] {
+        assert!(matches!(
+            book.set_note_text(SHEET, missing, "new"),
+            Err(EngineError::NoteGone)
+        ));
+        assert_eq!(book.undo_depth(), 0);
+        assert!(book.can_redo());
+    }
+    assert!(matches!(
+        book.set_note_text(SheetId(9), at("A1"), "new"),
+        Err(EngineError::UnknownSheet(SheetId(9)))
+    ));
+
+    // Writing new text creates one undo step and clears redo.
+    assert_eq!(
+        book.set_note_text(SHEET, at("A1"), "updated\r\ntext")
+            .unwrap(),
+        NoteEdit::Written
+    );
+    assert_eq!(book.undo_depth(), 1);
+    assert!(!book.can_redo());
+    assert_eq!(
+        book.cell_notes(SHEET).unwrap()[0].text.as_ref(),
+        "updated\ntext"
+    );
+
+    book.undo().unwrap();
+    assert_eq!(
+        book.cell_notes(SHEET).unwrap()[0].text.as_ref(),
+        "first\nline"
+    );
+    book.redo().unwrap();
+    assert_eq!(
+        book.cell_notes(SHEET).unwrap()[0].text.as_ref(),
+        "updated\ntext"
+    );
+
+    // Blank spaces alone are text, not empty.
+    assert_eq!(
+        book.set_note_text(SHEET, at("A1"), "   ").unwrap(),
+        NoteEdit::Written
+    );
+    assert_eq!(book.cell_notes(SHEET).unwrap()[0].text.as_ref(), "   ");
+
+    // Empty text on a non-empty note deletes it in one undo step.
+    let depth = book.undo_depth();
+    assert_eq!(
+        book.set_note_text(SHEET, at("A1"), "").unwrap(),
+        NoteEdit::Deleted
+    );
+    assert_eq!(book.undo_depth(), depth + 1);
+    assert!(
+        book.cell_notes(SHEET)
+            .unwrap()
+            .iter()
+            .all(|note| note.at != at("A1"))
+    );
+    book.undo().unwrap();
+    assert_eq!(book.cell_notes(SHEET).unwrap()[0].text.as_ref(), "   ");
+    book.redo().unwrap();
+    assert!(
+        book.cell_notes(SHEET)
+            .unwrap()
+            .iter()
+            .all(|note| note.at != at("A1"))
+    );
+
+    // Editing the exact cell G2 inside a merged area works.
+    assert_eq!(
+        book.set_note_text(SHEET, at("G2"), "inner edited").unwrap(),
+        NoteEdit::Written
+    );
+    assert_eq!(
+        book.cell_notes(SHEET)
+            .unwrap()
+            .iter()
+            .find(|note| note.at == at("G2"))
+            .unwrap()
+            .text
+            .as_ref(),
+        "inner edited"
+    );
+
+    // The standard reader only shows them: a save drops the comments, so an edit is refused.
     let mut standard = open_xlsx_with(&path, XlsxReader::IronCalc)
         .unwrap()
         .workbook;
+    assert!(!standard.saves_notes(SHEET));
+    assert!(matches!(
+        standard.set_note_text(SHEET, at("A1"), "lost later"),
+        Err(EngineError::NotesNotSaved)
+    ));
+    assert!(!standard.can_undo());
     assert_eq!(
-        standard
-            .set_note_text(SHEET, at("A1"), "shown only")
-            .unwrap(),
-        NoteEdit::Written
+        standard.unshown_unsupported(&[Unsupported::Comments]),
+        [Unsupported::Comments]
     );
     let out = dir.path().join("standard-out.xlsx");
     let snap = standard.save_snapshot(&out, SaveTarget::Document).unwrap();
@@ -517,38 +519,36 @@ fn abandoned_edit_group_after_note_edit_restores_text_undo_and_redo() {
         (at("A2"), NoteKind::Note, "two".to_string()),
     ];
 
-    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
-        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
-        book.set_note_text(SHEET, at("A1"), "v1").unwrap();
-        book.set_note_text(SHEET, at("A1"), "v2").unwrap();
-        book.undo().unwrap();
-        assert_eq!(note_summary(&book, SHEET), v1);
-        assert_eq!(book.undo_depth(), 1);
-        assert!(book.can_undo());
-        assert!(book.can_redo());
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    book.set_note_text(SHEET, at("A1"), "v1").unwrap();
+    book.set_note_text(SHEET, at("A1"), "v2").unwrap();
+    book.undo().unwrap();
+    assert_eq!(note_summary(&book, SHEET), v1);
+    assert_eq!(book.undo_depth(), 1);
+    assert!(book.can_undo());
+    assert!(book.can_redo());
 
-        let abandoned = book.as_one_undo_step_or_nothing(|book| {
-            book.set_note_text(SHEET, at("A1"), "abandoned")?;
-            book.set_note_text(SHEET, at("A2"), "")?;
-            Err::<(), _>(EngineError::Rejected("taken back".to_string()))
-        });
-        assert!(abandoned.is_err());
-        assert_eq!(note_summary(&book, SHEET), v1);
-        assert_eq!(book.undo_depth(), 1);
-        assert!(book.can_undo());
-        assert!(book.can_redo());
+    let abandoned = book.as_one_undo_step_or_nothing(|book| {
+        book.set_note_text(SHEET, at("A1"), "abandoned")?;
+        book.set_note_text(SHEET, at("A2"), "")?;
+        Err::<(), _>(EngineError::Rejected("taken back".to_string()))
+    });
+    assert!(abandoned.is_err());
+    assert_eq!(note_summary(&book, SHEET), v1);
+    assert_eq!(book.undo_depth(), 1);
+    assert!(book.can_undo());
+    assert!(book.can_redo());
 
-        book.redo().unwrap();
-        assert_eq!(note_summary(&book, SHEET), v2);
-        book.undo().unwrap();
-        assert_eq!(note_summary(&book, SHEET), v1);
-        book.undo().unwrap();
-        assert_eq!(note_summary(&book, SHEET), initial);
-        book.redo().unwrap();
-        assert_eq!(note_summary(&book, SHEET), v1);
-        book.redo().unwrap();
-        assert_eq!(note_summary(&book, SHEET), v2);
-    }
+    book.redo().unwrap();
+    assert_eq!(note_summary(&book, SHEET), v2);
+    book.undo().unwrap();
+    assert_eq!(note_summary(&book, SHEET), v1);
+    book.undo().unwrap();
+    assert_eq!(note_summary(&book, SHEET), initial);
+    book.redo().unwrap();
+    assert_eq!(note_summary(&book, SHEET), v1);
+    book.redo().unwrap();
+    assert_eq!(note_summary(&book, SHEET), v2);
 }
 
 #[test]

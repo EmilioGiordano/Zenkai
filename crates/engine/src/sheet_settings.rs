@@ -1166,6 +1166,12 @@ impl Carried {
         });
     }
 
+    pub(crate) fn saves_notes(&self, sheet_id: u32) -> bool {
+        self.sheets
+            .get(&sheet_id)
+            .is_some_and(|settings| settings.elements.saves_notes())
+    }
+
     pub(crate) fn notes_state(&self, sheet_id: u32) -> NotesState {
         self.get(sheet_id)
             .map_or(NotesState::None, |settings| settings.elements.notes_state())
@@ -1200,10 +1206,9 @@ impl Carried {
         let Some(settings) = self.sheets.get_mut(&sheet_id) else {
             return Err(EngineError::NoteGone);
         };
-        let (edit, elements, display_notes) = settings.elements.set_note_text(at, text)?;
+        let (edit, elements) = settings.elements.set_note_text(at, text)?;
         let taken = Taken {
             elements,
-            display_notes,
             ..Taken::default()
         };
         Ok((edit, (!taken.is_empty()).then_some(taken)))
