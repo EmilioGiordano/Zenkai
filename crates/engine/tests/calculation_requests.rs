@@ -568,7 +568,6 @@ fn a_formula_that_reads_a_data_table_from_another_sheet_asks_too() {
 
 #[test]
 fn the_request_goes_with_the_edits_and_with_the_data_table() {
-    // No name of the file reads it, so that it can be deleted.
     let sheet = SheetId(2);
     let dir = tempfile::tempdir().unwrap();
     let path = file_with(dir.path(), &[], OPTIONS);
