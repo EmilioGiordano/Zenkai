@@ -341,10 +341,11 @@ impl Workspace {
                 let follow_up = document.settle_save(generation, JobEnd::Autosaved);
                 match result {
                     Ok(Some((lacks, written))) => {
+                        let goes_with_a_newer_file = document.file_before_save().is_some();
                         document.recovery_written(edits);
                         document.compare_recovery_zooms(&copied_zooms);
                         // A restored copy must not be saved over a file it lacks content of.
-                        if document.recovery_lacks(&lacks, written) {
+                        if document.recovery_lacks(&lacks, written) || goes_with_a_newer_file {
                             this.persist_session(cx);
                         }
                     }

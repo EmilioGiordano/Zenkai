@@ -183,6 +183,9 @@ impl Workspace {
         };
         let fully_saved = match result {
             Ok(CsvSave::Written(seen, options, consumed, sheet)) => {
+                if sheets > 1 {
+                    document.keep_recovery_copy_through_save(edits_at_start);
+                }
                 document.saved_over_file(Vec::new());
                 document.guard_file(seen);
                 let edited_meanwhile = document.edit_count() != edits_at_start;
