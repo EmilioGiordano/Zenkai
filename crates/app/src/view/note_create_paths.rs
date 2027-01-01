@@ -7,8 +7,8 @@ use zenkai_types::{ColIdx, Range, RowIdx, SheetId};
 use super::SAVE_AGAIN_POLL;
 use super::harness::Harness;
 use super::note_test_helpers::{
-    clipboard_text, editor_open, editor_text, is_dirty, mutate_workbook, note_author_at,
-    note_text_at, plain_notes_book, plain_notes_opened, pos, undo_depth,
+    cell_center, clipboard_text, editor_open, editor_text, is_dirty, mutate_workbook,
+    note_author_at, note_text_at, plain_notes_book, plain_notes_opened, pos, undo_depth,
 };
 use crate::actions;
 use crate::agent_settings::AgentConfig;
@@ -148,6 +148,43 @@ fn new_note_from_shift_f2_menu_and_palette_with_undo_redo_and_reedit(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn every_way_out_writes_a_new_note_once(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    let mut depth = undo_depth(&mut app);
+    for (a1, key) in [
+        ("A1", "escape"),
+        ("A2", "tab"),
+        ("A3", "shift-tab"),
+        ("A4", "ctrl-enter"),
+    ] {
+        app.select(a1);
+        app.press("shift-f2");
+        app.type_text("From the keys");
+        app.press(key);
+        assert!(!editor_open(&mut app), "{key}");
+        assert_eq!(
+            note_text_at(&mut app, a1).as_deref(),
+            Some("From the keys"),
+            "{key}"
+        );
+        depth += 1;
+        assert_eq!(undo_depth(&mut app), depth, "{key}");
+    }
+
+    app.select("A5");
+    app.press("shift-f2");
+    app.type_text("From a click");
+    let away = cell_center(&mut app, "C8");
+    app.click_at(away);
+    assert!(!editor_open(&mut app));
+    assert_eq!(
+        note_text_at(&mut app, "A5").as_deref(),
+        Some("From a click")
+    );
+    assert_eq!(undo_depth(&mut app), depth + 1);
+}
+
+#[gpui_kit::test]
 fn empty_new_note_leaves_workbook_clean_and_adds_no_undo_step(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
     app.select("A1");
@@ -253,6 +290,10 @@ fn signed_note_toggles_by_button_keyboard_and_backspace_without_height_change(
         signed_height
     );
 
+    app.press("shift-tab");
+    assert!(signature_button_is_focused(&mut app));
+    app.press("tab");
+    assert!(input_is_focused(&mut app));
     app.press("shift-tab");
     assert!(signature_button_is_focused(&mut app));
     app.press("space");
@@ -380,9 +421,10 @@ fn save_and_reopen_preserves_new_note_text_and_author(cx: &mut TestAppContext) {
     app.select("B1");
     app.press("shift-f2");
     app.type_text("Unsigned saved");
-    app.press("escape");
 
+    // The card is still open: saving writes its note first.
     app.dispatch(actions::Save);
+    assert!(!editor_open(&mut app));
     app.advance(SAVE_AGAIN_POLL * 2);
 
     let reopened = zenkai_engine::open_xlsx(&path).unwrap().workbook;
