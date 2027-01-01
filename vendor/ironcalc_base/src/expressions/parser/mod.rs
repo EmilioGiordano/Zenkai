@@ -48,9 +48,11 @@ use super::token::TokenType;
 use super::types::*;
 use super::utils::{self, decode_xlsx_escapes, number_to_column};
 
+pub use child::Child;
 use structured_reference::{without_cells, StructuredReference};
 use token::OpCompare;
 
+mod child;
 pub(crate) mod cut_range;
 pub(crate) mod displace;
 mod hidden_names;
@@ -204,26 +206,26 @@ pub enum Node {
         structured: Option<Box<StructuredReference>>,
     },
     OpRangeKind {
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Child,
+        right: Child,
     },
     OpConcatenateKind {
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Child,
+        right: Child,
     },
     OpSumKind {
         kind: token::OpSum,
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Child,
+        right: Child,
     },
     OpProductKind {
         kind: token::OpProduct,
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Child,
+        right: Child,
     },
     OpPowerKind {
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Child,
+        right: Child,
     },
     FunctionKind {
         kind: Function,
@@ -232,11 +234,11 @@ pub enum Node {
     // LAMBDA(a,b, SQRT(a*a+b*b))
     LambdaDefKind {
         parameters: Vec<NamedVariable>,
-        body: Box<Node>,
+        body: Child,
     },
     // LAMBDA(a,b, SQRT(a*a+b*b))(3,4)
     LambdaCallKind {
-        lambda: Box<Node>,
+        lambda: Child,
         args: Vec<Node>,
     },
     NamedFunctionKind {
@@ -253,23 +255,23 @@ pub enum Node {
     },
     ImplicitIntersection {
         automatic: bool,
-        child: Box<Node>,
+        child: Child,
     },
     SpillRangeOperator {
-        child: Box<Node>,
+        child: Child,
     },
     // (A1*2): the parentheses a formula was written with, kept so it reads back as written.
     ParenthesesKind {
-        child: Box<Node>,
+        child: Child,
     },
     CompareKind {
         kind: OpCompare,
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Child,
+        right: Child,
     },
     UnaryKind {
         kind: OpUnary,
-        right: Box<Node>,
+        right: Child,
     },
     ErrorKind(token::Error),
     ParseErrorKind {
@@ -575,8 +577,8 @@ impl<'a> Parser<'a> {
             }
             t = Node::CompareKind {
                 kind: op,
-                left: Box::new(t),
-                right: Box::new(p),
+                left: Child::new(t),
+                right: Child::new(p),
             };
             next_token = self.lexer.peek_token();
         }
@@ -596,8 +598,8 @@ impl<'a> Parser<'a> {
                 return p;
             }
             t = Node::OpConcatenateKind {
-                left: Box::new(t),
-                right: Box::new(p),
+                left: Child::new(t),
+                right: Child::new(p),
             };
             next_token = self.lexer.peek_token();
         }
@@ -618,8 +620,8 @@ impl<'a> Parser<'a> {
             }
             t = Node::OpSumKind {
                 kind: op,
-                left: Box::new(t),
-                right: Box::new(p),
+                left: Child::new(t),
+                right: Child::new(p),
             };
 
             next_token = self.lexer.peek_token();
@@ -641,8 +643,8 @@ impl<'a> Parser<'a> {
             }
             t = Node::OpProductKind {
                 kind: op,
-                left: Box::new(t),
-                right: Box::new(p),
+                left: Child::new(t),
+                right: Child::new(p),
             };
             next_token = self.lexer.peek_token();
         }
@@ -662,8 +664,8 @@ impl<'a> Parser<'a> {
                 return p;
             }
             t = Node::OpPowerKind {
-                left: Box::new(t),
-                right: Box::new(p),
+                left: Child::new(t),
+                right: Child::new(p),
             };
             next_token = self.lexer.peek_token();
         }
@@ -696,7 +698,7 @@ impl<'a> Parser<'a> {
         for _ in 0..minuses {
             t = Node::UnaryKind {
                 kind: token::OpUnary::Minus,
-                right: Box::new(t),
+                right: Child::new(t),
             }
         }
         next_token = self.lexer.peek_token();
@@ -704,7 +706,7 @@ impl<'a> Parser<'a> {
             self.lexer.advance_token();
             t = Node::UnaryKind {
                 kind: token::OpUnary::Percentage,
-                right: Box::new(t),
+                right: Child::new(t),
             };
             next_token = self.lexer.peek_token();
         }
@@ -713,7 +715,7 @@ impl<'a> Parser<'a> {
         if has_plus && minuses == 0 && static_analysis::may_be_a_range(&t) {
             t = Node::UnaryKind {
                 kind: token::OpUnary::Plus,
-                right: Box::new(t),
+                right: Child::new(t),
             };
         }
         t
@@ -734,8 +736,8 @@ impl<'a> Parser<'a> {
             let left = self.first_sheet_named(&t, &p).unwrap_or(t);
             let right = self.held_over_several_sheets(&left, p);
             return Node::OpRangeKind {
-                left: Box::new(left),
-                right: Box::new(right),
+                left: Child::new(left),
+                right: Child::new(right),
             };
         }
         t
@@ -821,13 +823,13 @@ impl<'a> Parser<'a> {
         if self.lexer.peek_token() == TokenType::Spill {
             self.lexer.advance_token();
             node = Node::SpillRangeOperator {
-                child: Box::new(node),
+                child: Child::new(node),
             };
         }
         if is_intersected {
             node = Node::ImplicitIntersection {
                 automatic: false,
-                child: Box::new(node),
+                child: Child::new(node),
             };
         }
         node
@@ -929,7 +931,9 @@ impl<'a> Parser<'a> {
                         message: err.message,
                     };
                 }
-                Node::ParenthesesKind { child: Box::new(t) }
+                Node::ParenthesesKind {
+                    child: Child::new(t),
+                }
             }
             TokenType::Number(s) => Node::NumberKind(s),
             TokenType::String(s) => Node::StringKind(s),
@@ -1145,7 +1149,7 @@ impl<'a> Parser<'a> {
                         }
                         return Node::ImplicitIntersection {
                             automatic: false,
-                            child: Box::new(args[0].clone()),
+                            child: Child::new(args[0].clone()),
                         };
                     }
                     // We should do this *only* importing functions from xlsx: Spill Range Operator
@@ -1159,7 +1163,7 @@ impl<'a> Parser<'a> {
                             };
                         }
                         return Node::SpillRangeOperator {
-                            child: Box::new(args[0].clone()),
+                            child: Child::new(args[0].clone()),
                         };
                     }
                     // We should do this *only* importing functions from xlsx

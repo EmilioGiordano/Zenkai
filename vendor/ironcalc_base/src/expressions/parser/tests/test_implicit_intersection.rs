@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-use crate::expressions::parser::Node;
+use crate::expressions::parser::{Child, Node};
 use crate::expressions::types::CellReferenceRC;
 use std::collections::HashMap;
 
@@ -35,7 +35,7 @@ fn simple() {
         t,
         Node::ImplicitIntersection {
             automatic: false,
-            child: Box::new(child)
+            child: Child::new(child)
         }
     )
 }
@@ -69,11 +69,11 @@ fn simple_add() {
         t,
         Node::OpSumKind {
             kind: crate::expressions::token::OpSum::Add,
-            left: Box::new(Node::ImplicitIntersection {
+            left: Child::new(Node::ImplicitIntersection {
                 automatic: false,
-                child: Box::new(child)
+                child: Child::new(child)
             }),
-            right: Box::new(Node::NumberKind(12.0))
+            right: Child::new(Node::NumberKind(12.0))
         }
     )
 }

@@ -1,5 +1,5 @@
 use crate::expressions::parser::hidden_names::hide_name;
-use crate::expressions::parser::{ExpectedTokens, NamedVariable, Node, Parser};
+use crate::expressions::parser::{Child, ExpectedTokens, NamedVariable, Node, Parser};
 use crate::expressions::token::TokenType;
 
 impl<'a> Parser<'a> {
@@ -110,7 +110,7 @@ impl<'a> Parser<'a> {
         }
         let def = Node::LambdaDefKind {
             parameters,
-            body: Box::new(body),
+            body: Child::new(body),
         };
 
         // Immediate invocation: LAMBDA(params, body)(call_args)
@@ -129,7 +129,7 @@ impl<'a> Parser<'a> {
                 };
             }
             return Node::LambdaCallKind {
-                lambda: Box::new(def),
+                lambda: Child::new(def),
                 args: call_args,
             };
         }

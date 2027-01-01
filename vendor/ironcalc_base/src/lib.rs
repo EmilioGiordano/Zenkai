@@ -96,6 +96,7 @@ mod sheet_references;
 mod sorted_formulas;
 mod spill_reads;
 mod spill_writes;
+mod stack_room;
 mod styles;
 mod table_names;
 mod text_limit;

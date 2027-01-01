@@ -4,7 +4,9 @@ use crate::functions::{
     Function,
 };
 
-use super::{structured_reference::any_node, Node};
+use crate::stack_room::with_room;
+
+use super::{structured_reference::any_node, Child, Node};
 
 #[cfg(target_arch = "wasm32")]
 use regex_lite as regex;
@@ -176,6 +178,15 @@ impl Context {
 // Returns whether an `@` was added where more than one cell could be read, so that the formula
 // means something else without it. INDIRECT("A1") takes one that changes nothing.
 fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Variables) -> bool {
+    with_room(|| intersect_here(node, context, names, variables))
+}
+
+fn intersect_here(
+    node: &mut Node,
+    context: Context,
+    names: Names,
+    variables: &mut Variables,
+) -> bool {
     match node {
         Node::BooleanKind(_)
         | Node::NumberKind(_)
@@ -207,7 +218,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             }
             *node = Node::ImplicitIntersection {
                 automatic: true,
-                child: Box::new(node.clone()),
+                child: Child::new(node.clone()),
             };
             true
         }
@@ -228,7 +239,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             if is_one_value {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(Node::RangeKind {
+                    child: Child::new(Node::RangeKind {
                         sheet_name: sheet_name.clone(),
                         sheet_index: *sheet_index,
                         absolute_row1: *absolute_row1,
@@ -250,7 +261,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             if is_one_value {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(Node::OpRangeKind {
+                    child: Child::new(Node::OpRangeKind {
                         left: left.clone(),
                         right: right.clone(),
                     }),
@@ -279,7 +290,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             if is_intersected {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(Node::DefinedNameKind(v.to_owned())),
+                    child: Child::new(Node::DefinedNameKind(v.to_owned())),
                 }
             }
             is_intersected
@@ -291,7 +302,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             if is_intersected {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(node.clone()),
+                    child: Child::new(node.clone()),
                 }
             }
             is_intersected
@@ -310,7 +321,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             }
             *node = Node::ImplicitIntersection {
                 automatic: true,
-                child: Box::new(node.clone()),
+                child: Child::new(node.clone()),
             };
             true
         }
@@ -332,7 +343,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
                 }
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(node.clone()),
+                    child: Child::new(node.clone()),
                 };
                 return true;
             }
@@ -350,7 +361,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             ) {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(node.clone()),
+                    child: Child::new(node.clone()),
                 };
                 changed |= result != StaticResult::SingleCell;
             }
@@ -483,6 +494,15 @@ pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
 }
 
 fn remove_redundant(node: &mut Node, context: Context, names: Names, variables: &mut Variables) {
+    with_room(|| remove_redundant_here(node, context, names, variables));
+}
+
+fn remove_redundant_here(
+    node: &mut Node,
+    context: Context,
+    names: Names,
+    variables: &mut Variables,
+) {
     match node {
         // Leaves and nodes that never contain a nested implicit intersection.
         Node::BooleanKind(_)
@@ -1835,7 +1855,7 @@ fn cut_constant(node: &mut Node) -> bool {
     let constant = std::mem::replace(node, Node::EmptyArgKind);
     *node = Node::ImplicitIntersection {
         automatic: true,
-        child: Box::new(constant),
+        child: Child::new(constant),
     };
     true
 }

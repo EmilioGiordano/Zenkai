@@ -10,6 +10,7 @@ use crate::expressions::utils::is_valid_row;
 use crate::functions::Function;
 use crate::language::{get_language, Language};
 use crate::locale::{get_locale, Locale};
+use crate::stack_room::with_room;
 use crate::{expressions::types::CellReferenceRC, number_format::to_excel_precision_str};
 
 pub enum DisplaceData {
@@ -134,6 +135,10 @@ fn to_excel_string_as_is(mut node: Node, context: &CellReferenceRC) -> String {
 /// evaluation time) are left alone. Matching is case-sensitive, mirroring
 /// evaluation (see `assign_variable_ids`).
 fn prefix_bound_variables(node: &mut Node, bound: &mut Vec<String>) {
+    with_room(|| prefix_bound_variables_here(node, bound));
+}
+
+fn prefix_bound_variables_here(node: &mut Node, bound: &mut Vec<String>) {
     match node {
         Node::NamedVariableKind { name, .. } => {
             if bound.iter().any(|n| n == name) {
@@ -612,6 +617,26 @@ fn stringify(
     locale: &Locale,
     language: &Language,
 ) -> String {
+    with_room(|| {
+        stringify_here(
+            node,
+            context,
+            displace_data,
+            export_to_excel,
+            locale,
+            language,
+        )
+    })
+}
+
+fn stringify_here(
+    node: &Node,
+    context: Option<&CellReferenceRC>,
+    displace_data: &DisplaceData,
+    export_to_excel: bool,
+    locale: &Locale,
+    language: &Language,
+) -> String {
     use self::Node::*;
     // Files and the internal form keep the brackets of `Sales[]`, which Excel never shows.
     let named = |structured: &StructuredReference| {
@@ -958,6 +983,8 @@ fn stringify(
                 | TableNameKind(_)
                 | NamedVariableKind { .. }
                 | ParenthesesKind { .. }
+                // `2^3^2` is read from left to right.
+                | OpPowerKind { .. }
                 | WrongRangeKind { .. } => stringify(
                     left,
                     context,
@@ -969,7 +996,6 @@ fn stringify(
                 OpRangeKind { .. }
                 | OpConcatenateKind { .. }
                 | OpProductKind { .. }
-                | OpPowerKind { .. }
                 | FunctionKind { .. }
                 | NamedFunctionKind { .. }
                 | LambdaDefKind { .. }
