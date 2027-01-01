@@ -21,8 +21,9 @@ fn reject(reason: String) -> EngineError {
 
 // The part is parsed only for these: formulas are checked against the limits, and where an
 // extension rule sits decides what it holds.
-const PARSED_ELEMENTS: [&str; 6] = [
+const PARSED_ELEMENTS: [&str; 7] = [
     "f",
+    "cfvo",
     "formula",
     "formula1",
     "formula2",
@@ -86,6 +87,10 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
             "f" | "formula" | "formula1" | "formula2" | "definedName"
         ) {
             check_formula(&node)?;
+        }
+        if name == "cfvo" && node.attribute("type") == Some("formula") {
+            let formula = node.attribute("val").unwrap_or_default();
+            zenkai_xlsx_reader::limits::check_formula(formula, None, false).map_err(reject)?;
         }
         let dropped_rule = name == "cfRule" && extended_rules::is_dropped(node, &data_bar_ids);
         let placed = dropped_rule.then_some(Unsupported::ExtendedConditionalFormats);
@@ -487,6 +492,7 @@ mod tests {
             b"<definedNames><definedName name=\"a\">1</definedName>"
         ));
         assert!(has_checked_element("<ñ:f>1</ñ:f>".as_bytes()));
+        assert!(has_checked_element(b"<x:cfvo type='formula' val='1'/>"));
         assert!(has_checked_element(b"<f>1</f"));
         assert!(!has_checked_element(
             b"<row r=\"1\"><c r=\"A1\"><v>12</v></c><font/><fill/></row>"
