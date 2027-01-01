@@ -735,6 +735,9 @@ impl<'r, R: Read> Renamed<'r, R> {
                 b"Target" if element == b"Relationship" => {
                     self.renames.in_target(&unescaped(raw)?)?
                 }
+                b"val" if element == b"cfvo" && self.renames.named == Named::NewName => {
+                    self.renames.in_formula(&unescaped(raw)?)?
+                }
                 _ if FORMULA_ATTRIBUTES.contains(&name)
                     && (self.renames.named == Named::NewName || name == b"textlink") =>
                 {
