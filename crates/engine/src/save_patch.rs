@@ -756,6 +756,8 @@ pub(crate) fn patch_plan(
                         Some(alloc) => {
                             vec![alloc.drawing_rel_id.clone(), alloc.comments_rel_id.clone()]
                         }
+                        // Notes that go into other parts have ids of a part the file lacks.
+                        None if relationships == Relationships::TablesOnly => Vec::new(),
                         None => elements
                             .and_then(Elements::notes)
                             .map(Notes::rel_ids)
