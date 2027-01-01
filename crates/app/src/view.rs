@@ -3875,7 +3875,8 @@ impl Workspace {
         }
     }
 
-    // With a single cell selected, Excel sorts its current region and leaves the cell selected.
+    // With a single cell selected, Excel sorts its current region, leaves the cell selected and
+    // scrolls back to it when it is out of view.
     fn sort(&mut self, descending: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.active_sheet() else {
             return;
@@ -3890,7 +3891,8 @@ impl Workspace {
                 cx,
                 sort_verdict,
                 move |this, region, window, cx| {
-                    this.sort_range(sheet, region, key, descending, window, cx)
+                    this.sort_range(sheet, region, key, descending, window, cx);
+                    this.grid.update(cx, |grid, cx| grid.scroll_to_active(cx));
                 },
             );
         } else {
