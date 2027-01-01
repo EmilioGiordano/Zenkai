@@ -37,6 +37,7 @@ mod test_sheets;
 mod text;
 mod unit_pool;
 mod verify;
+mod workbook_settings;
 mod written_limits;
 
 use std::fs::File;
@@ -91,6 +92,7 @@ pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
 pub use text::decode_xlsx_escapes;
 pub use text::decoded_xlsx_chars;
 pub use verify::{PartDigest, Written, check_written, check_xml};
+pub use workbook_settings::loses_workbook_settings;
 
 use crate::formulas::Names;
 use crate::package::{importer_part_loads, importer_worksheet_paths, read_package, stub_archive};

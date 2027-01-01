@@ -43,6 +43,8 @@ mod fill;
 mod fill_formats;
 mod fill_moments;
 #[cfg(test)]
+mod filled_blocks_property;
+#[cfg(test)]
 mod filled_table_columns_tests;
 mod filter_criteria;
 mod filtered_clear;
@@ -107,6 +109,7 @@ mod sheet_settings;
 mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
+mod sort_key;
 #[cfg(test)]
 mod sort_properties;
 mod sort_range;
@@ -188,6 +191,7 @@ pub use saved::Stamp;
 pub use series::{DateUnit, SeriesIn, SeriesRefusal, SeriesRequest, SeriesType};
 pub use series_fill::{SeriesPlan, SeriesReach};
 pub use shown_cells::{FileCell, FileCells, ShownCells};
+pub use sort_range::MAX_SORT_CELLS;
 pub use stored_rows::StoredRows;
 pub use streamed_write::write_atomic_streaming;
 pub use text_convert::{

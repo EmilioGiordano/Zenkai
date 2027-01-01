@@ -13,7 +13,7 @@ use crate::nesting::NestingCheck;
 
 pub(crate) const CHUNK_BYTES: usize = 64 * 1024;
 
-const CHECKED_ELEMENTS: [&[u8]; 20] = [
+const CHECKED_ELEMENTS: [&[u8]; 21] = [
     b"f",
     b"cfvo",
     b"formula",
@@ -33,6 +33,8 @@ const CHECKED_ELEMENTS: [&[u8]; 20] = [
     b"slicerList",
     b"timelineRefs",
     b"workbookProtection",
+    // Every workbook part has it: what a save loses there can be an extension of any name.
+    b"sheets",
     PHONETIC_RUN,
 ];
 

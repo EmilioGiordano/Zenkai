@@ -138,7 +138,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn select_current_region_then(
+    pub(super) fn find_current_region_then(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -156,8 +156,6 @@ impl Workspace {
                     this.notify(Severity::Warning, t!("region.too_scattered"), cx);
                     return;
                 };
-                this.grid
-                    .update(cx, |grid, cx| grid.select(region.start, region.end, cx));
                 then(this, region, window, cx);
             },
         );

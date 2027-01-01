@@ -7,6 +7,7 @@ use crate::base::{CONTENT_TYPES_PART, WORKBOOK_RELS_PART};
 use crate::external_links::{Package, before_the_end};
 use crate::splice::escaped;
 use crate::stream::CompressedMeter;
+use crate::workbook_settings::WorkbookSettings;
 use crate::{ReadError, WORKBOOK_PART};
 
 const PACKAGE_RELS_PART: &str = "_rels/.rels";
@@ -38,6 +39,7 @@ pub struct DocumentDetails {
     // By place in `PROPERTIES`, escaped.
     properties: [Option<String>; PROPERTIES.len()],
     custom: Option<String>,
+    settings: WorkbookSettings,
 }
 
 fn unreadable(error: impl ToString) -> ReadError {
@@ -52,6 +54,7 @@ pub fn document_details<R: Read + Seek>(source: R) -> Result<DocumentDetails, Re
         fonts: kept("the fonts of the theme", fonts(&mut package)),
         properties: kept("the properties", properties(&mut package)).unwrap_or_default(),
         custom: kept("the custom properties", custom(&mut package)),
+        settings: kept("the settings of the workbook", settings(&mut package)).unwrap_or_default(),
     })
 }
 
@@ -205,6 +208,14 @@ fn custom<R: Read + Seek>(package: &mut Package<R>) -> Result<Option<String>, Re
     }
 }
 
+fn settings<R: Read + Seek>(
+    package: &mut Package<R>,
+) -> Result<Option<WorkbookSettings>, ReadError> {
+    let workbook = package.text(WORKBOOK_PART)?;
+    let workbook = Document::parse(&workbook).map_err(unreadable)?;
+    Ok(Some(WorkbookSettings::of(&workbook)))
+}
+
 impl DocumentDetails {
     // `parts` are those the engine writes for a new package.
     pub fn put_into(&self, parts: &mut Vec<(String, String)>) -> Result<(), ReadError> {
@@ -220,6 +231,7 @@ impl DocumentDetails {
                 *core = replaced(core, &start, &end, &written)?;
             }
         }
+        self.settings.put_into(text_of(parts, WORKBOOK_PART)?)?;
         let Some(custom) = &self.custom else {
             return Ok(());
         };

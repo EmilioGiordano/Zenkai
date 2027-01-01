@@ -654,7 +654,7 @@ fn a_reference_that_cannot_be_read_leaves_the_rename_to_a_whole_save() {
     for (part, from, to) in [
         ("xl/charts/chart1.xml", "Data!$B$1", "Data:Plots!$B$1"),
         ("xl/drawings/drawing1.xml", "textlink=", "unknown="),
-        ("xl/workbook.xml", "Data!$A$2:$A$4", "SUM(Data:Plots!$A$2)"),
+        ("xl/workbook.xml", "Data!$A$2:$A$4", "SUM(total:Data!$A$2)"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = source(dir.path());
@@ -1301,7 +1301,7 @@ fn a_defined_name_the_model_does_not_follow_leaves_the_rename_to_a_whole_save() 
         &path,
         "xl/workbook.xml",
         "Data!$A$2:$A$4",
-        "Data:Plots!$A$2",
+        "SUM(total:Data!$A$2)",
     );
     let mut book = open(&path);
     book.rename_sheet(SheetId(2), "Answers").unwrap();
