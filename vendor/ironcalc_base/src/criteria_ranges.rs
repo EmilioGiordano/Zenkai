@@ -137,6 +137,7 @@ enum Indexing {
 // before anything is read (`start_incremental`), and every total still kept when it ends
 // is exact for the new values (`finish`).
 pub(crate) struct CriteriaRanges {
+    enabled: bool,
     // Outside an evaluation cells may change, so nothing is read or kept.
     reading: bool,
     kept: HashMap<Area, Slots>,
@@ -151,6 +152,8 @@ pub(crate) struct CriteriaRanges {
     // A spill wrote cells that kept values or totals may hold; nothing is kept for the
     // rest of the evaluation.
     forgotten: bool,
+    #[cfg(test)]
+    pub(crate) built: u32,
 }
 
 impl CriteriaRanges {
@@ -161,6 +164,7 @@ impl CriteriaRanges {
     // A separate constructor so tests can exhaust a small budget.
     fn with_budget(bytes: usize) -> CriteriaRanges {
         CriteriaRanges {
+            enabled: true,
             reading: false,
             kept: HashMap::new(),
             indexes: HashMap::new(),
@@ -169,12 +173,28 @@ impl CriteriaRanges {
             delta_work: DELTA_WORK,
             misses: 0,
             forgotten: false,
+            #[cfg(test)]
+            built: 0,
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    fn start_over(&mut self) {
+        *self = CriteriaRanges {
+            enabled: self.enabled,
+            #[cfg(test)]
+            built: self.built,
+            ..CriteriaRanges::new()
+        };
+    }
+
     pub(crate) fn start_full(&mut self) {
-        *self = CriteriaRanges::new();
-        self.reading = true;
+        self.start_over();
+        self.reading = self.enabled;
     }
 
     // Only valid when nothing but the `changed` cells changed since the last evaluation.
@@ -185,7 +205,7 @@ impl CriteriaRanges {
         date_system: DateSystem,
     ) {
         self.forget_indexes();
-        self.reading = true;
+        self.reading = self.enabled;
         if self.kept.len().saturating_mul(changed.len()) > self.delta_work {
             self.start_full();
             return;
@@ -248,7 +268,7 @@ impl CriteriaRanges {
     // read.
     pub(crate) fn finish(&mut self) {
         if self.forgotten {
-            *self = CriteriaRanges::new();
+            self.start_over();
             return;
         }
         self.reading = false;
@@ -323,6 +343,10 @@ impl CriteriaRanges {
             self.indexes.insert(area, Indexing::Refused);
             return None;
         };
+        #[cfg(test)]
+        {
+            self.built += 1;
+        }
         let index = Arc::new(index);
         self.indexes
             .insert(area, Indexing::Built(Arc::clone(&index), bytes));

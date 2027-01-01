@@ -125,6 +125,8 @@ pub(crate) struct LookupIndexes {
     kept: HashMap<Vector, Kept>,
     budget: usize,
     bytes_left: usize,
+    #[cfg(test)]
+    pub(crate) built: u32,
 }
 
 impl LookupIndexes {
@@ -140,6 +142,8 @@ impl LookupIndexes {
             kept: HashMap::new(),
             budget,
             bytes_left: budget,
+            #[cfg(test)]
+            built: 0,
         }
     }
 
@@ -297,6 +301,10 @@ impl Model<'_> {
         }
         if !self.lookup_indexes.spend(bytes) {
             return None;
+        }
+        #[cfg(test)]
+        {
+            self.lookup_indexes.built += 1;
         }
         Some(spans)
     }
