@@ -248,6 +248,7 @@ fn a_click_beside_the_csv_dialog_leaves_the_keys_in_it(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn a_click_beside_a_dialog_leaves_the_keys_in_it(cx: &mut TestAppContext) {
     let openers: [fn() -> Box<dyn Action>; 10] = [
+        || Box::new(actions::PasteSpecial),
         || Box::new(actions::FormatCells),
         || Box::new(actions::RowHeight),
         || Box::new(actions::ColumnWidth),
@@ -257,7 +258,6 @@ fn a_click_beside_a_dialog_leaves_the_keys_in_it(cx: &mut TestAppContext) {
         || Box::new(actions::GoalSeek),
         || Box::new(actions::RemoveDuplicates),
         || Box::new(actions::CloseDocument),
-        || Box::new(actions::PasteSpecial),
     ];
     let mut app = edited(cx);
     let beside = beside_the_dialogs(&mut app);
