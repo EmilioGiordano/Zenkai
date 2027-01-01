@@ -1228,6 +1228,9 @@ mod corruption;
 mod failed_writes;
 
 #[cfg(test)]
+mod old_sheet_parts;
+
+#[cfg(test)]
 mod text_limits;
 
 #[cfg(test)]

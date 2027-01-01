@@ -88,6 +88,7 @@ mod name_formulas;
 mod name_rename;
 mod name_use;
 pub mod open_budget;
+mod ordered_ranges;
 mod range_cells;
 mod range_totals;
 mod reference_operand;
@@ -115,7 +116,8 @@ pub mod mock_time;
 pub use functions::{implemented_function_names, Function};
 pub use incremental::Recalculation;
 pub use line_edit::{
-    with_sheet_lost, with_sheet_renamed, with_sheets_renamed, ColumnRenames, LostColumns, RowInsert,
+    with_sheet_lost, with_sheet_renamed, with_sheets_renamed, with_sheets_renamed_among,
+    ColumnRenames, LostColumns, RowInsert,
 };
 pub use locale::get_supported_locales;
 pub use model::get_milliseconds_since_epoch;

@@ -549,7 +549,7 @@ impl Workbook {
         let mut written = Vec::new();
         for area in areas {
             let skipped = self.skipped_rows(sheet, *area)?;
-            let parts = lines_around(vec![(None, *area)], &skipped);
+            let parts = lines_around(vec![((), *area)], &skipped);
             written.extend(parts.into_iter().map(|(_, part)| part));
         }
         Ok(written)
@@ -883,10 +883,10 @@ impl Workbook {
 
 // Each fill line cut around `skipped` rows (0-based), so a fill touches only the rows
 // left.
-pub(crate) fn lines_around(
-    lines: Vec<(Option<CellPos>, Range)>,
+pub(crate) fn lines_around<Source: Copy>(
+    lines: Vec<(Source, Range)>,
     skipped: &HashSet<u32>,
-) -> Vec<(Option<CellPos>, Range)> {
+) -> Vec<(Source, Range)> {
     if skipped.is_empty() {
         return lines;
     }

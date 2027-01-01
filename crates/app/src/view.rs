@@ -5891,6 +5891,7 @@ impl Render for Workspace {
             .children(self.render_toast(cx))
             .children(self.render_notice_card(window, cx))
             .children(self.render_messages(window, cx))
+            .children(self.render_dialog_cover())
             .children(self.render_csv_preview())
             .children(self.render_format_dialog(window, cx))
             .children(self.render_tab_color(window, cx))

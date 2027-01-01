@@ -220,7 +220,7 @@ pub fn reads_a_name_over_names(root: &Node) -> bool {
 
 // The first sheet of `Sheet1:Sheet3!A1`, which parses as a range from a name that is not known to a
 // cell of the last sheet.
-fn first_of_several_sheets<'n>(left: &'n Node, right: &Node) -> Option<&'n str> {
+pub(crate) fn first_of_several_sheets<'n>(left: &'n Node, right: &Node) -> Option<&'n str> {
     let names_last_sheet = matches!(
         right,
         Node::ReferenceKind {
@@ -247,7 +247,7 @@ fn first_of_several_sheets<'n>(left: &'n Node, right: &Node) -> Option<&'n str> 
 
 // Whether the sheet of a reference is several, `'Sheet1:My Sheet'!A1`: no sheet has a colon in its
 // name.
-fn is_several_sheets(sheet: &str) -> bool {
+pub(crate) fn is_several_sheets(sheet: &str) -> bool {
     !is_of_another_workbook(sheet) && sheet.contains(':')
 }
 
@@ -1429,6 +1429,270 @@ mod tests {
         user.undo().unwrap();
         assert_shown(&user);
         assert!(is_cached(user.get_model(), 1, 1));
+    }
+
+    fn book_over_several_sheets() -> UserModel<'static> {
+        let mut seed = Model::new_empty("sheets", "en", "UTC", "en").unwrap();
+        for name in ["First", "Inside", "Last", "My Sheet"] {
+            seed.add_sheet(name).unwrap();
+        }
+        let value = |number: i32| FormulaValue::Number(f64::from(number));
+        let mut book = with_cached(
+            seed,
+            &[
+                (1, 1, "=SUM(First:Last!B9)", value(1)),
+                (2, 1, "=SUM(First:Last!$A9:B$12)", value(2)),
+                (3, 1, "=SUM(First:Last!$B:$B)", value(3)),
+                (4, 1, "=SUM('First:My Sheet'!B9)", value(4)),
+                (5, 1, "=Twice", value(5)),
+                (6, 1, "=SUM(Span)", value(6)),
+            ],
+        );
+        for (name, formula) in [
+            ("Twice", "SUM(First:Last!$B$9)*2"),
+            ("Span", "'First:My Sheet'!$B$9"),
+        ] {
+            book.defined_names.push(DefinedName {
+                name: name.to_string(),
+                formula: formula.to_string(),
+                sheet_id: None,
+            });
+        }
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        model.evaluate_opened().unwrap();
+        UserModel::from_model(model)
+    }
+
+    // The cells of `book_over_several_sheets`, with its first formula in the row `first`.
+    fn assert_as_opened_from(user: &UserModel, first: i32, edit: &str) {
+        let texts = [
+            "=SUM(First:Last!B9)",
+            "=SUM(First:Last!$A9:B$12)",
+            "=SUM(First:Last!$B:$B)",
+            "=SUM('First:My Sheet'!B9)",
+            "=Twice",
+            "=SUM(Span)",
+        ];
+        let model = user.get_model();
+        for ((row, number), text) in (first..).zip(1..).zip(texts) {
+            let formula = model.get_cell_formula(0, row, 1).unwrap();
+            assert_eq!(formula.as_deref(), Some(text), "{edit}");
+            let value = user.get_formatted_cell_value(0, row, 1).unwrap();
+            assert_eq!(value, number.to_string(), "{edit}: {text}");
+            assert!(is_cached(model, row, 1), "{edit}: {text}");
+        }
+        let names = &model.workbook.defined_names;
+        assert_eq!(names[0].formula, "SUM(First:Last!$B$9)*2", "{edit}");
+        assert_eq!(names[1].formula, "'First:My Sheet'!$B$9", "{edit}");
+    }
+
+    fn cut_cell(user: &mut UserModel, sheet: u32, from: (i32, i32), to: (i32, i32)) {
+        user.set_selected_sheet(sheet).unwrap();
+        user.set_selected_cell(from.0, from.1).unwrap();
+        let copied = user.copy_to_clipboard().unwrap();
+        user.set_selected_cell(to.0, to.1).unwrap();
+        let range = (from.0, from.1, from.0, from.1);
+        user.paste_from_clipboard(sheet, range, &copied.data, true)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_reference_over_several_sheets_stays_when_cells_of_one_of_them_move() {
+        type Edit = fn(&mut UserModel, u32);
+        let edits: [(&str, Edit); 7] = [
+            ("insert rows", |user, sheet| {
+                user.insert_rows(sheet, 5, 2).unwrap();
+            }),
+            ("delete a row", |user, sheet| {
+                user.delete_rows(sheet, 9, 1).unwrap();
+            }),
+            ("insert a column", |user, sheet| {
+                user.insert_columns(sheet, 1, 1).unwrap();
+            }),
+            ("delete a column", |user, sheet| {
+                user.delete_columns(sheet, 2, 1).unwrap();
+            }),
+            ("move a row", |user, sheet| {
+                user.move_rows_action(sheet, 9, 1, 3).unwrap();
+            }),
+            ("cut the cell", |user, sheet| {
+                cut_cell(user, sheet, (9, 2), (20, 5));
+            }),
+            ("cut over the cell", |user, sheet| {
+                cut_cell(user, sheet, (20, 5), (9, 2));
+            }),
+        ];
+        let mut user = book_over_several_sheets();
+        for sheet in 1..=4 {
+            user.set_user_input(sheet, 9, 2, "3").unwrap();
+            user.set_user_input(sheet, 20, 5, "4").unwrap();
+        }
+        assert_as_opened_from(&user, 1, "opened");
+        for sheet in 1..=4 {
+            for (name, edit) in edits {
+                let name = format!("{name} on the sheet {sheet}");
+                edit(&mut user, sheet);
+                assert_as_opened_from(&user, 1, &name);
+                user.undo().unwrap();
+                assert_as_opened_from(&user, 1, &name);
+                user.redo().unwrap();
+                assert_as_opened_from(&user, 1, &name);
+                user.undo().unwrap();
+            }
+        }
+        // The formulas move, and name the same cells from where they are then.
+        user.insert_rows(0, 1, 2).unwrap();
+        assert_as_opened_from(&user, 3, "the formulas move");
+        user.undo().unwrap();
+        assert_as_opened_from(&user, 1, "the formulas move back");
+    }
+
+    #[test]
+    fn a_reference_over_several_sheets_stays_when_one_between_its_ends_is_deleted() {
+        let mut user = book_over_several_sheets();
+        user.delete_sheet(2).unwrap();
+        assert_as_opened_from(&user, 1, "deleted");
+        user.undo().unwrap();
+        assert_as_opened_from(&user, 1, "undone");
+        user.redo().unwrap();
+        assert_as_opened_from(&user, 1, "done again");
+    }
+
+    // The name of a copy has a space, so it cannot take the place of one end without quotes.
+    #[test]
+    fn a_copy_of_a_sheet_keeps_the_references_over_several_sheets_that_end_at_it() {
+        let mut user = book_over_several_sheets();
+        let formulas = ["=SUM(First:Last!B9)", "=SUM('First:My Sheet'!B9)", "=Twice"];
+        for (row, formula) in (1..).zip(formulas) {
+            user.set_user_input(3, row, 1, formula).unwrap();
+        }
+        let names = user.get_model().workbook.defined_names.len();
+        user.duplicate_sheet(3).unwrap();
+        for (row, formula) in (1..).zip(formulas) {
+            let copied = user.get_model().get_cell_formula(4, row, 1).unwrap();
+            assert_eq!(copied.as_deref(), Some(formula));
+        }
+        assert_eq!(user.get_model().workbook.defined_names.len(), names);
+        assert_as_opened_from(&user, 1, "copied");
+    }
+
+    #[test]
+    fn a_renamed_sheet_is_followed_by_the_references_over_several_sheets() {
+        let mut seed = Model::new_empty("renamed", "en", "UTC", "en").unwrap();
+        for name in ["Sheet2", "Sheet3", "My Sheet", "Total"] {
+            seed.add_sheet(name).unwrap();
+        }
+        let value = |number: i32| FormulaValue::Number(f64::from(number));
+        let mut book = with_cached(
+            seed,
+            &[
+                (1, 1, "=SUM(Sheet1:Sheet3!B1)", value(1)),
+                (2, 1, "=SUM('Sheet1:My Sheet'!B1:B2)+Sheet3!C1", value(2)),
+                (3, 1, "=Twice", value(3)),
+                (4, 1, "=SUM(Span)", value(4)),
+                (5, 1, "=INDEX(Areas,1,1,2)", value(5)),
+                (6, 1, "=SUM(Sheet1:Sheet3!$B:$B)", value(6)),
+            ],
+        );
+        for (name, formula) in [
+            ("Twice", "SUM(Sheet1:Sheet3!$B$1)*2"),
+            ("Span", "'Sheet1:My Sheet'!$B$1"),
+            ("Areas", "Sheet1:Sheet3!$B$1,Sheet3!$C$1"),
+        ] {
+            book.defined_names.push(DefinedName {
+                name: name.to_string(),
+                formula: formula.to_string(),
+                sheet_id: None,
+            });
+        }
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        model.evaluate_opened().unwrap();
+        let mut user = UserModel::from_model(model);
+        let texts = |user: &UserModel| -> Vec<String> {
+            let model = user.get_model();
+            let of_cells = [1, 2, 6].map(|row| model.get_cell_formula(0, row, 1).unwrap().unwrap());
+            let names = model.workbook.defined_names.iter();
+            of_cells
+                .into_iter()
+                .chain(names.map(|name| name.formula.clone()))
+                .collect()
+        };
+        let mut steps = vec![texts(&user)];
+        for (sheet, name, expected) in [
+            (
+                0,
+                "First",
+                [
+                    "=SUM(First:Sheet3!B1)",
+                    "=SUM('First:My Sheet'!B1:B2)+Sheet3!C1",
+                    "=SUM(First:Sheet3!$B:$B)",
+                    "SUM(First:Sheet3!$B$1)*2",
+                    "'First:My Sheet'!$B$1",
+                    "First:Sheet3!$B$1,Sheet3!$C$1",
+                ],
+            ),
+            // One that needs quotes takes them around both.
+            (
+                2,
+                "Bob's",
+                [
+                    "=SUM('First:Bob''s'!B1)",
+                    "=SUM('First:My Sheet'!B1:B2)+'Bob''s'!C1",
+                    "=SUM('First:Bob''s'!$B:$B)",
+                    "SUM('First:Bob''s'!$B$1)*2",
+                    "'First:My Sheet'!$B$1",
+                    "'First:Bob''s'!$B$1,'Bob''s'!$C$1",
+                ],
+            ),
+            (
+                3,
+                "Mine",
+                [
+                    "=SUM('First:Bob''s'!B1)",
+                    "=SUM(First:Mine!B1:B2)+'Bob''s'!C1",
+                    "=SUM('First:Bob''s'!$B:$B)",
+                    "SUM('First:Bob''s'!$B$1)*2",
+                    "First:Mine!$B$1",
+                    "'First:Bob''s'!$B$1,'Bob''s'!$C$1",
+                ],
+            ),
+            // Neither a sheet inside of the reference nor one out of it is written there.
+            (
+                1,
+                "Inside",
+                [
+                    "=SUM('First:Bob''s'!B1)",
+                    "=SUM(First:Mine!B1:B2)+'Bob''s'!C1",
+                    "=SUM('First:Bob''s'!$B:$B)",
+                    "SUM('First:Bob''s'!$B$1)*2",
+                    "First:Mine!$B$1",
+                    "'First:Bob''s'!$B$1,'Bob''s'!$C$1",
+                ],
+            ),
+        ] {
+            user.rename_sheet(sheet, name).unwrap();
+            assert_eq!(texts(&user), expected, "{name}");
+            steps.push(texts(&user));
+        }
+        let assert_kept = |user: &UserModel| {
+            for row in 1..=6 {
+                let value = user.get_formatted_cell_value(0, row, 1).unwrap();
+                assert_eq!(value, row.to_string(), "A{row}");
+                assert!(is_cached(user.get_model(), row, 1), "A{row}");
+            }
+        };
+        user.evaluate();
+        assert_kept(&user);
+        for step in steps.iter().rev().skip(1) {
+            user.undo().unwrap();
+            assert_eq!(&texts(&user), step);
+            assert_kept(&user);
+        }
+        for step in &steps[1..] {
+            user.redo().unwrap();
+            assert_eq!(&texts(&user), step);
+            assert_kept(&user);
+        }
     }
 
     #[test]
