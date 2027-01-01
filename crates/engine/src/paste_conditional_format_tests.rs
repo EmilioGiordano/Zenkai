@@ -65,6 +65,24 @@ fn expected(rules: &[(&str, &CfRule)]) -> Vec<(String, CfRule)> {
     )
 }
 
+// A CSV asks before a save by what is counted, and a rule on plain cells was counted nowhere.
+#[test]
+fn a_rule_pasted_from_another_workbook_counts_as_formatting() {
+    let mut source = Workbook::new_empty().unwrap();
+    source.set_input(SHEET, pos("A1"), "1").unwrap();
+    let plain = source.copy(SHEET, range("A1")).unwrap();
+    add_scale(&mut source, "A1", "#FF0000");
+    let with_rule = source.copy(SHEET, range("A1")).unwrap();
+
+    let mut book = Workbook::new_empty().unwrap();
+    book.paste(SHEET, pos("B2"), &plain, false).unwrap();
+    assert_eq!(book.format_edits().other, 0);
+
+    book.paste(SHEET, pos("B2"), &with_rule, false).unwrap();
+    assert_eq!(rules(&book).len(), 1);
+    assert_eq!(book.format_edits().other, 1);
+}
+
 fn paste_all(book: &mut Workbook, copied: &Copied, target: &str) {
     book.paste_special(
         SHEET,
