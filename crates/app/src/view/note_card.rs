@@ -10,6 +10,9 @@ use zenkai_i18n::t;
 use zenkai_types::{CellNote, CellPos, CellRef, NoteKind};
 
 use super::Workspace;
+use super::note_editor_signature::{
+    SIGNATURE_BACK_PADDING, SIGNATURE_BUTTON_RESERVE, SIGNATURE_ROW_HEIGHT,
+};
 use crate::calm::Calm;
 use crate::note_card::{
     AUTHOR_FONT_SIZE, AUTHOR_LINE_HEIGHT, BORDER, EDGE, FONT_SIZE, HINT_FONT_SIZE, HINT_GAP,
@@ -59,7 +62,11 @@ impl ShownCard {
         if let Some(measured) = cached {
             return measured;
         }
-        let measured = measure_card(self.author.as_ref(), &self.body, None, 0.0, window, cx);
+        let author = self
+            .author
+            .as_ref()
+            .map_or(CardAuthor::None, CardAuthor::Existing);
+        let measured = measure_card(author, &self.body, None, 0.0, window, cx);
         *self.measured.borrow_mut() = Some((family.clone(), measured));
         measured
     }
@@ -104,8 +111,15 @@ pub(super) struct MeasuredCard {
     pub(super) hint_height: f32,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CardAuthor<'a> {
+    None,
+    Existing(&'a SharedString),
+    Signature(&'a SharedString),
+}
+
 pub(super) fn measure_card(
-    author: Option<&SharedString>,
+    author: CardAuthor<'_>,
     text: &SharedString,
     hint: Option<&str>,
     right_margin: f32,
@@ -119,7 +133,8 @@ pub(super) fn measure_card(
     let color = cx.theme().foreground;
 
     let (author_w, author_h) = match author {
-        Some(author) => {
+        CardAuthor::None => (0.0, 0.0),
+        CardAuthor::Existing(author) => {
             let mut author_font = font(family.clone());
             author_font.weight = FontWeight::SEMIBOLD;
             let run = TextRun {
@@ -136,7 +151,44 @@ pub(super) fn measure_card(
                     .shape_line(author.clone(), px(AUTHOR_FONT_SIZE), &[run], None);
             (f32::from(line.width).min(max_text_w), AUTHOR_LINE_HEIGHT)
         }
-        None => (0.0, 0.0),
+        CardAuthor::Signature(name) => {
+            let mut signed_font = font(family.clone());
+            signed_font.weight = FontWeight::SEMIBOLD;
+            let signed_run = TextRun {
+                len: name.len(),
+                font: signed_font,
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let signed_line = window.text_system().shape_line(
+                name.clone(),
+                px(AUTHOR_FONT_SIZE),
+                &[signed_run],
+                None,
+            );
+            let signed_w = f32::from(signed_line.width) + SIGNATURE_BUTTON_RESERVE;
+
+            let restore = SharedString::from(t!("note.sign_as", name = name.as_ref()));
+            let restore_run = TextRun {
+                len: restore.len(),
+                font: font(family.clone()),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let restore_line = window.text_system().shape_line(
+                restore,
+                px(AUTHOR_FONT_SIZE),
+                &[restore_run],
+                None,
+            );
+            let restore_w = f32::from(restore_line.width) + SIGNATURE_BACK_PADDING;
+
+            (signed_w.max(restore_w).min(max_text_w), SIGNATURE_ROW_HEIGHT)
+        }
     };
 
     let (hint_w, hint_h) = match hint {
@@ -222,10 +274,10 @@ impl Workspace {
     pub(super) fn apply_sheet_notes(&mut self, notes: Arc<[CellNote]>, cx: &mut Context<Self>) {
         let same = Arc::ptr_eq(&self.note_card.notes, &notes) || *self.note_card.notes == *notes;
         self.note_card.notes = notes;
+        self.follow_note_editor(cx);
         if same {
             return;
         }
-        self.follow_note_editor(cx);
         self.note_card.shown = None;
         let marks: HashSet<CellPos> = self.note_card.notes.iter().map(|note| note.at).collect();
         self.grid
