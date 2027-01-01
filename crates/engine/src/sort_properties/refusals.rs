@@ -122,11 +122,6 @@ proptest! {
         let refusal = case.sort(&mut book).unwrap_err();
         prop_assert!(blocker.refuses_with(&refusal), "{}", refusal);
         let key = over.start.col;
-        let too_many = Range::new(pos(0, 0), pos(1_000_000, 0));
-        prop_assert!(matches!(
-            book.sort(DATA, too_many, key, false),
-            Err(EngineError::SortTooManyCells)
-        ));
         prop_assert!(book.sort(SheetId(9), case.range(), key, false).is_err());
         if command == Command::Sort {
             prop_assert!(book.sort_filter(DATA, key, false).is_err());

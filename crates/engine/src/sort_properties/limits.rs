@@ -4,47 +4,43 @@ use zenkai_types::{MAX_ROWS, Range};
 use super::state::{SheetState, first_difference};
 use super::{DATA, pos};
 use crate::error::EngineError;
-use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook};
+use crate::sort_range::MAX_SORT_CELLS;
+use crate::workbook::{Engine, Workbook};
 
+// A row above for the titles of a filter, as many cells as a sort takes, and one cell more.
 #[test]
-fn a_sort_takes_the_most_cells_allowed_and_not_one_more() {
+fn a_sort_takes_the_most_used_cells_allowed_and_not_one_more() {
+    const COLUMNS: u32 = 1_000;
+    let rows = u32::try_from(MAX_SORT_CELLS).unwrap() / COLUMNS;
     let mut book = Workbook::new_empty().unwrap();
-    let most = u32::try_from(MAX_FILL_CELLS).unwrap();
-    for (row, text) in [(0, "3"), (most - 1, "1"), (most, "2")] {
-        book.set_input(DATA, pos(row, 0), text).unwrap();
-    }
-    let inputs = |book: &Workbook| [0, 1, most - 1, most].map(|row| book.input(DATA, pos(row, 0)));
-    let (before, depth) = (SheetState::of_all(&book), book.undo_depth());
-    let key = pos(0, 0).col;
+    let cells: Vec<Vec<String>> = (1..=rows)
+        .rev()
+        .map(|number| vec![number.to_string(); COLUMNS as usize])
+        .collect();
+    book.set_inputs(DATA, pos(1, 0), &cells).unwrap();
+    book.set_input(DATA, pos(rows + 1, 0), "0").unwrap();
+    let last = u16::try_from(COLUMNS - 1).unwrap();
+    let whole_columns = |first: u32| Range::new(pos(first, 0), pos(MAX_ROWS - 1, last));
+    book.toggle_auto_filter(DATA, whole_columns(0)).unwrap();
+    let (before, depth) = (SheetState::of(&book, DATA), book.undo_depth());
 
-    let one_more = Range::new(pos(0, 0), pos(most, 0));
-    assert!(matches!(
-        book.sort(DATA, one_more, key, false),
-        Err(EngineError::SortTooManyCells)
-    ));
-    assert_eq!(first_difference(&before, &SheetState::of_all(&book)), None);
+    let key = pos(0, 0).col;
+    for refused in [
+        book.sort(DATA, whole_columns(1), key, false),
+        book.sort_filter(DATA, key, false),
+    ] {
+        assert!(matches!(refused, Err(EngineError::SortTooManyCells)));
+    }
+    assert_eq!(before.difference(&SheetState::of(&book, DATA)), None);
     assert_eq!(book.undo_depth(), depth);
 
-    // Its first row is the header, so it takes one more.
-    let one_more = Range::new(pos(0, 0), pos(most + 1, 0));
-    book.toggle_auto_filter(DATA, one_more).unwrap();
-    let filtered = SheetState::of_all(&book);
-    assert!(matches!(
-        book.sort_filter(DATA, key, false),
-        Err(EngineError::SortTooManyCells)
-    ));
-    assert_eq!(
-        first_difference(&filtered, &SheetState::of_all(&book)),
-        None
-    );
-    assert_eq!(book.undo_depth(), depth + 1);
-    book.undo().unwrap();
-
-    let allowed = Range::new(pos(0, 0), pos(most - 1, 0));
+    let allowed = Range::new(pos(1, 0), pos(rows, last));
     book.sort(DATA, allowed, key, false).unwrap();
-    assert_eq!(inputs(&book), ["1", "3", "", "2"]);
+    for (row, text) in [(1, "1"), (rows, "1000"), (rows + 1, "0")] {
+        assert_eq!(book.input(DATA, pos(row, 0)), text, "row {row}");
+    }
     book.undo().unwrap();
-    assert_eq!(first_difference(&before, &SheetState::of_all(&book)), None);
+    assert_eq!(before.difference(&SheetState::of(&book, DATA)), None);
 }
 
 #[derive(Clone, Copy, Debug)]

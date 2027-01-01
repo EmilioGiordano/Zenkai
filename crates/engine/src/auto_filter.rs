@@ -838,7 +838,7 @@ impl Workbook {
         let filter = self.existing_filter(sheet)?.clone();
         Workbook::column_offset(&filter, col)?;
         let hidden = worksheet(self.model.get_model(), sheet)?.hidden_rows();
-        let visible: Vec<RowIdx> = filter
+        let mut visible: Vec<RowIdx> = filter
             .data_rows()
             .filter(|row| hidden.binary_search(row).is_err())
             .map(row_index)
@@ -846,15 +846,22 @@ impl Workbook {
         if visible.is_empty() {
             return Ok(());
         }
-        let sorted = Range::new(
+        let data_rows = Range::new(
             CellPos::new(
                 row_index(filter.first_row + 1),
                 col_index(filter.first_column),
             ),
             CellPos::new(row_index(filter.last_row), col_index(filter.last_column)),
         );
-        self.check_sort_range(sheet, sorted)?;
-        let moved = self.sorted_moves(sheet, sorted, &visible, col, descending)?;
+        let sorted = self.sorted_range(sheet, data_rows, col)?;
+        let moved = match sorted {
+            Some(range) => {
+                visible.retain(|row| *row <= range.end.row);
+                self.sorted_moves(sheet, range, &visible, col, descending)?
+                    .map(|moves| (range, moves))
+            }
+            None => None,
+        };
         let skipped: HashSet<u32> = hidden
             .iter()
             .filter_map(|row| u32::try_from(*row - 1).ok())
@@ -877,8 +884,8 @@ impl Workbook {
             extensions: String::new(),
         });
         self.as_one_undo_step(|book| {
-            if let Some(moves) = moved {
-                book.apply_row_moves(sheet, sorted, &moves, &skipped)?;
+            if let Some((range, moves)) = moved {
+                book.apply_row_moves(sheet, range, &moves, &skipped)?;
             }
             book.model
                 .edit_keeping_cells(|model| model.set_auto_filter(sheet.0, Some(remembered)))

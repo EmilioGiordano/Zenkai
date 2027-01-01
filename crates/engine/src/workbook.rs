@@ -1633,23 +1633,6 @@ impl Workbook {
         })
     }
 
-    pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        if range.cell_count() > MAX_FILL_CELLS {
-            return Err(EngineError::SortTooManyCells);
-        }
-        // Excel refuses too: merged areas would stay put while their contents move.
-        if self
-            .merged(sheet)
-            .iter()
-            .any(|merge| merge.intersects(&range))
-        {
-            return Err(rejected(
-                "cells in the range are merged; unmerge them before sorting".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
     // Pairs of 1-based `(source, target)` rows reordering `rows` (which lie in `range`) by
     // the `key` column with Excel's order: numbers, text (ignoring case), logicals, errors,
     // and blanks always last; ties keep their order. `None` when nothing moves.
@@ -2840,7 +2823,9 @@ impl Engine for Workbook {
         key: ColIdx,
         descending: bool,
     ) -> Result<(), EngineError> {
-        self.check_sort_range(sheet, range)?;
+        let Some(range) = self.sorted_range(sheet, range, key)? else {
+            return Ok(());
+        };
         // As Excel does, only the rows a filter shows are sorted; those it hides stay put.
         let skipped = self.skipped_rows(sheet, range)?;
         let rows: Vec<RowIdx> = (range.start.row.get()..=range.end.row.get())
