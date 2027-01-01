@@ -856,7 +856,7 @@ fn operations_on_created_notes_match_read_notes() {
 }
 
 #[test]
-fn save_case_4a_existing_comments_and_vml_keeps_neighbours_byte_for_byte() {
+fn save_existing_comments_and_vml_keeps_neighbours_byte_for_byte() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("4a.xlsx");
     let neighbour = concat!(
@@ -906,7 +906,7 @@ fn save_case_4a_existing_comments_and_vml_keeps_neighbours_byte_for_byte() {
 }
 
 #[test]
-fn save_case_4b_patch_without_notes_avoids_taken_parts_and_keeps_existing_rels() {
+fn save_patch_without_notes_avoids_taken_parts_and_keeps_existing_rels() {
     let dir = tempfile::tempdir().unwrap();
 
     // 1. Sheet with no .rels at all.
@@ -975,7 +975,7 @@ fn save_case_4b_patch_without_notes_avoids_taken_parts_and_keeps_existing_rels()
 }
 
 #[test]
-fn save_case_4c_new_workbook_full_save_and_to_xlsx() {
+fn save_new_workbook_full_save_and_to_xlsx() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("4c-new.xlsx");
     let mut book = Workbook::new_empty().unwrap();
@@ -1034,7 +1034,7 @@ fn save_case_4c_new_workbook_full_save_and_to_xlsx() {
 }
 
 #[test]
-fn save_case_4d_several_sheets_get_first_note_in_one_save() {
+fn save_several_sheets_get_first_note_in_one_save() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("4d-multi.xlsx");
     plain_xlsx(&path, 2);
@@ -1080,7 +1080,7 @@ fn save_case_4d_several_sheets_get_first_note_in_one_save() {
 }
 
 #[test]
-fn save_case_4e_repeated_saves_and_deleting_all_notes_before_and_after_save() {
+fn save_repeated_saves_and_deleting_all_notes_before_and_after_save() {
     let dir = tempfile::tempdir().unwrap();
 
     // Delete all notes before first save -> no comments/VML parts written.
@@ -1207,7 +1207,7 @@ fn save_case_4e_repeated_saves_and_deleting_all_notes_before_and_after_save() {
 }
 
 #[test]
-fn save_case_4f_form_controls_refused_and_legacy_drawing_hf_handled() {
+fn save_form_controls_refused_and_legacy_drawing_hf_handled() {
     let dir = tempfile::tempdir().unwrap();
 
     // Form control legacyDrawing without comments is refused, never losing the button.
@@ -1269,7 +1269,7 @@ fn save_case_4f_form_controls_refused_and_legacy_drawing_hf_handled() {
 }
 
 #[test]
-fn save_case_4g_vml_shape_hidden_and_edge_cell_anchors() {
+fn save_vml_shape_hidden_and_edge_cell_anchors() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("4g-edges.xlsx");
     let mut book = Workbook::new_empty().unwrap();
