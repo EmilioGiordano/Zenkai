@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use zenkai_xlsx_reader::{loses_workbook_extensions, start_tag_names};
+use zenkai_xlsx_reader::{loses_workbook_settings, start_tag_names};
 
 use crate::data_validations::text_of;
 use crate::error::EngineError;
@@ -55,7 +55,9 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
     // reports its filter.
     let mut found = match root_start_tag(text) {
         Some("worksheet") => kinds_outside_cells(text, &names)?,
-        Some("workbook") if names.contains("ext") => lost_extensions(text),
+        Some("workbook") if names.contains("ext") || names.contains("fileSharing") => {
+            lost_settings(text)
+        }
         _ => Vec::new(),
     };
     // Shared strings with phonetic runs, or a sheet without formulas, are judged by their tag
@@ -242,9 +244,9 @@ fn loses_nothing(namespace: &str) -> bool {
 }
 
 // Those that a save writing the workbook part again cannot put in it.
-fn lost_extensions(workbook: &str) -> Vec<Unsupported> {
+fn lost_settings(workbook: &str) -> Vec<Unsupported> {
     match roxmltree::Document::parse(workbook) {
-        Ok(document) if loses_workbook_extensions(&document) => {
+        Ok(document) if loses_workbook_settings(&document) => {
             vec![Unsupported::UnknownExtensions]
         }
         _ => Vec::new(),

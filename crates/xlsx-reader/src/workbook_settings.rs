@@ -93,13 +93,14 @@ pub(crate) struct WorkbookSettings {
     extensions: String,
 }
 
-// Whether a save that writes every part loses an extension that no other kind of content tells of.
-pub fn loses_workbook_extensions(workbook: &Document<'_>) -> bool {
-    read(workbook).1 == Extensions::SomeLost
+// Whether a save that writes every part loses an extension that no other kind of content tells
+// of, or what keeps others from writing the file.
+pub fn loses_workbook_settings(workbook: &Document<'_>) -> bool {
+    read(workbook).1 == Outcome::SomeLost
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Extensions {
+enum Outcome {
     AllKept,
     SomeLost,
 }
@@ -200,41 +201,66 @@ fn add_after(text: &mut String, tag: &str, added: &str) -> Result<(), ReadError>
     Ok(())
 }
 
-fn read(workbook: &Document<'_>) -> (WorkbookSettings, Extensions) {
+fn read(workbook: &Document<'_>) -> (WorkbookSettings, Outcome) {
     let root = workbook.root_element();
     if !root.has_tag_name((MAIN_NAMESPACE, "workbook")) {
-        return (WorkbookSettings::default(), Extensions::AllKept);
+        return (WorkbookSettings::default(), Outcome::AllKept);
     }
     let mut room = Room(MAX_SETTINGS_BYTES);
     let (namespaces, skippable) = skippable_namespaces(root, &mut room);
+    let sharing = child(root, "fileSharing");
+    let written_sharing = sharing.and_then(|node| whole_sharing(node, &mut room));
+    let loses_sharing = written_sharing.is_none() && sharing.is_some_and(restricts_writing);
     let mut of_element = |node: Option<Node<'_, '_>>, known: &[(&str, IsValid)]| {
         node.map(|node| attributes(node, known, &skippable, &mut room))
             .unwrap_or_default()
     };
-    let sharing = child(root, "fileSharing").filter(|node| {
-        node.attributes()
-            .all(|attribute| is_known(&SHARING, &attribute))
-    });
-    let sharing = of_element(sharing, &SHARING);
     let properties = of_element(child(root, "workbookPr"), &PROPERTIES);
     let first_view = child(root, "bookViews").and_then(|views| child(views, "workbookView"));
     let view = of_element(first_view, &VIEW);
     // The engine keeps what the schema gives to this one.
     let calculation = of_element(child(root, "calcPr"), &[]);
-    let (extensions, lost) = extensions(root, &skippable, &mut room);
+    let (extensions, of_extensions) = extensions(root, &skippable, &mut room);
     let settings = WorkbookSettings {
         namespaces,
-        sharing: match sharing.is_empty() {
-            true => sharing,
-            false => format!("<fileSharing{sharing}/>"),
-        },
+        sharing: written_sharing.unwrap_or_default(),
         properties,
         view,
         calculation,
         recovery: recovery(root),
         extensions,
     };
-    (settings, lost)
+    let outcome = match loses_sharing {
+        true => Outcome::SomeLost,
+        false => of_extensions,
+    };
+    (settings, outcome)
+}
+
+// All of it or nothing: a part of a password would lock the file with no way to open it.
+fn whole_sharing(sharing: Node<'_, '_>, room: &mut Room) -> Option<String> {
+    let attributes = sharing.attributes();
+    let length = attributes
+        .clone()
+        .map(|held| held.name().len() + held.value().len())
+        .sum();
+    let is_valid = attributes
+        .clone()
+        .all(|attribute| is_known(&SHARING, &attribute));
+    if !is_valid || !room.fits(length) {
+        return None;
+    }
+    let held: String = attributes
+        .map(|attribute| written_attribute(attribute.name(), &attribute))
+        .collect();
+    Some(format!("<fileSharing{held}/>")).filter(|text| room.takes(text))
+}
+
+fn restricts_writing(sharing: Node<'_, '_>) -> bool {
+    matches!(sharing.attribute("readOnlyRecommended"), Some("1" | "true"))
+        || ["reservationPassword", "hashValue"]
+            .iter()
+            .any(|name| sharing.attribute(*name).is_some_and(is_text))
 }
 
 fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
@@ -301,6 +327,10 @@ fn is_known(known: &[(&str, IsValid)], attribute: &Attribute<'_, '_>) -> bool {
             .any(|(name, is_valid)| *name == attribute.name() && is_valid(attribute.value()))
 }
 
+fn written_attribute(name: &str, attribute: &Attribute<'_, '_>) -> String {
+    format!(" {name}=\"{}\"", escaped(attribute.value()))
+}
+
 fn attributes(
     node: Node<'_, '_>,
     known: &[(&str, IsValid)],
@@ -323,7 +353,7 @@ fn attributes(
             }
             _ => continue,
         };
-        let written = format!(" {name}=\"{}\"", escaped(attribute.value()));
+        let written = written_attribute(&name, &attribute);
         if room.takes(&written) {
             text.push_str(&written);
         }
@@ -360,9 +390,9 @@ fn extensions(
     root: Node<'_, '_>,
     skippable: &[Declared<'_>],
     room: &mut Room,
-) -> (String, Extensions) {
+) -> (String, Outcome) {
     let mut kept = String::new();
-    let mut lost = Extensions::AllKept;
+    let mut outcome = Outcome::AllKept;
     let list = child(root, "extLst").into_iter();
     for extension in list
         .flat_map(|list| list.children())
@@ -371,7 +401,7 @@ fn extensions(
         if is_bound_to_its_file(extension) {
             let mut elements = extension.children().filter(Node::is_element);
             if elements.any(|node| !REPORTED_BY_PARTS.contains(&node.tag_name().name())) {
-                lost = Extensions::SomeLost;
+                outcome = Outcome::SomeLost;
             }
             continue;
         }
@@ -381,14 +411,14 @@ fn extensions(
             .filter(|text| room.takes(text));
         // The ones after it are not even written out, as there may be many.
         let Some(text) = written else {
-            lost = Extensions::SomeLost;
+            outcome = Outcome::SomeLost;
             break;
         };
         kept.push_str(&text);
     }
     match kept.is_empty() {
-        true => (kept, lost),
-        false => (format!("<extLst>{kept}</extLst>"), lost),
+        true => (kept, outcome),
+        false => (format!("<extLst>{kept}</extLst>"), outcome),
     }
 }
 
@@ -482,9 +512,7 @@ mod tests {
             r#"<x:workbook xmlns:x="{MAIN_NAMESPACE}"><x:extLst><x:ext uri="1"><on/></x:ext></x:extLst></x:workbook>"#
         );
         assert_eq!(written_after_names(&source), "");
-        assert!(loses_workbook_extensions(
-            &Document::parse(&source).unwrap()
-        ));
+        assert!(loses_workbook_settings(&Document::parse(&source).unwrap()));
     }
 
     #[test]
@@ -514,7 +542,7 @@ mod tests {
                 r#"<workbook xmlns="{MAIN_NAMESPACE}" xmlns:r="{OFFICE_RELATIONSHIPS}" xmlns:n="urn:n"><extLst><ext uri="1">{inside}</ext></extLst></workbook>"#
             );
             let source = Document::parse(&source).unwrap();
-            assert_eq!(loses_workbook_extensions(&source), is_told, "{inside}");
+            assert_eq!(loses_workbook_settings(&source), is_told, "{inside}");
         }
     }
 
@@ -533,8 +561,23 @@ mod tests {
         ] {
             let source = source(length);
             let parsed = Document::parse(&source).unwrap();
-            assert_eq!(loses_workbook_extensions(&parsed), is_lost, "{length}");
+            assert_eq!(loses_workbook_settings(&parsed), is_lost, "{length}");
             assert_eq!(written_after_names(&source).is_empty(), is_lost);
+        }
+    }
+
+    #[test]
+    fn a_password_without_room_for_all_of_it_is_left_out_and_told() {
+        let source = |name: &str| {
+            format!(
+                r#"<workbook xmlns="{MAIN_NAMESPACE}"><fileSharing userName="{name}" algorithmName="SHA-512" hashValue="aGFzaA==" saltValue="c2FsdA==" spinCount="100000"/></workbook>"#
+            )
+        };
+        for (length, is_lost) in [(10, false), (MAX_SETTINGS_BYTES - 50, true)] {
+            let source = source(&"a".repeat(length));
+            let parsed = Document::parse(&source).unwrap();
+            assert_eq!(WorkbookSettings::of(&parsed).sharing.is_empty(), is_lost);
+            assert_eq!(loses_workbook_settings(&parsed), is_lost);
         }
     }
 

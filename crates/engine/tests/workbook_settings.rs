@@ -360,6 +360,56 @@ fn a_value_outside_the_schema_is_left_out_and_the_others_are_kept() {
     );
 }
 
+fn with_sharing(dir: &Path, sharing: &str) -> PathBuf {
+    let before_views = format!("<fileSharing {sharing}/><bookViews>");
+    file_with(dir, &[("<bookViews>", &before_views)])
+}
+
+#[test]
+fn a_password_to_modify_is_kept_whole() {
+    for (sharing, expected) in [
+        (
+            r#"readOnlyRecommended="1" userName="Ana" algorithmName="SHA-512" hashValue="aGFzaA==" saltValue="c2FsdA==" spinCount="100000""#,
+            "fileSharing algorithmName=SHA-512 hashValue=aGFzaA== readOnlyRecommended=1 saltValue=c2FsdA== spinCount=100000 userName=Ana",
+        ),
+        (
+            r#"userName="Ana" reservationPassword="CC1A""#,
+            "fileSharing reservationPassword=CC1A userName=Ana",
+        ),
+    ] {
+        for reader in READERS {
+            let dir = tempfile::tempdir().unwrap();
+            let opened = open_xlsx_with(&with_sharing(dir.path(), sharing), reader).unwrap();
+            assert!(opened.unsupported.is_empty(), "{:?}", opened.unsupported);
+            let whole = saved_whole(&opened.workbook, dir.path());
+            assert_eq!(setting(&whole, "fileSharing").unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn a_restriction_to_write_that_cannot_be_kept_is_told() {
+    for (sharing, is_told) in [
+        (r#"readOnlyRecommended="1" spinCount="many""#, true),
+        (r#"algorithmName="SHA-512" hashValue="no hash""#, true),
+        (r#"reservationPassword="CC1A" spinCount="many""#, true),
+        (r#"readOnlyRecommended="0" spinCount="many""#, false),
+    ] {
+        for reader in READERS {
+            let dir = tempfile::tempdir().unwrap();
+            let opened = open_xlsx_with(&with_sharing(dir.path(), sharing), reader).unwrap();
+            let told: &[Unsupported] = match is_told {
+                true => &[Unsupported::UnknownExtensions],
+                false => &[],
+            };
+            assert_eq!(opened.unsupported, told, "{sharing}");
+            let whole = dir.path().join("whole.xlsm");
+            assert_eq!(save(&opened.workbook, &whole), told, "{sharing}");
+            assert_eq!(setting(&whole, "fileSharing"), None, "{sharing}");
+        }
+    }
+}
+
 #[test]
 fn a_file_without_settings_is_written_without_them() {
     let dir = tempfile::tempdir().unwrap();
