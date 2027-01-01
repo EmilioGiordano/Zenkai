@@ -229,12 +229,14 @@ impl Workbook {
         let others = range.positions().filter(|pos| !headers.contains(pos));
         let parts = covering_rectangles(others.collect());
         self.as_one_undo_step_or_nothing(|book| {
-            for pos in range.positions().filter(|pos| headers.contains(pos)) {
-                book.set_input(sheet, pos, FORMULA_OVER_HEADER)?;
+            for part in &parts {
+                book.fill_each(sheet, from, text, *part, dates)?;
             }
-            parts
-                .iter()
-                .try_for_each(|part| book.fill_each(sheet, from, text, *part, dates))
+            // Last, so that a formula that reads one of these columns follows its new name.
+            range
+                .positions()
+                .filter(|pos| headers.contains(pos))
+                .try_for_each(|pos| book.set_input(sheet, pos, FORMULA_OVER_HEADER))
         })
     }
 

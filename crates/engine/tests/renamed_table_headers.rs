@@ -890,6 +890,19 @@ fn a_formula_entered_in_a_header_leaves_the_names_of_the_others() {
 }
 
 #[test]
+fn a_formula_entered_over_the_header_it_reads_follows_the_new_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = opened(&dir.path().join("book.xlsx"));
+    let sum = "=SUM(Ventas[Qty])";
+    book.fill_typed(DATA, at("B1"), sum, range("B1:D1"), TYPED_IN_2026)
+        .unwrap();
+    assert_eq!(book.cell(DATA, at("B1")).text, "0");
+    assert_eq!(book.cell(DATA, at("C1")).text, "02");
+    assert_eq!(book.input(DATA, at("D1")), "=SUM(Ventas[0])");
+    assert_eq!(book.cell(DATA, at("D1")).text, "9");
+}
+
+#[test]
 fn a_formula_in_a_block_entered_over_the_headers_leaves_its_text() {
     let rows = [["=1+1", "b"], ["=2+2", "2"]].map(|row| row.map(String::from).to_vec());
     assert_names(["0", "b", "Twice"], |book| {
