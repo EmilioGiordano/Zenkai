@@ -5,6 +5,7 @@ use crate::{
     cell_hash::CellHashMap,
     cell_store::CellStore,
     cf_index::CfIndex,
+    cf_parts::{parts_of, parts_of_rule, Parts, STOPS},
     cf_types::{CfCellResult, CfRule, Cfvo},
     conditional_formatting::parse_sqref,
     dependency_index::{
@@ -13,7 +14,7 @@ use crate::{
     },
     expressions::{parser::Node, types::CellReferenceRC},
     name_dependencies::Names,
-    types::Cell,
+    types::{Cell, Dxf},
     Model,
 };
 
@@ -130,16 +131,19 @@ pub(crate) struct CfRun {
 pub(crate) struct CfSheet {
     runs: Vec<CfRun>,
     index: CfIndex,
+    // All that the rules may change: once the last ones have, no other tells how a cell looks.
+    parts: Parts,
 }
 
 impl CfSheet {
-    fn index_blanks(&mut self) {
+    fn index_blanks(&mut self, dxfs: &[Dxf]) {
+        let parts = self.runs.iter().map(|run| run.blank_parts(dxfs)).collect();
         let areas = (0u32..)
             .zip(&self.runs)
             .filter(|(_, run)| run.formats_blanks())
             .flat_map(|(at, run)| run.ranges.iter().map(move |&area| (area, at)))
             .collect();
-        self.index.set_blank_areas(areas);
+        self.index.set_blank_areas(areas, parts);
     }
 }
 
@@ -366,6 +370,13 @@ impl CfRun {
         !self.blanks.is_empty() && !self.many_ranges()
     }
 
+    fn blank_parts(&self, dxfs: &[Dxf]) -> Parts {
+        self.blanks.iter().fold(0, |parts, (result, stop_if_true)| {
+            let stops = if *stop_if_true { STOPS } else { 0 };
+            parts | parts_of(result, dxfs) | stops
+        })
+    }
+
     fn holds(&self, row: i32, column: i32) -> bool {
         if self.many_ranges() {
             inside(self.bounds, row, column)
@@ -481,7 +492,13 @@ impl Model<'_> {
                 });
                 self.evaluate_cf_run(sheet, &mut cf_sheet, at, today);
             }
-            cf_sheet.index_blanks();
+            let dxfs = &self.workbook.styles.dxfs;
+            cf_sheet.index_blanks(dxfs);
+            let parts = cf_sheet
+                .runs
+                .iter()
+                .map(|run| parts_of_rule(&run.rule, dxfs));
+            cf_sheet.parts = parts.fold(0, |all, parts| all | parts);
             sheets.push(cf_sheet);
         }
         self.cf_runs = sheets;
@@ -557,7 +574,7 @@ impl Model<'_> {
                 blanks_changed |= cf_sheet.runs[at].formats_blanks() != formatted_blanks;
             }
             if blanks_changed {
-                cf_sheet.index_blanks();
+                cf_sheet.index_blanks(&self.workbook.styles.dxfs);
             }
         }
         self.cf_runs = sheets;
@@ -741,18 +758,22 @@ impl Model<'_> {
             .map(|serial| serial.floor() as i64)
     }
 
-    // The results of the rules of a sheet at a cell in priority order, where a rule that
-    // stops the others leaves only its own and the ones after it.
+    // The results that tell how a cell looks, in priority order. A rule that stops the others
+    // leaves only its own and the ones after it, and of those, the results whose every part a
+    // later one changes again are left out. Empty only when no rule formats the cell.
     pub(crate) fn cf_results(&self, sheet: u32, row: i32, column: i32) -> Vec<&CfCellResult> {
-        let mut merged = Vec::new();
+        let mut shown = Vec::new();
         let (Some(cf_sheet), Some(worksheet)) = (
             self.cf_runs.get(sheet as usize),
             self.workbook.worksheets.get(sheet as usize),
         ) else {
-            return merged;
+            return shown;
         };
+        let dxfs = &self.workbook.styles.dxfs;
         let blank = cell_with_value(&worksheet.sheet_data, row, column).is_none();
-        for at in cf_sheet.index.runs_at(row, column, blank) {
+        let mut decided = 0;
+        let runs = cf_sheet.index.runs_at(row, column, blank);
+        'runs: for &at in runs.iter().rev() {
             #[cfg(test)]
             crate::cf_index::checks::count(1);
             let Some(run) = cf_sheet.runs.get(at as usize) else {
@@ -760,14 +781,47 @@ impl Model<'_> {
             };
             // Without a result of its own, the rule is here for the blanks it formats.
             let results = run.results.get(&(row, column)).unwrap_or(&run.blanks);
-            for (result, stop_if_true) in results {
-                if *stop_if_true {
-                    merged.clear();
+            for (result, stop_if_true) in results.iter().rev() {
+                let parts = parts_of(result, dxfs);
+                if parts & !decided != 0 {
+                    decided |= parts;
+                    shown.push(result);
                 }
-                merged.push(result);
+                if *stop_if_true || decided == cf_sheet.parts {
+                    break 'runs;
+                }
             }
         }
-        merged
+        shown.reverse();
+        shown
+    }
+
+    // What every rule of the sheet gives to the cell, each with the place of the rule and whether
+    // it stops the others: what shows leaves most of it out.
+    #[cfg(test)]
+    pub(crate) fn every_cf_result(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+    ) -> Vec<(usize, &CfCellResult, bool)> {
+        let sheet = sheet as usize;
+        let sheet_data = &self.workbook.worksheets[sheet].sheet_data;
+        let blank = cell_with_value(sheet_data, row, column).is_none();
+        let runs = self
+            .cf_runs
+            .get(sheet)
+            .map_or(&[][..], |sheet| sheet.runs.as_slice());
+        let mut every = Vec::new();
+        for (at, run) in runs.iter().enumerate() {
+            let results = match run.results.get(&(row, column)) {
+                Some(results) => results,
+                None if blank && run.formats_blanks() && run.holds(row, column) => &run.blanks,
+                None => continue,
+            };
+            every.extend(results.iter().map(|(result, stops)| (at, result, *stops)));
+        }
+        every
     }
 
     fn parse_cf_formula(
@@ -898,17 +952,21 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        cell_with_value, inside, CellSet, CfRun, CfSheet, Changed, Rect, Refresh,
-        MAX_CHECKED_RANGES, MAX_LISTED_READERS, MAX_PARTIAL_CELLS,
+        CellSet, CfRun, CfSheet, Changed, Rect, Refresh, MAX_CHECKED_RANGES, MAX_LISTED_READERS,
+        MAX_PARTIAL_CELLS,
     };
     use crate::cf_index::checks;
+    use crate::cf_parts::parts_of;
     use crate::cf_types::{
-        CfCellResult, CfRule, CfRuleInput, ConditionalFormatting, PeriodType, TextOperator,
+        CfCellResult, CfRule, CfRuleInput, ConditionalFormatting, Icon, PeriodType, TextOperator,
         ValueOperator,
     };
     use crate::expressions::utils::number_to_column;
     use crate::test::util::{edits_of, new_empty_model};
-    use crate::types::Dxf;
+    use crate::types::{
+        Alignment, BorderItem, BorderStyle, Color, Dxf, DxfBorder, DxfBorderSide, DxfFont, Fill,
+        HorizontalAlignment, NumFmt,
+    };
     use crate::user_model::recalculation::Edits;
     use crate::{Model, Recalculation};
 
@@ -1390,6 +1448,98 @@ mod tests {
             }
         }
 
+        fn color(&mut self) -> Color {
+            Color::Rgb(format!("#{:06X}", self.below(1 << 24)))
+        }
+
+        fn switch(&mut self) -> Option<bool> {
+            [None, None, Some(true), Some(false)][self.below(4) as usize]
+        }
+
+        fn side(&mut self) -> Option<DxfBorderSide> {
+            match self.below(4) {
+                0 => Some(DxfBorderSide::Empty),
+                1 => Some(DxfBorderSide::Line(BorderItem {
+                    style: BorderStyle::Thin,
+                    color: self.color(),
+                })),
+                _ => None,
+            }
+        }
+
+        // Each part is there or not by itself, and some formats have none.
+        fn format(&mut self) -> Dxf {
+            if self.below(8) == 0 {
+                return Dxf::default();
+            }
+            let font = (self.below(2) == 0).then(|| DxfFont {
+                strike: self.switch(),
+                u: self.switch(),
+                b: self.switch(),
+                i: self.switch(),
+                sz: None,
+                color: match self.below(2) {
+                    0 => Color::None,
+                    _ => self.color(),
+                },
+            });
+            let fill = (self.below(3) == 0).then(|| Fill {
+                color: self.color(),
+            });
+            let border = (self.below(3) == 0).then(|| DxfBorder {
+                left: self.side(),
+                right: self.side(),
+                top: self.side(),
+                bottom: self.side(),
+            });
+            let num_fmt = (self.below(4) == 0).then(|| NumFmt {
+                num_fmt_id: 200,
+                format_code: "0".repeat(1 + self.below(9) as usize),
+            });
+            let alignment = (self.below(4) == 0).then(|| Alignment {
+                horizontal: match self.below(2) {
+                    0 => HorizontalAlignment::Left,
+                    _ => HorizontalAlignment::Right,
+                },
+                ..Alignment::default()
+            });
+            Dxf {
+                font,
+                fill,
+                border,
+                num_fmt,
+                alignment,
+            }
+        }
+
+        fn result(&mut self, formats: u64) -> CfCellResult {
+            match self.below(8) {
+                0 => CfCellResult::ColorScale(self.color()),
+                1 => CfCellResult::DataBar {
+                    positive_color: self.color(),
+                    negative_color: self.color(),
+                    is_gradient: true,
+                    value: 0.5,
+                    axis_position: 0.0,
+                    show_value: false,
+                },
+                2 => CfCellResult::Icon {
+                    icon: Icon::ArrowUp,
+                    color: self.color(),
+                    show_value: true,
+                },
+                3 => CfCellResult::Rating {
+                    icon: Icon::Circle,
+                    count: self.below(5) as u32,
+                    max: 5,
+                    color: self.color(),
+                    show_value: true,
+                },
+                // One past the last format, which a file may ask for.
+                _ => CfCellResult::Dxf(self.below(formats + 1) as u32),
+            }
+        }
+
         fn input(&mut self) -> String {
             match self.below(6) {
                 0 | 1 => String::new(),
@@ -1418,34 +1568,24 @@ mod tests {
             })
             .collect();
         model.workbook.worksheets[0].conditional_formatting = rules;
+        // The last rules have no format.
+        model.workbook.styles.dxfs = (0..28).map(|_| random.format()).collect();
         model.evaluate_indexed();
         model
     }
 
-    // What the rules give to a cell, found by looking at every rule of the sheet.
+    // How a cell looks, found by looking at every rule of the sheet and applying all they give.
     fn walked(model: &Model, row: i32, column: i32) -> String {
-        let sheet_data = &model.workbook.worksheets[0].sheet_data;
-        let blank = cell_with_value(sheet_data, row, column).is_none();
         let mut merged = Vec::new();
-        for run in &model.cf_runs[0].runs {
-            let results = match run.results.get(&(row, column)) {
-                Some(results) => results,
-                None if blank
-                    && run.formats_blanks()
-                    && run.ranges.iter().any(|&rect| inside(rect, row, column)) =>
-                {
-                    &run.blanks
-                }
-                None => continue,
-            };
-            for (result, stop_if_true) in results {
-                if *stop_if_true {
-                    merged.clear();
-                }
-                merged.push(result);
+        for (_, result, stop_if_true) in model.every_cf_result(0, row, column) {
+            if stop_if_true {
+                merged.clear();
             }
+            merged.push(result);
         }
-        format!("{merged:?}")
+        let base = model.get_style_for_cell(0, row, column).unwrap();
+        let style = model.extended_style(base, &merged);
+        format!("{} {style:?}", !merged.is_empty())
     }
 
     // Every cell of the grid, and one row and one column past it.
@@ -1453,9 +1593,15 @@ mod tests {
         (1..=ROWS + 1).flat_map(|row| (1..=COLUMNS + 1).map(move |column| (row, column)))
     }
 
+    fn looked_up_at(model: &Model, row: i32, column: i32) -> String {
+        let style = model.get_extended_style_for_cell(0, row, column).unwrap();
+        let is_formatted = model.is_conditionally_formatted(0, row, column);
+        format!("{is_formatted} {style:?}")
+    }
+
     fn looked_up(model: &Model) -> Vec<String> {
         cells()
-            .map(|(row, column)| format!("{:?}", model.cf_results(0, row, column)))
+            .map(|(row, column)| looked_up_at(model, row, column))
             .collect()
     }
 
@@ -1471,7 +1617,227 @@ mod tests {
             let model = random_rules(&mut Random(seed));
             let found = looked_up(&model);
             assert_eq!(found, all_walked(&model), "seed {seed}");
-            assert!(found.iter().any(|cell| cell != "[]"), "seed {seed}");
+            assert!(
+                found.iter().any(|cell| cell.starts_with("true")),
+                "seed {seed}"
+            );
+        }
+    }
+
+    #[test]
+    fn many_rules_over_the_same_cells_look_as_applying_every_one() {
+        for seed in 0..20 {
+            let mut random = Random(seed);
+            let mut model = new_empty_model();
+            let rules = (0..400)
+                .map(|dxf_id| ConditionalFormatting {
+                    range: random.area(),
+                    cf_rule: CfRule::CellIs {
+                        operator: ValueOperator::LessThan,
+                        formula: "5".to_string(),
+                        formula2: None,
+                        dxf_id,
+                        stop_if_true: random.below(200) == 0,
+                    },
+                    priority: dxf_id,
+                })
+                .collect();
+            model.workbook.worksheets[0].conditional_formatting = rules;
+            // Few formats say much, so what decides a part is often far from the last rule.
+            let formats = (0..400).map(|_| match random.below(20) {
+                0 => random.format(),
+                _ => Dxf::default(),
+            });
+            model.workbook.styles.dxfs = formats.collect();
+            model._set("C3", "1");
+            model.evaluate_indexed();
+            assert_eq!(looked_up(&model), all_walked(&model), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn results_of_every_kind_at_one_cell_look_as_applying_every_one() {
+        for seed in 0..200 {
+            let mut random = Random(seed);
+            let mut model = new_empty_model();
+            model._set("A1", "1");
+            for _ in 0..12 {
+                let rule = text_contains_a();
+                model.add_conditional_formatting(0, "A1", rule).unwrap();
+            }
+            model.workbook.styles.dxfs = (0..12).map(|_| random.format()).collect();
+            model.evaluate();
+            let dxfs = &model.workbook.styles.dxfs;
+            let CfSheet { runs, index, parts } = &mut model.cf_runs[0];
+            *parts = 0;
+            for (at, run) in (0u32..).zip(runs) {
+                let given: Vec<_> = (0..1 + random.below(2))
+                    .map(|_| (random.result(12), random.below(10) == 0))
+                    .collect();
+                for (result, _) in &given {
+                    *parts |= parts_of(result, dxfs);
+                }
+                run.results.insert((1, 1), given);
+                index.add((1, 1), at);
+            }
+            assert_eq!(looked_up(&model), all_walked(&model), "seed {seed}");
+        }
+    }
+
+    // One format for each part a format can have.
+    fn formats_of_one_part() -> Vec<Dxf> {
+        let on = Some(true);
+        let font = |font: DxfFont| Dxf {
+            font: Some(font),
+            ..Dxf::default()
+        };
+        let border = |border: DxfBorder| Dxf {
+            border: Some(border),
+            ..Dxf::default()
+        };
+        let none = Some(DxfBorderSide::Empty);
+        vec![
+            font(DxfFont {
+                b: on,
+                ..DxfFont::default()
+            }),
+            font(DxfFont {
+                i: on,
+                ..DxfFont::default()
+            }),
+            font(DxfFont {
+                u: on,
+                ..DxfFont::default()
+            }),
+            font(DxfFont {
+                strike: on,
+                ..DxfFont::default()
+            }),
+            font(DxfFont {
+                color: Color::Rgb("#FF0000".to_string()),
+                ..DxfFont::default()
+            }),
+            border(DxfBorder {
+                left: none.clone(),
+                ..DxfBorder::default()
+            }),
+            border(DxfBorder {
+                right: none.clone(),
+                ..DxfBorder::default()
+            }),
+            border(DxfBorder {
+                top: none.clone(),
+                ..DxfBorder::default()
+            }),
+            border(DxfBorder {
+                bottom: none,
+                ..DxfBorder::default()
+            }),
+            Dxf {
+                fill: Some(Fill::default()),
+                ..Dxf::default()
+            },
+            Dxf {
+                num_fmt: Some(NumFmt::default()),
+                ..Dxf::default()
+            },
+            Dxf {
+                alignment: Some(Alignment::default()),
+                ..Dxf::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn a_value_reads_no_rule_after_the_ones_that_decide_all_that_the_sheet_may_change() {
+        let mut model = new_empty_model();
+        let bold = |b: bool| DxfFont {
+            b: Some(b),
+            ..DxfFont::default()
+        };
+        for at in 0..100 {
+            let format = Dxf {
+                font: Some(bold(at % 2 == 0)),
+                fill: (at % 10 == 5).then(Fill::default),
+                ..Dxf::default()
+            };
+            let rule = CfRuleInput::CellIs {
+                operator: ValueOperator::LessThan,
+                formula: "5".to_string(),
+                formula2: None,
+                format,
+                stop_if_true: false,
+            };
+            model.add_conditional_formatting(0, "A1:B9", rule).unwrap();
+        }
+        model._set("A1", "1");
+        model.evaluate();
+        checks::take();
+        let found = model.cf_results(0, 1, 1).len();
+        // The rules 99, which makes it not bold, to 95, which has a fill.
+        assert_eq!((found, checks::take()), (2, 5));
+        assert_eq!(looked_up(&model), all_walked(&model));
+    }
+
+    #[test]
+    fn a_blank_that_many_rules_format_looks_at_few_of_them() {
+        const RULES: i32 = 20_000;
+        let formats = formats_of_one_part();
+        let parts = i32::try_from(formats.len()).unwrap();
+        // All of them hold C8, or the first half does.
+        let same = |_: i32| "A1:E12".to_string();
+        let ends = |at: i32| format!("A1:{}", name(8 + at % 11, 3 + at % 7));
+        let starts = |at: i32| format!("{}:F14", name(1 + at % 5, 1 + at % 3));
+        let beside = |at: i32| match at % 4 {
+            _ if at < RULES / 2 => "A1:E14".to_string(),
+            0 => "A1:E7".to_string(),
+            1 => "A9:E14".to_string(),
+            2 => "A1:B14".to_string(),
+            _ => "D1:E14".to_string(),
+        };
+        let areas: [&dyn Fn(i32) -> String; 4] = [&same, &ends, &starts, &beside];
+        for (shape, area) in areas.into_iter().enumerate() {
+            // The rules of a part are together, or in turns with those of the others.
+            for together in [true, false] {
+                let rules = (0..RULES)
+                    .map(|at| ConditionalFormatting {
+                        range: area(at),
+                        cf_rule: CfRule::CellIs {
+                            operator: ValueOperator::LessThan,
+                            formula: "5".to_string(),
+                            formula2: None,
+                            dxf_id: u32::try_from(if together {
+                                at * parts / RULES
+                            } else {
+                                at % parts
+                            })
+                            .unwrap(),
+                            stop_if_true: false,
+                        },
+                        priority: u32::try_from(at).unwrap(),
+                    })
+                    .collect();
+                let mut model = new_empty_model();
+                model.workbook.worksheets[0].conditional_formatting = rules;
+                model.workbook.styles.dxfs = formats.clone();
+                model.evaluate();
+                checks::take();
+                let found = model.cf_results(0, 8, 3).len();
+                assert!(
+                    (1..=formats.len()).contains(&found),
+                    "{found} results, {shape}, together {together}"
+                );
+                let checked = checks::take();
+                assert!(
+                    checked <= 2000,
+                    "{checked} checks for {RULES} rules, {shape}, together {together}"
+                );
+                assert_eq!(
+                    looked_up_at(&model, 8, 3),
+                    walked(&model, 8, 3),
+                    "{shape}, together {together}"
+                );
+            }
         }
     }
 
@@ -1590,7 +1956,7 @@ mod tests {
     fn a_rule_that_formats_a_cell_no_more_leaves_no_entry_in_the_index() {
         let mut model = planted("A1:A10", text_contains_a(), 9);
         edit(&mut model, "A2", "a");
-        assert_eq!(model.cf_runs[0].index.runs_at(2, 1, false), [0]);
+        assert_eq!(*model.cf_runs[0].index.runs_at(2, 1, false), [0]);
         edit(&mut model, "A2", "b");
         assert!(model.cf_runs[0].index.runs_at(2, 1, false).is_empty());
     }

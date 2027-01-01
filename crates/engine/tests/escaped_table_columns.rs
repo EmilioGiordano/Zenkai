@@ -94,6 +94,17 @@ fn write(path: &Path, written: &Written) {
 }
 
 fn name_second_column(path: &Path, written: &Written) {
+    edit_parts(path, |name, xml| {
+        let xml = xml
+            .replace(r#"name="Qty""#, &format!(r#"name="{}""#, written.in_part))
+            .replace("[Qty]", &format!("[{}]", written.in_formulas))
+            .replace("<t>Qty</t>", &format!("<t>{}</t>", written.in_cell));
+        assert!(!xml.contains("Qty"), "{name}: {xml}");
+        xml
+    });
+}
+
+fn edit_parts(path: &Path, edit: impl Fn(&str, &str) -> String) {
     let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
     let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     for index in 0..archive.len() {
@@ -101,11 +112,7 @@ fn name_second_column(path: &Path, written: &Written) {
         let name = entry.name().to_string();
         let mut xml = String::new();
         entry.read_to_string(&mut xml).unwrap();
-        let xml = xml
-            .replace(r#"name="Qty""#, &format!(r#"name="{}""#, written.in_part))
-            .replace("[Qty]", &format!("[{}]", written.in_formulas))
-            .replace("<t>Qty</t>", &format!("<t>{}</t>", written.in_cell));
-        assert!(!xml.contains("Qty"), "{name}: {xml}");
+        let xml = edit(&name, &xml);
         writer
             .start_file(name, zip::write::FileOptions::default())
             .unwrap();
@@ -224,4 +231,26 @@ fn a_column_inserted_beside_one_with_an_escaped_name_keeps_it() {
         assert_eq!(shown(&again, "D2"), "10", "{case}");
         assert_eq!(shown(&again, "F2"), "12", "{case}");
     }
+}
+
+// A file has no other form for some characters, so the texts of a formula keep their escapes.
+#[test]
+fn a_new_name_leaves_the_texts_of_a_formula_as_the_file_wrote_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    write(&path, &LINE_BREAK);
+    let text = "]]*LEN(\"a_x0001_b_xD800_\")<";
+    edit_parts(&path, |name, xml| match name == TABLE_PART {
+        true => xml.replace("]]*2<", text),
+        false => xml.to_string(),
+    });
+    let before = table_part(&path);
+    assert!(before.contains(text), "{before}");
+    let mut book = opened(&path, XlsxReader::Fast);
+    book.set_input(DATA, at("B1"), "a_x000a_b").unwrap();
+    assert_eq!(save(&book, &path), []);
+    let after = before
+        .replace(r#"name="a_x000a_b""#, r#"name="a_x005f_x000a_b""#)
+        .replace("[a\nb]", "[a_x005F_x000a_b]");
+    assert_eq!(table_part(&path), after);
 }

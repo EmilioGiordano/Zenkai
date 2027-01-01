@@ -55,7 +55,7 @@ fn cells(model: &Model) -> Vec<(usize, i32, i32, Cell)> {
 fn formats(model: &Model) -> Vec<String> {
     (1..=ROWS)
         .flat_map(|row| (1..=COLUMNS).map(move |column| (row, column)))
-        .map(|(row, column)| format!("{:?}", model.cf_results(0, row, column)))
+        .map(|(row, column)| format!("{:?}", model.every_cf_result(0, row, column)))
         .collect()
 }
 

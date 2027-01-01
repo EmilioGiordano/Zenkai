@@ -909,6 +909,7 @@ fn prop_note() -> impl Strategy<Value = CellNote> {
             NoteKind::Note
         },
         styled: false,
+        thread: Arc::default(),
     })
 }
 

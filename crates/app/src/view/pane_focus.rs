@@ -103,6 +103,7 @@ impl Workspace {
     pub(super) fn focused_pane(&self, window: &Window, cx: &App) -> Option<Pane> {
         if self.grid.focus_handle(cx).contains_focused(window, cx)
             || self.note_editor_holds_focus(window, cx)
+            || self.note_card_holds_focus(window)
         {
             return Some(Pane::Grid);
         }

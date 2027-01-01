@@ -89,6 +89,7 @@ actions!(
         ClearAll,
         EditNote,
         CloseNoteEditor,
+        CloseNoteCard,
         CloseNoteDialog,
         DeleteNote,
         OpenRecent1,
