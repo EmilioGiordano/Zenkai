@@ -433,3 +433,50 @@ fn of_several_areas_only_the_one_under_the_header_takes_the_format_below(cx: &mu
         depth + 1
     );
 }
+
+// A save then writes the table with the new names and has nothing to warn about.
+#[gpui_kit::test]
+fn cells_cut_or_copied_onto_the_headers_name_their_columns(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sales_with_a_span(cx, &dir.path().join("sales.xlsx"), |_| {});
+    let written = |app: &mut Harness<'_>| {
+        let saved = save(app, &dir.path().join("check.xlsx"), SaveTarget::Copy);
+        assert_eq!(saved.dropped, []);
+        let table = part(&saved.bytes, TABLE_PART).expect("the table is written");
+        attributes(&table, "tableColumn", "name")
+    };
+    app.select("H1");
+    app.commit_to_selection("One");
+    app.select("H1");
+    app.dispatch(actions::Cut);
+    app.select("A1");
+    app.dispatch(actions::Paste);
+    assert_eq!(app.input("H1"), "");
+    assert_eq!(app.input("F1"), SPAN.replace("Quantity", "One"));
+    assert_eq!(written(&mut app), ["One", "Tax", "Rate", "Price"]);
+    app.undo();
+    assert_eq!(app.input("H1"), "One");
+    assert_eq!(app.input("F1"), SPAN);
+
+    for (cell, input) in [
+        ("H5", "t"),
+        ("I5", "t"),
+        ("J5", "t"),
+        ("K5", "t"),
+        ("H6", "3"),
+    ] {
+        app.select(cell);
+        app.commit_to_selection(input);
+    }
+    app.select("H5:K7");
+    app.dispatch(actions::Copy);
+    app.select("A1");
+    app.dispatch(actions::Paste);
+    assert_eq!(app.input("F1"), "=SUM(Sales[[t]:[t4]])");
+    assert_eq!(shown(&mut app, "F1"), "3");
+    assert_eq!(written(&mut app), ["t", "t2", "t3", "t4"]);
+    app.undo();
+    assert_eq!(app.input("F1"), SPAN);
+    assert_eq!(shown(&mut app, "F1"), "8");
+    assert_eq!(written(&mut app), ["Quantity", "Tax", "Rate", "Price"]);
+}
