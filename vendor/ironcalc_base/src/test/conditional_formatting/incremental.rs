@@ -103,6 +103,20 @@ pub(super) fn rules() -> Vec<(u32, &'static str, CfRuleInput)> {
         ),
         (
             0,
+            "J1:J20",
+            CfRuleInput::IconSet {
+                thresholds: [
+                    (CfvoFormulaType::Number, "=$K$4"),
+                    (CfvoFormulaType::Percent, "=Sheet2!$K$5"),
+                    (CfvoFormulaType::Percentile, "=$K$6"),
+                ]
+                .map(|(kind, formula)| threshold(Cfvo::Formula(kind, formula.to_string())))
+                .into(),
+                show_value: true,
+            },
+        ),
+        (
+            0,
             "A1:C20",
             CfRuleInput::CellIs {
                 operator: ValueOperator::GreaterThan,
