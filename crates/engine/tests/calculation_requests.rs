@@ -25,11 +25,12 @@ const SEVERAL: (&str, &str) = ("SUM(Sheet1:Sheet2!A1)", "11");
 const ADD_IN: (&str, &str) = ("MYADDIN(1)", "5");
 const OVER_PIVOT: (&str, &str) = ("GETPIVOTDATA(\"Sum\",$L$1)", "42");
 const LINK: (&str, &str) = ("[1]Sheet1!A1", "7");
-const NAMES: [(&str, &str); 4] = [
+const NAMES: [(&str, &str); 5] = [
     ("Areas", "Total!$D$20,Total!$E$20:$E$21"),
     ("Twice", "SUM(Sheet1:Sheet2!$A$1)*2"),
     ("Added", "MYADDIN(1)+1"),
     ("Over", "Twice+1"),
+    ("Three", "SUM('Sheet1:My Sheet'!$A$1)"),
 ];
 
 fn at(a1: &str) -> CellPos {
@@ -59,17 +60,8 @@ fn edit_part(path: &Path, edited: &str, added: &[(&str, &str)], edit: impl Fn(&s
     std::fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
 }
 
+// The names go in by hand, as `rust_xlsxwriter` checks them.
 fn file_with(dir: &Path, formulas: &[(&str, &str)], options: &str) -> PathBuf {
-    let names: String = NAMES
-        .iter()
-        .map(|(name, text)| format!(r#"<definedName name="{name}">{text}</definedName>"#))
-        .collect();
-    let names = format!("<definedNames>{names}</definedNames>");
-    file_without_names(dir, formulas, &format!("{names}{options}"))
-}
-
-// `after_sheets` goes in by hand, as `rust_xlsxwriter` checks the names.
-fn file_without_names(dir: &Path, formulas: &[(&str, &str)], after_sheets: &str) -> PathBuf {
     let path = dir.join("book.xlsx");
     let mut source = rust_xlsxwriter::Workbook::new();
     for (name, number) in SHEETS.iter().zip([1, 10, 100, 0]) {
@@ -86,11 +78,19 @@ fn file_without_names(dir: &Path, formulas: &[(&str, &str)], after_sheets: &str)
         }
     }
     source.save(&path).unwrap();
+    let names: String = NAMES
+        .iter()
+        .map(|(name, text)| format!(r#"<definedName name="{name}">{text}</definedName>"#))
+        .collect();
     edit_part(&path, WORKBOOK_PART, &[], |part| {
         let start = part.find("<calcPr").unwrap();
         let end = start + part[start..].find("/>").unwrap() + "/>".len();
         assert!(part.contains(COPIED) && !part.contains("<definedNames>"));
-        format!("{}{after_sheets}{}", &part[..start], &part[end..])
+        format!(
+            "{}<definedNames>{names}</definedNames>{options}{}",
+            &part[..start],
+            &part[end..]
+        )
     });
     path
 }
@@ -350,8 +350,7 @@ fn an_edit_of_the_rows_or_of_the_order_of_the_sheets_asks_too() {
     }
 }
 
-// Excel would show the old value, or the #NAME? of a formula that is left without an end. No name
-// reads the sheets, as a save of its parts may refuse one that loses an end.
+// Excel would show the old value, or the #NAME? of a formula that is left without an end.
 #[test]
 fn a_change_of_the_sheets_alone_asks_for_what_reads_several() {
     type Edit = fn(&mut Workbook);
@@ -377,9 +376,13 @@ fn a_change_of_the_sheets_alone_asks_for_what_reads_several() {
     ];
     for reader in READERS {
         for (name, edit) in edits {
-            for (formulas, asked) in [(&[THREE][..], true), (&[THREE, ADD_IN][..], false)] {
+            for (formulas, asked) in [
+                (&[THREE][..], true),
+                (&[("Three", "111")][..], true),
+                (&[THREE, ADD_IN][..], false),
+            ] {
                 let dir = tempfile::tempdir().unwrap();
-                let path = file_without_names(dir.path(), formulas, OPTIONS);
+                let path = file_with(dir.path(), formulas, OPTIONS);
                 let mut book = open(&path, reader);
                 assert!(!asks_every_way(&book, &path), "{reader:?} {name}");
                 let part = workbook_part(&path);
@@ -391,6 +394,20 @@ fn a_change_of_the_sheets_alone_asks_for_what_reads_several() {
                 book.undo().unwrap();
                 assert!(!asks_every_way(&book, &path), "{reader:?} {name} undone");
             }
+        }
+    }
+}
+
+#[test]
+fn what_is_left_of_several_sheets_when_one_remains_is_calculated_here() {
+    for reader in READERS {
+        for (formula, left) in [(SEVERAL, "10"), (("Over", "23"), "21")] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = file_with(dir.path(), &[formula], OPTIONS);
+            let mut book = open(&path, reader);
+            book.delete_sheet(SheetId(0)).unwrap();
+            assert_eq!(book.cell(SheetId(2), at("A1")).text, left, "{reader:?}");
+            assert!(!asks_every_way(&book, &path), "{reader:?} {formula:?}");
         }
     }
 }
