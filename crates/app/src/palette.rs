@@ -332,6 +332,7 @@ pub fn table() -> Vec<Group> {
                 cancel_fill_item(t!("palette.cancel_fill"), CancelFillSeries),
                 item(t!("palette.clear_formats"), ClearFormats),
                 item(t!("palette.clear_all"), ClearAll),
+                item(t!("palette.delete_note"), DeleteNote),
                 item(t!("palette.sort_ascending"), SortAscending),
                 item(t!("palette.sort_descending"), SortDescending),
                 item(t!("palette.autosum"), AutoSum),

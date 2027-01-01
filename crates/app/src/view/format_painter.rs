@@ -357,6 +357,7 @@ fn warning_notice(error: &EngineError) -> Option<&'static str> {
         EngineError::StyleTooManyCells => Some(t!("notice.style_too_many_cells")),
         EngineError::SortTooManyCells => Some(t!("notice.sort_too_many_cells")),
         EngineError::NotesCannotMove => Some(t!("notice.notes_cannot_move")),
+        EngineError::NotesUnreadable => Some(t!("note.unreadable")),
         EngineError::LinksCannotMove => Some(t!("notice.links_cannot_move")),
         EngineError::LinkWouldSplit(_) => Some(t!("notice.link_would_split")),
         EngineError::FilteredPaste => Some(t!("filter.paste_refused")),
@@ -615,6 +616,7 @@ mod tests {
                 t!("notice.sort_too_many_cells"),
             ),
             (EngineError::NotesCannotMove, t!("notice.notes_cannot_move")),
+            (EngineError::NotesUnreadable, t!("note.unreadable")),
             (EngineError::LinksCannotMove, t!("notice.links_cannot_move")),
             (
                 EngineError::LinkWouldSplit(range("A1:A2")),

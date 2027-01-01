@@ -150,6 +150,7 @@ mod name_box_paths;
 mod note_card;
 #[cfg(test)]
 mod note_card_paths;
+mod note_delete;
 mod notice_card;
 mod notices;
 #[cfg(test)]
@@ -475,6 +476,7 @@ pub struct Workspace {
     filter_list: Option<filters::FilterSession>,
     filter_job: Option<filters::FilterJob>,
     note_card: note_card::NoteCardState,
+    note_deletes: Vec<note_delete::DeleteNotesJob>,
     rotation_job: Option<rotation::RotationJob>,
     chart: Option<ChartPanel>,
     palette: Option<Entity<CommandState>>,
@@ -791,6 +793,7 @@ impl Workspace {
             filter_list: None,
             filter_job: None,
             note_card: note_card::NoteCardState::default(),
+            note_deletes: Vec::new(),
             rotation_job: None,
             chart: None,
             palette: None,
@@ -1833,6 +1836,7 @@ impl Workspace {
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
+                    this.abandon_note_deletes(id);
                     this.clear_calculating(quiet, cx);
                     return;
                 };
@@ -1857,6 +1861,7 @@ impl Workspace {
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
+                    this.abandon_note_deletes(id);
                     this.clear_calculating(quiet, cx);
                     return;
                 }
@@ -1931,6 +1936,7 @@ impl Workspace {
                 this.finish_find_replace(id, cx);
                 this.finish_fill_series(id, cx);
                 this.finish_conversion(id, cx);
+                this.finish_note_deletes(id, cx);
                 this.finish_undo_transient(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {
@@ -4849,11 +4855,16 @@ impl Workspace {
                                     }
                                     let grid = grid.read(cx);
                                     let show_errors = error_convert::error_tag_at(grid).is_some();
+                                    let show_delete_note =
+                                        workspace.upgrade().is_some_and(|workspace| {
+                                            workspace.read(cx).selection_has_deletable_note(cx)
+                                        });
                                     selection_menu::build(
                                         menu,
                                         grid_focus.clone(),
                                         grid.menu_target(),
                                         show_errors,
+                                        show_delete_note,
                                         window,
                                     )
                                 }
@@ -5317,6 +5328,9 @@ impl Render for Workspace {
                         })
                     });
                 }
+            }))
+            .on_action(cx.listener(|this, _: &DeleteNote, window, cx| {
+                this.delete_notes(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CancelFormulaBar, window, cx| {
                 this.close_formula_bar(false, window, cx)

@@ -3,10 +3,12 @@ use std::time::Duration;
 
 use gpui_kit::{Pixels, Point, TestAppContext, point, px};
 use rust_xlsxwriter::Formula;
-use zenkai_engine::Workbook;
+use zenkai_engine::{Engine, Workbook};
+use zenkai_i18n::t;
 use zenkai_types::{CellPos, Range};
 use zip::write::SimpleFileOptions;
 
+use super::Severity;
 use super::harness::Harness;
 use crate::actions;
 
@@ -252,4 +254,240 @@ fn active_cell_description_includes_its_note_and_merged_inner_notes(cx: &mut Tes
 
     app.select("F1");
     assert_eq!(active_description(&mut app), "Note: Inner note");
+}
+
+fn noted_workbook_with_thread() -> Workbook {
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_number(0, 0, 10.0).unwrap();
+    sheet.write_number(1, 1, 20.0).unwrap();
+    sheet.write_string(1, 2, "plain").unwrap();
+    sheet.write_string(1, 3, "threaded").unwrap();
+    let base = source.save_to_buffer().unwrap();
+
+    let comments = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+        r#"<authors><author>Alice</author><author>tc</author></authors><commentList>"#,
+        r#"<comment ref="B2" authorId="0"><text><t>Alice:&#10;Check total</t></text></comment>"#,
+        r#"<comment ref="C2" authorId="0"><text><t>Plain note</t></text></comment>"#,
+        r#"<comment ref="D2" authorId="1"><text><t>[Threaded comment]&#10;placeholder</t></text></comment>"#,
+        r#"<comment ref="G2" authorId="0"><text><t>Inner note</t></text></comment>"#,
+        r#"</commentList></comments>"#,
+    );
+    let threaded = concat!(
+        r#"<ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">"#,
+        r#"<threadedComment ref="D2" id="{AA}"><text>reply</text></threadedComment>"#,
+        r#"</ThreadedComments>"#,
+    );
+    let shapes: String = ["B2", "C2", "D2", "G2"]
+        .iter()
+        .enumerate()
+        .map(|(index, a1)| vml_shape(1025 + index as u32, a1))
+        .collect();
+    let vml = format!(
+        concat!(
+            r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" "#,
+            r#"xmlns:o="urn:schemas-microsoft-com:office:office" "#,
+            r#"xmlns:x="urn:schemas-microsoft-com:office:excel">"#,
+            r#"<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout>"#,
+            r#"<v:shapetype id="_x0000_t202"/>{}</xml>"#,
+        ),
+        shapes
+    );
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(base)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().to_string();
+        if name.eq_ignore_ascii_case("xl/worksheets/_rels/sheet1.xml.rels") {
+            continue;
+        }
+        let mut body = Vec::new();
+        entry.read_to_end(&mut body).unwrap();
+        if name == "xl/worksheets/sheet1.xml" {
+            let mut xml = String::from_utf8(body).unwrap();
+            if !xml.contains("xmlns:r=") {
+                xml = xml.replacen(
+                    "<worksheet",
+                    r#"<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#,
+                    1,
+                );
+            }
+            xml = xml.replacen(
+                "</sheetData>",
+                r#"</sheetData><mergeCells count="1"><mergeCell ref="F1:G2"/></mergeCells>"#,
+                1,
+            );
+            xml = xml.replacen(
+                "</worksheet>",
+                r#"<legacyDrawing r:id="rId1"/></worksheet>"#,
+                1,
+            );
+            body = xml.into_bytes();
+        }
+        out.start_file(name, options).unwrap();
+        out.write_all(&body).unwrap();
+    }
+    let rels = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+        r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/>"#,
+        r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments1.xml"/>"#,
+        r#"<Relationship Id="rId3" Type="http://schemas.microsoft.com/office/2017/10/relationships/threadedComment" Target="../threadedComments/threadedComment1.xml"/>"#,
+        r#"</Relationships>"#,
+    );
+    out.start_file("xl/worksheets/_rels/sheet1.xml.rels", options)
+        .unwrap();
+    out.write_all(rels.as_bytes()).unwrap();
+    out.start_file("xl/comments1.xml", options).unwrap();
+    out.write_all(comments.as_bytes()).unwrap();
+    out.start_file("xl/drawings/vmlDrawing1.vml", options)
+        .unwrap();
+    out.write_all(vml.as_bytes()).unwrap();
+    out.start_file("xl/threadedComments/threadedComment1.xml", options)
+        .unwrap();
+    out.write_all(threaded.as_bytes()).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes-with-thread.xlsx");
+    std::fs::write(&path, out.finish().unwrap().into_inner()).unwrap();
+    zenkai_engine::open_xlsx(&path).unwrap().workbook
+}
+
+fn note_cells(app: &mut Harness<'_>) -> Vec<CellPos> {
+    app.with_workbook(|workbook, sheet| {
+        workbook
+            .cell_notes(sheet)
+            .unwrap()
+            .iter()
+            .map(|note| note.at)
+            .collect()
+    })
+}
+
+fn is_dirty(app: &mut Harness<'_>) -> bool {
+    app.update(|workspace, _| workspace.documents.active().is_some_and(|doc| doc.dirty))
+}
+
+fn shows_delete_note(app: &mut Harness<'_>) -> bool {
+    app.update(|workspace, cx| workspace.selection_has_deletable_note(cx))
+}
+
+#[gpui_kit::test]
+fn delete_note_action_updates_engine_marks_card_and_status_with_undo_and_redo(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, noted_workbook_with_thread());
+    assert!(!is_dirty(&mut app));
+
+    app.select("A1");
+    assert!(!shows_delete_note(&mut app));
+    app.dispatch(actions::DeleteNote);
+    assert_eq!(
+        app.notice_texts().first().map(String::as_str),
+        Some(t!("note.none_here"))
+    );
+    assert!(!is_dirty(&mut app));
+    assert_eq!(app.with_workbook(|wb, _| wb.undo_depth()), 0);
+
+    app.select("D2");
+    assert!(!shows_delete_note(&mut app));
+    app.dispatch(actions::DeleteNote);
+    assert_eq!(
+        app.notice_texts().first().map(String::as_str),
+        Some(t!("note.threads_kept.one"))
+    );
+    assert!(!is_dirty(&mut app));
+    assert_eq!(
+        note_cells(&mut app),
+        vec![pos("B2"), pos("C2"), pos("D2"), pos("G2")]
+    );
+
+    app.select("B2");
+    assert!(shows_delete_note(&mut app));
+    let b2 = cell_center(&mut app, "B2");
+    app.move_mouse_to(b2);
+    app.advance(Duration::from_millis(350));
+    assert!(app.drawn_bounds("note-card").is_some());
+
+    app.dispatch(actions::DeleteNote);
+    assert!(is_dirty(&mut app));
+    assert_eq!(
+        app.notice_texts().first().map(String::as_str),
+        Some(t!("note.deleted.one", cell = pos("B2")).as_str())
+    );
+    assert_eq!(note_cells(&mut app), vec![pos("C2"), pos("D2"), pos("G2")]);
+    assert!(app.drawn_bounds("note-card").is_none());
+    assert_eq!(active_description(&mut app), "");
+
+    app.undo();
+    assert_eq!(
+        note_cells(&mut app),
+        vec![pos("B2"), pos("C2"), pos("D2"), pos("G2")]
+    );
+    assert_eq!(active_description(&mut app), "Note by Alice: Check total");
+
+    app.dispatch(actions::Redo);
+    assert_eq!(note_cells(&mut app), vec![pos("C2"), pos("D2"), pos("G2")]);
+    assert_eq!(active_description(&mut app), "");
+
+    app.select_areas(&["C2", "F1", "D2"]);
+    assert!(shows_delete_note(&mut app));
+    app.dispatch(actions::DeleteNote);
+    assert_eq!(note_cells(&mut app), vec![pos("D2")]);
+    assert_eq!(
+        app.notice_texts().first().map(String::as_str),
+        Some(
+            format!(
+                "{}. {}",
+                t!("note.deleted.other", count = 2),
+                t!("note.threads_kept.one")
+            )
+            .as_str()
+        )
+    );
+    app.undo();
+    assert_eq!(note_cells(&mut app), vec![pos("C2"), pos("D2"), pos("G2")]);
+}
+
+#[gpui_kit::test]
+fn delete_note_is_refused_on_a_read_only_workbook(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, noted_workbook_with_thread());
+    app.update(|workspace, _| {
+        if let Some(document) = workspace.documents.active_mut() {
+            document.read_only = true;
+        }
+    });
+
+    app.select("B2");
+    app.dispatch(actions::DeleteNote);
+    let refused = t!("notice.read_only_refused");
+    assert_eq!(
+        app.notice_texts().first().map(String::as_str),
+        Some(refused)
+    );
+    assert_eq!(app.notice_severity(refused), Some(Severity::Warning));
+    assert_eq!(
+        note_cells(&mut app),
+        vec![pos("B2"), pos("C2"), pos("D2"), pos("G2")]
+    );
+}
+
+#[gpui_kit::test]
+fn clear_all_deletes_cell_and_note_in_one_undo_step(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, noted_workbook_with_thread());
+    app.select("B2");
+    app.dispatch(actions::ClearAll);
+    assert_eq!(app.input("B2"), "");
+    assert_eq!(note_cells(&mut app), vec![pos("C2"), pos("D2"), pos("G2")]);
+
+    app.undo();
+    assert_eq!(app.input("B2"), "20");
+    assert_eq!(
+        note_cells(&mut app),
+        vec![pos("B2"), pos("C2"), pos("D2"), pos("G2")]
+    );
 }
