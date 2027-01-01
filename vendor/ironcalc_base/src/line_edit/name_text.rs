@@ -223,7 +223,9 @@ impl NameText {
                             return None;
                         }
                         // A first sheet called like a cell, as `Q1`, was read as one.
-                        read.references.retain(|read| read.start < start);
+                        while read.references.last().is_some_and(|read| read.start >= start) {
+                            read.references.pop();
+                        }
                         (text[start..at - 1].to_string(), Some(sheet), start)
                     }
                     _ => match sheet.split_once(':') {
