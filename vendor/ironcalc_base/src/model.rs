@@ -1064,15 +1064,6 @@ impl<'a> Model<'a> {
             }
             _ => None,
         };
-        // An array result or an array formula of several cells writes, grows, shrinks or clears
-        // spill cells.
-        if original_range.is_some_and(|(_, size)| size != (1, 1))
-            || matches!(result, CalcResult::Array(_))
-        {
-            self.criteria_ranges.forget_values();
-            self.lookup_indexes.forget();
-            self.range_totals.forget();
-        }
         let s = cell.get_style();
         let formula = match cell.get_formula() {
             Some(f) => f,
@@ -1150,6 +1141,7 @@ impl<'a> Model<'a> {
                             }
                         }
                     }
+                    self.forget_cells_of_spill(cell_reference, (array_width, array_height));
                     let worksheet = &mut self.workbook.worksheets[sheet as usize];
                     // Dynamic formula: spill the array into adjacent cells.
                     // Cells are created on demand via update_cell since they may not exist yet.
@@ -1188,6 +1180,7 @@ impl<'a> Model<'a> {
                     return Ok(());
                 }
                 Some((false, (original_width, original_height))) => {
+                    self.forget_cells_of_spill(cell_reference, (original_width, original_height));
                     // CSE array formula: fill the declared range with the array values.
                     // Use relative indices for get_value_from_array (1-based).
                     for r in row..row + original_height {
@@ -1325,6 +1318,7 @@ impl<'a> Model<'a> {
 
         // If the cell is the anchor of a CSE array formula, fill all spill cells
         if let Some((false, (width, height))) = original_range {
+            self.forget_cells_of_spill(cell_reference, (width, height));
             let spill_value = formula_value_to_spill_value(&formula_value);
             let ws = &mut self.workbook.worksheets[sheet as usize];
             for r in row..row + height {
@@ -1699,9 +1693,7 @@ impl<'a> Model<'a> {
                     original_cell.dynamic_range().filter(|size| *size != (1, 1))
                 {
                     held = (width, height);
-                    self.criteria_ranges.forget_values();
-                    self.lookup_indexes.forget();
-                    self.range_totals.forget();
+                    self.forget_cells_of_spill(cell_reference, held);
                     let ws = match self.workbook.worksheet_mut(cell_reference.sheet) {
                         Ok(ws) => ws,
                         Err(_) => {
@@ -4171,6 +4163,10 @@ impl<'a> Model<'a> {
                     ws.cell_clear_spill(r, c)?;
                 }
             }
+        }
+        if (old_width, old_height) != (1, 1) {
+            // The last used row may have been one of them.
+            self.range_totals.forget();
         }
         Ok(())
     }

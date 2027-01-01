@@ -3,9 +3,11 @@ use std::mem::size_of;
 
 use crate::{
     calc_result::CalcResult,
+    cell_areas::CellArea,
     expressions::types::CellReferenceIndex,
     functions::util::{has_wildcards, LookupKey},
     model::Model,
+    spill_writes::SpillWrite,
     types::Cell,
 };
 
@@ -16,8 +18,12 @@ const INDEX_BYTES: usize = 64 << 20;
 // A hash map slot holds the key, the span and a control byte, and the map grows once it
 // is 7/8 full, so a slot is at worst this much per entry.
 const ENTRY_BYTES: usize = (size_of::<LookupKey>() + size_of::<Span>() + 1) * 8 / 7;
-// What remembering a vector without an index costs.
-const VECTOR_BYTES: usize = (size_of::<Vector>() + size_of::<Kept>() + 1) * 8 / 7;
+// What remembering a vector costs, with its place among the indexes.
+const VECTOR_BYTES: usize =
+    (2 * size_of::<Vector>() + size_of::<Kept>() + size_of::<Index>() + 2) * 8 / 7;
+// Each spill is compared with every index, a few nanoseconds each, so this many cost about
+// what evaluating a formula that spills does. Past it a spill drops them all.
+const MAX_COMPARED: usize = 4096;
 
 /// A single row or column of cells searched by a lookup function.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -71,6 +77,18 @@ impl Vector {
             along,
         }
     }
+
+    fn cells(&self) -> CellArea {
+        let end = self.length - 1;
+        CellArea {
+            sheet: self.sheet,
+            first: (self.row, self.column),
+            last: match self.along {
+                Along::Rows => (self.row + end, self.column),
+                Along::Columns => (self.row, self.column + end),
+            },
+        }
+    }
 }
 
 /// Whether `*`, `?` and `~` in a lookup text are wildcards, as in VLOOKUP, HLOOKUP and
@@ -111,18 +129,24 @@ enum Kept {
     Seen,
     // Holds a formula, or did not fit the budget.
     Unindexed,
-    Indexed(HashMap<LookupKey, Span>),
+}
+
+struct Index {
+    spans: HashMap<LookupKey, Span>,
+    bytes: usize,
 }
 
 /// Indexes of the vectors that lookup functions search for an exact match, built from cells
 /// that hold no formula, so they hold for the whole evaluation.
 ///
 /// They live only while an evaluation runs: nothing that changes cells runs then, except a
-/// spill, which calls `forget`.
+/// spill, which calls `forget_reached`.
 pub(crate) struct LookupIndexes {
     active: bool,
     enabled: bool,
     kept: HashMap<Vector, Kept>,
+    // Apart from `kept`, which can hold very many vectors that a spill need not be compared with.
+    indexes: HashMap<Vector, Index>,
     budget: usize,
     bytes_left: usize,
     #[cfg(test)]
@@ -140,6 +164,7 @@ impl LookupIndexes {
             active: false,
             enabled: true,
             kept: HashMap::new(),
+            indexes: HashMap::new(),
             budget,
             bytes_left: budget,
             #[cfg(test)]
@@ -157,10 +182,26 @@ impl LookupIndexes {
         self.active = false;
     }
 
-    // A spill writes or clears cells an index may cover.
-    pub(crate) fn forget(&mut self) {
+    fn forget(&mut self) {
         self.kept = HashMap::new();
+        self.indexes = HashMap::new();
         self.bytes_left = self.budget;
+    }
+
+    pub(crate) fn forget_reached(&mut self, spill: &SpillWrite) {
+        if self.indexes.len() > MAX_COMPARED {
+            self.forget();
+            return;
+        }
+        let mut refund = 0;
+        self.indexes.retain(|vector, index| {
+            let is_reached = spill.reaches(&vector.cells());
+            if is_reached {
+                refund += index.bytes;
+            }
+            !is_reached
+        });
+        self.bytes_left += refund;
     }
 
     #[cfg(test)]
@@ -200,10 +241,10 @@ impl Model<'_> {
         // A blank lookup value, which only XLOOKUP matches, finds blank cells the index lacks.
         let key = LookupKey::of(value)?;
         let indexes = &mut self.lookup_indexes;
+        if let Some(index) = indexes.indexes.get(&vector) {
+            return Some(index.spans.get(&key).map(|span| span.pick(from)));
+        }
         match indexes.kept.get(&vector) {
-            Some(Kept::Indexed(spans)) => {
-                return Some(spans.get(&key).map(|span| span.pick(from)));
-            }
             Some(Kept::Unindexed) => return None,
             Some(Kept::Seen) => {}
             None => {
@@ -216,9 +257,9 @@ impl Model<'_> {
         let built = self.build_lookup_index(vector);
         let indexes = &mut self.lookup_indexes;
         match built {
-            Some(spans) => {
-                let position = spans.get(&key).map(|span| span.pick(from));
-                indexes.kept.insert(vector, Kept::Indexed(spans));
+            Some(index) => {
+                let position = index.spans.get(&key).map(|span| span.pick(from));
+                indexes.indexes.insert(vector, index);
                 Some(position)
             }
             None => {
@@ -230,7 +271,7 @@ impl Model<'_> {
 
     // None when a cell holds a formula, whose value may still change during the evaluation,
     // or when the index does not fit the budget.
-    fn build_lookup_index(&mut self, vector: Vector) -> Option<HashMap<LookupKey, Span>> {
+    fn build_lookup_index(&mut self, vector: Vector) -> Option<Index> {
         let worksheet = self.workbook.worksheets.get(vector.sheet as usize)?;
         let store = &worksheet.sheet_data;
         let cells: Vec<(usize, &Cell)> = match vector.along {
@@ -306,7 +347,7 @@ impl Model<'_> {
         {
             self.lookup_indexes.built += 1;
         }
-        Some(spans)
+        Some(Index { spans, bytes })
     }
 }
 
@@ -314,9 +355,12 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{LookupIndexes, SearchFrom, Vector, Wildcards, ENTRY_BYTES, VECTOR_BYTES};
+    use super::{
+        LookupIndexes, SearchFrom, Vector, Wildcards, ENTRY_BYTES, MAX_COMPARED, VECTOR_BYTES,
+    };
     use crate::calc_result::CalcResult;
     use crate::expressions::types::CellReferenceIndex;
+    use crate::spill_writes::SpillWrite;
     use crate::test::util::new_empty_model;
     use crate::Model;
 
@@ -369,6 +413,65 @@ mod tests {
         find(&mut model, 50.0);
         assert_eq!(find(&mut model, 50.0), None);
         assert_eq!(find(&mut model, 50.0), None);
+    }
+
+    // Two cells wide, from the cell given as (row, column).
+    fn spill_from(row: i32, column: i32) -> SpillWrite {
+        let anchor = CellReferenceIndex {
+            sheet: 0,
+            row,
+            column,
+        };
+        SpillWrite::of(anchor, (2, 1)).unwrap()
+    }
+
+    #[test]
+    fn a_spill_drops_only_the_indexes_it_reaches_and_gives_their_bytes_back() {
+        let mut model = numbers(super::INDEX_BYTES);
+        find(&mut model, 50.0);
+        let without_index = model.lookup_indexes.bytes_left;
+        find(&mut model, 50.0);
+        let with_index = model.lookup_indexes.bytes_left;
+        assert!(with_index < without_index);
+        // Besides the column, and across it below its last row.
+        for (row, column) in [(5, 2), (ROWS + 1, 1)] {
+            model
+                .lookup_indexes
+                .forget_reached(&spill_from(row, column));
+            assert_eq!(model.lookup_indexes.bytes_left, with_index);
+        }
+        let down = CellReferenceIndex {
+            sheet: 0,
+            row: ROWS - 1,
+            column: 1,
+        };
+        let spill = SpillWrite::of(down, (1, 2)).unwrap();
+        model.lookup_indexes.forget_reached(&spill);
+        assert_eq!(model.lookup_indexes.bytes_left, without_index);
+        assert_eq!(find(&mut model, 50.0), Some(Some(48)));
+        assert_eq!(model.lookup_indexes.built, 2);
+    }
+
+    #[test]
+    fn a_spill_is_compared_with_a_bounded_number_of_indexes() {
+        for (count, left) in [(MAX_COMPARED, MAX_COMPARED), (MAX_COMPARED + 1, 0)] {
+            let mut model = numbers(super::INDEX_BYTES);
+            let value = CalcResult::Number(50.0);
+            for row in (1..).take(count) {
+                let start = CellReferenceIndex {
+                    sheet: 0,
+                    row,
+                    column: 1,
+                };
+                let vector = Vector::down(start, 1);
+                for _ in 0..2 {
+                    model.indexed_position(vector, Wildcards::Apply, &value, SearchFrom::First);
+                }
+            }
+            assert_eq!(model.lookup_indexes.indexes.len(), count);
+            model.lookup_indexes.forget_reached(&spill_from(1, 5));
+            assert_eq!(model.lookup_indexes.indexes.len(), left);
+        }
     }
 
     #[test]
