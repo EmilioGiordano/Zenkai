@@ -1248,6 +1248,35 @@ mod tests {
     }
 
     #[test]
+    fn a_text_rule_that_lacks_its_text_is_read_from_its_formula() {
+        let doc = parse_ws(
+            r#"<worksheet><conditionalFormatting sqref="A1">
+            <cfRule type="containsText" priority="3" operator="containsText"><formula>NOT(ISERROR(SEARCH("a",A1)))</formula></cfRule>
+            <cfRule type="beginsWith" priority="2" operator="beginsWith" text="b"><formula>LEFT(A1,1)="b"</formula></cfRule>
+            <cfRule type="endsWith" priority="1" operator="endsWith"/>
+        </conditionalFormatting></worksheet>"#,
+        );
+        let mut rules = load_conditional_formatting(
+            doc.root_element(),
+            &dummy_theme(),
+            &mut RuleFormats::new(&mut Vec::new(), Default::default()),
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
+        rules.sort_by_key(|entry| entry.priority);
+        let read: Vec<&str> = rules
+            .iter()
+            .map(|entry| match &entry.cf_rule {
+                CfRule::Formula { formula, .. } => formula.as_str(),
+                CfRule::Text { value, .. } => value.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(read, [r#"=NOT(ISERROR(SEARCH("a",A1)))"#, "b", ""]);
+    }
+
+    #[test]
     fn rules_past_the_room_left_are_not_read_and_the_sheet_says_so() {
         let rule = |kind: &str| format!(r#"<cfRule type="{kind}" priority="1"/>"#);
         let xml = format!(
