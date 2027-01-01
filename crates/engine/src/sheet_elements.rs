@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use roxmltree::Node;
 use zenkai_types::{
-    CellNote, CellPos, GoToTarget, LineAxis, LineOp, NoteEdit, NotesDeleted, Range, parse_go_to,
+    CellNote, CellPos, GoToTarget, LineAxis, LineOp, NoteEdit, NoteKind, NotesDeleted, Range,
+    parse_go_to,
 };
 use zenkai_xlsx_reader::{
     BesideNotes, NoteParts, SheetLink, SheetLinks, SheetNotes, with_sheets_renamed_in_xml,
@@ -362,6 +363,13 @@ pub struct Elements {
 }
 
 // What was not read is no part of what a save writes, so it never makes one write the sheet.
+pub(crate) enum NotesShown<'a> {
+    NoNotes,
+    // Every note of the sheet is a plain one Zenkai shows.
+    Plain { drawing: Option<&'a str> },
+    NotAll,
+}
+
 impl Hash for Elements {
     fn hash<H: Hasher>(&self, state: &mut H) {
         let Elements {
@@ -1246,6 +1254,23 @@ impl Elements {
 
     pub(crate) fn notes(&self) -> Option<&Notes> {
         self.notes.as_ref()
+    }
+
+    pub(crate) fn notes_shown(&self) -> NotesShown<'_> {
+        if self.notes_unread {
+            return NotesShown::NotAll;
+        }
+        let shown = self.cell_notes();
+        if shown.iter().any(|note| note.kind != NoteKind::Note) {
+            return NotesShown::NotAll;
+        }
+        match &self.notes {
+            Some(notes) => NotesShown::Plain {
+                drawing: notes.drawing_of_notes_alone(),
+            },
+            None if shown.is_empty() => NotesShown::NoNotes,
+            None => NotesShown::Plain { drawing: None },
+        }
     }
 
     // Those an inserted or deleted row or column takes along: anything but tables beside them

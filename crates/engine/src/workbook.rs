@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::Cursor;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -46,7 +46,7 @@ use crate::row_moves::RowMoves;
 use crate::save::{Asked, History, ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::shared_copies::FilledFormat;
-use crate::sheet_elements::{Followed, NotesState, Relationships};
+use crate::sheet_elements::{Followed, NotesShown, NotesState, Relationships};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
@@ -1972,6 +1972,39 @@ impl Workbook {
 
     pub fn last_sheet_change(&self) -> SheetChangeCause {
         self.last_sheet_change
+    }
+
+    // What the opening notice lists: notes that are shown, and their drawing when nothing
+    // else counts as an image, are not among what Zenkai cannot show.
+    pub fn unshown_unsupported(&self, kinds: &[Unsupported]) -> Vec<Unsupported> {
+        let mut hide_comments = false;
+        let mut drawings = BTreeSet::new();
+        for sheet in &self.model.get_model().workbook.worksheets {
+            let Some(settings) = self.carried.get(sheet.sheet_id) else {
+                continue;
+            };
+            match settings.elements.notes_shown() {
+                NotesShown::NoNotes => {}
+                NotesShown::Plain { drawing } => {
+                    hide_comments = true;
+                    drawings.extend(drawing.map(str::to_ascii_lowercase));
+                }
+                NotesShown::NotAll => return kinds.to_vec(),
+            }
+        }
+        let hide_images = hide_comments
+            && self
+                .saved
+                .current()
+                .is_some_and(|file| file.contents.held.images_only_in(&drawings));
+        kinds
+            .iter()
+            .copied()
+            .filter(|kind| {
+                !(hide_comments && *kind == Unsupported::Comments)
+                    && !(hide_images && *kind == Unsupported::Images)
+            })
+            .collect()
     }
 
     pub(crate) fn sheet_states(&self) -> Vec<SheetSnapshot> {

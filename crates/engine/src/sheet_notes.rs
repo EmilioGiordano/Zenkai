@@ -97,6 +97,7 @@ pub(crate) struct Notes {
     rel_ids: Vec<String>,
     // In the relationships of the sheet or in the drawing.
     pub(crate) beside: BesideNotes,
+    has_controls: bool,
     // In the order of the comments part.
     notes: Vec<Note>,
     // Live notes sorted by row then column, for display.
@@ -145,6 +146,10 @@ impl Notes {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.shown.is_empty()
+    }
+
+    pub(crate) fn drawing_of_notes_alone(&self) -> Option<&str> {
+        (!self.has_controls).then_some(self.drawing.name.as_ref())
     }
 
     pub(crate) fn rel_ids(&self) -> &[String] {
@@ -250,6 +255,7 @@ impl Notes {
                 true => BesideNotes::Others,
                 false => parts.beside,
             },
+            has_controls: in_drawing.holds_controls,
             notes,
             shown,
             digest: hasher.finish(),
