@@ -224,6 +224,62 @@ fn formats_alone_and_skipped_blanks_keep_the_contents() {
 }
 
 #[test]
+fn formats_that_skip_blanks_stay_past_the_data() {
+    for (orientation, target, last) in [
+        (Orientation::AsCopied, "B1:B4", "B4"),
+        (Orientation::Transposed, "A1:D1", "D1"),
+    ] {
+        let mut book = book();
+        let (formats, skip) = (PasteContent::Formats, Blanks::Skip);
+        special(&mut book, "F5:F8", target, formats, orientation, skip);
+        assert!(!is_bold(&book, &target[..2]));
+        assert!(is_bold(&book, last), "{target}");
+    }
+}
+
+#[test]
+fn a_text_with_a_quote_keeps_it_under_the_formats_of_a_blank_cell() {
+    let mut book = book();
+    book.set_input(DATA, at("A4"), "'=1+1").unwrap();
+    in_one_step(&mut book, |book| {
+        let (as_copied, paste) = (Orientation::AsCopied, Blanks::Paste);
+        special(
+            book,
+            "F5:F8",
+            "A1:A4",
+            PasteContent::Formats,
+            as_copied,
+            paste,
+        );
+    });
+    assert!(!is_bold(&book, "A4"));
+    assert_eq!(book.input(DATA, at("A4")), "'=1+1");
+}
+
+#[test]
+fn blank_cells_over_part_of_an_array_are_refused_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("array.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet
+        .write_array_formula(3, 0, 5, 0, "=ROW(A1:A3)")
+        .unwrap();
+    for row in [4, 5] {
+        sheet.write_number(row, 5, f64::from(row + 1)).unwrap();
+    }
+    source.save(&path).unwrap();
+    for cut in [false, true] {
+        let mut book = zenkai_engine::open_xlsx(&path).unwrap().workbook;
+        let (before, depth) = (whole(&book), book.undo_depth());
+        let copied = book.copy(DATA, range("F5:F8")).unwrap();
+        assert!(book.paste(DATA, at("A1"), &copied, cut).is_err());
+        assert_eq!(whole(&book), before, "cut: {cut}");
+        assert_eq!(book.undo_depth(), depth);
+    }
+}
+
+#[test]
 fn a_whole_column_clears_what_is_below_its_data() {
     for cut in [false, true] {
         let mut book = book();
