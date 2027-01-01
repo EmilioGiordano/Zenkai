@@ -386,7 +386,7 @@ fn paste_special_of_whole_columns_over_whole_columns_lands_once_at_their_start(
 fn the_values_of_a_whole_column_clear_what_is_below_them(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, lettered());
     app.select("F3:F8");
-    app.dispatch(actions::ClearContents);
+    app.press("delete");
     for from_the_dialog in [false, true] {
         app.select(&columns("F", "F"));
         app.press("ctrl-c");
