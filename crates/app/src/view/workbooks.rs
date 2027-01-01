@@ -13,7 +13,7 @@ use super::remove_duplicates::Duplicates;
 use super::{Severity, Workspace, file_label};
 use crate::agent_settings;
 use crate::csv_io;
-use crate::document;
+use crate::document::{self, Document};
 use crate::documents::{Installed, Intent, Loaded, Provenance, Step};
 use crate::entry::{CsvLoad, Entry, FileSeen, Link, LinkStatus};
 use crate::failure::open_failure;
@@ -301,6 +301,9 @@ impl Workspace {
     ) -> WorkbookId {
         self.park_active(window, cx);
         let id = self.documents.open(workbook, path, unsupported);
+        if let Some(document) = self.documents.get_mut(id) {
+            document.show_selected_sheet();
+        }
         self.refuse_orphaned_agent_change(window, cx);
         self.present_active(window, cx);
         if self
@@ -695,13 +698,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let kept = self.kept_values_text(opened);
-        let Some(document) = self.documents.active() else {
+        let Some(document) = self.documents.active_mut() else {
             return;
         };
-        if document.read_only {
+        let announced = std::mem::replace(&mut document.announced, true);
+        let kept = kept.filter(|_| !announced);
+        if document.read_only && !announced {
             let text = with_time(t!("notice.opened_read_only").to_string(), started);
             self.notify_until_open(Severity::Warning, text, cx);
-        } else if !document.unsupported.is_empty() {
+        } else if !document.unsupported.is_empty() && !announced {
             let text = t!(
                 "notice.opened_unsupported",
                 list = document::labels(&document.unsupported)
@@ -818,6 +823,13 @@ impl Workspace {
                     provenance,
                     csv: file.csv,
                 });
+                // What another program wrote has not been told yet.
+                if file_changed
+                    && provenance == Provenance::File
+                    && let Some(document) = self.documents.get_mut(id)
+                {
+                    document.announced = false;
+                }
                 self.refuse_orphaned_agent_change(window, cx);
                 if let Some(copy) = copy {
                     self.adopt_recovery(id, copy, cx);
@@ -879,17 +891,23 @@ impl Workspace {
 
     // The copy moves under this session's own name only once its workbook is in the list, and
     // the session file is rewritten right after, so no crash leaves the two disagreeing for long.
-    fn adopt_recovery(&mut self, id: WorkbookId, copy: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn adopt_recovery(&mut self, id: WorkbookId, copy: PathBuf, cx: &mut Context<Self>) {
         let Some(directory) = self.recovery_dir.clone() else {
             return;
         };
         let target = recovery::document_file(&directory, id);
+        let source = recovery::source_file(&directory, id);
+        let shared = self.documents.get(id).map(Document::shared_workbook);
         cx.spawn(async move |this, cx| {
             let moved = cx
                 .background_executor()
-                .spawn(
-                    async move { recovery::adopt(&copy, &target).map_err(|error| (copy, error)) },
-                )
+                .spawn(async move {
+                    match shared {
+                        Some(shared) => recovery::adopt_workbook(&copy, &target, &source, &shared),
+                        None => recovery::adopt(&copy, &target),
+                    }
+                    .map_err(|error| (copy, error))
+                })
                 .await;
             let adopted = moved.is_ok();
             if let Err((copy, error)) = moved {
@@ -900,7 +918,7 @@ impl Workspace {
                     // A save that ran meanwhile removed the copy and the document no longer
                     // stands on it; a copy moved after that is replaced or removed by the next
                     // autosave.
-                    if document.restored {
+                    if document.restored || document.path.is_none() {
                         document.mark_recovery_adopted();
                     }
                 }
@@ -1066,6 +1084,7 @@ mod tests {
                     restored: false,
                 }),
                 zooms: Vec::new(),
+                announced: false,
             })),
         };
         Setup {
@@ -1261,6 +1280,7 @@ mod tests {
             },
             hibernation,
             zooms: Vec::new(),
+            announced: false,
         }));
         let Some(LinkLoad::Loaded { file_changed, .. }) = read(&setup.link) else {
             panic!("the link did not load");
@@ -1278,6 +1298,7 @@ mod tests {
             },
             hibernation,
             zooms: Vec::new(),
+            announced: false,
         }));
         let Some(LinkLoad::Loaded {
             file_changed,
@@ -1375,6 +1396,7 @@ mod tests {
             },
             hibernation: None,
             zooms: Vec::new(),
+            announced: false,
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::fs::write(&path, b"second, longer").unwrap();
@@ -1394,6 +1416,7 @@ mod tests {
             },
             hibernation: None,
             zooms: Vec::new(),
+            announced: false,
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1433,6 +1456,7 @@ mod tests {
             },
             hibernation,
             zooms: Vec::new(),
+            announced: false,
         }));
         setup.link.path = Some(file);
         setup.link.recovery = None;

@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_types::{SheetId, SheetInfo};
 
@@ -33,6 +35,28 @@ impl SheetPlace {
             .iter()
             .map(|sheet| sheet.id)
             .find(|sheet| key_of(*sheet) == self.key)
+    }
+}
+
+// The sheet to show when a batch ends, noted by the edit that makes or moves it, as only then
+// its place is known.
+#[derive(Clone, Default)]
+pub struct SheetToShow(Arc<Mutex<Option<SheetPlace>>>);
+
+impl SheetToShow {
+    pub fn note(&self, workbook: &Workbook, sheet: SheetId) {
+        let place = SheetPlace::new(sheet, workbook.sheet_key(sheet));
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(place);
+    }
+
+    // None also when a later edit of the batch deleted it.
+    pub fn take(&self, workbook: &Workbook) -> Option<SheetId> {
+        let place = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        place.now(workbook).ok()
     }
 }
 

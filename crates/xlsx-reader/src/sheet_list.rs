@@ -402,6 +402,32 @@ pub fn active_sheets(text: &str) -> io::Result<Vec<Option<u32>>> {
     Ok(active.collect())
 }
 
+// `text`, the workbook part, with its first window opening on the sheet `id`.
+pub fn with_first_window_on(text: &str, id: u32) -> io::Result<String> {
+    let document = parsed(text)?;
+    let windows = windows(&document)?;
+    let window = windows
+        .first()
+        .ok_or_else(|| cannot_splice("the workbook part lists no windows"))?;
+    let sheets = main_child(&document, "sheets").map_err(cannot_splice)?;
+    let listed = sheets
+        .into_iter()
+        .flat_map(|sheets| sheets.children())
+        .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "sheet")));
+    let mut places = listed.enumerate().filter(|(_, sheet)| {
+        let held = sheet
+            .attribute("sheetId")
+            .map(|held| held.trim().parse::<u32>());
+        held == Some(Ok(id))
+    });
+    let (Some((place, _)), None) = (places.next(), places.next()) else {
+        return Err(cannot_splice("the sheet in front is not listed once"));
+    };
+    let start = window.range().start;
+    let edit = attribute_edit(text, start, "activeTab", &place.to_string())?;
+    edited(text, vec![edit])
+}
+
 impl SheetStates {
     pub fn is_empty(&self) -> bool {
         self.changed.is_empty()

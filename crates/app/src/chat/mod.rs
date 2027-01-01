@@ -35,6 +35,7 @@ mod tools;
 mod transcript;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -241,6 +242,7 @@ impl ChatPanel {
     pub fn new(
         workspace: WeakEntity<Workspace>,
         endpoint: ToolEndpoint,
+        history_file: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ChatPanel {
@@ -364,7 +366,9 @@ impl ChatPanel {
             selected_range: None,
             _subscriptions: vec![sending, settings, searching, filtering],
         };
-        panel.load_history(history_queue, cx);
+        if let Some(path) = history_file {
+            panel.load_history(path, history_queue, cx);
+        }
         panel
     }
 

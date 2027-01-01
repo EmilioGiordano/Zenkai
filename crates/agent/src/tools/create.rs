@@ -104,6 +104,7 @@ fn build(sheets: &[String]) -> Result<Workbook, ToolError> {
             };
             workbook.rename_sheet(sheet, name)?;
         }
+        workbook.select_sheet(SheetId(0));
         Ok::<Workbook, EngineError>(workbook)
     })
     .map_err(|error| ToolError::Engine(error.to_string()))
@@ -140,6 +141,8 @@ mod tests {
         let reopened = open_xlsx(&path).unwrap().workbook;
         let names: Vec<String> = reopened.sheets().into_iter().map(|s| s.name).collect();
         assert_eq!(names, ["Income", "Expenses"]);
+        assert_eq!(workbook.selected_sheet(), SheetId(0));
+        assert_eq!(reopened.selected_sheet(), SheetId(0));
     }
 
     #[test]
