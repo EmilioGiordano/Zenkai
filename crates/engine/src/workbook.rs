@@ -1273,13 +1273,22 @@ impl Workbook {
         })
     }
 
-    // One undo step with `rest` selected, evaluated once at its end rather than per write.
+    // One undo step with `rest` selected, or a part of the step that is open, evaluated once at
+    // its end rather than per write.
     pub(crate) fn in_fill_group(
         &mut self,
         sheet: SheetId,
         rest: Range,
         write: impl FnOnce(&mut Workbook) -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
+        if self.model.is_edit_group_open() {
+            self.model
+                .edit_keeping_cells(|model| select(model, sheet, rest))?;
+            self.evaluated_once(write)?;
+            return self
+                .model
+                .select_without_invalidation(|model| select(model, sheet, rest));
+        }
         self.model.edit_keeping_cells(|model| {
             select(model, sheet, rest)?;
             model.begin_edit_group().map_err(rejected)
