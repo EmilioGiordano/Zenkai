@@ -5,7 +5,7 @@ use crate::{
     model::Model,
 };
 
-// `Occupied` skips the positions without a cell, which evaluate as empty with no effect, so
+// `Occupied` skips most positions without a cell, which evaluate as empty with no effect, so
 // only a function an empty cell adds nothing to may use it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum RangeWalk {
@@ -26,6 +26,9 @@ pub(crate) struct RangeCells {
     // read only once the range has more rows left than the worksheet holds, and again when
     // the walk passes it, as a spill may have written rows below it.
     worksheet_last_row: Option<i32>,
+    // The cells of the row are known to be occupied up to this column, so they are not looked up
+    // one by one.
+    occupied_to: i32,
 }
 
 impl RangeCells {
@@ -50,6 +53,7 @@ impl RangeCells {
             row: left.row,
             column: left.column,
             worksheet_last_row: None,
+            occupied_to: 0,
         })
     }
 
@@ -57,6 +61,7 @@ impl RangeCells {
         while self.row <= self.last_row {
             let column = match walk {
                 RangeWalk::Every => Some(self.column),
+                RangeWalk::Occupied if self.column <= self.occupied_to => Some(self.column),
                 RangeWalk::Occupied => {
                     let sheet_data = &model.workbook.worksheets[self.sheet as usize].sheet_data;
                     if self.worksheet_last_row.is_none()
@@ -73,25 +78,42 @@ impl RangeCells {
                             self.worksheet_last_row = Some(now);
                         }
                     }
-                    sheet_data.next_column(self.row, self.column)
+                    // Looking up the only cell of a row costs as much as evaluating it.
+                    if self.first_column == self.last_column {
+                        Some(self.column)
+                    } else {
+                        let run = sheet_data.next_run(self.row, self.column, self.last_column);
+                        run.map(|(first, last)| {
+                            self.occupied_to = last;
+                            first
+                        })
+                    }
                 }
             };
             match column.filter(|column| *column <= self.last_column) {
                 Some(column) => {
-                    self.column = column + 1;
-                    return Some(CellReferenceIndex {
+                    let reference = CellReferenceIndex {
                         sheet: self.sheet,
                         row: self.row,
                         column,
-                    });
+                    };
+                    if column == self.last_column {
+                        self.start_next_row();
+                    } else {
+                        self.column = column + 1;
+                    }
+                    return Some(reference);
                 }
-                None => {
-                    self.row += 1;
-                    self.column = self.first_column;
-                }
+                None => self.start_next_row(),
             }
         }
         None
+    }
+
+    fn start_next_row(&mut self) {
+        self.row += 1;
+        self.column = self.first_column;
+        self.occupied_to = 0;
     }
 }
 
@@ -166,6 +188,39 @@ mod tests {
             cells.push((cell.row, cell.column));
         }
         assert_eq!(cells, [(2, 1), (2, 2), (5, 3)]);
+    }
+
+    #[test]
+    fn a_walk_over_occupied_cells_gives_runs_and_what_follows_them() {
+        let mut model = new_empty_model();
+        for cell in ["A1", "B1", "C1", "E1", "F1", "H1", "B3", "D4"] {
+            model._set(cell, "x");
+        }
+        let walked = |left: (i32, i32), right: (i32, i32)| {
+            let mut walk = RangeCells::new(
+                &model,
+                reference(0, left.0, left.1),
+                reference(0, right.0, right.1),
+                reference(0, 1, 9),
+            )
+            .map_err(|_| ())
+            .expect("sheet 0 exists");
+            let mut cells = Vec::new();
+            while let Some(cell) = walk.next(&model, RangeWalk::Occupied) {
+                cells.push((cell.row, cell.column));
+            }
+            cells
+        };
+        assert_eq!(
+            walked((1, 2), (1_048_576, 5)),
+            [(1, 2), (1, 3), (1, 5), (3, 2), (4, 4)]
+        );
+        assert_eq!(walked((1, 1), (2, 3)), [(1, 1), (1, 2), (1, 3)]);
+        // Every row of a single column, and none below the worksheet's last one.
+        assert_eq!(
+            walked((1, 2), (1_048_576, 2)),
+            [(1, 2), (2, 2), (3, 2), (4, 2)]
+        );
     }
 
     #[test]

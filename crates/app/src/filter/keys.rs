@@ -219,6 +219,7 @@ mod tests {
                 .iter()
                 .map(|text| FilterItem {
                     text: (*text).into(),
+                    label: None,
                     count: 1,
                     shown: true,
                 })

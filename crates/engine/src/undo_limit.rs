@@ -34,6 +34,11 @@ impl Workbook {
         self.held_step = Some(self.model.undo_depth());
     }
 
+    // The command is kept after all, so the next edit frees them as after any other.
+    pub fn release_dropped_steps(&mut self) {
+        self.held_step = None;
+    }
+
     pub fn undo_history_bytes(&self) -> usize {
         self.model.history_bytes()
     }
@@ -78,9 +83,11 @@ impl Workbook {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use ironcalc::base::UserModel;
     use zenkai_types::{CellPos, RowIdx, SheetId};
 
     use super::UNDO_HISTORY_BYTES;
+    use crate::model::CachedModel;
     use crate::workbook::{Engine, Workbook};
 
     const SHEET: SheetId = SheetId(0);
@@ -128,6 +135,19 @@ pub(crate) mod tests {
             limit(&Workbook::wake(&dump, &kept).unwrap()),
             UNDO_HISTORY_BYTES
         );
+    }
+
+    #[test]
+    fn a_model_that_comes_with_a_history_past_the_limit_keeps_it_until_an_edit() {
+        let mut model = UserModel::new_empty("Book1", "en", "UTC", "en").unwrap();
+        for text in ["1", "2", "3"] {
+            model.set_user_input(0, 1, 1, text).unwrap();
+        }
+        model.weigh_undo_step(UNDO_HISTORY_BYTES);
+        let dump = model.to_bytes_with_history().unwrap();
+        let woken = UserModel::from_bytes_with_history(&dump, "en").unwrap();
+        assert!(woken.history_bytes() > UNDO_HISTORY_BYTES);
+        assert_eq!(CachedModel::new(woken).dropped_steps(), 0);
     }
 
     // The size of the step that deletes a sheet, then of the history once the delete is
@@ -299,6 +319,19 @@ pub(crate) mod tests {
             book.take_back_past(depth).unwrap();
             assert_eq!(book.dropped_undo_steps() == 0, held);
         }
+    }
+
+    #[test]
+    fn a_kept_command_is_held_no_longer_at_the_start_of_the_next_edit() {
+        let mut book = Workbook::new_empty().unwrap();
+        fill_history(&mut book);
+        book.set_input(SHEET, CellPos::default(), "kept").unwrap();
+        book.hold_dropped_steps();
+        book.release_dropped_steps();
+        assert_eq!(book.model.forgotten_steps(), 0);
+        book.start_edit();
+        assert!(book.dropped_undo_steps() > 0);
+        assert_eq!(book.model.forgotten_steps(), book.dropped_undo_steps());
     }
 
     #[test]

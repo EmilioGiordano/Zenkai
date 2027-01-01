@@ -243,7 +243,8 @@ impl CachedModel {
         // No other model is kept in sync with this one, and the queue would hold every undo
         // step a second time for the life of the workbook.
         model.disable_send_queue();
-        model.limit_history(UNDO_HISTORY_BYTES);
+        // A woken workbook comes with its history, and only an edit drops steps.
+        model.limit_next_edits(UNDO_HISTORY_BYTES);
         CachedModel {
             model,
             extents: Mutex::new(HashMap::new()),
@@ -576,10 +577,11 @@ impl CachedModel {
         (taken, result)
     }
 
-    pub(crate) fn finish_step(&mut self, taken: TakenStep) {
+    pub(crate) fn finish_step(&mut self, taken: TakenStep) -> bool {
+        let mut evaluated = false;
         if !taken.was_paused {
             self.model.resume_evaluation();
-            self.model.evaluate_if_left_out();
+            evaluated = self.model.evaluate_if_left_out();
         }
         match taken.reach {
             Some(StepCells {
@@ -612,6 +614,7 @@ impl CachedModel {
                 self.record_unknown();
             }
         }
+        evaluated
     }
 
     fn full_evaluations(&self) -> u64 {

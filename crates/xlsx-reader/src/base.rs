@@ -11,8 +11,11 @@ use crate::end_spaces::EndSpaces;
 use crate::layout::{PartNames, StringScan, names_in_order, part_names_of};
 use crate::limits;
 use crate::links::MAX_RELATIONSHIPS_BYTES;
+use crate::moved_links::MovedLinks;
 use crate::package::{ChartSheet, read_entry, read_package};
-use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, StringChanges, copy_changed};
+use crate::shared_strings::{
+    GuardRead, SHARED_STRINGS_PART, StringChanges, TakenItems, copy_changed,
+};
 use crate::sheet_list::{
     RenamedSheet, check_names_follow, check_workbook_follows, with_sheet_names,
     without_sheet_titles,
@@ -629,6 +632,37 @@ impl BasePackage {
         Ok(text.map_err(unreadable)?.map(|text| (name, text)))
     }
 
+    // Whether the workbook names a folder of its own to read its relative links from.
+    pub fn has_link_base(&mut self) -> Result<bool, ReadError> {
+        let name = self.entry_name(DOCUMENT_PROPERTIES_PARTS[1])?;
+        if !self.part_names()?.contains(&name) {
+            return Ok(false);
+        }
+        let text = self.read_text(&name)?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let document = roxmltree::Document::parse(text).map_err(unreadable)?;
+        let base = document
+            .root_element()
+            .children()
+            .find(|node| node.tag_name().name() == "HyperlinkBase");
+        Ok(base
+            .and_then(|node| node.text())
+            .is_some_and(|text| !text.trim().is_empty()))
+    }
+
+    // The relationships part `rels_part` of `rewritten`, or the one of the file, with its links
+    // to files moved. None when none changes.
+    pub fn relationships_with_moved_links(
+        &mut self,
+        rels_part: &str,
+        links: &MovedLinks,
+        rewritten: &HashMap<String, Vec<u8>>,
+    ) -> Result<Option<(String, Vec<u8>)>, ReadError> {
+        let (name, text) = self.text_of(rels_part, rewritten)?;
+        let moved = links.relationships(&text).map_err(unreadable)?;
+        Ok(moved.map(|bytes| (name, bytes)))
+    }
+
     // The entry holding `part`, under whatever spelling the package keeps it.
     pub fn entry_name(&mut self, part: &str) -> Result<String, ReadError> {
         self.entries
@@ -894,7 +928,7 @@ impl BasePackage {
         changes: StringChanges<'_>,
         spaces: EndSpaces,
         out: &mut impl Write,
-    ) -> io::Result<()> {
+    ) -> io::Result<TakenItems> {
         let name = self
             .entry_name(SHARED_STRINGS_PART)
             .map_err(io::Error::other)?;

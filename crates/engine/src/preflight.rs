@@ -135,8 +135,20 @@ fn kinds_outside_cells(
 ) -> Result<Vec<Unsupported>, EngineError> {
     let (head, data, tail) = split_at_cell_data(sheet);
     let filtered = names.contains("autoFilter");
-    let extended =
-        names.contains("ext") || declares_other_namespace(head) || declares_other_namespace(tail);
+    // The tags around the cells stay: the fast reader hands a sheet over with nothing between them.
+    let cells = match data.is_empty() {
+        true => sheet.len()..sheet.len(),
+        false => {
+            let start = sheet[head.len()..]
+                .find('>')
+                .map_or(sheet.len(), |end| head.len() + end + 1);
+            start..start + data.len()
+        }
+    };
+    let (before, after) = (&sheet[..cells.start], &sheet[cells.end..]);
+    let extended = names.contains("ext")
+        || declares_other_namespace(before)
+        || declares_other_namespace(after);
     if !filtered && !extended {
         return Ok(Vec::new());
     }
@@ -144,7 +156,7 @@ fn kinds_outside_cells(
         Cow::Borrowed(sheet)
     } else {
         check_without_cells(head, tail).map_err(engine_error)?;
-        Cow::Owned(format!("{head}{tail}"))
+        Cow::Owned(format!("{before}{after}"))
     };
     let Ok(document) = roxmltree::Document::parse(&outside) else {
         return Ok(Vec::new());

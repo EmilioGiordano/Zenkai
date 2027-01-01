@@ -232,7 +232,7 @@ impl<'a> Model<'a> {
         let held = self.live_bytes;
         for arg in args {
             self.live_bytes = held;
-            let value = self.evaluate_node_in_context(arg, cell);
+            let value = self.evaluate_to_noted_cell(arg, cell);
             if let CalcResult::Range { left, right } = value {
                 // Ranges over several sheets are refused below.
                 if left.sheet == right.sheet {

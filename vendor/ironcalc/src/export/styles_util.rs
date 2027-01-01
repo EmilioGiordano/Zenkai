@@ -1,5 +1,6 @@
 use ironcalc_base::types::{
-    Alignment, Border, BorderItem, Color, Fill, HorizontalAlignment, VerticalAlignment,
+    Alignment, Border, BorderItem, Color, DxfBorder, DxfBorderSide, Fill, HorizontalAlignment,
+    VerticalAlignment,
 };
 
 pub(crate) fn get_color_xml(color: &Color, name: &str) -> String {
@@ -48,12 +49,16 @@ pub(crate) fn get_alignment(alignment: &Alignment) -> String {
     format!("<alignment{wrap_text}{shrink_to_fit}{horizontal}{vertical}{rotation}/>")
 }
 
+fn get_border_item_xml(item: &BorderItem, name: &str) -> String {
+    let color = get_color_xml(&item.color, "color");
+    format!("<{name} style=\"{}\">{color}</{name}>", item.style)
+}
+
 fn get_border_xml_inner(border: &Option<BorderItem>, name: &str) -> String {
-    if let Some(border_item) = border {
-        let color = get_color_xml(&border_item.color, "color");
-        return format!("<{name} style=\"{}\">{color}</{name}>", border_item.style);
+    match border {
+        Some(item) => get_border_item_xml(item, name),
+        None => format!("<{name}/>"),
     }
-    format!("<{name}/>")
 }
 
 pub(crate) fn get_border_xml(border: &Border) -> String {
@@ -63,6 +68,23 @@ pub(crate) fn get_border_xml(border: &Border) -> String {
     let bottom = get_border_xml_inner(&border.bottom, "bottom");
     let diagonal = get_border_xml_inner(&border.diagonal, "diagonal");
     format!("<border>{left}{right}{top}{bottom}{diagonal}</border>")
+}
+
+pub(crate) fn get_dxf_border_xml(border: &DxfBorder) -> String {
+    let sides: String = [
+        (&border.left, "left"),
+        (&border.right, "right"),
+        (&border.top, "top"),
+        (&border.bottom, "bottom"),
+    ]
+    .into_iter()
+    .map(|(side, name)| match side {
+        None => String::new(),
+        Some(DxfBorderSide::Empty) => format!("<{name}/>"),
+        Some(DxfBorderSide::Line(item)) => get_border_item_xml(item, name),
+    })
+    .collect();
+    format!("<border>{sides}</border>")
 }
 
 pub(crate) fn get_fill_xml(fill: &Fill) -> String {

@@ -1,7 +1,12 @@
+use gpui_kit::component::FocusableExt;
+use gpui_kit::component::button::Button;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, DispatchPhase, FocusHandle, Global, IntoElement, Keystroke, MouseDownEvent, Styled,
-    Window, canvas,
+    App, DispatchPhase, FocusHandle, Global, InteractiveElement, IntoElement, Keystroke,
+    MouseDownEvent, Styled, Window, canvas,
 };
+
+use crate::calm::Calm;
 
 const MODIFIER_KEYS: [&str; 5] = ["shift", "control", "alt", "platform", "function"];
 
@@ -64,6 +69,17 @@ pub(crate) fn keyboard_in_use(cx: &App) -> bool {
     input_mode(cx) == InputMode::Keyboard
 }
 
+// For a button that keeps its own focus handle. `focus_visible` would drop the line when the
+// mouse only moves, and the component's own ring is half transparent.
+pub(crate) fn keyboard_line(button: Button, cx: &App) -> Button {
+    button
+        .focus_ring(false)
+        .when(keyboard_in_use(cx), |button| {
+            let line = Calm::of(cx).inset_line();
+            button.focus(move |style| style.shadow(line))
+        })
+}
+
 pub(crate) fn keyboard_focus(handle: &FocusHandle, window: &Window, cx: &App) -> bool {
     handle.is_focused(window) && keyboard_in_use(cx)
 }
@@ -83,4 +99,21 @@ pub(crate) fn take_rings_drawn() -> usize {
 #[cfg(test)]
 pub(crate) fn note_ring_drawn() {
     RINGS_DRAWN.with(|drawn| drawn.set(drawn.get() + 1));
+}
+
+// Counts the lines given to controls that draw them only while focused: gpui decides that when
+// it paints, where a test cannot look.
+#[cfg(test)]
+thread_local! {
+    static LINES_GIVEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_lines_given() -> usize {
+    LINES_GIVEN.with(|given| given.replace(0))
+}
+
+#[cfg(test)]
+pub(crate) fn note_line_given() {
+    LINES_GIVEN.with(|given| given.set(given.get() + 1));
 }

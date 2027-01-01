@@ -228,7 +228,7 @@ pub trait Engine: Send {
         cells: &[CellPos],
         persistent: bool,
     ) -> Result<usize, EngineError>;
-    fn copy(&mut self, sheet: SheetId, range: Range) -> Result<Copied, EngineError>;
+    fn copy(&self, sheet: SheetId, range: Range) -> Result<Copied, EngineError>;
     fn paste(
         &mut self,
         sheet: SheetId,
@@ -367,6 +367,7 @@ pub trait Engine: Send {
     fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)>;
     fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> DirectDependents;
     fn unknown_functions(&self) -> &[String];
+    fn unparsed_formulas(&self) -> usize;
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos>;
     // The first `limit` filled cells inside `range`, by row; the rest of the sheet is not read.
     fn filled_cells_within(&self, sheet: SheetId, range: Range, limit: usize) -> Vec<CellPos>;
@@ -734,7 +735,7 @@ impl Workbook {
     }
 
     // The width, as a file stores it, of a column with no entry of its own.
-    fn stored_default_width(&self, ws: &ironcalc::base::types::Worksheet) -> f64 {
+    pub(crate) fn stored_default_width(&self, ws: &ironcalc::base::types::Worksheet) -> f64 {
         ws.default_sizes
             .column_width
             .or_else(|| {
@@ -1103,7 +1104,7 @@ impl Workbook {
     // the cell's own, else its row's or column's. A style counts when it differs from the
     // workbook's default beyond `@` and quote prefix. Cheap: one look per distinct style, and a
     // sheet that cannot be read counts as styled.
-    fn range_has_style(&self, sheet: SheetId, range: Range) -> bool {
+    pub(crate) fn range_has_style(&self, sheet: SheetId, range: Range) -> bool {
         const MOST_STYLES_COMPARED: usize = 64;
         let model = self.model.get_model();
         let Ok(worksheet) = model.workbook.worksheet(sheet.0) else {
@@ -1492,9 +1493,11 @@ impl Workbook {
             "type": kind,
         }))
         .map_err(|e| rejected(e.to_string()))?;
-        self.model
-            .set_area_with_border(&area(sheet, range), &border)
-            .map_err(rejected)
+        self.sizing_new_columns(sheet, range, |book| {
+            book.model
+                .set_area_with_border(&area(sheet, range), &border)
+                .map_err(rejected)
+        })
     }
 
     // `range` is whole rows or whole columns.
@@ -1808,13 +1811,8 @@ impl Workbook {
             }
         }
         if let Some(style_index) = text_style {
-            let default_width = model
-                .workbook
-                .worksheet(0)
-                .map_err(rejected)?
-                .get_actual_column_width(1)
-                .map_err(rejected)?
-                / COLUMN_WIDTH_FACTOR;
+            let default_width =
+                column_units::default_stored_width(column_units::DEFAULT_BASE_CHARACTERS);
             let ws_cols = &mut model.workbook.worksheet_mut(0).map_err(rejected)?.cols;
             let mut push_run = |min, max| {
                 ws_cols.push(ironcalc::base::types::Col {
@@ -1878,12 +1876,15 @@ impl Workbook {
     ) -> Result<Workbook, EngineError> {
         let model =
             tracing::info_span!("open_engine_model").in_scope(|| engine_model(book, cancel))?;
-        let carried = carried_by_position(&model, beside.settings, beside.tables)
+        let mut carried = carried_by_position(&model, beside.settings, beside.tables)
             .with_links(beside.links)
             .with_details(beside.details)
             .with_text_runs(beside.text_runs);
+        let path = known.as_ref().map(|known| known.path.clone());
+        carried.read_links_of(path.as_deref());
         let saved = SavedSlot::default();
         saved.set_known(known);
+        saved.read_links_of(path.as_deref());
         if let Some(file) = file {
             saved.set(
                 tracing::info_span!("open_saved_parts")
@@ -1974,6 +1975,11 @@ impl Workbook {
         if visible && self.model.get_selected_sheet() != sheet.0 {
             self.set_selected_sheet_index(sheet.0 as usize);
         }
+    }
+
+    // The sheet in front: the one its file was saved on until `select_sheet` or an edit changes it.
+    pub fn selected_sheet(&self) -> SheetId {
+        SheetId(self.model.get_selected_sheet())
     }
 
     pub fn zoom(&self, sheet: SheetId) -> SheetZoom {
@@ -2396,7 +2402,7 @@ impl Workbook {
         self.history_replayed(moved, result.is_ok(), step);
         // Evaluated only now: the replay leaves the tables SUBTOTAL reads where they were.
         let started = Instant::now();
-        self.model.finish_step(taken);
+        let evaluated = self.model.finish_step(taken);
         let recalculation = started.elapsed();
         // The step is on the other side now, and what it holds changed places with the sheets.
         self.weigh_step(match step {
@@ -2417,7 +2423,11 @@ impl Workbook {
         Ok(EditProfile {
             edit,
             recalculation,
-            mode: recalc_mode(&self.model),
+            mode: if evaluated {
+                recalc_mode(&self.model)
+            } else {
+                RecalcMode::Nothing
+            },
             warm_used_areas: Duration::ZERO,
         })
     }
@@ -2438,6 +2448,18 @@ impl Workbook {
     // from it; `None` if it did not come from a file.
     pub fn file_stamp(&self) -> Option<crate::saved::Stamp> {
         self.saved.known().map(|file| file.stamp)
+    }
+
+    // For a workbook just opened from a copy for recovery of `file`, None when the file is not
+    // known: the relative links of the copy are still those of that file.
+    pub fn read_links_of(&mut self, file: Option<&std::path::Path>) {
+        self.saved.read_links_of(file);
+        self.carried.read_links_of(file);
+    }
+
+    // The file the workbook came from is also at `to`, unchanged, and saves copy from there.
+    pub fn file_moved(&self, from: &std::path::Path, to: &std::path::Path) {
+        self.saved.moved(from, to);
     }
 
     pub fn format_edits(&self) -> crate::model::FormatEdits {
@@ -2541,11 +2563,13 @@ impl Workbook {
         path: &str,
         value: &str,
     ) -> Result<(), EngineError> {
-        self.model
-            .write_within(sheet, target, |model| {
-                model.update_range_style(&area(sheet, target), path, value)
-            })
-            .map_err(rejected)
+        self.sizing_new_columns(sheet, target, |book| {
+            book.model
+                .write_within(sheet, target, |model| {
+                    model.update_range_style(&area(sheet, target), path, value)
+                })
+                .map_err(rejected)
+        })
     }
 }
 
@@ -2894,30 +2918,8 @@ impl Engine for Workbook {
         Ok(plan)
     }
 
-    // The cached end equals IronCalc's dimension, so copying each visible block of a
-    // filter walks the sheet at most once instead of once per block.
-    fn copy(&mut self, sheet: SheetId, range: Range) -> Result<Copied, EngineError> {
-        let end = self.model.used_end(sheet);
-        let clipboard = self.model.select_without_invalidation(|model| {
-            select(model, sheet, range)?;
-            tracing::info_span!("copy_clipboard").in_scope(|| {
-                model
-                    .copy_to_clipboard_within(row_i32(end.row), col_i32(end.col))
-                    .map_err(rejected)
-            })
-        })?;
-        let payload = serde_json::to_value(&clipboard).map_err(|e| rejected(e.to_string()))?;
-        let text = payload
-            .get("csv")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| rejected("clipboard payload lacks csv".to_string()))?
-            .to_string();
-        let styled = self.range_has_style(sheet, range);
-        Ok(Copied {
-            text,
-            payload,
-            styled,
-        })
+    fn copy(&self, sheet: SheetId, range: Range) -> Result<Copied, EngineError> {
+        self.copy_unless_cancelled(sheet, range, &AtomicBool::new(false))
     }
 
     fn paste(
@@ -3204,7 +3206,6 @@ impl Engine for Workbook {
     // that would grow the used area. All rectangles go in one call, so one undo step. As
     // in Excel, rows a filter hides keep their contents.
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.log_bookkeeping(sheet, range);
         let skipped = self.skipped_rows(sheet, range)?;
         let mut cells = self.content_cells_in(sheet, range)?;
         cells.retain(|cell| !skipped.contains(&cell.row.get()));
@@ -3222,6 +3223,10 @@ impl Engine for Workbook {
                 model.range_clear_contents_of_areas(&area(sheet, range), &areas)
             })
             .map_err(rejected);
+        // A refused clear writes nothing, and the log would tell the app that it did.
+        if cleared.is_ok() {
+            self.log_bookkeeping(sheet, range);
+        }
         self.settled(cleared)
     }
 
@@ -3343,25 +3348,27 @@ impl Engine for Workbook {
         let painted = tiled_range(source, target).ok_or(EngineError::PastSheetEdge)?;
         let src_area = area(source_sheet, source);
         let tgt_area = area(target_sheet, target);
-        let result = self
-            .model
-            .write_removing_within(target_sheet, painted, |model| {
-                model.paint_format(&src_area, &tgt_area)
-            });
-        match result {
-            Ok(Some(_)) => {
-                self.model.count_number_format_edit();
-                self.model.count_style_edit();
-                Ok(painted)
+        self.sizing_new_columns(target_sheet, painted, |book| {
+            let result = book
+                .model
+                .write_removing_within(target_sheet, painted, |model| {
+                    model.paint_format(&src_area, &tgt_area)
+                });
+            match result {
+                Ok(Some(_)) => {
+                    book.model.count_number_format_edit();
+                    book.model.count_style_edit();
+                    Ok(painted)
+                }
+                Ok(None) => Ok(painted),
+                Err(PaintFormatError::PastSheetEdge) => Err(EngineError::PastSheetEdge),
+                Err(PaintFormatError::PatternNotSupported) => {
+                    Err(EngineError::PaintPatternNotSupported)
+                }
+                Err(PaintFormatError::TooManyCells) => Err(EngineError::PaintTooManyCells),
+                Err(PaintFormatError::Model(message)) => Err(rejected(message)),
             }
-            Ok(None) => Ok(painted),
-            Err(PaintFormatError::PastSheetEdge) => Err(EngineError::PastSheetEdge),
-            Err(PaintFormatError::PatternNotSupported) => {
-                Err(EngineError::PaintPatternNotSupported)
-            }
-            Err(PaintFormatError::TooManyCells) => Err(EngineError::PaintTooManyCells),
-            Err(PaintFormatError::Model(message)) => Err(rejected(message)),
-        }
+        })
     }
 
     fn set_number_format(
@@ -3372,12 +3379,7 @@ impl Engine for Workbook {
     ) -> Result<(), EngineError> {
         check_format_code(code)?;
         let target = self.formattable(sheet, range)?;
-        let applied = self
-            .model
-            .write_within(sheet, target, |model| {
-                model.update_range_style(&area(sheet, target), "num_fmt", code)
-            })
-            .map_err(rejected);
+        let applied = self.apply_style_path(sheet, target, "num_fmt", code);
         if applied.is_ok() {
             self.model.count_number_format_edit();
         }
@@ -4133,6 +4135,10 @@ impl Engine for Workbook {
 
     fn unknown_functions(&self) -> &[String] {
         self.model.unknown_functions()
+    }
+
+    fn unparsed_formulas(&self) -> usize {
+        self.model.unparsed_formulas()
     }
 
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {

@@ -19,6 +19,10 @@ pub fn budget_mb() -> u64 {
     )
 }
 
+pub fn budget_bytes() -> u64 {
+    budget_mb().saturating_mul(1024 * 1024)
+}
+
 fn budget_from(override_mb: Option<&str>, total_mb: Option<u64>) -> u64 {
     override_mb
         .and_then(|text| text.trim().parse::<u64>().ok())

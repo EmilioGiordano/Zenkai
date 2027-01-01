@@ -314,6 +314,18 @@ mod tests {
     }
 
     #[test]
+    fn new_views_go_after_the_head_of_a_sheet_that_mixes_two_prefixes() {
+        let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        let sheet = |views: &str| {
+            format!(
+                r#"<worksheet xmlns="{main}" xmlns:x="{main}"><x:sheetPr><x:tabColor rgb="FF00FF00"/></x:sheetPr><x:dimension ref="A1"/>{views}<x:sheetFormatPr defaultRowHeight="15"/><sheetData/></worksheet>"#
+            )
+        };
+        let views = r#"<sheetViews><sheetView zoomScaleNormal="150" zoomScale="150" workbookViewId="0"/></sheetViews>"#;
+        assert_eq!(zoomed(&NORMAL, &sheet("")).unwrap(), sheet(views));
+    }
+
+    #[test]
     fn a_page_view_keeps_its_own_zooms() {
         assert_zoomed(
             &PAGE,

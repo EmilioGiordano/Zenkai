@@ -162,7 +162,7 @@ impl Workspace {
         .detach();
     }
 
-    fn apply_session(
+    pub(super) fn apply_session(
         &mut self,
         loaded: Loaded,
         restore: bool,
@@ -240,7 +240,7 @@ impl Workspace {
         self.watch_texts(window, cx);
     }
 
-    fn autosave(
+    pub(super) fn autosave(
         &mut self,
         id: WorkbookId,
         every: Duration,
@@ -389,7 +389,12 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let opened = cx
                 .background_executor()
-                .spawn(async move { open_xlsx(&path).map(|opened| (opened, path)) })
+                .spawn(async move {
+                    let mut opened = open_xlsx(&path)?;
+                    // Which file the work is of went with its session.
+                    opened.workbook.read_links_of(None);
+                    Ok::<_, EngineError>((opened, path))
+                })
                 .await;
             let update = this.update_in(cx, |this, window, cx| match opened {
                 Ok((opened, path)) => {
@@ -400,18 +405,7 @@ impl Workspace {
                     }
                     window.set_window_title(&this.documents.shown_title());
                     // Kept as this document's own recovery copy until the work is saved.
-                    if let Some(directory) = &this.recovery_dir {
-                        match recovery::adopt(&path, &recovery::document_file(directory, id)) {
-                            Ok(()) => {
-                                if let Some(document) = this.documents.get_mut(id) {
-                                    document.mark_recovery_adopted();
-                                }
-                            }
-                            Err(error) => {
-                                tracing::warn!(?path, %error, "could not adopt the recovery file")
-                            }
-                        }
-                    }
+                    this.adopt_recovery(id, path, cx);
                     this.notify(Severity::Warning, t!("notice.recovered_work"), cx);
                 }
                 Err(error) => this.notify(
@@ -835,15 +829,19 @@ impl Workspace {
             .map_or(goal, |pending| goal.outranking(pending))
     }
 
+    pub(super) fn user_files(&self) -> Option<PathBuf> {
+        match self.persistence {
+            Persistence::UserFiles => recovery::session_directory(),
+            Persistence::Off => None,
+        }
+    }
+
     // The spaces and links are kept even when unsaved work could not be.
     pub(super) fn write_session_and_quit(&mut self, plan: ClosePlan, cx: &mut Context<Self>) {
         let plan = self.with_pending_goal(plan);
         let session = self.snapshot_session_leaving(&plan, cx);
         let order = session::SaveOrder::next();
-        let session_directory = match self.persistence {
-            Persistence::UserFiles => recovery::session_directory(),
-            Persistence::Off => None,
-        };
+        let session_directory = self.user_files();
         let dumps_directory = self.recovery_dir.clone();
         let mut clean: Vec<PathBuf> = self
             .documents

@@ -1,3 +1,5 @@
+use std::sync::atomic::AtomicBool;
+
 use proptest::prelude::*;
 use zenkai_engine::{Blanks, Engine, EngineError, Operation, Orientation, Workbook};
 use zenkai_types::{
@@ -58,11 +60,16 @@ fn order_book() -> Workbook {
     book
 }
 
-fn copy(book: &mut Workbook, selection: &str, hidden_rows: &[u32], cut: bool) -> InternalClip {
+fn copy(book: &Workbook, selection: &str, hidden_rows: &[u32], cut: bool) -> InternalClip {
     let selection = range(selection);
     let layout = layout_hiding(hidden_rows, &[]);
     let shape = CopyShape::of(selection, CopyScope::VisibleOnly, &layout);
-    match InternalClip::copy(book, SHEET, selection, shape, cut).unwrap() {
+    copied(book, selection, shape, cut)
+}
+
+fn copied(book: &Workbook, selection: Range, shape: CopyShape, cut: bool) -> InternalClip {
+    let never = AtomicBool::new(false);
+    match InternalClip::copy(book, SHEET, selection, shape, cut, &never).unwrap() {
         CopyOutcome::Copied(clip) => clip,
         _ => panic!("the copy was refused"),
     }
@@ -105,7 +112,7 @@ fn values_paste_the_computed_numbers_and_keep_the_target_formats() {
         StyleChange::NumberFormat(NumberFormat::Percent),
     )
     .unwrap();
-    let clip = copy(&mut book, "B2:C3", &[], false);
+    let clip = copy(&book, "B2:C3", &[], false);
     clip.paste_special(
         &mut book,
         SHEET,
@@ -128,7 +135,7 @@ fn values_paste_the_computed_numbers_and_keep_the_target_formats() {
 #[test]
 fn transposed_values_swap_rows_and_columns() {
     let mut book = order_book();
-    let clip = copy(&mut book, "B2:C3", &[], false);
+    let clip = copy(&book, "B2:C3", &[], false);
     clip.paste_special(
         &mut book,
         SHEET,
@@ -147,7 +154,7 @@ fn transposed_values_swap_rows_and_columns() {
 #[test]
 fn all_without_transpose_is_the_plain_paste_and_a_cut_moves_its_cells() {
     let mut book = order_book();
-    let clip = copy(&mut book, "B2:C3", &[], true);
+    let clip = copy(&book, "B2:C3", &[], true);
     clip.paste_special(
         &mut book,
         SHEET,
@@ -168,7 +175,7 @@ fn a_copy_with_hidden_rows_pastes_transposed_as_one_row_per_column_in_one_undo_s
         .map(|row| vec![row.to_string(), format!("=A{row}*2")])
         .collect();
     book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
-    let clip = copy(&mut book, "A1:B10", &[2, 3, 4], false);
+    let clip = copy(&book, "A1:B10", &[2, 3, 4], false);
     assert_eq!(clip.pasted_size(Orientation::Transposed), (2, 7));
     clip.paste_special(
         &mut book,
@@ -193,7 +200,7 @@ fn a_copy_with_hidden_rows_pastes_transposed_as_one_row_per_column_in_one_undo_s
 fn formats_paste_leaves_the_target_cells_alone() {
     let mut book = order_book();
     book.set_input(SHEET, cell("E2"), "keep").unwrap();
-    let clip = copy(&mut book, "B2:C3", &[], false);
+    let clip = copy(&book, "B2:C3", &[], false);
     clip.paste_special(
         &mut book,
         SHEET,
@@ -207,8 +214,8 @@ fn formats_paste_leaves_the_target_cells_alone() {
 }
 
 fn two_by_two() -> InternalClip {
-    let mut book = Workbook::new_empty().unwrap();
-    copy(&mut book, "A1:B2", &[], false)
+    let book = Workbook::new_empty().unwrap();
+    copy(&book, "A1:B2", &[], false)
 }
 
 #[test]
@@ -243,10 +250,7 @@ fn a_transposed_paste_into_the_gap_between_copied_columns_is_allowed() {
     let layout = layout_hiding(&[], &[]);
     let shape = CopyShape::of_lines(LineAxis::Column, &runs, CopyScope::Plain, &layout);
     let hull = range("A1:L1048576");
-    let clip = match InternalClip::copy(&mut book, SHEET, hull, shape, false).unwrap() {
-        CopyOutcome::Copied(clip) => clip,
-        _ => panic!("the copy was refused"),
-    };
+    let clip = copied(&book, hull, shape, false);
     let transposed =
         |at: &str| refusal(&clip, SHEET, cell(at), Orientation::Transposed, no_merges());
     assert_eq!(transposed("C20"), None);
@@ -255,8 +259,8 @@ fn a_transposed_paste_into_the_gap_between_copied_columns_is_allowed() {
 
 #[test]
 fn a_wide_block_transposed_must_fit_as_a_tall_one() {
-    let mut book = Workbook::new_empty().unwrap();
-    let clip = copy(&mut book, "A1:D1", &[], false);
+    let book = Workbook::new_empty().unwrap();
+    let clip = copy(&book, "A1:D1", &[], false);
     assert_eq!(clip.pasted_size(Orientation::Transposed), (4, 1));
     assert_eq!(
         refusal(
@@ -396,7 +400,8 @@ proptest! {
         }
         let block = Range::new(cell_at(0, 0), cell_at(rows - 1, cols - 1));
         let shape = CopyShape::whole(block);
-        let clip = match InternalClip::copy(&mut book, SHEET, block, shape, false).unwrap() {
+        let never = AtomicBool::new(false);
+        let clip = match InternalClip::copy(&book, SHEET, block, shape, false, &never).unwrap() {
             CopyOutcome::Copied(clip) => clip,
             _ => return Err(TestCaseError::reject("nothing to copy")),
         };
@@ -439,10 +444,10 @@ fn target_of(
 
 #[test]
 fn a_single_copied_cell_fills_any_selection_and_a_block_fills_whole_multiples_of_itself() {
-    let mut book = sparse_book();
-    let one = copy(&mut book, "B2", &[], false);
+    let book = sparse_book();
+    let one = copy(&book, "B2", &[], false);
     assert_eq!(target_of(&one, "D2:F9", "A1"), Ok(Some(range("D2:F9"))));
-    let column = copy(&mut book, "B2:B5", &[], false);
+    let column = copy(&book, "B2:B5", &[], false);
     assert_eq!(target_of(&column, "D2", "A1"), Ok(Some(range("D2:D5"))));
     assert_eq!(target_of(&column, "D2:D5", "A1"), Ok(Some(range("D2:D5"))));
     assert_eq!(target_of(&column, "D2:E9", "A1"), Ok(Some(range("D2:E9"))));
@@ -458,8 +463,8 @@ fn a_single_copied_cell_fills_any_selection_and_a_block_fills_whole_multiples_of
 
 #[test]
 fn a_whole_column_or_row_is_clipped_to_the_used_range() {
-    let mut book = sparse_book();
-    let one = copy(&mut book, "B2", &[], false);
+    let book = sparse_book();
+    let one = copy(&book, "B2", &[], false);
     assert_eq!(
         target_of(&one, "D1:D1048576", "E5"),
         Ok(Some(range("D1:D5")))
@@ -467,7 +472,7 @@ fn a_whole_column_or_row_is_clipped_to_the_used_range() {
     assert_eq!(target_of(&one, "A4:XFD4", "E5"), Ok(Some(range("A4:E4"))));
     assert_eq!(target_of(&one, "H1:H1048576", "E5"), Ok(None));
     assert_eq!(target_of(&one, "A8:XFD8", "E5"), Ok(None));
-    let pair = copy(&mut book, "B2:B3", &[], false);
+    let pair = copy(&book, "B2:B3", &[], false);
     assert_eq!(
         target_of(&pair, "D1:D1048576", "E5"),
         Ok(Some(range("D1:D6")))
@@ -476,8 +481,8 @@ fn a_whole_column_or_row_is_clipped_to_the_used_range() {
 
 #[test]
 fn a_selection_down_to_the_sheet_edge_is_filled_as_selected() {
-    let mut book = sparse_book();
-    let one = copy(&mut book, "B2", &[], false);
+    let book = sparse_book();
+    let one = copy(&book, "B2", &[], false);
     // Deliberate: only whole rows and columns are clipped; Excel fills every selected cell.
     assert_eq!(
         target_of(&one, "D8:D1048576", "E5"),
@@ -487,15 +492,15 @@ fn a_selection_down_to_the_sheet_edge_is_filled_as_selected() {
 
 #[test]
 fn a_cut_is_pasted_once_from_the_first_cell_whatever_the_selection() {
-    let mut book = sparse_book();
-    let clip = copy(&mut book, "B2:B3", &[], true);
+    let book = sparse_book();
+    let clip = copy(&book, "B2:B3", &[], true);
     assert_eq!(target_of(&clip, "D2:F9", "A1"), Ok(Some(range("D2:D3"))));
 }
 
 #[test]
 fn a_selection_that_touches_a_merged_block_is_refused_naming_it() {
-    let mut book = sparse_book();
-    let clip = copy(&mut book, "B2", &[], false);
+    let book = sparse_book();
+    let clip = copy(&book, "B2", &[], false);
     let merged = [range("B3:C6")];
     let merges = Merges {
         source: &[],
@@ -547,7 +552,7 @@ fn written(clip: &InternalClip, book: &mut Workbook, target: &str, choice: Choic
 #[test]
 fn multiplying_a_column_by_a_copied_factor_with_all_pastes_the_format_too_in_one_step() {
     let mut book = factor_book();
-    let clip = copy(&mut book, "B2", &[], false);
+    let clip = copy(&book, "B2", &[], false);
     let before = snapshot(&book);
     let outcome = written(
         &clip,
@@ -573,7 +578,7 @@ fn multiplying_a_column_by_a_copied_factor_with_all_pastes_the_format_too_in_one
 #[test]
 fn values_with_an_operation_keep_the_formats_of_the_target() {
     let mut book = factor_book();
-    let clip = copy(&mut book, "B2", &[], false);
+    let clip = copy(&book, "B2", &[], false);
     written(
         &clip,
         &mut book,
@@ -587,7 +592,7 @@ fn values_with_an_operation_keep_the_formats_of_the_target() {
 fn skip_blanks_with_values_leaves_the_target_where_the_copy_is_empty() {
     let mut book = factor_book();
     book.set_input(SHEET, cell("B4"), "2").unwrap();
-    let clip = copy(&mut book, "B2:B5", &[], false);
+    let clip = copy(&book, "B2:B5", &[], false);
     written(
         &clip,
         &mut book,
@@ -604,7 +609,7 @@ fn skip_blanks_with_values_leaves_the_target_where_the_copy_is_empty() {
 fn a_write_that_finds_other_losses_than_the_approved_ones_writes_nothing() {
     let mut book = factor_book();
     book.set_input(SHEET, cell("B2"), "0").unwrap();
-    let clip = copy(&mut book, "B2", &[], false);
+    let clip = copy(&book, "B2", &[], false);
     let choice = operation_choice(Content::All, Operation::Divide, Blanks::Paste);
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let before = snapshot(&book);
@@ -618,7 +623,7 @@ fn a_write_that_finds_other_losses_than_the_approved_ones_writes_nothing() {
 #[test]
 fn values_pasted_over_a_selection_fill_it_with_the_copied_cell() {
     let mut book = factor_book();
-    let clip = copy(&mut book, "B2", &[], false);
+    let clip = copy(&book, "B2", &[], false);
     written(
         &clip,
         &mut book,
@@ -647,7 +652,7 @@ fn written_over(
 #[test]
 fn a_fill_over_the_visible_runs_of_a_filtered_selection_leaves_the_hidden_rows_alone() {
     let mut book = factor_book();
-    let clip = copy(&mut book, "B2", &[], false);
+    let clip = copy(&book, "B2", &[], false);
     let before = snapshot(&book);
     for (content, operation) in [
         (Content::All, Operation::Multiply),
@@ -669,7 +674,7 @@ fn a_fill_over_the_visible_runs_of_a_filtered_selection_leaves_the_hidden_rows_a
 fn multiplying_only_the_visible_rows_is_one_undo_step_and_warns_over_all_of_them() {
     let mut book = factor_book();
     book.set_input(SHEET, cell("B2"), "0").unwrap();
-    let clip = copy(&mut book, "B2", &[], false);
+    let clip = copy(&book, "B2", &[], false);
     let choice = operation_choice(Content::Values, Operation::Divide, Blanks::Paste);
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let targets = [range("D2:D3"), range("D5")];
@@ -701,7 +706,7 @@ fn multiplying_only_the_visible_rows_is_one_undo_step_and_warns_over_all_of_them
 #[test]
 fn a_cancel_after_the_first_run_takes_every_run_back_and_leaves_no_step_of_the_paste() {
     let mut book = factor_book();
-    let clip = copy(&mut book, "B2", &[], false);
+    let clip = copy(&book, "B2", &[], false);
     whole_history::fill(&mut book);
     let before = snapshot(&book);
     let choice = operation_choice(Content::All, Operation::Multiply, Blanks::Paste);
@@ -757,7 +762,7 @@ fn a_paste_of_several_blocks_that_one_refuses_writes_none() {
         .unwrap();
     let (before, depth) = (snapshot(&book), book.undo_depth());
     // E1 lands on B3 and E3 on B4, which the filter hides.
-    let clip = copy(&mut book, "E1:E3", &[1], false);
+    let clip = copy(&book, "E1:E3", &[1], false);
     let special = clip.paste_special(
         &mut book,
         SHEET,
@@ -824,7 +829,7 @@ fn every_visible_run_takes_the_copied_value_when_the_first_run_covers_the_source
             for (operation, expected) in results {
                 let case = format!("{factor} {content:?} {operation:?}");
                 let mut book = filtered_book(factor);
-                let clip = copy(&mut book, "D2", &[], false);
+                let clip = copy(&book, "D2", &[], false);
                 let before = snapshot(&book);
                 let choice = operation_choice(content, operation, Blanks::Paste);
                 written_over(&clip, &mut book, &RUNS_OVER_THE_SOURCE, choice);
@@ -862,7 +867,7 @@ fn a_plain_paste_over_runs_that_cover_the_source_takes_the_copied_cell_for_each(
     ] {
         for blanks in [Blanks::Paste, Blanks::Skip] {
             let mut book = filtered_book("=A2*2");
-            let clip = copy(&mut book, "D2", &[], false);
+            let clip = copy(&book, "D2", &[], false);
             let before = snapshot(&book);
             let choice = operation_choice(content, Operation::None, blanks);
             written_over(&clip, &mut book, &RUNS_OVER_THE_SOURCE, choice);
@@ -892,7 +897,7 @@ fn a_source_formula_that_reads_an_earlier_run_keeps_its_copied_value_for_the_lat
     ] {
         let mut book = filtered_book("4");
         book.set_input(SHEET, cell("D5"), "=D2+1").unwrap();
-        let clip = copy(&mut book, "D5", &[], false);
+        let clip = copy(&book, "D5", &[], false);
         let before = snapshot(&book);
         let choice = operation_choice(Content::Values, operation, Blanks::Paste);
         written_over(&clip, &mut book, &RUNS_OVER_THE_SOURCE, choice);
@@ -912,7 +917,7 @@ fn the_losses_warned_about_are_the_ones_written_when_the_source_itself_becomes_a
     for (at, input) in [("D3", "1e200"), ("D5", "0"), ("D7", "0"), ("D9", "0")] {
         book.set_input(SHEET, cell(at), input).unwrap();
     }
-    let clip = copy(&mut book, "D2", &[], false);
+    let clip = copy(&book, "D2", &[], false);
     let choice = operation_choice(Content::Values, Operation::Multiply, Blanks::Paste);
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let targets = RUNS_OVER_THE_SOURCE.map(range);
@@ -932,7 +937,7 @@ fn the_losses_warned_about_are_the_ones_written_when_the_source_itself_becomes_a
 fn a_cancel_after_the_run_that_covers_the_source_restores_the_source_too() {
     for factor in ["5", "=A2*1"] {
         let mut book = filtered_book(factor);
-        let clip = copy(&mut book, "D2", &[], false);
+        let clip = copy(&book, "D2", &[], false);
         let before = snapshot(&book);
         let choice = operation_choice(Content::All, Operation::Multiply, Blanks::Paste);
         let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -975,7 +980,7 @@ fn a_block_tiled_over_a_target_that_contains_it_repeats_the_copied_block() {
             ("D6", "5"),
             ("D7", "6"),
         ]);
-        let clip = copy(&mut book, "D3:D4", &[], false);
+        let clip = copy(&book, "D3:D4", &[], false);
         let before = snapshot(&book);
         let choice = operation_choice(content, operation, Blanks::Paste);
         written(&clip, &mut book, "D2:D7", choice);
@@ -1000,7 +1005,7 @@ fn the_values_of_texts_stay_the_same_texts_under_any_format_of_the_target() {
     book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
     book.set_number_format(SHEET, range("D1:D6"), "@").unwrap();
     book.set_number_format(SHEET, range("F3"), "@").unwrap();
-    let clip = copy(&mut book, "A1:A6", &[], false);
+    let clip = copy(&book, "A1:A6", &[], false);
     for (target, orientation) in [
         ("C1:C6", Orientation::AsCopied),
         ("D1:D6", Orientation::AsCopied),
@@ -1029,7 +1034,7 @@ fn the_values_of_a_text_stay_a_text_over_a_selection_and_with_skip_blanks() {
             book.set_input(SHEET, cell("A1"), &format!("'{text}"))
                 .unwrap();
             book.set_number_format(SHEET, range("C2"), "@").unwrap();
-            let clip = copy(&mut book, "A1", &[], false);
+            let clip = copy(&book, "A1", &[], false);
             written(
                 &clip,
                 &mut book,
@@ -1052,7 +1057,7 @@ fn a_logical_value_stays_one_in_a_paste_of_values() {
         book.set_input(SHEET, cell("A1"), "TRUE").unwrap();
         let expected = book.cell(SHEET, cell("A1"));
         assert_ne!(expected.kind, ValueKind::Text);
-        let clip = copy(&mut book, "A1", &[], false);
+        let clip = copy(&book, "A1", &[], false);
         written(
             &clip,
             &mut book,

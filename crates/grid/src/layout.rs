@@ -210,6 +210,16 @@ impl Lines {
         runs
     }
 
+    // How many runs `shown_runs` would give, by binary search.
+    fn shown_run_count(&self, first: u32, last: u32) -> usize {
+        let from = self.counted.partition_point(|run| run.end < first);
+        let to = self.counted.partition_point(|run| run.start <= last);
+        let inside = self.counted.get(from..to).unwrap_or_default();
+        let at_the_start = inside.first().is_some_and(|run| run.start <= first);
+        let at_the_end = inside.last().is_some_and(|run| run.end >= last);
+        inside.len() + 1 - usize::from(at_the_start) - usize::from(at_the_end)
+    }
+
     fn shown_after(&self, last: u32, count: u32) -> Vec<u32> {
         let mut shown = Vec::new();
         let mut next = last + 1;
@@ -369,6 +379,15 @@ impl Layout {
         runs.into_iter()
             .map(|(start, end)| (col_of(start), col_of(end)))
             .collect()
+    }
+
+    pub fn shown_row_run_count(&self, first: RowIdx, last: RowIdx) -> usize {
+        self.rows.shown_run_count(first.get(), last.get())
+    }
+
+    pub fn shown_col_run_count(&self, first: ColIdx, last: ColIdx) -> usize {
+        self.columns
+            .shown_run_count(u32::from(first.get()), u32::from(last.get()))
     }
 
     pub fn cols_before(&self, col: ColIdx, count: u32, floor: ColIdx) -> Vec<ColIdx> {
@@ -660,6 +679,9 @@ mod tests {
         layout.set_row_height(row_of(7), 0.0);
         let runs = layout.shown_row_runs(row_of(0), row_of(9));
         assert_eq!(runs, vec![rows(0, 1), rows(5, 6), rows(8, 9)]);
+        assert_eq!(layout.shown_row_run_count(row_of(0), row_of(9)), 3);
+        assert_eq!(layout.shown_row_run_count(row_of(3), row_of(7)), 1);
+        assert_eq!(layout.shown_row_run_count(row_of(2), row_of(4)), 0);
     }
 
     #[test]
