@@ -950,6 +950,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `fill_formula` and `fill_formula_and_style` patches above. Test:
   `a_fill_that_keeps_the_formats_matches_giving_each_cell_its_own_back` in
   `src/test/user_model/test_fill_formula_random.rs`.
+- `UserModel::repeat_formulas` fills a block of a column with the formulas and whole cell formats
+  of several cells of it, one under the other again and again, as the fill handle does from
+  several rows, as one edit and one diff that keeps nothing per cell over an empty area (new
+  `Diff::RepeatFormulas`). `can_repeat_formulas` says, changing nothing, whether it would; it is
+  refused for what `fill_formula` is in any of its sources (`src/user_model/repeat_formulas.rs`).
+  Depends on the `fill_formula`, `fill_formula_and_style` and redo patches around this one.
+  Tests: `formulas_repeated_from_a_block_match_each_cell_filled_on_its_own` and
+  `a_block_that_cannot_be_repeated_as_formulas_changes_nothing` in
+  `src/test/user_model/test_fill_formula_random.rs`.
 - Redoing a fill never fails for what an array covers or a formula gives at that moment, as
   neither is part of the step: an array in the area gives up its cells as when something is typed
   over them. In a group evaluated between its edits the redo failed there with part of the step
