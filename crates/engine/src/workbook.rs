@@ -3260,32 +3260,36 @@ impl Engine for Workbook {
                 cut,
             )
         };
-        let pasted = if cut {
-            write(&mut self.model).map_err(rejected)
-        } else {
-            self.naming_headers(sheet, &[target], |book| {
-                book.model
-                    .write_within(sheet, target, write)
-                    .map_err(rejected)
-            })
-        };
-        let pasted = pasted.inspect(|()| {
+        let paste = |book: &mut Workbook| -> Result<(), EngineError> {
+            let pasted = if cut {
+                write(&mut book.model)
+            } else {
+                book.model.write_within(sheet, target, write)
+            };
+            pasted.map_err(rejected)?;
             if copied.styled {
-                self.model.count_copy_edit();
+                book.model.count_copy_edit();
             }
             // The formats and sizes of whole lines, and the rules over the cells, came too.
             if lines.is_some() || brings_rules {
-                self.model.count_style_edit();
+                book.model.count_style_edit();
             }
             // Other cells' formulas that pointed into the cut range were rewritten too,
             // and none of them is logged.
             if cut {
-                self.model.record_unknown();
-                self.log_move(SheetId(source_sheet), CellMove::Mixed(source));
-                self.log_overwritten(sheet, [target]);
-                self.log_move(sheet, CellMove::Cut);
+                book.model.record_unknown();
+                book.log_move(SheetId(source_sheet), CellMove::Mixed(source));
+                book.log_overwritten(sheet, [target]);
+                book.log_move(sheet, CellMove::Cut);
             }
-        });
+            Ok(())
+        };
+        // A header that a cut takes away leaves its column without one, which the save warns about.
+        let pasted = if cut && self.has_header_in(SheetId(source_sheet), source) {
+            paste(self)
+        } else {
+            self.naming_headers(sheet, &[target], paste)
+        };
         self.settled(pasted)
     }
 

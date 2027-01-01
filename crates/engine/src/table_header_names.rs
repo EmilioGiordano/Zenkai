@@ -46,9 +46,10 @@ impl Header {
 }
 
 impl Workbook {
-    // Runs `edit`, which writes the contents of the cells in `areas` and of no other, and moves
-    // none, and names the columns of the headers among them. One written again with what it held
-    // is named too: that is how a header another command left without its name gets one.
+    // Runs `edit`, which writes the contents of the cells in `areas` and may take those of
+    // others that head no table, and names the columns of the headers among them. One written again
+    // with what it held is named too: that is how a header another command left without its name
+    // gets one.
     pub fn naming_headers<T>(
         &mut self,
         sheet: SheetId,
@@ -61,7 +62,9 @@ impl Workbook {
         self.as_one_undo_step_or_nothing(|book| {
             let edited = edit(book)?;
             for header in book.headers_in(sheet, areas) {
-                book.name_written_headers(sheet, &header, areas)?;
+                if !book.is_cleared_whole(sheet, &header, areas) {
+                    book.name_written_headers(sheet, &header, areas)?;
+                }
             }
             Ok(edited)
         })
@@ -86,8 +89,20 @@ impl Workbook {
         self.enter_in_cell(sheet, pos, "'0")
     }
 
-    // The tables with headers in `areas`. One that an area covers whole is left out: Excel drops
-    // it when it is cleared, and keeping its headers as written keeps the warning of the save.
+    pub(crate) fn has_header_in(&self, sheet: SheetId, area: Range) -> bool {
+        !self.headers_in(sheet, &[area]).is_empty()
+    }
+
+    // Excel drops such a table, and its blank headers keep the warning of the save.
+    fn is_cleared_whole(&self, sheet: SheetId, header: &Header, areas: &[Range]) -> bool {
+        let whole = Some(header.table_range);
+        areas
+            .iter()
+            .any(|area| header.table_range.intersection(area) == whole)
+            && (0..header.columns.len()).all(|column| self.is_blank(sheet, header.cell_of(column)))
+    }
+
+    // The tables with headers in `areas`.
     fn headers_in(&self, sheet: SheetId, areas: &[Range]) -> Vec<Header> {
         let Some(id) = self.sheet_key(sheet) else {
             return Vec::new();
@@ -100,12 +115,6 @@ impl Workbook {
                 }
             }
         }
-        headers.retain(|header| {
-            let whole = Some(header.table_range);
-            areas
-                .iter()
-                .all(|area| header.table_range.intersection(area) != whole)
-        });
         headers
     }
 
