@@ -26,6 +26,8 @@ mod after_rules;
 mod details;
 #[path = "save_drops/kinds.rs"]
 mod kinds;
+#[path = "save_drops/printer.rs"]
+mod printer;
 
 const HELD_PART: &str = "xl/worksheets/sheet1.xml";
 const HELD_RELS: &str = "xl/worksheets/_rels/sheet1.xml.rels";

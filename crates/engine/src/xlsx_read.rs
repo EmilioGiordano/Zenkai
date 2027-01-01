@@ -337,8 +337,9 @@ fn read_streaming(
         .iter()
         .zip(&opened.layout.sheet_links)
         .zip(&opened.notes)
+        .zip(&opened.printer_settings)
         .enumerate()
-        .map(|(index, ((config, links), notes))| {
+        .map(|(index, (((config, links), notes), printer_settings))| {
             if config.is_empty() {
                 let mut settings = SheetSettings::default();
                 settings.elements.notes_read(notes);
@@ -347,6 +348,7 @@ fn read_streaming(
             let mut settings = sheet_settings::read_checked(config, &mut budget)?;
             settings.elements.links_read(links);
             settings.elements.linked_kinds_read(&held.linked(index));
+            settings.elements.printer_settings_read(printer_settings);
             settings.elements.notes_read(notes);
             Ok(settings)
         })
@@ -354,6 +356,9 @@ fn read_streaming(
     for (index, settings) in settings.iter().enumerate() {
         if settings.elements.links_unread() {
             held.element_found(index, Unsupported::Hyperlinks);
+        }
+        if settings.elements.points_at_no_printer_settings() {
+            held.printer_settings_unused(index);
         }
     }
     for (index, config) in opened.sheet_configs.iter().enumerate() {
