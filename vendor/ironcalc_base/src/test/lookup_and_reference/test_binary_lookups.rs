@@ -199,6 +199,19 @@ fn a_binary_search_finds_the_same_equal_value_in_every_match_mode() {
     }
 }
 
+// The case and the answer of Excel are in XLOOKUP.xlsx, of the calc tests.
+#[test]
+fn a_binary_search_for_an_empty_argument_finds_the_first_blank_after_texts() {
+    let mut model = filled(&[
+        ("L1", "a"),
+        ("L2", "b"),
+        ("L3", "c"),
+        ("L4", "d"),
+        ("L5", "e"),
+    ]);
+    check(&mut model, &[("", "Sheet1!L:L", "1", "2", "6")]);
+}
+
 #[test]
 fn an_exact_binary_search_misses_what_a_blank_hides() {
     let mut model = ten_numbers();
