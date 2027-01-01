@@ -88,6 +88,31 @@ fn of_formula(value: &FormulaValue) -> Value {
     }
 }
 
+// A store with rows or columns out of order, or twice, can still give every cell when walked, but
+// not when asked for one.
+fn assert_in_order(store: &CellStore) {
+    let places: Vec<_> = store.iter().map(|(row, column, _)| (row, column)).collect();
+    assert!(
+        places.is_sorted_by(|one, two| one < two),
+        "cells out of order: {places:?}"
+    );
+    for (row, column, cell) in store.iter() {
+        let found = store.get(row, column);
+        assert!(
+            found.is_some_and(|found| std::ptr::eq(found, cell)),
+            "row {row}, column {column}: {cell:?} is walked and {found:?} is found"
+        );
+    }
+    let rows: Vec<_> = store.rows().collect();
+    assert!(
+        rows.is_sorted_by(|one, two| one < two),
+        "rows out of order: {rows:?}"
+    );
+    assert_eq!(store.row_count(), rows.len());
+    let in_rows: usize = rows.iter().map(|row| store.row_len(*row)).sum();
+    assert_eq!(in_rows, places.len());
+}
+
 // Around the first place where they are not the same.
 fn apart(what: &str, one: &impl Debug, two: &impl Debug) -> String {
     const BEFORE: usize = 80;
@@ -112,6 +137,7 @@ impl SheetState {
             sheet: sheet.0,
             read: HashMap::new(),
         };
+        assert_in_order(&worksheet.sheet_data);
         let mut cells = BTreeMap::new();
         for (row, column, cell) in worksheet.sheet_data.iter() {
             let mut fonts = None;
