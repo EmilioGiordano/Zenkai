@@ -28,9 +28,11 @@ enum Rule {
 }
 
 const RULES: [Rule; 3] = [Rule::ColorScale, Rule::DataBar, Rule::IconSet];
+// A threshold of each of them may be a formula.
+const TYPES: [&str; 4] = ["formula", "num", "percent", "percentile"];
 
-fn rule_xml(rule: Rule, formula: &str) -> String {
-    let threshold = format!(r#"<cfvo type="formula" val="{formula}"/>"#);
+fn rule_xml(rule: Rule, value: &str, formula: &str) -> String {
+    let threshold = format!(r#"<cfvo type="{value}" val="{formula}"/>"#);
     let (kind, look) = match rule {
         Rule::ColorScale => (
             "colorScale",
@@ -55,7 +57,7 @@ fn rule_xml(rule: Rule, formula: &str) -> String {
 }
 
 // No other formula is in the sheet, so what is refused is the threshold.
-fn write(path: &Path, rule: Rule, formula: &str) {
+fn write(path: &Path, rule: Rule, value: &str, formula: &str) {
     let mut source = Source::new();
     let sheet = source.add_worksheet();
     for row in 0..3 {
@@ -66,7 +68,7 @@ fn write(path: &Path, rule: Rule, formula: &str) {
     let xml = String::from_utf8(parts[SHEET_PART].clone()).unwrap();
     let ruled = xml.replace(
         "</sheetData>",
-        &format!("</sheetData>{}", rule_xml(rule, formula)),
+        &format!("</sheetData>{}", rule_xml(rule, value, formula)),
     );
     assert_ne!(ruled, xml);
     parts.insert(SHEET_PART.to_string(), ruled.into_bytes());
@@ -98,14 +100,17 @@ fn a_threshold_is_refused_past_the_limits_of_a_formula_and_not_before() {
         ("1".repeat(MAX_FORMULA_CHARS + 1), true),
     ];
     for rule in RULES {
-        for (formula, refused) in &cases {
-            write(&path, rule, formula);
-            for reader in READERS {
-                let opened = open_xlsx_with(&path, reader);
-                let what = format!("{rule:?}, {reader:?}, {} characters", formula.len());
-                match refused {
-                    true => assert!(is_refused(opened), "{what}"),
-                    false => assert!(opened.is_ok(), "{what}"),
+        for value in TYPES {
+            for (formula, refused) in &cases {
+                write(&path, rule, value, formula);
+                for reader in READERS {
+                    let opened = open_xlsx_with(&path, reader);
+                    let length = formula.len();
+                    let what = format!("{rule:?}, {value}, {reader:?}, {length} characters");
+                    match refused {
+                        true => assert!(is_refused(opened), "{what}"),
+                        false => assert!(opened.is_ok(), "{what}"),
+                    }
                 }
             }
         }
@@ -127,8 +132,8 @@ fn in_a_process_of_its_own() {
 fn a_threshold_far_past_the_limits_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
-    for rule in RULES {
-        write(&path, rule, &nested(1_000_000));
+    for (rule, value) in RULES.into_iter().zip(["formula", "num", "percentile"]) {
+        write(&path, rule, value, &nested(1_000_000));
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["in_a_process_of_its_own", "--exact", "--ignored"])
             .env(PATH_VARIABLE, &path)
