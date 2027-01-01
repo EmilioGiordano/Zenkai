@@ -17,12 +17,12 @@ pub(crate) const INPUT_LOST: &str = "Cannot leave a data table without its input
 
 /// The attributes a file gives to the formula element of a data table, in its order. The range
 /// and the inputs have no text here: they are those of the cell and of its formula.
-#[derive(Encode, Decode, Debug, Clone, PartialEq)]
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DataTable {
     pub(crate) attributes: Vec<DataTableAttribute>,
 }
 
-#[derive(Encode, Decode, Debug, Clone, Copy, PartialEq)]
+#[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DataTableAttribute {
     Type,
     Range,
@@ -34,7 +34,7 @@ pub enum DataTableAttribute {
 }
 
 /// A boolean as the file spells it.
-#[derive(Encode, Decode, Debug, Clone, Copy, PartialEq)]
+#[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WrittenBoolean {
     Zero,
     One,

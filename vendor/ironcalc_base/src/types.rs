@@ -603,7 +603,7 @@ pub enum SpillValue {
 
 /// Whether an array formula is a CSE (Ctrl+Shift+Enter) formula, a dynamic formula or a what-if
 /// data table.
-#[derive(Encode, Decode, Debug, Clone, PartialEq)]
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ArrayKind {
     /// Ctrl+Shift+Enter array formula: fills a fixed declared range.
     Cse,
