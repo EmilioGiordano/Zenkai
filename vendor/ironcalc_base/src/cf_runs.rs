@@ -607,6 +607,7 @@ impl Model<'_> {
         self.start_cf_room();
         // Working out a rule changes no cell, so the ranges its formulas read are shared too.
         self.range_totals.start();
+        self.ordered_ranges.start();
         let today = self.cf_today();
         let sheet_count = self.workbook.worksheets.len();
         let mut sheets = Vec::with_capacity(sheet_count);
@@ -656,6 +657,7 @@ impl Model<'_> {
         }
         self.cf_runs = sheets;
         self.range_totals.finish();
+        self.ordered_ranges.finish();
     }
 
     fn start_cf_room(&mut self) {
@@ -796,6 +798,7 @@ impl Model<'_> {
         let today = self.cf_today();
         let mut sheets = std::mem::take(&mut self.cf_runs);
         self.range_totals.start();
+        self.ordered_ranges.start();
         let rows = sheets_with_rows_shown_or_hidden;
         let mut blanks_changed = vec![false; sheets.len()];
         for ((sheet, cf_sheet), blanks_changed) in
@@ -811,6 +814,7 @@ impl Model<'_> {
                 };
                 if !fits {
                     self.range_totals.finish();
+                    self.ordered_ranges.finish();
                     return false;
                 }
                 *blanks_changed |= cf_sheet.runs[at].formats_blanks() != formatted_blanks;
@@ -828,6 +832,7 @@ impl Model<'_> {
                 refresh.is_some_and(|(refresh, cells)| cf_sheet.may_fit_now(&refresh, cells, left));
             if tries_again && !self.evaluate_cf_left_out(sheet, cf_sheet, today, later) {
                 self.range_totals.finish();
+                self.ordered_ranges.finish();
                 return false;
             }
             if blanks_changed || tries_again {
@@ -836,6 +841,7 @@ impl Model<'_> {
         }
         self.cf_runs = sheets;
         self.range_totals.finish();
+        self.ordered_ranges.finish();
         true
     }
 
@@ -946,8 +952,10 @@ impl Model<'_> {
         // Dropped below, so it takes nothing from what the stored rules may give.
         self.cf_sink = CfSink::unlimited();
         self.range_totals.start();
+        self.ordered_ranges.start();
         self.apply_cf_rule(sheet, rule, &visits, &ranges);
         self.range_totals.finish();
+        self.ordered_ranges.finish();
         let found = std::mem::take(&mut self.cf_sink).results;
         let mut cells: HashSet<(i32, i32)> = found
             .cells()

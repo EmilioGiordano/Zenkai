@@ -311,17 +311,29 @@ impl<'a> Model<'a> {
         left: CellReferenceIndex,
         right: CellReferenceIndex,
         cell: CellReferenceIndex,
-        mut visit: impl FnMut(CellReferenceIndex, f64),
+        visit: impl FnMut(CellReferenceIndex, f64),
     ) -> Result<(), CalcResult> {
-        let mut cells = RangeCells::new(self, left, right, cell)?;
+        let cells = RangeCells::new(self, left, right, cell)?;
+        match self.visit_numbers_until_error(cells, visit) {
+            Some((_, error)) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// As [Model::visit_numbers], with the first error and the cell it is in.
+    pub(crate) fn visit_numbers_until_error(
+        &mut self,
+        mut cells: RangeCells,
+        mut visit: impl FnMut(CellReferenceIndex, f64),
+    ) -> Option<(CellReferenceIndex, CalcResult)> {
         while let Some(reference) = cells.next(self, RangeWalk::Occupied) {
             match self.evaluate_cell(reference) {
                 CalcResult::Number(number) => visit(reference, number),
-                error @ CalcResult::Error { .. } => return Err(error),
+                error @ CalcResult::Error { .. } => return Some((reference, error)),
                 _ => {}
             }
         }
-        Ok(())
+        None
     }
 
     pub(crate) fn values_from_array(

@@ -26,6 +26,7 @@ use crate::file::Unsupported;
 use crate::fingerprint::{BookPrint, DynamicArrays, SheetPrint, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::new_notes::{ShapeBlocks, empty_comments_bytes, empty_vml_bytes};
+use crate::old_parts::write_while_checking;
 use crate::save::{
     Asked, History, ModelData, SHEET_BUFFER_BYTES, SaveTarget, SheetJob, rejected, sheet_job,
     write_sheet,
@@ -53,6 +54,9 @@ use crate::unused_texts::{
 use crate::whole_tables::WholeTables;
 
 const EXTERNAL_LINK_RELATIONSHIPS: &str = "xl/externallinks/_rels/";
+// Looking through this much XML takes a few milliseconds, against tens of microseconds to spawn
+// the thread that does it.
+const MIN_BYTES_READ_BESIDE: u64 = 256 * 1024;
 
 enum SheetPatch {
     Whole(Box<SheetJob>),
@@ -137,6 +141,8 @@ pub(crate) struct PatchPlan {
     order: Option<Vec<u32>>,
     // For a file that goes to another folder.
     pub(crate) moved_links: Option<MovedLinks>,
+    // The old part of a sheet written whole is looked through meanwhile from this many bytes on.
+    pub(crate) read_beside_from: u64,
 }
 
 impl PatchPlan {
@@ -1009,6 +1015,7 @@ pub(crate) fn patch_plan(
         plan: PatchPlan {
             // `choose` sets it.
             moved_links: None,
+            read_beside_from: MIN_BYTES_READ_BESIDE,
             base,
             sheets,
             strings: strings.patch,
@@ -1967,7 +1974,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
         let from_the_model = tables.contains(&name)
             || matches!(sheets.get(&name), Some(SheetPatch::Whole(_)))
             || notes.contains_key(&normalized_part_name(&name));
-        if from_the_model {
+        let checked_meanwhile = renames
+            && matches!(sheets.get(&name), Some(SheetPatch::Whole(_)))
+            && base.declared_bytes(&name).map_err(copy_failed)? >= plan.read_beside_from;
+        if from_the_model && !checked_meanwhile {
             base.check_renamed(&name, rows)
                 .map_err(|error| list_failed(saved, refused, &error))?;
         }
@@ -1976,7 +1986,13 @@ pub(crate) fn write_patch<W: Write + Seek>(
                 SheetPatch::Whole(job) => {
                     let _span =
                         tracing::debug_span!("save_part", kind = "whole", part = %name).entered();
-                    write_sheet(&mut parts, *job, value_metadata)?
+                    let write = || write_sheet(&mut parts, *job, value_metadata);
+                    match checked_meanwhile {
+                        true => write_while_checking(&mut base, &name, write, |error| {
+                            list_failed(saved, refused, &error)
+                        })?,
+                        false => write()?,
+                    }
                 }
                 SheetPatch::Rows(job) => {
                     let _span =
@@ -2102,6 +2118,18 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .map(|part| (part, Written::RelationshipsDropped)),
     );
     Ok((writer, written))
+}
+
+#[cfg(test)]
+impl PatchPlan {
+    // Writing a whole sheet stops at the first cell that holds another formula.
+    pub(crate) fn lose_formulas_after_the_first(&mut self) {
+        for sheet in &mut self.sheets {
+            if let SheetPatch::Whole(job) = sheet {
+                job.formulas.truncate(1);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
