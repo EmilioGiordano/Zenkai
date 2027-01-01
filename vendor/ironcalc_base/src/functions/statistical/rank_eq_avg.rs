@@ -10,9 +10,9 @@ impl<'a> Model<'a> {
         arg: &Node,
         cell: CellReferenceIndex,
     ) -> Result<Vec<f64>, CalcResult> {
-        let values = match self.evaluate_node_in_context(arg, cell) {
+        let numbers: Vec<f64> = match self.evaluate_node_in_context(arg, cell) {
             CalcResult::Array(array) => match self.values_from_array(array) {
-                Ok(v) => v,
+                Ok(v) => v.into_iter().flatten().collect(),
                 Err(e) => {
                     return Err(CalcResult::Error {
                         error: Error::VALUE,
@@ -21,10 +21,10 @@ impl<'a> Model<'a> {
                     })
                 }
             },
-            CalcResult::Range { left, right } => self.values_from_range(left, right)?,
+            CalcResult::Range { left, right } => self.numbers_from_range(left, right, cell)?,
             CalcResult::Boolean(value) => {
                 if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) {
-                    vec![Some(if value { 1.0 } else { 0.0 })]
+                    vec![if value { 1.0 } else { 0.0 }]
                 } else {
                     return Err(CalcResult::Error {
                         error: Error::NUM,
@@ -42,8 +42,7 @@ impl<'a> Model<'a> {
             }
         };
 
-        let numeric_values: Vec<f64> = values.into_iter().flatten().collect();
-        Ok(numeric_values)
+        Ok(numbers)
     }
 
     // RANK.EQ(number, ref, [order])

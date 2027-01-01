@@ -18,7 +18,9 @@ impl<'a> Model<'a> {
     where
         F: FnMut(f64),
     {
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             let value = self.evaluate_node_in_context(arg, cell);
             self.for_each_value_of_argument(value, arg, cell, &mut f)?;
         }
@@ -128,7 +130,9 @@ impl<'a> Model<'a> {
     where
         F: FnMut(f64),
     {
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(value) => {
                     f(value);
@@ -225,7 +229,9 @@ impl<'a> Model<'a> {
         }
         let mut count = 0.0;
         let mut sum = 0.0;
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             let value = self.evaluate_to_noted_cell(arg, cell);
             if let CalcResult::Range { left, right } = value {
                 // Ranges over several sheets are refused below.
@@ -265,7 +271,9 @@ impl<'a> Model<'a> {
         }
         let mut count = 0.0;
         let mut sum = 0.0;
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Range { left, right } => {
                     if left.sheet != right.sheet {
@@ -385,7 +393,9 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let mut result = 0.0;
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(_) => {
                     result += 1.0;
@@ -447,7 +457,9 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let mut result = 0.0;
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::EmptyCell | CalcResult::EmptyArg => {}
                 CalcResult::Range { left, right } => {
@@ -500,7 +512,9 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let mut result = 0.0;
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::EmptyCell | CalcResult::EmptyArg => result += 1.0,
                 CalcResult::String(s) if s.is_empty() => result += 1.0,
@@ -552,7 +566,9 @@ impl<'a> Model<'a> {
             *count += 1;
         }
 
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held + size_of_val(values.as_slice());
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(value) => {
                     accumulate(&mut values, &mut sum, &mut count, value);
@@ -945,20 +961,20 @@ impl<'a> Model<'a> {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
-        let values = match self.evaluate_node_in_context(&args[0], cell) {
+        let mut numbers: Vec<f64> = match self.evaluate_node_in_context(&args[0], cell) {
             CalcResult::Array(array) => match self.values_from_array(array) {
-                Ok(v) => v,
+                Ok(v) => v.into_iter().flatten().collect(),
                 Err(error) => {
                     return CalcResult::new_error(error, cell, "Error in array".to_string())
                 }
             },
-            CalcResult::Range { left, right } => match self.values_from_range(left, right) {
+            CalcResult::Range { left, right } => match self.numbers_from_range(left, right, cell) {
                 Ok(v) => v,
                 Err(e) => return e,
             },
             CalcResult::Boolean(value) => {
                 if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
-                    vec![Some(if value { 1.0 } else { 0.0 })]
+                    vec![if value { 1.0 } else { 0.0 }]
                 } else {
                     return CalcResult::Error {
                         error: Error::NUM,
@@ -969,7 +985,7 @@ impl<'a> Model<'a> {
             }
             CalcResult::Number(value) => {
                 if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
-                    vec![Some(value)]
+                    vec![value]
                 } else {
                     return CalcResult::Error {
                         error: Error::NUM,
@@ -981,7 +997,7 @@ impl<'a> Model<'a> {
             CalcResult::String(value) => {
                 if !matches!(args[0].without_parentheses(), Node::ReferenceKind { .. }) {
                     if let Some(parsed) = self.cast_number(&value) {
-                        vec![Some(parsed)]
+                        vec![parsed]
                     } else {
                         return CalcResult::Error {
                             error: Error::VALUE,
@@ -1006,7 +1022,6 @@ impl<'a> Model<'a> {
                 }
             }
         };
-        let mut numbers: Vec<f64> = values.into_iter().flatten().collect();
         numbers.sort_by(compare);
         self.lift(&args[1..], cell, |model, elements| {
             let k = model.element_to_number(elements[0])?.trunc();

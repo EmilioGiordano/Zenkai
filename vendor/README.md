@@ -1311,7 +1311,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `cuts_count_characters_not_bytes` and `broadcast_cuts_walk_only_what_they_need` in
   `src/test/text_functions/fn_left_right_mid_arrays.rs`.
 - CONCAT, and TEXTJOIN when an empty cell adds nothing to its text, read only the cells a
-  range holds (`RangeCells` in `src/range_cells.rs`, `CellStore::next_column` and
+  range holds (`RangeCells` in `src/range_cells.rs`, `CellStore::next_run` and
   `CellStore::last_row`), instead of evaluating every cell of it, 1.7e10 for a whole sheet.
   The worksheet is read as the walk goes, so a spill written while it runs is read as before.
   TEXTJOIN with `ignore_empty` FALSE and a delimiter reads every cell until its text passes
@@ -1320,7 +1320,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   with `ignore_empty` FALSE (`src/functions/text/common.rs`). Needs the text limit patch and
   `LimitedText::is_too_long` from the ARRAYTOTEXT patch. Tests: `src/test/test_range_walk.rs`
   (each function over a range against the same cells listed one by one, on random sheets
-  with spills), `next_column_and_last_row` in `src/cell_store.rs`.
+  with spills), `next_run_ends_at_a_gap_or_at_the_last_column` in `src/cell_store.rs`.
 - TEXTJOIN with `ignore_empty` TRUE skips empty texts, such as a cell holding `=""`, as Excel
   does, not only empty cells (`src/functions/text/common.rs`). Stands on its own. Test:
   `ignore_empty_skips_empty_texts` in `src/test/text_functions/fn_textjoin.rs`.
@@ -1344,6 +1344,45 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   toward the same budget as they are copied, since every cell holding one shared string got
   its own copy: a million cells of one 32,767 character string took 32 GB. A range holding
   more than about 200 MiB of text is now `#VALUE!` where Excel gives a result.
+- An array that a formula builds takes at most 1 GiB, and past it the function is `#VALUE!`
+  before the array is built, a limit Excel does not have (`src/array_room.rs`,
+  `max_array_bytes` in `src/model.rs`). It counts what the array holds: 24 bytes for each
+  element, 40 more for each row, and each text with 16 more, so about 41 whole columns of
+  numbers fit. Asked by the operators over two arrays, IF, IFERROR, IFNA, DATE, MMULT, CHOOSE,
+  EXPAND, WRAPROWS, WRAPCOLS, HSTACK, VSTACK, CHOOSECOLS, CHOOSEROWS, TOCOL, TRANSPOSE,
+  TEXTSPLIT, TEXT, UPPER, LOWER, MAP, SCAN, BYROW, BYCOL and MAKEARRAY, so EXPAND, WRAPROWS
+  and WRAPCOLS, whose sizes come from their arguments, are limited too. The same limit holds
+  for the numbers read from a reference by the functions that pair two of them by position
+  (`values_from_range` in `src/functions/statistical/chisq.rs`: CORREL, SLOPE, COVARIANCE.P,
+  SUMX2MY2, T.TEST and others) and by LINEST, LOGEST, TREND and GROWTH
+  (`collect_matrix_from_node` in `src/functions/statistical/linest.rs`), at 16 and 8 bytes for
+  each cell. LARGE, SMALL, MODE, FREQUENCY, PROB, TRIMMEAN, Z.TEST, F.TEST and those of ranks,
+  percentiles and quartiles keep only the numbers (`numbers_from_range`, tests in
+  `src/test/test_numbers_of_ranges.rs`), so blank cells take no room and there is no limit.
+  It is not a limit of every vector that a function builds. Rows are also reserved
+  at their size (`Model::evaluate_range`, `src/arithmetic.rs`, `src/functions/macros.rs`), as
+  one that grows reserves four elements for a single one. Stands on its own. Tests:
+  `src/test/test_array_room.rs`.
+- The 1 GiB is for the arrays that a formula holds at once, and not for each one: `live_bytes` in
+  `src/model.rs` counts them, the arrays of LET variables, waiting operands and the result being
+  built included. `Model::evaluate_node_in_context` leaves only the value of a node counted once
+  it ends (`leave_only` in `src/array_room.rs`), and so must any other way to read an argument
+  (`src/reference_operand.rs`, `evaluate_noting_cell` in `src/functions/logical/let.rs`,
+  `read_first_cells` in `src/functions/one_value.rs`). `Model::evaluate_formula_node` starts each
+  cell from 0, so a value does not depend on which formula evaluated the cell. What a node takes
+  is counted until it ends, so a function that is done with an argument before the next one (SUM,
+  MAX, AND, CONCAT and the like), with a step (REDUCE, SCAN, MAP, BYROW, BYCOL, MAKEARRAY, CHOOSE)
+  or with an element (`Model::lift_values`) must set `live_bytes` back, or formulas that fit are
+  refused. A refused array makes its formula `#VALUE!` whatever the functions around it do with
+  the error (`is_array_refused` in `src/model.rs`), as COUNT would skip it and ISNUMBER give a
+  value for it. Only IFERROR, ISERROR, ISERR and ERROR.TYPE take it (`Model::take_refusal`), and a
+  refused variable of LET or LAMBDA counts only where it is read. SORT, SORTBY, UNIQUE, FILTER,
+  TAKE, DROP and TRIMRANGE move the rows they keep, and INDEX and XLOOKUP count what they copy.
+  MULTINOMIAL and XIRR count one number for each cell of a range, blank or not. Other limits hold
+  elsewhere. Needs the patch above. Tests: `src/test/test_live_bytes.rs`.
+- MAP, REDUCE, SCAN and MAKEARRAY move their values into the parameters of the LAMBDA instead of
+  copying them (`src/functions/logical/lambda.rs`). Stands on its own. Test: the steps of REDUCE
+  in `src/test/test_live_bytes.rs`.
 - The `errors` test of `src/test/user_model/test_to_from_bytes.rs` checks only IronCalc's
   `Error parsing workbook: ` prefix, since bitcode replaces its reason with `bitcode error`
   without debug assertions, so the test failed under `cargo test --release`. Stands on its own.

@@ -1245,21 +1245,27 @@ impl<'a> Model<'a> {
     // positions, or a choice that gives one. Another one keeps its reference: the text of a cell
     // is ignored, not one of the formula.
     pub(crate) fn read_first_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
-        if may_be_several_areas(node) {
-            return self.first_cells(node, cell);
-        }
-        self.read_choice(node, cell, Self::read_first_cells)
-            .unwrap_or_else(|| match node.without_parentheses() {
-                // As a reference, one with several positions is an error.
-                Node::FunctionKind {
-                    kind: Function::Index,
-                    args,
-                } => self.index_reading(args, cell),
-                Node::DefinedNameKind((name, scope, _)) if self.is_name_formula(name, *scope) => {
-                    self.evaluate_node_in_context(node, cell)
-                }
-                _ => self.evaluate_argument(node, cell),
-            })
+        let held = self.live_bytes;
+        let mut value = if may_be_several_areas(node) {
+            self.first_cells(node, cell)
+        } else {
+            self.read_choice(node, cell, Self::read_first_cells)
+                .unwrap_or_else(|| match node.without_parentheses() {
+                    // As a reference, one with several positions is an error.
+                    Node::FunctionKind {
+                        kind: Function::Index,
+                        args,
+                    } => self.index_reading(args, cell),
+                    Node::DefinedNameKind((name, scope, _))
+                        if self.is_name_formula(name, *scope) =>
+                    {
+                        self.evaluate_node_in_context(node, cell)
+                    }
+                    _ => self.evaluate_argument(node, cell),
+                })
+        };
+        self.leave_only(held, &mut value, cell);
+        value
     }
 
     fn read_uncounted_cells(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
@@ -1284,14 +1290,18 @@ impl<'a> Model<'a> {
         cell: CellReferenceIndex,
         read: ReadArgument<'a>,
     ) -> CalcResult {
-        if may_be_several_areas(node) {
-            return match self.first_cells(node, cell) {
+        let held = self.live_bytes;
+        let mut value = if may_be_several_areas(node) {
+            match self.first_cells(node, cell) {
                 CalcResult::Array(cells) => all_as(&cells, unread),
                 area => area,
-            };
-        }
-        self.read_choice(node, cell, read)
-            .unwrap_or_else(|| self.evaluate_node_in_context(node, cell))
+            }
+        } else {
+            self.read_choice(node, cell, read)
+                .unwrap_or_else(|| self.evaluate_node_in_context(node, cell))
+        };
+        self.leave_only(held, &mut value, cell);
+        value
     }
 
     fn read_choice(
@@ -1312,7 +1322,11 @@ impl<'a> Model<'a> {
             Function::Iferror | Function::Ifna
                 if args.len() == 2 && may_choose_several_areas(node) =>
             {
-                let value = self.read_uncounted_cells(&args[0], cell);
+                let value = if *kind == Function::Iferror {
+                    self.take_refusal(cell, |model| model.read_uncounted_cells(&args[0], cell))
+                } else {
+                    self.read_uncounted_cells(&args[0], cell)
+                };
                 let nodes = [value_node(value)?, args[1].clone()];
                 self.call_function(kind, &nodes, cell)
             }

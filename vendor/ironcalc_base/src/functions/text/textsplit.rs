@@ -162,16 +162,28 @@ impl<'a> Model<'a> {
 
         let max_cols = rows_of_cols.iter().map(|r| r.len()).max().unwrap_or(0);
 
-        let result: Vec<Vec<ArrayNode>> = rows_of_cols
-            .into_iter()
-            .map(|row| {
-                let mut arr: Vec<ArrayNode> = row.into_iter().map(ArrayNode::String).collect();
-                while arr.len() < max_cols {
-                    arr.push(pad_node.clone());
+        let mut room = match self.room_for_array(rows_of_cols.len(), max_cols, cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
+        let mut result: Vec<Vec<ArrayNode>> = Vec::with_capacity(rows_of_cols.len());
+        for texts in rows_of_cols {
+            let mut row = Vec::with_capacity(max_cols);
+            for text in texts {
+                let node = ArrayNode::String(text);
+                if !room.fits(&node) {
+                    return self.array_too_large(cell);
                 }
-                arr
-            })
-            .collect();
+                row.push(node);
+            }
+            while row.len() < max_cols {
+                if !room.fits(pad_node) {
+                    return self.array_too_large(cell);
+                }
+                row.push(pad_node.clone());
+            }
+            result.push(row);
+        }
 
         CalcResult::Array(result)
     }
