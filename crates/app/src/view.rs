@@ -155,6 +155,8 @@ mod note_delete;
 mod note_editor;
 mod note_editor_dialog;
 mod note_editor_follow;
+#[cfg(test)]
+mod note_editor_paths;
 mod notice_card;
 mod notices;
 #[cfg(test)]
