@@ -27,6 +27,7 @@ use crate::{
     },
     line_edit::{Axis, ColumnRenames, EditedLines, LineEdit, LineLosses, RowInsert},
     model::{FmtSettings, Model},
+    sheet_references::SheetLosses,
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
         FontScheme, FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Table,
@@ -1240,6 +1241,7 @@ impl<'a> UserModel<'a> {
         let (deleted, losses) = self.or_keep(&diff_list, |book| {
             book.model.delete_sheet_and_references(sheet)
         })?;
+        let released = self.release_values_of_taken_sheet(&losses)?;
         diff_list.extend(restored);
         diff_list.push(Diff::DeleteSheet {
             sheet,
@@ -1247,8 +1249,7 @@ impl<'a> UserModel<'a> {
             names,
             losses: Box::new(losses),
         });
-        self.release_values_of_lost_names(&mut diff_list)?;
-        self.push_diff_list(diff_list);
+        self.push_with_released(diff_list, released);
         Ok(())
     }
 
@@ -1321,13 +1322,23 @@ impl<'a> UserModel<'a> {
             book.model.move_sheet_and_references(sheet_index, new_index)
         })?;
         self.set_selected_sheet(selected_sheet_after_move(selected, sheet_index, new_index))?;
+        let released = self.release_values_of_taken_sheet(&losses)?;
         diff_list.push(Diff::MoveSheet {
             sheet_index,
             new_index,
             losses: Box::new(losses),
         });
-        self.push_diff_list(diff_list);
+        self.push_with_released(diff_list, released);
         Ok(())
+    }
+
+    fn push_with_released(&mut self, mut diff_list: DiffList, released: Vec<Diff>) {
+        let needs_evaluation = !released.is_empty();
+        diff_list.extend(released);
+        self.push_diff_list(diff_list);
+        if needs_evaluation {
+            self.evaluate_if_not_paused();
+        }
     }
 
     /// Hides sheet by index
@@ -3659,7 +3670,12 @@ impl<'a> UserModel<'a> {
     // The steps that leave to the evaluation the values a file stored for formulas that call a
     // function that is not known, where a changed name no longer leads to one.
     fn release_outdated_values(&mut self) -> Result<Vec<Diff>, String> {
-        let outdated = self.model.cells_with_outdated_values();
+        self.release_values_changed_by(&SheetLosses::default())
+    }
+
+    // As `release_outdated_values`, with the values of formulas over several sheets that lost one.
+    fn release_values_changed_by(&mut self, losses: &SheetLosses) -> Result<Vec<Diff>, String> {
+        let outdated = self.model.cells_with_outdated_values(losses);
         let mut steps = Vec::with_capacity(outdated.len());
         for (sheet, row, column) in outdated {
             let worksheet = self.model.workbook.worksheet_mut(sheet)?;
@@ -3687,13 +3703,21 @@ impl<'a> UserModel<'a> {
     fn release_values_of_lost_names(&mut self, diff_list: &mut DiffList) -> Result<(), String> {
         let took_from_names = diff_list.iter().any(|diff| match diff {
             Diff::RestoreLineLosses { losses, .. } => !losses.names.is_empty(),
-            Diff::DeleteSheet { losses, .. } => !losses.names.is_empty(),
             _ => false,
         });
         if took_from_names && self.model.keeps_file_values {
             diff_list.extend(self.release_outdated_values()?);
         }
         Ok(())
+    }
+
+    // The steps for the values of the file that a sheet deleted or moved leaves outdated. They name
+    // the cells by where they are then, so they go last.
+    fn release_values_of_taken_sheet(&mut self, losses: &SheetLosses) -> Result<Vec<Diff>, String> {
+        if losses.is_empty() || !self.model.keeps_file_values {
+            return Ok(Vec::new());
+        }
+        self.release_values_changed_by(losses)
     }
 
     /// Delete an existing defined name

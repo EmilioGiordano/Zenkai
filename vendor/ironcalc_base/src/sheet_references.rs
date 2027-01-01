@@ -53,6 +53,28 @@ pub(crate) struct SheetLosses {
     pub(crate) tables: Vec<String>,
 }
 
+impl SheetLosses {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.formulas.is_empty()
+            && self.names.is_empty()
+            && self.rules.is_empty()
+            && self.tables.is_empty()
+    }
+
+    pub(crate) fn changed_formula_of(&self, sheet: u32, row: i32, column: i32) -> bool {
+        // `rewrite_formulas` lists them in this order.
+        let after = self
+            .formulas
+            .partition_point(|run| (run.sheet, run.column, run.row) <= (sheet, column, row));
+        after
+            .checked_sub(1)
+            .and_then(|last| self.formulas.get(last))
+            .is_some_and(|run| {
+                (run.sheet, run.column) == (sheet, column) && row - run.row < run.count
+            })
+    }
+}
+
 // A structured reference names its table and not the sheet, and follows the table.
 fn reads_sheet(node: &Node, sheet: u32) -> bool {
     matches!(
