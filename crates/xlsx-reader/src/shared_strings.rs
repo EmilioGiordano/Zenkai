@@ -1,10 +1,9 @@
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
 
-use quick_xml::events::BytesStart;
-
 use crate::end_spaces::{EndSpaces, SpaceMarker};
 use crate::layout::{ItemMark, StringScan, skipped_markup};
+use crate::splice::{attribute_span, tag_name};
 use crate::stream::{CHUNK_BYTES, Guard};
 
 // IronCalc's importer reads the shared strings from this path whatever the
@@ -52,22 +51,45 @@ fn invalid(message: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
+// `tag` without attribute `name` and the space before it, its other bytes as they are.
+fn without_attribute(tag: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+    let (value_start, value_end) = attribute_span(tag, name)?;
+    let before = tag[..value_start - 1]
+        .trim_ascii_end()
+        .strip_suffix(b"=")?
+        .trim_ascii_end()
+        .strip_suffix(name)?
+        .trim_ascii_end();
+    Some([before, &tag[value_end + 1..]].concat())
+}
+
 // count and uniqueCount are optional and would be wrong once strings are appended.
-fn without_counts(tag: &[u8]) -> io::Result<Vec<u8>> {
-    let inner = std::str::from_utf8(&tag[1..tag.len() - 1]).map_err(invalid)?;
-    let start = BytesStart::from_content(inner, 3);
-    let mut kept = BytesStart::new("sst");
-    for attribute in start.attributes() {
-        let attribute = attribute.map_err(invalid)?;
-        if !matches!(attribute.key.as_ref(), b"count" | b"uniqueCount") {
-            kept.push_attribute(attribute);
-        }
+fn without_counts(tag: &[u8]) -> Vec<u8> {
+    [&b"count"[..], b"uniqueCount"]
+        .into_iter()
+        .fold(tag.to_vec(), |tag, name| {
+            without_attribute(&tag, name).unwrap_or(tag)
+        })
+}
+
+// What comes before the root, declared as UTF-8. The part is read as UTF-8 whatever it
+// declares and the new texts are written in it, so another program must read it so too.
+fn declared_as_utf8(prolog: &[u8]) -> Cow<'_, [u8]> {
+    let mark = if prolog.starts_with(b"\xEF\xBB\xBF") {
+        3
+    } else {
+        0
+    };
+    let declaration = &prolog[mark..];
+    if tag_name(declaration) != b"?xml" {
+        return Cow::Borrowed(prolog);
     }
-    let mut rewritten = Vec::with_capacity(tag.len());
-    rewritten.push(b'<');
-    rewritten.extend_from_slice(&kept);
-    rewritten.push(b'>');
-    Ok(rewritten)
+    match attribute_span(declaration, b"encoding") {
+        Some((start, end)) if !declaration[start..end].eq_ignore_ascii_case(b"UTF-8") => {
+            Cow::Owned([&prolog[..mark + start], b"UTF-8", &declaration[end..]].concat())
+        }
+        _ => Cow::Borrowed(prolog),
+    }
 }
 
 // What a copy of the part changes. Both hold whole <si> elements.
@@ -81,8 +103,8 @@ pub struct StringChanges<'a> {
 // The items a copy of the part replaced that held more than their letters, whole, by number.
 pub type TakenItems = Vec<(usize, String)>;
 
-// Writes the part on with its `changes`, `appended` in front of its closing tag, holding only
-// what `scan` has not looked at yet.
+// Writes the part on with its `changes`, `appended` after its last item, holding only what
+// `scan` has not looked at yet.
 struct Closing<'a> {
     scan: StringScan,
     held: Vec<u8>,
@@ -154,7 +176,7 @@ impl<'a> Closing<'a> {
             self.items += 1;
         }
         if !self.inserted
-            && let Some(at) = self.scan.closing_at()
+            && let Some(at) = self.scan.items_end_at()
         {
             self.check_none_left_out()?;
             self.write_until(at, out)?;
@@ -263,10 +285,13 @@ pub(crate) fn copy_changed<R: Read>(
         .read_to_end(&mut head)?;
     let (start, end) =
         sst_root(&head).ok_or_else(|| invalid("the shared strings part has no <sst> root"))?;
-    out.write_all(&head[..start])?;
+    match changes.appended.is_empty() && changes.replaced.is_empty() {
+        true => out.write_all(&head[..start])?,
+        false => out.write_all(&declared_as_utf8(&head[..start]))?,
+    }
     match changes.appended.is_empty() {
         true => out.write_all(&head[start..end])?,
-        false => out.write_all(&without_counts(&head[start..end])?)?,
+        false => out.write_all(&without_counts(&head[start..end]))?,
     }
     let mut items = Items {
         marker: match spaces {
@@ -307,10 +332,30 @@ mod tests {
     #[test]
     fn the_counts_are_dropped_and_the_rest_kept() {
         let tag = br#"<sst xmlns="m" count="5" uniqueCount="2" xml:space='a'>"#;
+        assert_eq!(without_counts(tag), br#"<sst xmlns="m" xml:space='a'>"#);
+        let quoted = br#"<sst a='x"y' count = '5' xmlns="m">"#;
+        assert_eq!(without_counts(quoted), br#"<sst a='x"y' xmlns="m">"#);
+        assert_eq!(without_counts(b"<sst>"), b"<sst>");
+    }
+
+    #[test]
+    fn a_part_that_takes_texts_is_declared_as_utf8() {
+        let declared = |prolog: &str| {
+            String::from_utf8(declared_as_utf8(prolog.as_bytes()).into_owned()).unwrap()
+        };
         assert_eq!(
-            without_counts(tag).unwrap(),
-            br#"<sst xmlns="m" xml:space="a">"#
+            declared("\u{feff}<?xml version='1.0' encoding='ISO-8859-1'?><!-- a -->"),
+            "\u{feff}<?xml version='1.0' encoding='UTF-8'?><!-- a -->"
         );
+        for kept in [
+            "",
+            "<!-- encoding='x' -->",
+            "<?xml-stylesheet encoding='x'?>",
+            "<?xml version='1.0'?>",
+            "<?xml version='1.0' encoding='utf-8'?>",
+        ] {
+            assert_eq!(declared(kept), kept);
+        }
     }
 
     const APPENDED: &str = "<si><t>new</t></si>";
@@ -356,6 +401,10 @@ mod tests {
                 "</sst><!-- </sst> <si> --> <?x </sst> ?>\n",
             ),
             ("<!-- <sst> --><sst><si><t>a b</t></si>", "</sst>"),
+            (
+                "<sst><si><t>a b</t></si>",
+                "<extLst><ext><n:a/></ext></extLst></sst>",
+            ),
         ];
         for (before, after) in parts {
             let part = format!("{before}{after}");

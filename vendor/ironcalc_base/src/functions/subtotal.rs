@@ -89,6 +89,27 @@ impl<'a> Model<'a> {
         }
     }
 
+    // SUBTOTAL takes references only. A typed `@` is what lets another value reach it, and its
+    // error is that of the formula, also in the counts, which pass over the errors of cells.
+    fn subtotal_operand(
+        &mut self,
+        arg: &Node,
+        cell: CellReferenceIndex,
+    ) -> Result<CalcResult, CalcResult> {
+        let Node::ImplicitIntersection { child, .. } = arg.without_parentheses() else {
+            return Ok(self.evaluate_reference_operand(arg, cell));
+        };
+        match self.intersected_argument(child, cell) {
+            only @ CalcResult::Range { .. } => Ok(only),
+            error @ CalcResult::Error { .. } => Err(error),
+            _ => Err(CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                "Expected a reference".to_string(),
+            )),
+        }
+    }
+
     fn subtotal_get_values(
         &mut self,
         args: &[Node],
@@ -107,7 +128,7 @@ impl<'a> Model<'a> {
                     // skip
                 }
                 _ => {
-                    match self.evaluate_reference_operand(arg, cell) {
+                    match self.subtotal_operand(arg, cell)? {
                         CalcResult::String(_) | CalcResult::Boolean(_) => {
                             // Skip
                         }
@@ -363,7 +384,11 @@ impl<'a> Model<'a> {
                     // skip
                 }
                 _ => {
-                    match self.evaluate_reference_operand(arg, cell) {
+                    let operand = match self.subtotal_operand(arg, cell) {
+                        Ok(operand) => operand,
+                        Err(error) => return error,
+                    };
+                    match operand {
                         CalcResult::EmptyCell | CalcResult::EmptyArg => {
                             // skip
                         }
@@ -441,7 +466,11 @@ impl<'a> Model<'a> {
                     // skip
                 }
                 _ => {
-                    match self.evaluate_reference_operand(arg, cell) {
+                    let operand = match self.subtotal_operand(arg, cell) {
+                        Ok(operand) => operand,
+                        Err(error) => return error,
+                    };
+                    match operand {
                         CalcResult::Range { left, right } => {
                             if left.sheet != right.sheet {
                                 return CalcResult::new_error(

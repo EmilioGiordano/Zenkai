@@ -16,6 +16,7 @@ use crate::{
         types::CellReferenceIndex,
     },
     model::Model,
+    reference_operand::ReadArgument,
 };
 
 /// What the LAMBDAs running at once in a formula may take, each one more than its parameters: 8,190
@@ -278,7 +279,7 @@ fn bytes_of_array(rows: &[Vec<ArrayNode>]) -> usize {
         .sum()
 }
 
-impl Model<'_> {
+impl<'a> Model<'a> {
     /// Evaluates the formula of a cell or of a conditional format.
     #[inline]
     pub(crate) fn evaluate_formula_node(
@@ -444,13 +445,18 @@ impl Model<'_> {
     }
 
     /// A LET copies its arguments, which counts inside a LAMBDA, where it is copied at each call.
-    pub(crate) fn evaluate_let(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+    pub(crate) fn evaluate_let(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
         if self.lambda_use.formula.running == 0 {
-            return self.fn_let(args, cell);
+            return self.let_reading(args, cell, read);
         }
         let copied_bytes = args.iter().map(bytes_of).sum::<usize>();
         self.lambda_use.formula.held_bytes += copied_bytes;
-        let result = self.fn_let(args, cell);
+        let result = self.let_reading(args, cell, read);
         self.lambda_use.formula.held_bytes -= copied_bytes;
         result
     }

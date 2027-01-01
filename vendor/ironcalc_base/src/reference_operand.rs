@@ -11,6 +11,45 @@ use crate::{
 pub(crate) type ReadArgument<'a> = fn(&mut Model<'a>, &Node, CellReferenceIndex) -> CalcResult;
 
 impl<'a> Model<'a> {
+    // What `@` leaves of an operand, one cell or one value at most: the cell of a reference in the
+    // row or column of the formula, or the top left value of an array, wherever the formula is.
+    pub(crate) fn intersect(&self, operand: CalcResult, cell: CellReferenceIndex) -> CalcResult {
+        match operand {
+            CalcResult::Range { left, right } => {
+                match implicit_intersection(&cell, &Range { left, right }) {
+                    Some(only) => CalcResult::Range {
+                        left: only,
+                        right: only,
+                    },
+                    None => CalcResult::new_error(
+                        Error::VALUE,
+                        cell,
+                        format!("Error with Implicit Intersection in cell {cell:?}"),
+                    ),
+                }
+            }
+            CalcResult::Array(array) => match array.first().and_then(|row| row.first()) {
+                Some(value) => self.array_node_value(value, cell),
+                None => CalcResult::new_error(
+                    Error::CALC,
+                    cell,
+                    "Implicit intersection of an empty array".to_string(),
+                ),
+            },
+            value => value,
+        }
+    }
+
+    // The argument `@` is written before, once `@` is applied.
+    pub(crate) fn intersected_argument(
+        &mut self,
+        child: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        let operand = self.evaluate_argument(child, cell);
+        self.intersect(operand, cell)
+    }
+
     // The reference an operand gives. `INDEX(...)` and a name of one cell give the cell itself,
     // which is not read, while `evaluate_node_with_reference` gives the value in it.
     pub(crate) fn evaluate_reference_operand(
@@ -42,11 +81,11 @@ impl<'a> Model<'a> {
                     _ => self.evaluate_node_with_reference(node, cell),
                 }
             }
-            // Whole, as `evaluate_node_with_reference` reads a range with an `@`.
             Node::ImplicitIntersection { child, .. }
                 if matches!(child.without_parentheses(), Node::DefinedNameKind(_)) =>
             {
-                self.evaluate_reference_operand(child, cell)
+                let operand = self.evaluate_reference_operand(child, cell);
+                self.intersect(operand, cell)
             }
             node => self.evaluate_node_with_reference(node, cell),
         }
@@ -78,6 +117,7 @@ impl<'a> Model<'a> {
                     Function::Ifs => self.ifs_reading(args, cell, Self::evaluate_argument),
                     Function::Switch => self.switch_reading(args, cell, Self::evaluate_argument),
                     Function::Choose => self.choose_reading(args, cell, Self::evaluate_argument),
+                    Function::Let => self.evaluate_let(args, cell, Self::evaluate_argument),
                     // Deliberate Excel quirk: IFERROR and IFNA give the value of a cell, not the
                     // cell.
                     Function::Xlookup => self.xlookup_reading(args, cell, Self::evaluate_argument),
@@ -92,17 +132,7 @@ impl<'a> Model<'a> {
                     Node::RangeKind { .. } | Node::DefinedNameKind(_)
                 ) =>
             {
-                let cells = match self.evaluate_reference_operand(child, cell) {
-                    CalcResult::Range { left, right } => Range { left, right },
-                    value => return value,
-                };
-                match implicit_intersection(&cell, &cells) {
-                    Some(reference) => CalcResult::Range {
-                        left: reference,
-                        right: reference,
-                    },
-                    None => self.evaluate_node_in_context(node, cell),
-                }
+                self.evaluate_reference_operand(node, cell)
             }
             _ => self.evaluate_node_in_context(node, cell),
         }

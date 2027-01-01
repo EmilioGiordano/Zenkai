@@ -8,6 +8,10 @@ use crate::visible_cells::CopyShape;
 
 pub const MAX_COPY_CELLS: u64 = 1_000_000;
 
+// What a key press copies within a frame of 16 ms at 3 us a cell. Empty cells inside the used
+// area count too, as a copy looks at each of them.
+pub const MAX_CELLS_COPIED_AT_ONCE: u64 = 5_000;
+
 // A value to enter in a cell. A text has to stay one, whatever it reads as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PastedValue {

@@ -64,10 +64,15 @@ fn get_border(
             Some("medium") => BorderStyle::Medium,
             Some("thick") => BorderStyle::Thick,
             Some("double") => BorderStyle::Double,
-            Some("slantdashdot") => BorderStyle::SlantDashDot,
-            Some("mediumdashed") => BorderStyle::MediumDashed,
-            Some("mediumdashdot") => BorderStyle::MediumDashDot,
-            Some("mediumdashdotdot") => BorderStyle::MediumDashDotDot,
+            Some("hair") => BorderStyle::Hair,
+            Some("dotted") => BorderStyle::Dotted,
+            Some("dashed") => BorderStyle::Dashed,
+            Some("dashDot") => BorderStyle::DashDot,
+            Some("dashDotDot") => BorderStyle::DashDotDot,
+            Some("slantDashDot") => BorderStyle::SlantDashDot,
+            Some("mediumDashed") => BorderStyle::MediumDashed,
+            Some("mediumDashDot") => BorderStyle::MediumDashDot,
+            Some("mediumDashDotDot") => BorderStyle::MediumDashDotDot,
             Some("none") | None => {
                 return Ok(None);
             }
