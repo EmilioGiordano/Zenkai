@@ -1019,7 +1019,7 @@ fn save_new_workbook_full_save_and_to_xlsx() {
         )],
     );
 
-    // Forced full save after opening an existing workbook (delete sheet + undo).
+    // A file of another kind than the one opened is written whole.
     let forced_path = dir.path().join("4c-forced.xlsx");
     plain_xlsx(&forced_path, 2);
     let mut opened = open_xlsx_with(&forced_path, XlsxReader::Fast)
@@ -1028,8 +1028,7 @@ fn save_new_workbook_full_save_and_to_xlsx() {
     opened
         .add_note(SHEET, at("B1"), None, "survives full save")
         .unwrap();
-    opened.delete_sheet(SECOND).unwrap();
-    opened.undo().unwrap();
+    let forced_path = forced_path.with_extension("xlsm");
     save_over(&opened, &forced_path);
     assert_valid_note_package(&forced_path);
     assert_both_readers_agree(
@@ -1407,8 +1406,7 @@ fn loss_warnings_and_standard_ironcalc_reader_on_sheet_without_notes() {
     full_book
         .add_note(SHEET, at("B2"), Some("Bob"), "added")
         .unwrap();
-    full_book.delete_sheet(SECOND).unwrap();
-    full_book.undo().unwrap();
+    let full_path = full_path.with_extension("xlsm");
     let snap = full_book
         .save_snapshot(&full_path, SaveTarget::Document)
         .unwrap();

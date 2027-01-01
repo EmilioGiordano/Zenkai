@@ -2,7 +2,7 @@
 // undo: each one is in the file afterwards, or the save says that it is not.
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::{Image, Note, Workbook as Source};
 use zenkai_types::{RowIdx, SheetId};
@@ -34,11 +34,13 @@ enum Way {
 
 const WAYS: [Way; 2] = [Way::Patched, Way::Whole];
 
-// A sheet deleted and brought back makes the next save write every part.
-fn prepare(book: &mut Workbook, way: Way) {
-    if way == Way::Whole {
-        book.delete_sheet(THIRD).unwrap();
-        book.undo().unwrap();
+// A file of another kind than the one before is written whole.
+fn saved_to(path: &Path, way: Way) -> PathBuf {
+    let extension = path.extension().unwrap();
+    match way {
+        Way::Patched => path.to_path_buf(),
+        Way::Whole if extension == "xlsx" => path.with_extension("xlsm"),
+        Way::Whole => path.with_extension("xlsx"),
     }
 }
 
@@ -106,7 +108,7 @@ fn a_new_note_does_not_hide_that_older_ones_are_lost() {
             book.insert_rows(SHEET, RowIdx::new(1).unwrap(), 1).unwrap();
             assert!(texts(&book, SHEET).is_empty());
             book.add_note(noted_sheet, at("D9"), None, "new").unwrap();
-            prepare(&mut book, way);
+            let path = saved_to(&path, way);
             let dropped = save(&book, &path);
             assert!(
                 dropped.contains(&Unsupported::Comments),
@@ -124,7 +126,7 @@ fn notes_back_after_a_whole_save_do_not_take_the_parts_of_another_sheet() {
     noted(&path, Beside::Nothing);
     let mut book = open(&path);
     book.delete_notes(SHEET, &[range("A1:D9")]).unwrap();
-    prepare(&mut book, Way::Whole);
+    let path = saved_to(&path, Way::Whole);
     save_over(&book, &path);
     assert_file_holds_the_notes_of(&book, &path, "deleted");
     book.undo().unwrap();
@@ -151,7 +153,7 @@ fn the_notes_of_a_sheet_back_from_a_deletion_are_written_again() {
         book.delete_sheet(SHEET).unwrap();
         save_over(&book, &path);
         book.undo().unwrap();
-        prepare(&mut book, way);
+        let path = saved_to(&path, way);
         save_over(&book, &path);
         assert_valid_note_package(&path);
         assert_eq!(texts(&book, SHEET).len(), 1);
@@ -170,7 +172,7 @@ fn a_note_added_where_a_save_left_the_others_out_is_saved_with_them() {
         assert!(save(&book, &path).contains(&Unsupported::Comments));
         book.undo().unwrap();
         book.add_note(SHEET, at("B2"), Some("Ann"), "new").unwrap();
-        prepare(&mut book, way);
+        let path = saved_to(&path, way);
         let dropped = save(&book, &path);
         assert!(
             dropped.contains(&Unsupported::Images),
@@ -214,8 +216,7 @@ fn a_note_beside_threads_no_save_can_write_is_told_each_time() {
         },
     );
     let mut book = open(&path);
-    book.delete_sheet(SECOND).unwrap();
-    book.undo().unwrap();
+    let path = saved_to(&path, Way::Whole);
     assert!(save(&book, &path).contains(&Unsupported::Comments));
     for cell in ["A1", "C5"] {
         book.add_note(SHEET, at(cell), None, "new").unwrap();
@@ -237,7 +238,7 @@ fn a_note_an_undo_takes_away_is_no_loss() {
         book.add_note(SHEET, at("B2"), None, "gone").unwrap();
         save_over(&book, &path);
         book.undo().unwrap();
-        prepare(&mut book, way);
+        let path = saved_to(&path, way);
         save_over(&book, &path);
         assert_valid_note_package(&path);
         assert_file_holds_the_notes_of(&book, &path, &format!("{way:?}"));
@@ -271,7 +272,7 @@ fn the_shapes_of_each_new_drawing_have_ids_of_their_own() {
                 book.add_note(sheet, at(cell), None, "new").unwrap();
             }
         }
-        prepare(&mut book, way);
+        let path = saved_to(&path, way);
         save_over(&book, &path);
         book.add_note(SHEET, at("C3"), None, "later").unwrap();
         save_over(&book, &path);
