@@ -308,6 +308,8 @@ fn a_table_in_another_form_does_not_open() {
         ("ref=\"C2:C3\"", "ref=\"C3:C4\""),
         ("ref=\"C2:C3\"", "ref=\"C2:C4\""),
         ("ref=\"C2:C3\"", ""),
+        ("ref=\"C2:C3\"", "ref=\"C2\""),
+        ("ref=\"C2:C3\"", "ref=\"C2:C2\""),
         ("/><v>", ">A1</f><v>"),
         ("<v>1</v>", ""),
         ("<v>1</v>", "<v></v>"),
@@ -614,36 +616,6 @@ fn a_table_goes_with_its_sheet() {
             book.redo().unwrap();
         }
         assert_inputs(&book, second, &[("C8", "=TABLE(,A1)")]);
-    }
-}
-
-#[test]
-fn a_table_of_one_cell_is_kept_whole_too() {
-    let cell =
-        r#"<c r="C2"><f t="dataTable" ref="C2" dt2D="1" dtr="1" r1="A1" r2="A2"/><v>8</v></c>"#;
-    let sheet = worksheet(&format!(
-        r#"<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c>{cell}</row><row r="3"><c r="C3"><v>3</v></c></row>"#
-    ));
-    for reader in READERS {
-        let mut book = try_open(&sheet, reader).unwrap();
-        for input in ["1", "=TABLE(A1,A2)"] {
-            let refused = book.set_input(SHEET, pos("C2"), input);
-            assert!(
-                matches!(refused, Err(EngineError::ArrayCellsKept)),
-                "{refused:?}"
-            );
-        }
-        let sorted = book.sort(SHEET, range("C2:C3"), col("C"), false);
-        assert!(
-            matches!(sorted, Err(EngineError::ArrayCellsKept)),
-            "{sorted:?}"
-        );
-        book.set_input(SHEET, pos("E1"), "1").unwrap();
-        assert_written(&saved(&book), &[cell]);
-        book.clear(SHEET, range("C2")).unwrap();
-        assert_cells(&book, SHEET, &[("C2", "")]);
-        book.undo().unwrap();
-        assert_written(&saved(&book), &[cell]);
     }
 }
 

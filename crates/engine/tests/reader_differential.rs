@@ -206,7 +206,7 @@ const QUIRKS: [(&str, &str); 28] = [
     ),
     (
         "data table with its values",
-        r#"<row r="1"><c r="A1"><v>5</v></c><c r="B1"><v>6</v></c></row><row r="3"><c r="B3" s="1"><f t="dataTable" ref="B3:C4" dt2D="1" dtr="1" r1="A1" r2="B1" ca="1"/><v>14</v></c><c r="C3" t="str"><v>x</v></c></row><row r="4"><c r="B4" t="b"><v>1</v></c><c r="C4" t="e" s="1"><v>#N/A</v></c></row><row r="6"><c r="B6"><f t="dataTable" ref="B6" r1="A1"/><v>2</v></c></row>"#,
+        r#"<row r="1"><c r="A1"><v>5</v></c><c r="B1"><v>6</v></c></row><row r="3"><c r="B3" s="1"><f t="dataTable" ref="B3:C4" dt2D="1" dtr="1" r1="A1" r2="B1" ca="1"/><v>14</v></c><c r="C3" t="str"><v>x</v></c></row><row r="4"><c r="B4" t="b"><v>1</v></c><c r="C4" t="e" s="1"><v>#N/A</v></c></row><row r="6"><c r="B6"><f t="dataTable" ref="B6:C6" dtr="1" r1="A1"/><v>2</v></c><c r="C6"><v>3</v></c></row>"#,
     ),
     (
         "whitespace between rows",
