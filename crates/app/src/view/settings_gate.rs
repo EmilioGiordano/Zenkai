@@ -13,6 +13,7 @@ impl Workspace {
     pub(super) fn on_settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_bridge(cx);
         self.close_hidden_formula_bar(window, cx);
+        self.sync_note_editor_settings(window, cx);
         cx.notify();
         let state = cx.global::<AgentConfig>().state.clone();
         if state.held != self.shown_held {

@@ -277,6 +277,28 @@ impl SettingsWindow {
                     ));
                 }
             }
+            RowId::NoteAuthor => {
+                parts.control = Some(self.note_author_control());
+            }
+            RowId::SignNotes => {
+                parts.control = Some(controls::switch(
+                    ("row", id),
+                    info.title,
+                    settings.general.sign_notes,
+                    |on, _, cx| {
+                        agent_settings::change(cx, move |settings| settings.general.sign_notes = on)
+                    },
+                ));
+                if settings.general.sign_notes && settings.general.note_author.is_empty() {
+                    parts.status_line = Some(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().warning)
+                            .child(t!("settings.sign_notes.needs_name"))
+                            .into_any_element(),
+                    );
+                }
+            }
             RowId::Autosave => {
                 let seconds = settings.general.autosave_seconds;
                 parts.control = Some(controls::stepper(
