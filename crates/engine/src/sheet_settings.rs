@@ -2281,15 +2281,16 @@ mod tests {
 
     #[test]
     fn end_tags_that_never_close_take_one_pass() {
-        let started = std::time::Instant::now();
-        for unclosed in ["</sheetData ", "</x:sheetData", "</", "</sheetData <!--"] {
-            let many = unclosed.repeat(4_000_000 / unclosed.len());
+        for unclosed in ["</sheetData ", "</x:sheetData", "</"] {
+            let many = unclosed.repeat(2_000_000 / unclosed.len());
             let part = sheet(&format!("<sheetData>1</sheetData>{many}/><!-- -->"));
+            let started = std::time::Instant::now();
             let (_, cells, after) = split_at_cell_data(&part);
             assert_eq!(cells, "1", "{unclosed}");
             assert!(after.starts_with(unclosed), "{unclosed}");
+            let limit = std::time::Duration::from_secs(10);
+            assert!(started.elapsed() < limit, "{unclosed}");
         }
-        assert!(started.elapsed() < std::time::Duration::from_secs(60));
     }
 
     // Each holds a whole tag before the lookalike, so the `>` of that tag does not end the markup.

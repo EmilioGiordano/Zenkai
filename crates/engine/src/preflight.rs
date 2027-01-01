@@ -518,6 +518,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_the_namespaces_excel_writes_in_every_sheet_lose_nothing() {
+        let of_excel =
+            |rest: &str| format!("http://schemas.microsoft.com/office/spreadsheetml/{rest}");
+        for known in [
+            "2009/9/ac",
+            "2014/revision",
+            "2015/revision2",
+            "2016/revision10",
+        ] {
+            assert!(loses_nothing(&of_excel(known)), "{known}");
+        }
+        for unknown in ["", "2009/9/main", "2014", "20/revision", "ñññ/revision"] {
+            assert!(!loses_nothing(&of_excel(unknown)), "{unknown}");
+        }
+    }
+
     fn kinds(xml: &str) -> Vec<Unsupported> {
         let mut found = check_part(xml.as_bytes()).unwrap();
         found.sort();
