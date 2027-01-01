@@ -61,11 +61,16 @@ pub use external_links::{
 };
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;
-pub use links::{SheetLink, SheetLinks, SheetTablePart, normalized_part_name, relationships_part};
+pub use links::{
+    LinkOwners, SheetLink, SheetLinks, SheetTablePart, normalized_part_name, relationships_part,
+};
 pub use load_calculation::with_full_calculation;
 pub use moved_links::MovedLinks;
 pub use nesting::check_joined_nesting;
-pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
+pub use notes::{
+    BesideNotes, MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts, SheetNotes,
+    VmlDrawing,
+};
 pub use package::{ChartSheet, TextUsers};
 pub use rich_errors::importer_rich_errors;
 pub use shared_strings::{SHARED_STRINGS_PART, StringChanges, TakenItems};
@@ -119,7 +124,7 @@ pub struct OpenedBook {
     pub sheet_tables: Vec<Option<Vec<SheetTablePart>>>,
     pub layout: PackageLayout,
     // By position, as the layout's worksheets.
-    pub notes: Vec<Option<NoteParts>>,
+    pub notes: Vec<SheetNotes>,
     // The positions of the sheets read without all their conditional formatting rules.
     pub sheets_with_rules_cut: Vec<usize>,
 }
@@ -423,9 +428,15 @@ fn read_phases<R: Read + Seek>(
     let links::SheetLinksAndTables {
         links: sheet_links,
         tables: sheet_tables,
+        owners: link_owners,
     } = tracing::info_span!("open_sheet_links").in_scope(|| {
         links::sheet_links_and_tables(&mut archive, meter, &budgets, &worksheet_paths)
     })?;
+    let only_worksheets = package.worksheets.len() == package.sheet_names.len();
+    let link_owners = match only_worksheets {
+        true => link_owners,
+        false => LinkOwners::OthersToo,
+    };
     let notes = tracing::info_span!("open_sheet_notes").in_scope(|| {
         notes::sheet_notes(
             &mut archive,
@@ -457,6 +468,7 @@ fn read_phases<R: Read + Seek>(
         part_names,
         names_place: package.names_place,
         sheet_links,
+        link_owners,
         shared_formulas: Vec::new(),
         text_runs: std::collections::BTreeMap::new(),
         refused_values: cells.iter().map(|cells| cells.refused_value).collect(),

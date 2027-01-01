@@ -48,6 +48,7 @@ mod announced_paths;
 mod areas;
 #[cfg(test)]
 mod autofit_paths;
+mod background_copy;
 #[cfg(test)]
 mod background_copy_paths;
 #[cfg(test)]
@@ -167,6 +168,8 @@ mod paste_special_letter_paths;
 mod paste_special_letters;
 mod paste_special_render;
 mod paste_special_run;
+#[cfg(test)]
+mod paste_special_sheet_paths;
 mod paste_special_warning;
 mod paste_special_write;
 mod paste_tiled;
@@ -196,6 +199,8 @@ mod sheet_layout_paths;
 mod sheet_zoom_paths;
 mod size_dialog;
 mod space_panel;
+#[cfg(test)]
+mod status_totals_paths;
 mod tab_color;
 mod text_actions;
 mod text_columns;
@@ -272,9 +277,7 @@ use crate::font_names::SystemFonts;
 use crate::format_dialog::{FormatDialog, FormatTab};
 use crate::go_to::{self, GoToError};
 use crate::interface_scale::{self, rem_px};
-use crate::internal_clip::{
-    CopyOutcome, CopyStamp, InternalClip, RunningCopy, copy_still_current, refused_for_areas,
-};
+use crate::internal_clip::{CopyOutcome, InternalClip, RunningCopy, refused_for_areas};
 use crate::jump::jump_target;
 use crate::keymap;
 use crate::line_size::Lines;
@@ -297,7 +300,8 @@ use crate::space_appearance::SpaceAppearance;
 use crate::spaces::Neighbour;
 use crate::stale_view::StaleRequest;
 use crate::start_view;
-use crate::stats::{self, SelectionStats, StatsJob};
+use crate::stats::{self, SelectionStats};
+use crate::stats_jobs::StatsJobs;
 use crate::tab_color_card::TabColorCard;
 use crate::theme;
 use crate::toolbar;
@@ -332,6 +336,7 @@ mod title_bar;
 mod title_bar_paths;
 #[cfg(test)]
 mod undo_limit_paths;
+mod waiting_paste;
 #[cfg(test)]
 mod whole_line_edit_paths;
 #[cfg(test)]
@@ -439,8 +444,10 @@ pub struct Workspace {
     grid: Entity<Grid>,
     stats: Option<SelectionStats>,
     stats_request: u64,
+    // The request `stats` answers, which is an earlier one while newer totals are being made.
+    stats_answered: u64,
+    stats_jobs: StatsJobs,
     trace_requests: u64,
-    stats_job: StatsJob,
     active_input: SharedString,
     active_style: CellStyle,
     notices: Notices,
@@ -467,6 +474,7 @@ pub struct Workspace {
     pending_paints: Vec<format_painter::PendingPaint>,
     visible_mark: VisibleMark,
     running_copy: RunningCopy,
+    waiting_paste: Option<waiting_paste::WaitingPaste>,
     // The AutoFilter of the sheet on screen, as the grid last drew it.
     filter_bar: Option<Arc<FilterBar>>,
     filter_list: Option<filters::FilterSession>,
@@ -755,8 +763,9 @@ impl Workspace {
             grid,
             stats: None,
             stats_request: 0,
+            stats_answered: 0,
+            stats_jobs: StatsJobs::default(),
             trace_requests: 0,
-            stats_job: StatsJob::default(),
             active_input: SharedString::default(),
             active_style: CellStyle::default(),
             notices: Notices::default(),
@@ -783,6 +792,7 @@ impl Workspace {
             pending_paints: Vec::new(),
             visible_mark: VisibleMark::default(),
             running_copy: RunningCopy::default(),
+            waiting_paste: None,
             filter_bar: None,
             filter_list: None,
             filter_job: None,
@@ -1325,8 +1335,25 @@ impl Workspace {
         .detach();
     }
 
+    // The grid leaves the screen: the bar shows no totals and none are made.
+    fn clear_stats(&mut self) {
+        self.stats_request += 1;
+        self.stats_jobs.cancel();
+        self.stats = None;
+    }
+
+    // Ends what `StatsJobs::hold` began.
+    fn release_stats(&mut self, cx: &mut Context<Self>) {
+        // With an edit queued the workbook may still be as it was; its end refreshes them.
+        let edited = self.documents.active().is_some_and(Document::has_pending);
+        if self.stats_jobs.release() && !edited {
+            self.refresh_stats(cx);
+        }
+    }
+
     fn refresh_stats(&mut self, cx: &mut Context<Self>) {
         self.stats_request += 1;
+        self.stats_jobs.cancel();
         let selection = self.grid.read(cx).selection();
         let Some(document) = self.documents.active() else {
             self.stats = None;
@@ -1335,15 +1362,13 @@ impl Workspace {
         };
         let sheet = document.sheet;
         let areas = self.grid.read(cx).selected_areas();
-        let inline = stats::cells_in(&areas) <= stats::INLINE_CELLS;
-        if !inline {
-            self.stats = None;
-        }
+        let small = stats::is_small(&areas);
         let (id, generation) = (document.id, document.generation());
         if let Some(wb) = document.workbook() {
             self.missed.stats_done(generation);
-            if inline {
-                self.stats = stats::compute(
+            if small {
+                self.stats_answered = self.stats_request;
+                self.stats = stats::compute_small(
                     &wb,
                     sheet,
                     &areas,
@@ -1366,53 +1391,73 @@ impl Workspace {
             self.missed.miss_stats(generation);
             self.wait_for_workbook(id, cx);
         }
-        if !inline && self.stats_job.request() {
-            self.start_stats_job(cx);
+        if !small {
+            self.drop_stats_if_late(cx);
+            self.start_stats_job(areas, cx);
         }
         cx.notify();
     }
 
-    // A result is dropped when the selection or the document changed while it ran; a
-    // queued request then reruns on the selection as it is at that point.
-    fn start_stats_job(&mut self, cx: &mut Context<Self>) {
-        let areas = self.grid.read(cx).selected_areas();
+    fn drop_stats_if_late(&mut self, cx: &mut Context<Self>) {
+        if self.stats.is_none() {
+            return;
+        }
+        let request = self.stats_request;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(stats::OUTDATED_SHOWN).await;
+            let update = this.update(cx, |this, cx| {
+                if this.stats_answered < request {
+                    this.stats = None;
+                    cx.notify();
+                }
+            });
+            if let Err(error) = update {
+                tracing::debug!(%error, "workspace closed during selection statistics");
+            }
+        })
+        .detach();
+    }
+
+    // A result is dropped when the selection or the document changed while it ran. After an
+    // edit the end of its batch asks for the totals again.
+    fn start_stats_job(&mut self, areas: Vec<Range>, cx: &mut Context<Self>) {
         let Some(document) = self.documents.active() else {
-            self.stats_job = StatsJob::Idle;
             return;
         };
         let sheet = document.sheet;
-        let shared = document.begin_read();
-        let Some(shared) = shared.filter(|_| stats::cells_in(&areas) > stats::INLINE_CELLS) else {
-            self.stats_job = StatsJob::Idle;
+        let (request, generation) = (self.stats_request, document.generation());
+        let Some(shared) = document.begin_read() else {
             return;
         };
-        let (request, generation) = (self.stats_request, document.generation());
+        let Some(reading) = self.stats_jobs.start() else {
+            return;
+        };
         let filter = self.filter_bar.clone();
         cx.spawn(async move |this, cx| {
             let stats = cx
                 .background_executor()
                 .spawn(async move {
-                    stats::compute(
-                        &document::read_shared(&shared),
+                    let stats = stats::compute(
+                        &shared,
                         sheet,
                         &areas,
                         crate::filter::visible::filtered_out(
                             filter.as_deref().map(|bar| &bar.view),
                         ),
-                    )
+                        &reading.cancel,
+                    );
+                    drop(reading);
+                    stats
                 })
                 .await;
             let update = this.update(cx, |this, cx| {
-                let current = this
-                    .documents
-                    .active()
-                    .is_some_and(|document| document.is_current(generation));
-                if this.stats_request == request && current {
+                let current = this.documents.active().is_some_and(|document| {
+                    document.is_current(generation) && !document.has_pending()
+                });
+                if this.stats_request == request && current && stats.is_some() {
                     this.stats = stats;
+                    this.stats_answered = request;
                     cx.notify();
-                }
-                if this.stats_job.finish() {
-                    this.start_stats_job(cx);
                 }
             });
             if let Err(error) = update {
@@ -1721,8 +1766,6 @@ impl Workspace {
         let Some(document) = self.documents.get_mut(id) else {
             return false;
         };
-        // A copy still running describes cells this edit is about to change.
-        self.running_copy.supersede();
         if document.queue_user_edit(Box::new(edit)).is_err() {
             self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             return false;
@@ -1730,6 +1773,7 @@ impl Workspace {
         if shown {
             window.set_window_title(&self.documents.shown_title());
         }
+        self.cancel_copy_of(id, cx);
         self.flush_edits(id, cx);
         true
     }
@@ -1749,6 +1793,7 @@ impl Workspace {
 
     fn flush_edits(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
         let quiet = std::mem::take(&mut self.quiet_next_batch);
+        let shown = self.documents.active_id() == Some(id);
         let Some(document) = self.documents.get_mut(id) else {
             return;
         };
@@ -1756,6 +1801,10 @@ impl Workspace {
         let Some((shared, edits)) = document.take_batch() else {
             return;
         };
+        if shown {
+            // The totals would mix values from before and after the edit.
+            self.stats_jobs.cancel();
+        }
         let mut layouts = document.take_layouts_before_batch();
         let sheet_to_show = document.sheet_to_show();
         let generation = document.generation();
@@ -2711,7 +2760,7 @@ impl Workspace {
             self.save_ended(id, false, window, cx);
             return;
         };
-        let zooms = document.waiting_zooms();
+        let chosen = document.chosen_in_window();
         let edits_at_start = document.edit_count();
         let generation = document.generation();
         let guard = document.file_guard();
@@ -2726,7 +2775,7 @@ impl Workspace {
             let result =
                 cx.background_executor()
                     .spawn(async move {
-                        zooms.settle(&shared);
+                        chosen.settle(&shared);
                         let saved = match overwrite {
                             None => document::write_document_copy(&shared, &target, save_xlsx).map(
                                 |copy| Saved::Written {
@@ -2947,7 +2996,7 @@ impl Workspace {
         read_only
     }
 
-    fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+    fn copy(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         if cut && self.refuse_read_only(cx) {
             return;
         }
@@ -2971,6 +3020,7 @@ impl Workspace {
         self.disarm_format_painter(crate::format_painter::Input::CopyOrCut, cx);
         // A copy still running in the background must not land over this newer one.
         self.running_copy.supersede();
+        self.drop_waiting_paste(cx);
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -3000,9 +3050,11 @@ impl Workspace {
             None => CopyShape::of(range, scope, layout),
         }
         .leaving_out_rows(hidden_rows);
-        // Several rectangles are several engine copies: they run off the UI thread.
-        if shape.block_count() > 1 {
-            self.copy_in_background(range, marquee, shape, cut, cx);
+        // Several rectangles are several engine copies: they run off the UI thread, as a large
+        // one does.
+        let cells = shape.within(end).cell_count();
+        if shape.block_count() > 1 || cells > clipboard::MAX_CELLS_COPIED_AT_ONCE {
+            self.copy_in_background(range, marquee, shape, cut, window, cx);
             return;
         }
         let never = AtomicBool::new(false);
@@ -3010,57 +3062,6 @@ impl Workspace {
             .workbook()
             .map(|workbook| InternalClip::copy(&workbook, sheet, range, shape, cut, &never));
         self.finish_copy(outcome, sheet, &marquee, cx);
-    }
-
-    fn copy_in_background(
-        &mut self,
-        range: Range,
-        marquee: Vec<Range>,
-        shape: CopyShape,
-        cut: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(document) = self.documents.active() else {
-            return;
-        };
-        let Some(shared) = document.begin_read() else {
-            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-            return;
-        };
-        let sheet = document.sheet;
-        let Some(started) = self.copy_stamp() else {
-            return;
-        };
-        let cancel = self.running_copy.cancel();
-        self.start_long_job(LongJob::Calculating, cx);
-        cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_executor()
-                .spawn(async move {
-                    let workbook = document::read_shared(&shared);
-                    InternalClip::copy(&workbook, sheet, range, shape, cut, &cancel)
-                })
-                .await;
-            let update = this.update(cx, |this, cx| {
-                this.end_long_job(LongJob::Calculating, cx);
-                if copy_still_current(started, this.copy_stamp()) {
-                    this.finish_copy(Some(outcome), sheet, &marquee, cx);
-                }
-            });
-            if let Err(error) = update {
-                tracing::debug!(%error, "workspace closed during a copy");
-            }
-        })
-        .detach();
-    }
-
-    fn copy_stamp(&self) -> Option<CopyStamp> {
-        let document = self.documents.active()?;
-        Some(CopyStamp {
-            request: self.running_copy.request(),
-            document: document.id,
-            generation: document.generation(),
-        })
     }
 
     // The frames are drawn only on the sheet copied from: a switch while a copy runs keeps
@@ -3120,6 +3121,9 @@ impl Workspace {
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paste_waits(waiting_paste::PasteCommand::Paste, window, cx) {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
@@ -3297,6 +3301,9 @@ impl Workspace {
     // Excel's Paste Values: the values shown in the copied cells, without formulas or
     // formats; works for copies from Zenkai and from other programs alike.
     fn paste_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paste_waits(waiting_paste::PasteCommand::Values, window, cx) {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
@@ -3407,9 +3414,11 @@ impl Workspace {
             return;
         };
         document.sheet = sheet;
+        self.drop_waiting_paste(cx);
         self.tab_color = None;
         self.unhide = None;
         self.move_copy = None;
+        self.drop_paste_special_windows();
         self.duplicates = remove_duplicates::Duplicates::Idle;
         self.reset_text_columns();
         self.reset_goal_seek(window, cx);
@@ -4398,6 +4407,7 @@ impl Workspace {
             LongJob::Saving => t!("busy.saving"),
             LongJob::SplittingColumns => t!("busy.splitting_columns"),
             LongJob::Calculating => t!("busy.calculating"),
+            LongJob::Copying => t!("busy.copying"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
             LongJob::PastingSpecial => self.paste_special_busy_label(),
             LongJob::CondFmt => t!("busy.condfmt"),
@@ -4599,23 +4609,19 @@ impl Workspace {
                 .child(t!("whats_new.name"))
                 .child(t!("status.read_only"));
         }
-        match self.stats.filter(|_| self.documents.active().is_some()) {
-            Some(stats) if stats.count > 1 => {
-                let chosen = &cx.global::<AgentConfig>().settings().general.status_summary;
-                for item in chosen.items() {
-                    if let Some(value) = stats.value(*item) {
-                        right = right.child(format!(
-                            "{}: {}",
-                            summary_label(*item),
-                            format_number(value)
-                        ));
-                    }
+        if let Some(stats) = self.stats.filter(|stats| stats.count > 1)
+            && self.documents.active().is_some()
+        {
+            let chosen = &cx.global::<AgentConfig>().settings().general.status_summary;
+            for item in chosen.items() {
+                if let Some(value) = stats.value(*item) {
+                    right = right.child(format!(
+                        "{}: {}",
+                        summary_label(*item),
+                        format_number(value)
+                    ));
                 }
             }
-            None if self.documents.active().is_some() => {
-                right = right.child(t!("status.selection_too_large"))
-            }
-            _ => {}
         }
         // Modes that change what the sheet shows or allows are named, never only implied.
         if self.show_formulas {
@@ -4884,6 +4890,7 @@ impl Render for Workspace {
         let root = Self::with_goal_seek_actions(root, cx);
         let root = Self::with_fill_series_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
+        let root = Self::with_waiting_paste_actions(root, cx);
         let root = Self::with_find_actions(root, cx);
         let theme = cx.theme();
         root.relative()
@@ -4982,10 +4989,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &Copy, window, cx| {
                 if !this.forward_to_pdf(window, cx, |view, _, cx| view.copy_selection(cx)) {
-                    this.copy(false, cx);
+                    this.copy(false, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Cut, _, cx| this.copy(true, cx)))
+            .on_action(cx.listener(|this, _: &Cut, window, cx| this.copy(true, window, cx)))
             .on_action(cx.listener(|this, _: &Paste, window, cx| this.paste(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleBold, window, cx| {
                 this.toggle_flag(|s| s.bold, StyleChange::Bold, window, cx)

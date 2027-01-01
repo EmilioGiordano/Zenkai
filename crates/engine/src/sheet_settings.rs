@@ -22,13 +22,16 @@ use crate::carried_moves::{
 };
 use crate::column_units;
 use crate::data_validations::{ChangedElement, SheetChange, SheetChangeHistory, SheetEdit};
+use crate::error::EngineError;
 use crate::external_links::CarriedLinks;
 use crate::file::Unsupported;
 use crate::kept_beside::Weight;
 use crate::model::HistoryStep;
+use crate::row_moves::RowMoves;
 use crate::saved::Remains;
 use crate::sheet_elements::{
-    ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML, holder_after_rules,
+    CopiedAround, ElementBudget, Elements, Followed, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML,
+    holder_after_rules,
 };
 use crate::sheet_zoom::zoom_of;
 use crate::table_cells::{TablesAsCells, defined_tables};
@@ -1113,6 +1116,49 @@ impl Carried {
         self.deleted_tables_undone.clear();
         self.undeleted.clear();
         self.changes.redo_emptied();
+    }
+
+    // Whether the sheet keeps something on its cells that goes with them.
+    pub(crate) fn may_follow_rows(&self, sheet_id: u32) -> bool {
+        self.get(sheet_id)
+            .is_some_and(|settings| settings.elements.may_follow_rows())
+    }
+
+    pub(crate) fn following_rows(
+        &self,
+        sheet_id: u32,
+        moves: &RowMoves,
+        copied: CopiedAround,
+    ) -> Result<Option<Followed>, EngineError> {
+        match self.get(sheet_id) {
+            Some(settings) => settings.elements.following_rows(moves, copied),
+            None => Ok(None),
+        }
+    }
+
+    // The rows moved, in the step after the depth `model_depth`.
+    pub(crate) fn follow_rows(&mut self, sheet_id: u32, followed: Followed, model_depth: usize) {
+        let Some(settings) = self.sheets.get_mut(&sheet_id) else {
+            return;
+        };
+        let before = Taken {
+            elements: Some(settings.elements.follow_rows(followed)),
+            ..Taken::default()
+        };
+        self.taken.push(MoveTaken {
+            from: model_depth,
+            sheets: vec![(sheet_id, before)],
+            ..MoveTaken::default()
+        });
+    }
+
+    // Whether the step replayed to the depth `model_depth` moved what follows the rows.
+    pub(crate) fn rows_followed_by(&self, step: HistoryStep, model_depth: usize) -> bool {
+        let from = match step {
+            HistoryStep::Undo => Some(model_depth),
+            HistoryStep::Redo => model_depth.checked_sub(1),
+        };
+        from.is_some_and(|from| self.taken.of_step(step, from).is_some())
     }
 
     fn element_bytes_left(&self) -> usize {

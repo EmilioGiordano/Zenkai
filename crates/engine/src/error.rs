@@ -79,6 +79,12 @@ pub enum EngineError {
     StyleTooManyCells,
     #[error("the range has more cells than the 1,000,000 that can be sorted at once")]
     SortTooManyCells,
+    #[error("the notes of the sheet cannot be moved with their cells, so its rows were not moved")]
+    NotesCannotMove,
+    #[error("the links of the sheet cannot be moved with their cells, so its rows were not moved")]
+    LinksCannotMove,
+    #[error("the link over {0} cannot be split, so the rows were not moved")]
+    LinkWouldSplit(Range),
     #[error(transparent)]
     TextToColumns(#[from] crate::text_to_columns::SplitRefusal),
     #[error("the replacement cannot be written in this cell")]

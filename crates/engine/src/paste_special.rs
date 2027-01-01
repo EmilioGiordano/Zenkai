@@ -159,7 +159,7 @@ pub(crate) fn paste_special(
         sheet_name,
         parser,
     };
-    let whole = content == PasteContent::All && !transposed && blanks == Blanks::Paste;
+    let whole = tile.is_whole();
     let origins: Vec<CellPos> = (0..rows / block_rows)
         .flat_map(|down| {
             (0..cols / block_cols).map(move |across| {
@@ -177,22 +177,33 @@ pub(crate) fn paste_special(
             target.start.col.offset(i64::from(cols) - 1),
         ),
     );
-    let one_formula =
-        whole && origins.len() > 1 && copies_one_formula(book, sheet, copied, &source, pasted)?;
-    let written = written_cells(&source, &origins, pasted, &tile);
+    let one_formula = origins.len() > 1 && copies_one_formula(book, sheet, copied, &tile, pasted)?;
+    let written = if one_formula {
+        RangeSet::of([pasted])
+    } else {
+        written_cells(&source, &origins, pasted, &tile)
+    };
+    let mut paste_at = |book: &mut Workbook, at: CellPos| {
+        if whole {
+            book.paste(sheet, at, copied, false)
+        } else {
+            tile.paste(book, sheet, at)
+        }
+    };
     let mut paste_tiles = |book: &mut Workbook| {
         // All at once: each tile on its own would index the sheet's ignores again.
         book.forget_ignores(sheet, &written);
         if one_formula {
-            return paste_one_formula(book, sheet, copied, pasted);
-        }
-        origins.iter().try_for_each(|at| {
-            if whole {
-                book.paste(sheet, *at, copied, false)
+            let format = if content == PasteContent::Formulas {
+                FilledFormat::Kept
             } else {
-                tile.paste(book, sheet, *at)
-            }
-        })
+                FilledFormat::OfSource
+            };
+            return paste_one_formula(book, sheet, pasted, format, |book| {
+                paste_at(book, pasted.start)
+            });
+        }
+        origins.iter().try_for_each(|at| paste_at(book, *at))
     };
     // Skip blanks pastes one IronCalc undo step per cell, so even a single tile is grouped.
     match origins.as_slice() {
@@ -204,36 +215,42 @@ pub(crate) fn paste_special(
 
 // Whether `copied` is one cell with a formula that every cell of `target` can share. What a
 // paste adds or refuses cell by cell is left to the tiles: conditional formats, the rows a
-// filter hides, arrays, and the texts of the Text format.
+// filter hides, arrays, the texts of the Text format and the quote prefix a formula read from
+// a file can have.
 fn copies_one_formula(
     book: &mut Workbook,
     sheet: SheetId,
     copied: &Copied,
-    source: &Source,
+    tile: &Tile<'_>,
     target: Range,
 ) -> Result<bool, EngineError> {
-    let (first_row, first_col, last_row, last_col) = source.range;
+    if tile.transposed || tile.content == PasteContent::Formats {
+        return Ok(false);
+    }
+    let (first_row, first_col, last_row, last_col) = tile.source.range;
     let ([cell], true) = (
-        source.cells.as_slice(),
+        tile.source.cells.as_slice(),
         (first_row, first_col) == (last_row, last_col),
     ) else {
         return Ok(false);
     };
-    let has_no_rules = copied
-        .payload
-        .get("conditional_formats")
-        .and_then(Value::as_array)
-        .is_some_and(Vec::is_empty);
-    let is_text = cell
-        .fields
-        .get("style")
-        .and_then(|style| style.get("num_fmt"))
-        .is_none_or(|code| code == "@");
+    let brings_rules = tile.is_whole()
+        && !copied
+            .payload
+            .get("conditional_formats")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty);
+    let style = |field: &str| cell.fields.get("style").and_then(|style| style.get(field));
+    let has_own_way = if tile.content == PasteContent::Formulas {
+        style("quote_prefix").and_then(Value::as_bool) != Some(false)
+    } else {
+        style("num_fmt").is_none_or(|code| code == "@")
+    };
     let is_literal = cell
         .fields
         .get("input")
         .is_some_and(|input| input.get("Literal").is_some());
-    if !has_no_rules || is_text || is_literal || book.check_paste_rows(sheet, target).is_err() {
+    if brings_rules || has_own_way || is_literal || book.check_paste_rows(sheet, target).is_err() {
         return Ok(false);
     }
     let Some(text) = cell.fields.get("text").and_then(Value::as_str) else {
@@ -255,13 +272,14 @@ fn copies_one_formula(
 fn paste_one_formula(
     book: &mut Workbook,
     sheet: SheetId,
-    copied: &Copied,
     target: Range,
+    format: FilledFormat,
+    paste_first: impl FnOnce(&mut Workbook) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     book.log_bookkeeping(sheet, target);
     book.evaluated_once(|book| {
-        book.paste(sheet, target.start, copied, false)?;
-        book.share_first_cell(sheet, target, FilledFormat::OfSource)
+        paste_first(book)?;
+        book.share_first_cell(sheet, target, format)
     })?;
     book.model
         .select_without_invalidation(|model| select(model, sheet, Range::single(target.end)))
@@ -299,6 +317,11 @@ fn written_cells(source: &Source, origins: &[CellPos], pasted: Range, tile: &Til
 }
 
 impl Tile<'_> {
+    // What the engine's own paste does, conditional formats included.
+    fn is_whole(&self) -> bool {
+        self.content == PasteContent::All && !self.transposed && !self.skip_blanks
+    }
+
     fn paste(
         &mut self,
         book: &mut Workbook,

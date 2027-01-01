@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use zenkai_xlsx_reader::{PackageLayout, SheetLink, SheetLinks};
+use zenkai_xlsx_reader::{LinkOwners, PackageLayout, SheetLink, SheetLinks};
 
 use crate::error::EngineError;
 use crate::file::Unsupported;
@@ -19,6 +19,7 @@ pub(crate) struct Held {
     book: BTreeSet<Unsupported>,
     // By position, as the file's worksheets.
     sheets: Vec<Owned>,
+    owners: LinkOwners,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -94,6 +95,15 @@ const LINKABLE: [Unsupported; 9] = [
     Unsupported::PrinterSettings,
 ];
 
+// Those whose parts nothing but a sheet can show.
+const SHOWN_BY_SHEETS: [Unsupported; 5] = [
+    Unsupported::Images,
+    Unsupported::Charts,
+    Unsupported::PivotTables,
+    Unsupported::Comments,
+    Unsupported::PrinterSettings,
+];
+
 // The drawing that shows the notes counts as an image, and beside the notes kept on their own
 // there is no other.
 const OF_NOTES: [Unsupported; 2] = [Unsupported::Comments, Unsupported::Images];
@@ -153,7 +163,16 @@ impl Held {
                 },
             })
             .collect();
-        Held { book, sheets }
+        // What a sheet with unknown links shows may be in parts no kind was found in.
+        let owners = match layout.sheet_links.contains(&SheetLinks::Unknown) {
+            true => LinkOwners::OthersToo,
+            false => layout.link_owners,
+        };
+        Held {
+            book,
+            sheets,
+            owners,
+        }
     }
 
     pub(crate) fn all(&self) -> BTreeSet<Unsupported> {
@@ -179,6 +198,7 @@ impl Held {
                     linked: BTreeSet::new(),
                 })
                 .collect(),
+            owners: LinkOwners::Worksheets,
         }
     }
 
@@ -187,6 +207,7 @@ impl Held {
         Held {
             book: self.book.clone(),
             sheets: arranged(&self.sheets, origins, Owned::default()),
+            owners: self.owners,
         }
     }
 
@@ -199,10 +220,25 @@ impl Held {
         self.book.contains(&kind)
     }
 
+    // Whether `kind` goes with the worksheets that held it, once none left does.
+    pub(crate) fn goes_with_sheets(&self, kind: Unsupported) -> bool {
+        match SHOWN_BY_SHEETS.contains(&kind) {
+            true => self.owners == LinkOwners::Worksheets,
+            false => !self.book.contains(&kind),
+        }
+    }
+
     pub(crate) fn has_element(&self, index: usize, kind: Unsupported) -> bool {
         self.sheets
             .get(index)
             .is_some_and(|owned| owned.elements.contains(&kind))
+    }
+
+    // The settings of a sheet found an element that the scan of its part could not tell.
+    pub(crate) fn element_found(&mut self, index: usize, kind: Unsupported) {
+        if let Some(owned) = self.sheets.get_mut(index) {
+            owned.elements.insert(kind);
+        }
     }
 
     pub(crate) fn linked(&self, index: usize) -> BTreeSet<Unsupported> {
@@ -276,6 +312,7 @@ mod tests {
             part_names: PartNames::Unique,
             names_place: NamesPlace::Found,
             sheet_links,
+            link_owners: LinkOwners::Worksheets,
             shared_formulas: Vec::new(),
             text_runs: Default::default(),
             refused_values: Vec::new(),

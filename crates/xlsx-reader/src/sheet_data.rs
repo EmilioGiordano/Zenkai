@@ -706,7 +706,7 @@ mod tests {
         let cells = scan(&rows).unwrap();
         let read = "a\nb\nc\nd\r\ne\n\nf";
         let strings: Vec<&str> = cells.strings.iter().map(|string| &*string.text).collect();
-        assert_eq!(strings, [format!("{read}_x000D_\n"), format!("{read}\r\n")]);
+        assert_eq!(strings, [format!("{read}\r\n")]);
     }
 
     #[test]
@@ -872,8 +872,8 @@ mod tests {
         let kept = [
             (
                 r#"<r><t>a </t></r><r><rPr><b val="1" /><rFont val="A:B"></rFont></rPr><t>b&amp;_x0041_</t></r><phoneticPr fontId="1"/>"#,
-                "a b&_x0041_",
-                r#"<r><t xml:space="preserve">a </t></r><r><rPr><b val="1"/><rFont val="A:B"></rFont></rPr><t>b&amp;_x005F_x0041_</t></r>"#,
+                "a b&A",
+                r#"<r><t xml:space="preserve">a </t></r><r><rPr><b val="1"/><rFont val="A:B"></rFont></rPr><t>b&amp;A</t></r>"#,
             ),
             (
                 r#"<r><rPr/><t/></r><r><rPr><i/></rPr><t>c</t></r>"#,

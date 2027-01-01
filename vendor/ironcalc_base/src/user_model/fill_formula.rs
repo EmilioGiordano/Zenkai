@@ -8,7 +8,7 @@ use crate::{
         },
         types::{Area, CellReferenceRC},
     },
-    formula_styles::FormulaStyles,
+    formula_styles::{FormulaStyles, UnquotedStyles},
     model::{Model, StoredFormula},
     types::{ArrayKind, Cell, FormulaValue},
     user_model::history::{Diff, FilledStyle, HeldCells},
@@ -272,6 +272,16 @@ impl UserModel<'_> {
         self.fill_formula_with(source, target, FilledStyle::Whole(style))
     }
 
+    /// [UserModel::fill_formula], but each cell keeps its own format, without the number
+    /// format it would take from the cells the formula reads. Only a quote prefix goes.
+    pub fn fill_formula_keeping_styles(
+        &mut self,
+        source: (i32, i32),
+        target: &Area,
+    ) -> Result<bool, String> {
+        self.fill_formula_with(source, target, FilledStyle::Kept)
+    }
+
     fn fill_formula_with(
         &mut self,
         source: (i32, i32),
@@ -413,18 +423,21 @@ impl UserModel<'_> {
     ) -> Result<HeldCells, String> {
         let sheet = target.sheet;
         let mut styles = FormulaStyles::new(&self.model, sheet, formula.index);
+        let mut unquoted = UnquotedStyles::default();
         let last_column = target.column + target.width - 1;
         let mut holding = Holding::new(target);
         for (row, column) in places(target) {
             let style = match style {
-                FilledStyle::Whole(style) => style,
-                FilledStyle::OfEachCell => match styles.style_at(&mut self.model, row, column) {
-                    Ok(style) => style,
-                    Err(error) => {
-                        self.take_back_fill(target, (row, column), holding)?;
-                        return Err(error);
-                    }
-                },
+                FilledStyle::Whole(style) => Ok(style),
+                FilledStyle::OfEachCell => styles.style_at(&mut self.model, row, column),
+                FilledStyle::Kept => unquoted.style_at(&mut self.model, sheet, row, column),
+            };
+            let style = match style {
+                Ok(style) => style,
+                Err(error) => {
+                    self.take_back_fill(target, (row, column), holding)?;
+                    return Err(error);
+                }
             };
             let old = self
                 .model

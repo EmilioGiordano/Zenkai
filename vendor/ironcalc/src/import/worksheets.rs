@@ -298,11 +298,15 @@ fn load_comments<R: Read + std::io::Seek>(
         .filter(|n| n.has_tag_name("commentList"))
         .collect::<Vec<Node>>();
     if comment_list.len() == 1 {
-        for comment in comment_list[0].children() {
+        for comment in comment_list[0]
+            .children()
+            .filter(|n| n.has_tag_name("comment"))
+        {
             let text = comment
                 .descendants()
                 .filter(|n| n.has_tag_name("t"))
                 .filter_map(|n| n.text())
+                .map(decode_xlsx_escapes)
                 .collect::<String>();
             let cell_ref = get_attribute(&comment, "ref")?.to_string();
             // TODO: Read author_name from the list of authors
@@ -1021,7 +1025,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                     .descendants()
                     .filter(|n| n.has_tag_name("t") && !is_phonetic_run_text(*n))
                     .filter_map(|n| n.text())
-                    .map(|s| s.to_string())
+                    .map(decode_xlsx_escapes)
                     .collect();
 
                 Some(InlineText {

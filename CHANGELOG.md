@@ -6,8 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Selection
+
+- The status bar shows the average, count, sum and the other totals of any selection: whole columns, rows and sheets of up to 1,048,576 rows, and several areas. Before, over 500,000 cells it showed none and said that the selection was too large. An edit, a copy, a save or a conditional format given while they are being made does not wait for them.
+  ([#1050](https://github.com/EmilioGiordano/Zenkai/issues/1050))
+
 ### Files and saving
 
+- A workbook whose notes are written one per line no longer opens read-only, and texts added to files made by other programs are saved where those programs read them.
+  ([#769](https://github.com/EmilioGiordano/Zenkai/issues/769))
+- Dashed, dotted and the other line styles of a border no longer become a thin line when the workbook is saved.
+  ([#1063](https://github.com/EmilioGiordano/Zenkai/issues/1063))
+- Saving with another file type no longer warns about charts, pictures or notes that were only on a sheet you deleted.
+  ([#640](https://github.com/EmilioGiordano/Zenkai/issues/640))
 - A text with a word in bold, or in another font or color, keeps it after an edit and a save, also in files that hold their texts in the cells, as openpyxl writes them, and when Zenkai writes the whole file. The same letters typed in another cell no longer take that font.
   ([#960](https://github.com/EmilioGiordano/Zenkai/issues/960)), ([#971](https://github.com/EmilioGiordano/Zenkai/issues/971))
 - Saving names the form controls, embedded objects and other sheet content it cannot keep, instead of dropping them with nothing said.
@@ -71,8 +82,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Editing
 
+- Paste Special closes when another sheet is shown, so it no longer pastes into a sheet it was not opened on.
+  ([#1007](https://github.com/EmilioGiordano/Zenkai/issues/1007))
+- Editing a cell with thousands of lines stays fast, and the line of the caret is always in view.
+  ([#609](https://github.com/EmilioGiordano/Zenkai/issues/609))
+- Paste Special with Formulas, or with Skip blanks, of one cell with a formula over many rows stores the formula once instead of writing every cell, so it takes less time and memory, as the plain paste already did.
+  ([#757](https://github.com/EmilioGiordano/Zenkai/issues/757))
 - While a large copy of several areas runs, the sheet keeps its frozen panes, sizes, hidden rows, merged cells and filter, and cells scrolled into view show at once. Before, they could vanish until the copy ended, and stay wrong after it. An edit made meanwhile ends the copy instead of waiting for it, and a filtered selection with too many separate areas to copy is refused without first listing them all.
   ([#347](https://github.com/EmilioGiordano/Zenkai/issues/347))
+- A large copy or cut of one area no longer stops the window. A paste pressed before a copy ends waits for it and pastes the new cells where it was pressed, instead of what the clipboard held before. When an edit cancels a copy, a message says so, and closing the app waits for the copy.
+  ([#346](https://github.com/EmilioGiordano/Zenkai/issues/346))
 - Text entered or a command given while a sheet is being moved or deleted no longer goes to another sheet, and neither does a change of an agent approved after its sheet moved.
   ([#969](https://github.com/EmilioGiordano/Zenkai/issues/969))
 - The visible cells of a whole column or row paste at any place, not only near the edge of the sheet.
@@ -106,6 +125,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas
 
+- MATCH, VLOOKUP and HLOOKUP with an exact match find the 0 when the value searched is blank or left out, as in Excel.
+  ([#632](https://github.com/EmilioGiordano/Zenkai/issues/632))
+- An `@` inside a function reads one cell or one value, as in Excel, and FORMULATEXT, ISFORMULA and ISREF follow the cell that LET or an `@` gives.
+  ([#592](https://github.com/EmilioGiordano/Zenkai/issues/592))
 - `VLOOKUP`, `HLOOKUP`, `LOOKUP` and `MATCH` with an approximate match give the row that Excel gives when the range has blanks, a header, errors or repeated values, as a whole column does. Many gave 0, the last row of the range or `#N/A`, and a save kept that value: calculate the workbooks that use them again and save them.
   ([#1089](https://github.com/EmilioGiordano/Zenkai/issues/1089))
 - LEFTB, RIGHTB, MIDB, FORMULATEXT, MUNIT, INFO, CELL and the field of DSUM and the other database functions answer every value of a range or a list.
@@ -130,6 +153,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Undo and redo
 
+- Undoing the insertion of several columns beside a very long formatted column gives back the memory their cells took. Before, Zenkai kept it until the workbook was closed.
+  ([#925](https://github.com/EmilioGiordano/Zenkai/issues/925))
 - Redo no longer stops with "Cannot fill the formula again" and part of the step done when an array formula such as SEQUENCE has taken back cells the step wrote a formula in, as could happen after Ctrl+Enter over several areas.
   ([#983](https://github.com/EmilioGiordano/Zenkai/issues/983))
 - A workbook with a very large undo history keeps all its steps after it rested in the background.
@@ -153,8 +178,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Sorting and filtering
 
+- Sorting and Remove Duplicates keep notes, threaded comments and links beside their records, and say so when a sheet's notes or links cannot be moved.
+  ([#1100](https://github.com/EmilioGiordano/Zenkai/issues/1100))
 - In Spanish, the list of a filter shows and searches dates with the month names the cells show, such as `ene` instead of `Jan`.
   ([#637](https://github.com/EmilioGiordano/Zenkai/issues/637))
+
+### Formatting
+
+- A border that a conditional format takes away is no longer drawn on screen.
+  ([#1082](https://github.com/EmilioGiordano/Zenkai/issues/1082))
+- Vertical text with line breaks shows each line in a column of its own, as Excel does.
+  ([#609](https://github.com/EmilioGiordano/Zenkai/issues/609))
 
 ## [0.1.5]
 
