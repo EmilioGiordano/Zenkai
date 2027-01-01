@@ -295,6 +295,7 @@ impl Workspace {
         let copied_zooms = document.zooms().all();
         let edits = document.edit_count();
         let generation = document.generation();
+        let copy = target.clone();
         self.start_long_job(LongJob::Autosaving, cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -319,6 +320,13 @@ impl Workspace {
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
                 this.end_long_job(LongJob::Autosaving, cx);
+                // Closed meanwhile without saving, which removed the copy before this one came.
+                if this.documents.entry(id).is_none() {
+                    cx.background_executor()
+                        .spawn(async move { recovery::remove_with_lock(&copy) })
+                        .detach();
+                    return;
+                }
                 let Some(document) = this.documents.get_mut(id) else {
                     return;
                 };
