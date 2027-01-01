@@ -113,44 +113,58 @@ pub(super) struct LoadedRules {
     pub(super) cut: bool,
 }
 
+// What is no number may be a formula, and is kept as the file has it with the type it came with.
+fn number_or_formula(value: &str, number: fn(f64) -> Cfvo, formula_type: CfvoFormulaType) -> Cfvo {
+    match value.trim().parse::<f64>() {
+        Ok(parsed) if parsed.is_finite() => number(parsed),
+        _ => Cfvo::Formula(formula_type, value.to_string()),
+    }
+}
+
+fn threshold(name: &str, value: &str) -> Option<Cfvo> {
+    match name {
+        "min" => Some(Cfvo::Min),
+        "max" => Some(Cfvo::Max),
+        "num" => Some(number_or_formula(
+            value,
+            Cfvo::Number,
+            CfvoFormulaType::Number,
+        )),
+        "percent" => Some(number_or_formula(
+            value,
+            Cfvo::Percent,
+            CfvoFormulaType::Percent,
+        )),
+        "percentile" => Some(number_or_formula(
+            value,
+            Cfvo::Percentile,
+            CfvoFormulaType::Percentile,
+        )),
+        "formula" => Some(Cfvo::Formula(CfvoFormulaType::Formula, value.to_string())),
+        _ => None,
+    }
+}
+
 fn parse_cfvo(node: Node) -> Result<Cfvo, XlsxError> {
-    let val = node.attribute("val").unwrap_or("0");
+    let value = node.attribute("val").unwrap_or("0");
     match node.attribute("type").unwrap_or("num") {
-        "min" => Ok(Cfvo::Min),
-        "max" => Ok(Cfvo::Max),
-        "num" => Ok(Cfvo::Number(val.parse::<f64>().unwrap_or(0.0))),
-        "percent" => Ok(Cfvo::Percent(val.parse::<f64>().unwrap_or(0.0))),
-        "percentile" => Ok(Cfvo::Percentile(val.parse::<f64>().unwrap_or(0.0))),
-        "formula" => Ok(Cfvo::Formula(CfvoFormulaType::Formula, val.to_string())),
         // autoMin/autoMax are Excel 2010+ extensions; treat as Min/Max
         "autoMin" => Ok(Cfvo::Min),
         "autoMax" => Ok(Cfvo::Max),
-        other => Err(XlsxError::Xml(format!("Unknown cfvo type: {other}"))),
+        name => threshold(name, value)
+            .ok_or_else(|| XlsxError::Xml(format!("Unknown cfvo type: {name}"))),
     }
 }
 
 /// Parses an x14-namespace cfvo node where autoMin/autoMax map to `None`
 /// (automatic axis) and the value lives in a child `<xm:f>` element.
 fn parse_cfvo_x14(node: Node) -> Option<Cfvo> {
-    let cfvo_type = node.attribute("type").unwrap_or("num");
-    // autoMin / autoMax → None signals "use automatic axis"
-    if cfvo_type == "autoMin" || cfvo_type == "autoMax" {
-        return None;
-    }
-    let val = node
+    let value = node
         .children()
         .find(|n| n.has_tag_name("f"))
         .and_then(|n| n.text())
         .unwrap_or("0");
-    match cfvo_type {
-        "min" => Some(Cfvo::Min),
-        "max" => Some(Cfvo::Max),
-        "num" => Some(Cfvo::Number(val.parse::<f64>().unwrap_or(0.0))),
-        "percent" => Some(Cfvo::Percent(val.parse::<f64>().unwrap_or(0.0))),
-        "percentile" => Some(Cfvo::Percentile(val.parse::<f64>().unwrap_or(0.0))),
-        "formula" => Some(Cfvo::Formula(CfvoFormulaType::Formula, val.to_string())),
-        _ => None,
-    }
+    threshold(node.attribute("type").unwrap_or("num"), value)
 }
 
 /// Extended data bar properties from the x14:dataBar section.
