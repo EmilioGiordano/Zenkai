@@ -549,7 +549,7 @@ impl Workbook {
         let mut written = Vec::new();
         for area in areas {
             let skipped = self.skipped_rows(sheet, *area)?;
-            let parts = lines_around(vec![(None, *area)], &skipped);
+            let parts = lines_around(vec![((), *area)], &skipped);
             written.extend(parts.into_iter().map(|(_, part)| part));
         }
         Ok(written)
@@ -840,19 +840,26 @@ impl Workbook {
         if filter.data_rows().is_empty() {
             return Ok(());
         }
-        let sorted = Range::new(
+        let data_rows = Range::new(
             CellPos::new(
                 row_index(filter.first_row + 1),
                 col_index(filter.first_column),
             ),
             CellPos::new(row_index(filter.last_row), col_index(filter.last_column)),
         );
-        let (visible, skipped) = self.shown_and_hidden_rows(sheet, sorted)?;
+        let (mut visible, skipped) = self.shown_and_hidden_rows(sheet, data_rows)?;
         if visible.is_empty() {
             return Ok(());
         }
-        self.check_sort_range(sheet, sorted)?;
-        let moved = self.sorted_moves(sheet, sorted, &visible, col, descending)?;
+        let sorted = self.sorted_range(sheet, data_rows, col)?;
+        let moved = match sorted {
+            Some(range) => {
+                visible.retain(|row| *row <= range.end.row);
+                self.sorted_moves(sheet, range, &visible, col, descending)?
+                    .map(|moves| (range, moves))
+            }
+            None => None,
+        };
         let mut remembered = filter.clone();
         remembered.sort_state = Some(SortState {
             first_row: filter.first_row + 1,
@@ -871,8 +878,8 @@ impl Workbook {
             extensions: String::new(),
         });
         self.as_one_undo_step(|book| {
-            if let Some(moves) = moved {
-                book.apply_row_moves(sheet, sorted, &moves, &skipped)?;
+            if let Some((range, moves)) = moved {
+                book.apply_row_moves(sheet, range, &moves, &skipped)?;
             }
             book.model
                 .edit_keeping_cells(|model| model.set_auto_filter(sheet.0, Some(remembered)))
@@ -883,10 +890,10 @@ impl Workbook {
 
 // Each fill line cut around `skipped` rows (0-based), so a fill touches only the rows
 // left.
-pub(crate) fn lines_around(
-    lines: Vec<(Option<CellPos>, Range)>,
+pub(crate) fn lines_around<Source: Copy>(
+    lines: Vec<(Source, Range)>,
     skipped: &HashSet<u32>,
-) -> Vec<(Option<CellPos>, Range)> {
+) -> Vec<(Source, Range)> {
     if skipped.is_empty() {
         return lines;
     }

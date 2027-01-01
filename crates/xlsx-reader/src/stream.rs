@@ -33,6 +33,8 @@ const CHECKED_ELEMENTS: [&[u8]; 20] = [
     b"slicerList",
     b"timelineRefs",
     b"workbookProtection",
+    // Every workbook part has it: what a save loses there can be an extension of any name.
+    b"sheets",
     PHONETIC_RUN,
 ];
 

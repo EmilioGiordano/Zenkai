@@ -802,6 +802,15 @@ impl HeapBytes for Diff {
                 style: _,
                 old_cells,
             } => old_cells.heap_bytes(),
+            Diff::RepeatFormulas {
+                sheet: _,
+                column: _,
+                source_row: _,
+                source_height: _,
+                row: _,
+                height: _,
+                old_cells,
+            } => old_cells.heap_bytes(),
             Diff::SetArrayValue {
                 sheet: _,
                 row: _,
