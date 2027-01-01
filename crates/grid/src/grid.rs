@@ -3579,14 +3579,14 @@ mod tests {
     #[test]
     fn active_description_combines_formula_and_note() {
         let empty = gpui_kit::SharedString::default();
-        let formula: gpui_kit::SharedString = "=A1+1".to_string().into();
-        let note: gpui_kit::SharedString = "Note: Check total".to_string().into();
+        let formula: gpui_kit::SharedString = "=SUM(A1:A5)+SUM(B1:B5)+1".to_string().into();
+        let note: gpui_kit::SharedString = "Note: Check the total of the month".to_string().into();
         assert_eq!(active_description(&empty, &empty).as_ref(), "");
         let formula_only = active_description(&formula, &empty);
-        assert_eq!(formula_only.as_ref(), "=A1+1");
+        assert_eq!(formula_only.as_ref(), "=SUM(A1:A5)+SUM(B1:B5)+1");
         assert_eq!(formula_only.as_ptr(), formula.as_ptr());
         let note_only = active_description(&empty, &note);
-        assert_eq!(note_only.as_ref(), "Note: Check total");
+        assert_eq!(note_only.as_ref(), "Note: Check the total of the month");
         assert_eq!(note_only.as_ptr(), note.as_ptr());
         let sum: gpui_kit::SharedString = "=SUM(A1:A5)".into();
         let authored: gpui_kit::SharedString = "Note by Marta: Check total".into();

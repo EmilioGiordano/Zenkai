@@ -161,13 +161,19 @@ fn note_at_pointer_skips_hidden_lines_and_caches_active_description(cx: &mut Tes
             grid.note_at_pointer(cell_center(grid, "A3")),
             Some(pos("A3"))
         );
-        let note: SharedString = "Note: Check".to_string().into();
+        let note: SharedString = "Note: Check the total of the month".to_string().into();
         grid.set_active_note_description(note.clone(), cx);
-        assert_eq!(grid.active_description().as_ref(), "Note: Check");
+        assert_eq!(
+            grid.active_description().as_ref(),
+            "Note: Check the total of the month"
+        );
         assert_eq!(grid.active_description().as_ptr(), note.as_ptr());
 
         grid.set_active_formula("=A1*2".into());
-        assert_eq!(grid.active_description().as_ref(), "=A1*2, Note: Check");
+        assert_eq!(
+            grid.active_description().as_ref(),
+            "=A1*2, Note: Check the total of the month"
+        );
 
         grid.set_active_note_description(SharedString::default(), cx);
         assert_eq!(grid.active_description().as_ref(), "=A1*2");
