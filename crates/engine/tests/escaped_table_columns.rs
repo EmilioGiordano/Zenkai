@@ -21,15 +21,59 @@ fn at(text: &str) -> CellPos {
     CellPos::parse_a1(text).unwrap()
 }
 
-// Ventas over A1:C4, with 2, 3 and 4 below `header` and their double in Twice, which the table
-// calculates. E1 sums them. The table part holds the name of the column as `escaped`.
-fn write(path: &Path, header: &str, escaped: &str) {
+// How a file writes the second header of its table in each place.
+struct Written {
+    header: &'static str,
+    in_cell: &'static str,
+    in_part: &'static str,
+    in_formulas: &'static str,
+}
+
+const LINE_BREAK: Written = Written {
+    header: "a\nb",
+    in_cell: "a\nb",
+    in_part: "a_x000a_b",
+    in_formulas: "a\nb",
+};
+
+const ALL: [Written; 5] = [
+    LINE_BREAK,
+    Written {
+        in_part: "a_x000A_b",
+        ..LINE_BREAK
+    },
+    Written {
+        in_part: "a&#10;b",
+        ..LINE_BREAK
+    },
+    Written {
+        in_formulas: "a_x000a_b",
+        ..LINE_BREAK
+    },
+    // The text of an escape, which is escaped itself.
+    Written {
+        header: "a_x000a_b",
+        in_cell: "a_x005F_x000a_b",
+        in_part: "a_x005F_x000a_b",
+        in_formulas: "a_x005F_x000a_b",
+    },
+];
+
+impl Written {
+    fn case(&self) -> String {
+        format!("{} {}", self.in_part, self.in_formulas)
+    }
+}
+
+// Ventas over A1:C4, with 2, 3 and 4 in the second column and its double in Twice, which the
+// table calculates. E1 and the name `sold` sum the second column, and E2 reads the name.
+fn write(path: &Path, written: &Written) {
     let mut source = Source::new();
     let data = source.add_worksheet();
-    let twice = || Formula::new(format!("=Ventas[[#This Row],[{header}]]*2"));
+    let twice = || Formula::new("=Ventas[[#This Row],[Qty]]*2");
     let columns = [
         TableColumn::new().set_header("Name"),
-        TableColumn::new().set_header(header),
+        TableColumn::new().set_header("Qty"),
         TableColumn::new().set_header("Twice").set_formula(twice()),
     ];
     let table = Table::new().set_name("Ventas").set_columns(&columns);
@@ -40,30 +84,32 @@ fn write(path: &Path, header: &str, escaped: &str) {
         data.write_formula(row, 2, twice().set_result(double))
             .unwrap();
     }
-    let sum = Formula::new(format!("=SUM(Ventas[{header}])")).set_result("9");
+    let sum = Formula::new("=SUM(Ventas[Qty])").set_result("9");
     data.write_formula(0, 4, sum).unwrap();
+    data.write_formula(1, 4, Formula::new("=SUM(sold)").set_result("9"))
+        .unwrap();
+    source.define_name("sold", "=Ventas[Qty]").unwrap();
     source.save(path).unwrap();
-    name_second_column(path, escaped);
+    name_second_column(path, written);
 }
 
-fn name_second_column(path: &Path, escaped: &str) {
+fn name_second_column(path: &Path, written: &Written) {
     let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
     let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).unwrap();
         let name = entry.name().to_string();
-        let mut body = Vec::new();
-        entry.read_to_end(&mut body).unwrap();
-        if name == TABLE_PART {
-            let xml = String::from_utf8(body).unwrap();
-            let (before, rest) = xml.split_once(r#"id="2" name=""#).unwrap();
-            let (_, after) = rest.split_once('"').unwrap();
-            body = format!(r#"{before}id="2" name="{escaped}"{after}"#).into_bytes();
-        }
+        let mut xml = String::new();
+        entry.read_to_string(&mut xml).unwrap();
+        let xml = xml
+            .replace(r#"name="Qty""#, &format!(r#"name="{}""#, written.in_part))
+            .replace("[Qty]", &format!("[{}]", written.in_formulas))
+            .replace("<t>Qty</t>", &format!("<t>{}</t>", written.in_cell));
+        assert!(!xml.contains("Qty"), "{name}: {xml}");
         writer
             .start_file(name, zip::write::FileOptions::default())
             .unwrap();
-        writer.write_all(&body).unwrap();
+        writer.write_all(xml.as_bytes()).unwrap();
     }
     writer.finish().unwrap();
 }
@@ -91,82 +137,91 @@ fn shown(book: &Workbook, cell: &str) -> String {
     book.cell(DATA, at(cell)).text
 }
 
-// Each header with how the table part writes it.
-const NAMES: [(&str, &str); 4] = [
-    ("a\nb", "a_x000a_b"),
-    ("a\nb", "a_x000A_b"),
-    ("a\nb", "a&#10;b"),
-    ("a_x000a_b", "a_x005F_x000a_b"),
-];
-
 #[test]
-fn a_formula_follows_the_cells_of_a_column_with_a_line_break() {
+fn a_formula_follows_the_cells_of_a_column_with_an_escaped_name() {
     for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
-        for (header, escaped) in NAMES {
-            let case = format!("{escaped}, {reader:?}");
+        for written in &ALL {
+            let case = format!("{}, {reader:?}", written.case());
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("book.xlsx");
-            write(&path, header, escaped);
+            write(&path, written);
             let mut book = opened(&path, reader);
-            assert_eq!(shown(&book, "B1"), header, "{case}");
+            assert_eq!(shown(&book, "B1"), written.header, "{case}");
             book.set_input(DATA, at("B2"), "5").unwrap();
             assert_eq!(shown(&book, "C2"), "10", "{case}");
             assert_eq!(shown(&book, "E1"), "12", "{case}");
+            assert_eq!(shown(&book, "E2"), "12", "{case}");
         }
     }
 }
 
 #[test]
 fn an_edit_elsewhere_keeps_the_table_and_the_name_as_the_file_wrote_it() {
-    for (header, escaped) in NAMES {
+    for written in &ALL {
+        let case = written.case();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
-        write(&path, header, escaped);
+        write(&path, written);
         let mut book = opened(&path, XlsxReader::Fast);
         book.set_input(DATA, at("G9"), "7").unwrap();
-        assert_eq!(save(&book, &path), [], "{escaped}");
+        assert_eq!(save(&book, &path), [], "{case}");
         let table = table_part(&path);
-        assert!(table.contains(&format!(r#"name="{escaped}""#)), "{table}");
+        let name = format!(r#"name="{}""#, written.in_part);
+        assert!(table.contains(&name), "{case}: {table}");
 
         let mut again = opened(&path, XlsxReader::Fast);
         again.set_input(DATA, at("B2"), "5").unwrap();
-        assert_eq!(shown(&again, "E1"), "12", "{escaped}");
-        assert_eq!(save(&again, &path), [], "{escaped}");
+        for (cell, text) in [("C2", "10"), ("E1", "12"), ("E2", "12")] {
+            assert_eq!(shown(&again, cell), text, "{case}, {cell}");
+        }
+        assert_eq!(save(&again, &path), [], "{case}");
     }
 }
 
 #[test]
-fn a_new_text_names_a_column_that_had_a_line_break_and_undo_gives_it_back() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("book.xlsx");
-    write(&path, "a\nb", "a_x000a_b");
-    let mut book = opened(&path, XlsxReader::Fast);
-    book.set_input(DATA, at("B1"), "Amount").unwrap();
-    assert_eq!(book.input(DATA, at("E1")), "=SUM(Ventas[Amount])");
-    assert_eq!(save(&book, &path), []);
-    let table = table_part(&path);
-    assert!(table.contains(r#"name="Amount""#), "{table}");
-    assert!(table.contains("[Amount]]*2"), "{table}");
+fn a_new_text_names_the_column_and_undo_gives_the_old_name_back() {
+    for written in &ALL {
+        let case = written.case();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        write(&path, written);
+        let mut book = opened(&path, XlsxReader::Fast);
+        book.set_input(DATA, at("B1"), "Amount").unwrap();
+        assert_eq!(book.input(DATA, at("E1")), "=SUM(Ventas[Amount])", "{case}");
+        assert_eq!(save(&book, &path), [], "{case}");
+        let table = table_part(&path);
+        assert!(table.contains(r#"name="Amount""#), "{case}: {table}");
+        assert!(table.contains("[Amount]]*2"), "{case}: {table}");
+        let mut again = opened(&path, XlsxReader::Fast);
+        again.set_input(DATA, at("B2"), "5").unwrap();
+        assert_eq!(shown(&again, "E2"), "12", "{case}");
 
-    book.undo().unwrap();
-    assert_eq!(shown(&book, "B1"), "a\nb");
-    assert_eq!(save(&book, &path), []);
-    let table = table_part(&path);
-    assert!(table.contains(r#"name="a_x000a_b""#), "{table}");
+        book.undo().unwrap();
+        assert_eq!(shown(&book, "B1"), written.header, "{case}");
+        assert_eq!(save(&book, &path), [], "{case}");
+        let table = table_part(&path);
+        let name = format!(r#"name="{}""#, written.in_part);
+        assert!(table.contains(&name), "{case}: {table}");
+    }
 }
 
 #[test]
-fn a_column_inserted_beside_one_with_a_line_break_keeps_its_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("book.xlsx");
-    write(&path, "a\nb", "a_x000a_b");
-    let mut book = opened(&path, XlsxReader::Fast);
-    book.insert_columns(DATA, at("B1").col, 1).unwrap();
-    assert_eq!(shown(&book, "C1"), "a\nb");
-    assert_eq!(save(&book, &path), []);
-    let table = table_part(&path);
-    assert!(table.contains(r#"name="a_x000a_b""#), "{table}");
-    let mut again = opened(&path, XlsxReader::Fast);
-    again.set_input(DATA, at("C2"), "5").unwrap();
-    assert_eq!(shown(&again, "D2"), "10");
+fn a_column_inserted_beside_one_with_an_escaped_name_keeps_it() {
+    for written in &ALL {
+        let case = written.case();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        write(&path, written);
+        let mut book = opened(&path, XlsxReader::Fast);
+        book.insert_columns(DATA, at("B1").col, 1).unwrap();
+        assert_eq!(shown(&book, "C1"), written.header, "{case}");
+        assert_eq!(save(&book, &path), [], "{case}");
+        let table = table_part(&path);
+        let name = format!(r#"name="{}""#, written.in_part);
+        assert!(table.contains(&name), "{case}: {table}");
+        let mut again = opened(&path, XlsxReader::Fast);
+        again.set_input(DATA, at("C2"), "5").unwrap();
+        assert_eq!(shown(&again, "D2"), "10", "{case}");
+        assert_eq!(shown(&again, "F2"), "12", "{case}");
+    }
 }
