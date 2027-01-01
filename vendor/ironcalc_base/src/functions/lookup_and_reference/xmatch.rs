@@ -153,7 +153,7 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
 
-        let lookup_value = self.evaluate_lookup_value(&args[0], cell);
+        let lookup_value = self.evaluate_sought_value(&args[0], cell);
         if lookup_value.is_error() {
             return lookup_value;
         }
@@ -309,14 +309,8 @@ impl<'a> Model<'a> {
                 } else {
                     SearchFrom::Last
                 };
-                let found = match match_mode {
-                    MatchMode::ExactMatchSmaller | MatchMode::ExactMatchLarger => {
-                        let is_larger = match_mode == MatchMode::ExactMatchLarger;
-                        neighbour_in_whole(lookup_value, array, found, whole, from, is_larger)
-                    }
-                    MatchMode::Exact | MatchMode::Wildcard | MatchMode::Regex => found,
-                };
-                match found {
+                let is_larger = match_mode == MatchMode::ExactMatchLarger;
+                match neighbour_in_whole(lookup_value, array, found, whole, from, is_larger) {
                     Some(idx) => CalcResult::Number(idx as f64 + 1.0),
                     None => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
                 }

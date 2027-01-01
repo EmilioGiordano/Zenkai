@@ -30,7 +30,7 @@ use crate::fill_formats::{SourceFormat, WrittenLine, is_dollar_amount};
 use crate::fill_moments::Moments;
 use crate::fonts::underline_of;
 use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
-use crate::inputs_plan::{holds_cached_array, plan_inputs};
+use crate::inputs_plan::{holds_fixed_array, plan_inputs};
 use crate::model::{
     CachedModel, HistoryStep, content_cells_within, for_each_within, position, walk_within,
 };
@@ -49,7 +49,6 @@ use crate::shared_copies::FilledFormat;
 use crate::sheet_elements::{Followed, NotesShown, NotesState, Relationships};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
-use crate::sort_header::sort_has_header;
 use crate::table_headers::tables_on;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::trace::DirectDependents;
@@ -383,6 +382,8 @@ pub trait Engine: Send {
     fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> DirectDependents;
     fn unknown_functions(&self) -> &[String];
     fn unparsed_formulas(&self) -> usize;
+    // The rules of lowest priority, whose formats would take too much memory to show.
+    fn conditional_formatting_rules_left_out(&self) -> usize;
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos>;
     // The first `limit` filled cells inside `range`, by row; the rest of the sheet is not read.
     fn filled_cells_within(&self, sheet: SheetId, range: Range, limit: usize) -> Vec<CellPos>;
@@ -617,7 +618,7 @@ fn shows_automatic(points: f64, default_pixels: f32) -> bool {
 
 // A file can say anything: what is not a height is hidden, and what is too tall is the
 // tallest row.
-fn row_pixels(points: f64) -> f32 {
+pub(crate) fn row_pixels(points: f64) -> f32 {
     if !points.is_finite() || points <= 0.0 {
         return 0.0;
     }
@@ -1702,7 +1703,7 @@ impl Workbook {
             .worksheet(sheet.0)
             .map_err(|_| EngineError::UnknownSheet(sheet))?
             .sheet_data;
-        if holds_cached_array(sheet_data, range) {
+        if holds_fixed_array(sheet_data, range) {
             return Err(EngineError::ArrayCellsKept);
         }
         let moves = order
@@ -2963,7 +2964,8 @@ impl Engine for Workbook {
 
     fn set_input(&mut self, sheet: SheetId, pos: CellPos, text: &str) -> Result<(), EngineError> {
         self.naming_headers(sheet, &[Range::single(pos)], |book| {
-            book.enter_in_cell(sheet, pos, text)
+            book.enter_in_cell(sheet, pos, text)?;
+            book.formula_typed_over_header(sheet, pos)
         })
     }
 
@@ -3061,10 +3063,15 @@ impl Engine for Workbook {
         self.check_sort_range(sheet, range)?;
         let (rows, skipped) = self.shown_and_hidden_rows(sheet, range)?;
         let (data_rows, target) = match rows.split_first() {
-            Some((_, rest @ [first, ..])) if sort_has_header(self, sheet, range, &rows)? => (
-                rest,
-                Range::new(CellPos::new(*first, range.start.col), range.end),
-            ),
+            Some((top, rest @ [_, ..]))
+                if *top == range.start.row && self.sort_range_has_header(sheet, range)? =>
+            {
+                let below = RowIdx::clamped(i64::from(top.get()) + 1);
+                (
+                    rest,
+                    Range::new(CellPos::new(below, range.start.col), range.end),
+                )
+            }
             _ => (&rows[..], range),
         };
         let Some(moves) = self.sorted_moves(sheet, target, data_rows, key, descending)? else {
@@ -3237,6 +3244,7 @@ impl Engine for Workbook {
         if cut {
             self.log_content(SheetId(source_sheet), source);
         }
+        let brings_rules = !conditional_formats.is_empty();
         let write = |model: &mut UserModel<'static>| {
             if let Some(lines) = lines {
                 let first = (row_i32(lines.start.row), col_i32(lines.start.col));
@@ -3265,8 +3273,8 @@ impl Engine for Workbook {
             if copied.styled {
                 self.model.count_copy_edit();
             }
-            // The formats and sizes of the lines moved too.
-            if lines.is_some() {
+            // The formats and sizes of whole lines, and the rules over the cells, came too.
+            if lines.is_some() || brings_rules {
                 self.model.count_style_edit();
             }
             // Other cells' formulas that pointed into the cut range were rewritten too,
@@ -4420,6 +4428,10 @@ impl Engine for Workbook {
 
     fn unparsed_formulas(&self) -> usize {
         self.model.unparsed_formulas()
+    }
+
+    fn conditional_formatting_rules_left_out(&self) -> usize {
+        self.model.conditional_formatting_rules_left_out()
     }
 
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {

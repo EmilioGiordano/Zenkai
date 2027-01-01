@@ -30,6 +30,7 @@ pub(crate) struct Fixture<'a> {
     pub(crate) comments: &'a str,
     pub(crate) vml_cells: &'a [&'a str],
     pub(crate) threaded: Option<&'a str>,
+    pub(crate) persons: Option<&'a str>,
 }
 
 fn vml_shape(id: u32, a1: &str) -> String {
@@ -123,6 +124,18 @@ pub(crate) fn write_fixture(path: &Path, fixture: &Fixture<'_>) {
             existing_rels = Some(String::from_utf8(body).unwrap());
             continue;
         }
+        if fixture.persons.is_some() && name.eq_ignore_ascii_case("xl/_rels/workbook.xml.rels") {
+            let xml = String::from_utf8(body).unwrap().replacen(
+                "</Relationships>",
+                concat!(
+                    r#"<Relationship Id="rId99" "#,
+                    r#"Type="http://schemas.microsoft.com/office/2017/10/relationships/person" "#,
+                    r#"Target="persons/person.xml"/></Relationships>"#,
+                ),
+                1,
+            );
+            body = xml.into_bytes();
+        }
         if name == "xl/worksheets/sheet1.xml" {
             let mut xml = String::from_utf8(body).unwrap();
             if !xml.contains("xmlns:r=") {
@@ -205,6 +218,10 @@ pub(crate) fn write_fixture(path: &Path, fixture: &Fixture<'_>) {
         out.start_file("xl/threadedComments/threadedComment1.xml", options)
             .unwrap();
         out.write_all(threaded.as_bytes()).unwrap();
+    }
+    if let Some(persons) = fixture.persons {
+        out.start_file("xl/persons/person.xml", options).unwrap();
+        out.write_all(persons.as_bytes()).unwrap();
     }
     if fixture.with_header_picture {
         out.start_file("xl/drawings/vmlDrawing2.vml", options)

@@ -4,6 +4,7 @@ use std::sync::{Mutex, PoisonError};
 
 use bitcode::{Decode, Encode};
 
+use crate::cf_results::list_bytes;
 use crate::constants::LAST_ROW;
 use crate::types::Cell;
 
@@ -514,6 +515,21 @@ impl CellStore {
         self.row_count
     }
 
+    /// What the rows and their cells take, with the room they have to spare. It reads every row.
+    pub(crate) fn bytes(&self) -> usize {
+        let row_bytes = |row: &Row| {
+            list_bytes::<i32>(row.columns.capacity()) + list_bytes::<Cell>(row.cells.capacity())
+        };
+        let block_bytes = |block: &Block| {
+            list_bytes::<i32>(block.numbers.capacity())
+                + list_bytes::<Row>(block.rows.capacity())
+                + block.rows.iter().map(row_bytes).sum::<usize>()
+        };
+        list_bytes::<i32>(self.firsts.capacity())
+            + list_bytes::<Block>(self.blocks.capacity())
+            + self.blocks.iter().map(block_bytes).sum::<usize>()
+    }
+
     /// How many more cells the rows could take without growing. It reads every row.
     pub fn spare_cells(&self) -> usize {
         self.blocks
@@ -677,6 +693,20 @@ mod tests {
         assert_eq!(room_of(&store, 2), (1, 1));
         assert_eq!(store.get(1, 7), Some(&cell(8)));
         assert_eq!(store.get(2, 3), Some(&cell(1)));
+    }
+
+    #[test]
+    fn a_store_takes_what_its_cells_do_with_the_room_to_spare() {
+        let mut store = CellStore::new();
+        assert_eq!(store.bytes(), 0);
+        store.insert_row(1, (1..=6).map(|column| (column, cell(column))));
+        let full = store.bytes();
+        // Two blocks for the cells of a row, 36 bytes for each, and the row in its block.
+        assert!(full >= 6 * 36 + 32 + 52, "{full}");
+        store.insert_with_room(1, 7, cell(7), 10);
+        assert_eq!(store.bytes(), full + 10 * 36);
+        store.insert_with_room(1, 8, cell(8), 10);
+        assert_eq!(store.bytes(), full + 10 * 36);
     }
 
     // As a fill of many columns does, one column after another.

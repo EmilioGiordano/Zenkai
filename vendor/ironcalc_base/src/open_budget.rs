@@ -39,6 +39,10 @@ pub const SST_BYTES_PER_XML_BYTE: u64 = 2;
 
 pub const RAM_SHARE_PERCENT: u64 = 60;
 pub const FALLBACK_BUDGET_MB: u64 = 4096;
+// What the conditional formatting rules give may take this part of the budget whatever the file
+// keeps of it. The budget is a share of the memory, so a file that keeps almost all of it, as one
+// of long texts does, still has room to be shown with its colors.
+pub const LEAST_RULES_SHARE_PERCENT: u64 = 25;
 pub const BUDGET_VARIABLE: &str = "ZENKAI_MEMORY_BUDGET_MB";
 pub const BUDGET_REFUSAL_PREFIX: &str = "this file needs about ";
 // Start of the importer's two array-formula cap refusals, so the engine maps them as refusals.
@@ -201,6 +205,19 @@ pub fn check_open_budget(book: &Workbook) -> Result<(), String> {
     check_with_budget(book, production_budget_bytes())
 }
 
+/// What fits in `bytes` when it is charged at the 1.2x margin of every other cost.
+pub(crate) fn without_margin(bytes: u64) -> u64 {
+    bytes.saturating_mul(5) / 6
+}
+
+/// What the conditional formatting rules may take beside what the workbook keeps. The budget covers
+/// the peak of reading a file, about twice what its cells keep and more of its strings, so most of
+/// it is free again when the rules are evaluated.
+pub(crate) fn bytes_for_rules(budget_bytes: u64, kept_bytes: u64) -> u64 {
+    let least = budget_bytes / 100 * LEAST_RULES_SHARE_PERCENT;
+    without_margin(budget_bytes.saturating_sub(kept_bytes).max(least))
+}
+
 // The estimate and budget a workbook passed when its model was built, kept until its first
 // evaluation, which is the only one that can still refuse it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,15 +233,19 @@ impl OpenAllowance {
         Ok(OpenAllowance { cost, budget_bytes })
     }
 
+    // What the budget leaves once the workbook is charged, without the 1.2x margin.
+    fn left_bytes(self) -> u64 {
+        without_margin(self.budget_bytes.saturating_sub(needed_bytes(self.cost)))
+    }
+
     // Headroom buys text at the 1.2x margin; the text cells already hold used its share of
     // the formulas' allowance, so what is left plus what is held never exceeds the charge.
     fn result_text_bytes(self) -> u64 {
-        let headroom = self.budget_bytes.saturating_sub(needed_bytes(self.cost));
         self.cost
             .formulas
             .saturating_mul(TEXT_BYTES_PER_FORMULA)
             .saturating_sub(self.cost.result_text)
-            .saturating_add(headroom.saturating_mul(5) / 6)
+            .saturating_add(self.left_bytes())
     }
 
     // The evaluation stops at the first result past the budget, so all that is known of
@@ -374,6 +395,10 @@ impl Model<'_> {
 mod tests {
     use super::*;
     use crate::cell::CellValue;
+    use crate::cf_types::{CfRuleInput, ValueOperator};
+    use crate::expressions::utils::number_to_column;
+    use crate::kept_bytes::kept_by;
+    use crate::types::Dxf;
 
     const ROWS: i32 = 100;
     const TEXT_LEN: u64 = 1000;
@@ -443,6 +468,143 @@ mod tests {
             model.get_cell_value_by_index(0, 7, 1).unwrap(),
             CellValue::String(format!("{}7", "x".repeat(TEXT_LEN as usize)))
         );
+    }
+
+    // The same column beside another of numbers that every one of the rules formats.
+    fn long_text_book_with_rules(cached: bool, rules: usize) -> Workbook {
+        let book = long_text_book(cached);
+        let mut model = Model::from_workbook_within(book, "en", u64::MAX).unwrap();
+        for row in 1..=ROWS {
+            model.set_user_input(0, row, 2, "1".to_string()).unwrap();
+        }
+        let rule = CfRuleInput::CellIs {
+            operator: ValueOperator::GreaterThan,
+            formula: "0".to_string(),
+            formula2: None,
+            format: Dxf::default(),
+            stop_if_true: false,
+        };
+        for _ in 0..rules {
+            model
+                .add_conditional_formatting(0, &format!("B1:B{ROWS}"), rule.clone())
+                .unwrap();
+        }
+        model.workbook
+    }
+
+    // The budget is the least the rules fit in beside what the workbook keeps once evaluated.
+    fn assert_rules_take_what_is_left(book: &Workbook, what: &str) {
+        let mut model = Model::from_workbook_within(book.clone(), "en", u64::MAX).unwrap();
+        model.evaluate_opened().unwrap();
+        let rules = (model.cf_room.used() * 6).div_ceil(5);
+        let others = kept_by(&model.workbook).bytes;
+        assert!(3 * rules > others, "the rules take more than their least");
+        for (missing, left_out) in [(0, 0), (10, 1)] {
+            let budget = others + rules - missing;
+            let mut model = Model::from_workbook_within(book.clone(), "en", budget).unwrap();
+            model.evaluate_opened().unwrap();
+            assert_eq!(
+                model.conditional_formatting_rules_left_out(),
+                left_out,
+                "{what}, {missing} bytes missing"
+            );
+        }
+    }
+
+    #[test]
+    fn what_rules_give_takes_what_the_open_budget_leaves_after_the_result_text() {
+        for cached in [true, false] {
+            let book = long_text_book_with_rules(cached, 32);
+            assert_rules_take_what_is_left(&book, &format!("cached: {cached}"));
+        }
+    }
+
+    #[test]
+    fn what_rules_give_takes_what_the_open_budget_leaves_after_the_spilled_cells() {
+        let (book, _) = number_spills(4, 500);
+        let mut model = Model::from_workbook_within(book, "en", u64::MAX).unwrap();
+        for _ in 0..32 {
+            let rule = CfRuleInput::NotBlanks {
+                format: Dxf::default(),
+                stop_if_true: false,
+            };
+            model
+                .add_conditional_formatting(0, "A1:A500", rule)
+                .unwrap();
+        }
+        assert_rules_take_what_is_left(&model.workbook, "spills");
+    }
+
+    #[test]
+    fn a_file_that_fills_the_budget_keeps_its_rules_within_a_share_of_it() {
+        for cached in [true, false] {
+            for (rules, are_all_shown) in [(1, true), (8, false)] {
+                let book = long_text_book_with_rules(cached, rules);
+                let budget = match cached {
+                    true => needed_bytes(open_cost(&book)),
+                    false => fitting_budget(&book, results_text_bytes()),
+                };
+                let mut model = Model::from_workbook_within(book, "en", budget).unwrap();
+                model.evaluate_opened().unwrap();
+                model.evaluate();
+                let left_out = model.conditional_formatting_rules_left_out();
+                assert_eq!(left_out == 0, are_all_shown, "cached: {cached}");
+                assert!(left_out < rules, "cached: {cached}");
+                let share = without_margin(budget / 100 * LEAST_RULES_SHARE_PERCENT);
+                assert!(model.cf_room.used() <= share, "cached: {cached}");
+            }
+        }
+    }
+
+    // Rows of `columns` cells each, what `input` gives for every one of them, and a rule that
+    // formats the first `ruled` columns.
+    fn book_with_a_rule(columns: i32, ruled: i32, input: impl Fn(i32, i32) -> String) -> Workbook {
+        const MANY_ROWS: i32 = 2 * ROWS;
+        let mut model = Model::new_empty("budget", "en", "UTC", "en").unwrap();
+        for row in 1..=MANY_ROWS {
+            for column in 1..=columns {
+                model
+                    .set_user_input(0, row, column, input(row, column))
+                    .unwrap();
+            }
+        }
+        let last = number_to_column(ruled).unwrap();
+        let rule = CfRuleInput::NotBlanks {
+            format: Dxf::default(),
+            stop_if_true: false,
+        };
+        model
+            .add_conditional_formatting(0, &format!("A1:{last}{MANY_ROWS}"), rule)
+            .unwrap();
+        model.evaluate();
+        model.workbook
+    }
+
+    #[test]
+    fn rules_take_what_loading_a_file_that_fills_the_budget_gave_back() {
+        let numbers = book_with_a_rule(30, 3, |row, column| (row * column).to_string());
+        let texts = book_with_a_rule(4, 4, |row, column| format!("text {row} {column}"));
+        let formulas = book_with_a_rule(6, 2, |row, column| match column {
+            1 => row.to_string(),
+            _ => format!("=$A{row}*{column}"),
+        });
+        for (what, book) in [
+            ("numbers", numbers),
+            ("texts", texts),
+            ("formulas", formulas),
+        ] {
+            let budget = needed_bytes(open_cost(&book));
+            let kept = kept_by(&book).bytes;
+            let mut model = Model::from_workbook_within(book, "en", budget).unwrap();
+            for _ in 0..2 {
+                assert_eq!(model.conditional_formatting_rules_left_out(), 0, "{what}");
+                let used = model.cf_room.used();
+                let least = without_margin(budget / 100 * LEAST_RULES_SHARE_PERCENT);
+                assert!(used > least, "{what}: {used} within the least, {least}");
+                assert!(kept + used <= budget, "{what}: {kept} and {used}");
+                model.evaluate_opened().unwrap();
+            }
+        }
     }
 
     #[test]

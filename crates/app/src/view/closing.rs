@@ -7,6 +7,7 @@ use zenkai_types::WorkbookId;
 
 use super::{Severity, Workspace};
 use crate::close_prompt::{Departure, Next, Purpose, Settled};
+use crate::document::Document;
 use crate::entry::{Entry, LinkStatus};
 use crate::failure::save_failure;
 
@@ -42,7 +43,7 @@ impl Workspace {
         }
         self.switch_to(id, window, cx);
         if !is_link {
-            self.save_document(id, window, cx);
+            self.save_before_closing(id, window, cx);
             return;
         }
         let loading = matches!(
@@ -64,10 +65,23 @@ impl Workspace {
             return;
         }
         if self.documents.is_loaded(id) {
-            self.save_document(id, window, cx);
+            self.save_before_closing(id, window, cx);
         } else {
             self.save_ended(id, false, window, cx);
         }
+    }
+
+    // An earlier save left the other sheets of a CSV in the workbook; now they would be lost, so
+    // what the user accepted then is asked again.
+    fn save_before_closing(&mut self, id: WorkbookId, window: &mut Window, cx: &mut Context<Self>) {
+        let binding = self
+            .documents
+            .get_mut(id)
+            .and_then(|document| document.csv.as_mut());
+        if let Some(binding) = binding {
+            binding.accepted.sheets = false;
+        }
+        self.save_document(id, window, cx);
     }
 
     // Every exit of the save chain reports here, whether the workbook ended up saved or not.
@@ -140,7 +154,11 @@ impl Workspace {
         };
         match departure.purpose {
             Purpose::Tab(id) => self.finish_close(id, window, cx),
-            Purpose::App => self.run_close(departure.plan, window, cx),
+            Purpose::App => {
+                let edits_of = |id| self.documents.get(id).map(Document::edit_count);
+                let plan = departure.into_plan(edits_of);
+                self.run_close(plan, window, cx)
+            }
         }
     }
 

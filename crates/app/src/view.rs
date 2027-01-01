@@ -81,6 +81,12 @@ mod condfmt_preview;
 mod condfmt_render;
 mod csv_files;
 #[cfg(test)]
+mod csv_notes_paths;
+#[cfg(test)]
+mod csv_restart_paths;
+#[cfg(test)]
+mod csv_sheets_paths;
+#[cfg(test)]
 mod delete_sheet_paths;
 pub(crate) mod dialog_button;
 pub(crate) mod dialog_controls;
@@ -200,6 +206,9 @@ mod remove_duplicates_warning;
 mod rotation;
 #[cfg(test)]
 mod rotation_paths;
+mod rules_notice;
+#[cfg(test)]
+mod rules_notice_paths;
 mod save_flow;
 #[cfg(test)]
 mod save_session_paths;
@@ -212,6 +221,11 @@ mod sheet_layout_paths;
 #[cfg(test)]
 mod sheet_zoom_paths;
 mod size_dialog;
+#[cfg(test)]
+mod sort_hidden_paths;
+mod sort_warning;
+#[cfg(test)]
+mod sort_warning_paths;
 mod space_panel;
 #[cfg(test)]
 mod status_totals_paths;
@@ -335,6 +349,9 @@ mod line_edit;
 mod line_resize;
 #[cfg(test)]
 mod line_size_paths;
+mod macro_save;
+#[cfg(test)]
+mod macro_save_paths;
 mod main_window;
 mod panels;
 mod prompt;
@@ -383,6 +400,7 @@ use paste_special_dialog::PasteSpecialDialog;
 use search::SearchOverlay;
 use sidebar::SidebarState;
 use size_dialog::SizeDialog;
+use sort_warning::SelectionSort;
 use theme_picker::ThemePicker;
 use title_bar::PalettePlace;
 
@@ -818,7 +836,7 @@ impl Workspace {
             filter_bar: None,
             filter_list: None,
             filter_job: None,
-            note_card: note_card::NoteCardState::default(),
+            note_card: note_card::NoteCardState::new(cx),
             note_deletes: Vec::new(),
             note_editor: None,
             held_command: None,
@@ -1570,7 +1588,7 @@ impl Workspace {
                 self.follow_review(cx);
             }
             GridEvent::ViewportChanged => {
-                self.dismiss_note_hover(cx);
+                self.dismiss_note_hover_on_viewport(window, cx);
                 self.dismiss_error_menu(window, cx);
                 self.schedule_cell_refresh(window, cx)
             }
@@ -1876,7 +1894,7 @@ impl Workspace {
         }
         let started = Instant::now();
         cx.spawn(async move |this, cx| {
-            let (errors, layouts, wrote_nothing, sheet_after_batch) = cx
+            let (errors, layouts, wrote_nothing, sheet_after_batch, rules_left_out) = cx
                 .background_executor()
                 .spawn(async move {
                     let count = edits.len();
@@ -1886,7 +1904,14 @@ impl Workspace {
                     let wrote_nothing = before.nothing_written(&workbook, count, &errors);
                     layouts.follow(&workbook);
                     let sheet_after_batch = sheet_to_show.take(&workbook);
-                    (errors, layouts, wrote_nothing, sheet_after_batch)
+                    let rules_left_out = workbook.conditional_formatting_rules_left_out() != 0;
+                    (
+                        errors,
+                        layouts,
+                        wrote_nothing,
+                        sheet_after_batch,
+                        rules_left_out,
+                    )
                 })
                 .await;
             let update = this.update(cx, |this, cx| {
@@ -1958,6 +1983,8 @@ impl Workspace {
                 }
                 this.last_recalc = Some(started.elapsed());
                 this.close_sheet_dialogs_gone_stale(generation, sheets_version);
+                // Before the error of an edit, which takes the card.
+                this.follow_rules_left_out(id, rules_left_out, cx);
                 if let Some(name) = left_hidden {
                     this.notify(
                         Severity::Info,
@@ -2435,17 +2462,12 @@ impl Workspace {
                 window,
                 cx,
             ),
+            (Some(path), _) if document.is_macro_enabled() && !document.read_only => {
+                self.offer_save_without_macros(id, path, window, cx)
+            }
             (Some(_), _) => {
-                let held = document::labels(&document.unsupported);
                 let detail = if document.read_only {
                     t!("save.read_only_detail").to_string()
-                } else if document.is_macro_enabled() {
-                    let mut text = t!("save.macros_detail").to_string();
-                    if !document.unsupported.is_empty() {
-                        text.push(' ');
-                        text.push_str(&t!("save.also_lost", list = held));
-                    }
-                    text
                 } else {
                     let lost = document::labels(document.unseen_losses());
                     t!("save.loses_detail", list = lost)
@@ -3871,7 +3893,13 @@ impl Workspace {
                 },
             );
         } else {
-            self.sort_range(sheet, range, key, descending, window, cx);
+            let sort = SelectionSort {
+                sheet,
+                range,
+                key,
+                descending,
+            };
+            self.sort_selection(sort, window, cx);
         }
     }
 
@@ -4951,6 +4979,8 @@ impl Render for Workspace {
         self.release_review_focus(window, cx);
         self.close_overlay_under_dialog(window, cx);
         self.dismiss_note_hover_if_blocked(cx);
+        self.release_note_card_focus(window, cx);
+        self.close_lost_note_card(window, cx);
         if std::mem::take(&mut self.retitle) {
             window.set_window_title(&self.window_title());
         }

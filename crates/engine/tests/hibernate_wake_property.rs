@@ -4,15 +4,16 @@
 // redo history, and must save the same file with the same warnings.
 #![allow(clippy::unwrap_used)]
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
 use rust_xlsxwriter::Workbook as Source;
 use zenkai_engine::{Engine, EngineError, FillMode, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
+
+mod support;
+use support::parts;
 
 const SIDE: i64 = 5;
 
@@ -257,30 +258,6 @@ fn source_file(path: &Path) {
         .merge_range(8, 2, 9, 3, "merged", &rust_xlsxwriter::Format::new())
         .unwrap();
     book.save(path).unwrap();
-}
-
-fn parts(path: &Path) -> BTreeMap<String, Vec<u8>> {
-    let bytes = std::fs::read(path).unwrap();
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-    (0..archive.len())
-        .map(|index| {
-            let mut entry = archive.by_index(index).unwrap();
-            let mut content = Vec::new();
-            entry.read_to_end(&mut content).unwrap();
-            if entry.name() == "docProps/core.xml" {
-                content = without_save_time(content);
-            }
-            (entry.name().to_string(), content)
-        })
-        .collect()
-}
-
-// Each save stamps the time it ran, and the two saves compared can fall on different seconds.
-fn without_save_time(core: Vec<u8>) -> Vec<u8> {
-    let text = String::from_utf8(core).unwrap();
-    let start = text.find("<dcterms:modified").unwrap();
-    let end = text.find("</dcterms:modified>").unwrap();
-    format!("{}{}", &text[..start], &text[end..]).into_bytes()
 }
 
 fn hibernate_and_wake(book: &mut Workbook, dump: &Path) {

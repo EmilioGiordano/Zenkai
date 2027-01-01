@@ -16,7 +16,7 @@ use ironcalc::export::escape_xml;
 use roxmltree::{Document, Node};
 use zenkai_types::{
     CellNote, CellPos, ColIdx, LineAxis, LineChange, LineOp, NoteEdit, NoteKind, NotesDeleted,
-    RowIdx, selected_notes,
+    RowIdx, ThreadComment, selected_notes,
 };
 use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts, decoded_xlsx_chars};
 
@@ -33,7 +33,7 @@ use crate::save::rejected;
 pub(crate) const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const THREADED: &str = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
 // Excel's limit for the text of one note.
-const MAX_NOTE_CHARS: usize = 32_767;
+pub(crate) const MAX_NOTE_CHARS: usize = 32_767;
 // Excel counts its 32,767-unit limit in UTF-16 code units, author line included.
 pub(crate) const MAX_NOTE_UTF16: usize = 32_767;
 pub(crate) const MAX_AUTHOR_CHARS: usize = 255;
@@ -43,25 +43,42 @@ pub(crate) fn empty_notes() -> Arc<[CellNote]> {
     Arc::clone(EMPTY.get_or_init(Arc::default))
 }
 
+pub(crate) fn empty_thread() -> Arc<[ThreadComment]> {
+    static EMPTY: OnceLock<Arc<[ThreadComment]>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(Arc::default))
+}
+
 fn empty_text() -> Arc<str> {
     static EMPTY: OnceLock<Arc<str>> = OnceLock::new();
     Arc::clone(EMPTY.get_or_init(|| Arc::from("")))
 }
 
 fn shown_texts(shown: &[CellNote]) -> impl Iterator<Item = &Arc<str>> {
-    shown
-        .iter()
-        .flat_map(|note| std::iter::once(&note.text).chain(&note.author))
+    shown.iter().flat_map(|note| {
+        std::iter::once(&note.text).chain(&note.author).chain(
+            note.thread
+                .iter()
+                .flat_map(|comment| std::iter::once(&comment.text).chain(&comment.author)),
+        )
+    })
 }
 
 pub(crate) fn still_held_shown(shown: &Arc<[CellNote]>, weight: &mut Weight) {
     weight.still_held_shared(shown);
+    for note in shown.iter() {
+        weight.still_held_shared(&note.thread);
+    }
     weight.still_held(shown_texts(shown));
 }
 
 pub(crate) fn weigh_shown(shown: &Arc<[CellNote]>, weight: &mut Weight) {
     weight.shared(shown, |weight| {
         weight.allocation(shown.len() * size_of::<CellNote>());
+        for note in shown.iter() {
+            weight.shared(&note.thread, |weight| {
+                weight.allocation(note.thread.len() * size_of::<ThreadComment>());
+            });
+        }
         weight.texts(shown_texts(shown));
     });
 }
@@ -277,6 +294,7 @@ impl Notes {
             text: body,
             kind: NoteKind::Note,
             styled: false,
+            thread: empty_thread(),
         });
         updated.extend_from_slice(&self.shown[insert_at..]);
         self.shown = Arc::from(updated);
@@ -312,28 +330,35 @@ impl Notes {
         if !cells.iter().all(|cell| drawn.contains(cell)) {
             return None;
         }
-        let mut threaded_cells = HashSet::new();
+        let mut threads: HashMap<CellPos, Arc<[ThreadComment]>> = HashMap::new();
         if let Some(threaded) = &parts.threaded {
             let document = Document::parse(&threaded.text).ok()?;
+            let mut in_cells: HashMap<CellPos, Vec<Node>> = HashMap::new();
             for node in threaded_nodes(&document)? {
                 let cell = cell_of(node)?;
                 if !by_cell.contains_key(&cell) {
                     return None;
                 }
-                threaded_cells.insert(cell);
+                in_cells.entry(cell).or_default().push(node);
             }
+            let mut names = Names::of(&parts.persons);
+            threads = in_cells
+                .into_iter()
+                .map(|(cell, nodes)| (cell, thread_of(nodes, &mut names)))
+                .collect();
         }
         let authors = authors_of(&comments);
         let mut display: Vec<CellNote> = Vec::with_capacity(cells.len());
         let mut notes: Vec<Note> = Vec::with_capacity(cells.len());
         for (node, &at) in nodes.into_iter().zip(&cells) {
-            if threaded_cells.contains(&at) {
+            if let Some(thread) = threads.remove(&at) {
                 display.push(CellNote {
                     at,
                     author: None,
                     text: empty_text(),
                     kind: NoteKind::Threaded,
                     styled: false,
+                    thread,
                 });
                 notes.push(Note {
                     source: NoteSource::Read(at),
@@ -351,6 +376,7 @@ impl Notes {
                     text,
                     kind: NoteKind::Note,
                     styled,
+                    thread: empty_thread(),
                 });
                 notes.push(Note {
                     source: NoteSource::Read(at),
@@ -900,6 +926,88 @@ fn note_text(comment: Node) -> String {
     out.finish()
 }
 
+// The names of who wrote the threads of a sheet. Only those it uses are made ready: every sheet
+// has the same list of people, which a file can make as long as it likes.
+struct Names<'a> {
+    persons: &'a HashMap<String, String>,
+    ready: HashMap<String, Option<Arc<str>>>,
+}
+
+impl<'a> Names<'a> {
+    fn of(persons: &'a HashMap<String, String>) -> Names<'a> {
+        Names {
+            persons,
+            ready: HashMap::new(),
+        }
+    }
+
+    fn of_person(&mut self, id: &str) -> Option<Arc<str>> {
+        let id = id.to_ascii_lowercase();
+        if let Some(name) = self.ready.get(&id) {
+            return name.clone();
+        }
+        let name = self.persons.get(&id).and_then(|name| {
+            let mut out = BoundedText::new();
+            out.push_decoded(name);
+            let shown = clean_author(&out.finish());
+            (!shown.trim().is_empty()).then_some(shown)
+        });
+        self.ready.insert(id, name.clone());
+        name
+    }
+}
+
+// Some writers end a date with `Z` or leave out the zeros of its fraction, which Excel writes.
+fn date_order(date: &str) -> &str {
+    let date = date.trim_end_matches(['Z', 'z']);
+    if date.contains('.') {
+        date.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        date
+    }
+}
+
+// The first comment, then the replies by date. A reply without a date takes the one before it
+// in the file, so it stays after it.
+fn thread_of(nodes: Vec<Node>, names: &mut Names<'_>) -> Arc<[ThreadComment]> {
+    let mut last = "";
+    let mut ordered: Vec<(bool, &str, Node)> = nodes
+        .into_iter()
+        .map(|node| {
+            let reply = node
+                .attribute("parentId")
+                .is_some_and(|parent| !parent.is_empty());
+            let when = if reply {
+                let when = node
+                    .attribute("dT")
+                    .filter(|date| !date.is_empty())
+                    .map_or(last, date_order);
+                last = when;
+                when
+            } else {
+                ""
+            };
+            (reply, when, node)
+        })
+        .collect();
+    ordered.sort_by_key(|&(reply, when, _)| (reply, when));
+    ordered
+        .into_iter()
+        .map(|(_, _, node)| {
+            let mut text = BoundedText::new();
+            if let Some(body) = node.children().find(|child| is(*child, THREADED, "text")) {
+                push_element_text(&mut text, body);
+            }
+            ThreadComment {
+                author: node
+                    .attribute("personId")
+                    .and_then(|id| names.of_person(id)),
+                text: Arc::from(text.finish()),
+            }
+        })
+        .collect()
+}
+
 fn split_author(text: String, author: Option<&Author>) -> (Option<Arc<str>>, Arc<str>, usize, u16) {
     let Some(author) = author.filter(|author| !author.raw.is_empty()) else {
         return (None, Arc::from(text), 0, 0);
@@ -1275,7 +1383,7 @@ pub(crate) fn spliced(text: &str, mut edits: Vec<Replaced>) -> String {
 mod tests {
     use std::sync::Arc;
 
-    use zenkai_types::{CellNote, CellPos, LineAxis, LineChange, LineOp, NoteKind};
+    use zenkai_types::{CellNote, CellPos, LineAxis, LineChange, LineOp, NoteKind, ThreadComment};
     use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts, VmlDrawing};
 
     use crate::kept_beside::Weight;
@@ -1346,6 +1454,7 @@ mod tests {
             },
             other_drawing: None,
             threaded: threaded.map(|text| part("xl/threadedcomments/threadedcomment1.xml", text)),
+            persons: Arc::default(),
             note_ids: vec!["rId1".to_string(), "rId2".to_string()],
             table_ids: Vec::new(),
             beside: BesideNotes::AtMostTables,
@@ -1679,6 +1788,7 @@ mod tests {
             text: Arc::from(text),
             kind,
             styled: false,
+            thread: super::empty_thread(),
         }
     }
 
@@ -1824,7 +1934,13 @@ mod tests {
         assert_eq!(
             &*notes.shown(),
             [
-                note("B2", None, "", NoteKind::Threaded),
+                CellNote {
+                    thread: Arc::from([ThreadComment {
+                        author: None,
+                        text: Arc::from("first"),
+                    }]),
+                    ..note("B2", None, "", NoteKind::Threaded)
+                },
                 note("C5", Some("Alice"), "regular note", NoteKind::Note),
             ]
         );

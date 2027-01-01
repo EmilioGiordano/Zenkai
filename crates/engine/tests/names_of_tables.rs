@@ -10,6 +10,8 @@ use rust_xlsxwriter::{Formula, Table, TableColumn, Workbook as Source};
 use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, RowIdx, SheetId};
 
+mod support;
+
 const DATA: SheetId = SheetId(0);
 const USES: SheetId = SheetId(1);
 
@@ -131,7 +133,7 @@ fn a_save_that_drops_the_table_writes_the_cells_it_covers_now() {
         let dir = tempfile::tempdir().unwrap();
         let mut book = opened(&dir.path().join("table.xlsx"));
         book.insert_rows(DATA, RowIdx::new(0).unwrap(), 1).unwrap();
-        book.set_input(DATA, at("B3"), "=\"Renamed\"").unwrap();
+        support::lose_header(&mut book, DATA, at("B3"));
         assert_eq!(shown(&book), ["36", "50", "100"]);
         let path = dir.path().join("saved.xlsx");
         let names = ["Sheet1!$B$4:$B$6", "SUM(Sheet1!$B$4:$B$6)+Sheet1!$B$6"];
@@ -141,20 +143,18 @@ fn a_save_that_drops_the_table_writes_the_cells_it_covers_now() {
 }
 
 #[test]
-fn a_save_that_writes_every_part_writes_the_cells_it_covers_now() {
+fn a_save_that_writes_every_part_keeps_the_table_and_the_names() {
     for target in TARGETS {
         let dir = tempfile::tempdir().unwrap();
         let mut book = opened(&dir.path().join("table.xlsx"));
         // Another kind of file, so the save writes every part.
         let path = dir.path().join("saved.xlsm");
-        let names = ["Sheet1!$B$3:$B$5", "SUM(Sheet1!$B$3:$B$5)+Sheet1!$B$5"];
-        saved(&book, &path, target, false, names);
+        saved(&book, &path, target, true, AS_WRITTEN);
 
-        // The file has no table by now, and the cells of the one of the workbook move.
         book.insert_rows(DATA, RowIdx::new(0).unwrap(), 1).unwrap();
         let path = dir.path().join("moved.xlsm");
-        let names = ["Sheet1!$B$4:$B$6", "SUM(Sheet1!$B$4:$B$6)+Sheet1!$B$6"];
-        saved(&book, &path, target, false, names);
+        let names = [AS_WRITTEN[0], "SUM(Table1[Qty])+Sheet1!$B$6"];
+        saved(&book, &path, target, true, names);
         assert_eq!(shown(&book), ["36", "50", "100"]);
     }
 }
@@ -166,17 +166,18 @@ fn the_copy_of_the_sheet_is_saved_with_names_of_its_own() {
     book.duplicate_sheet(DATA).unwrap();
     let path = dir.path().join("saved.xlsx");
     save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
-    let names = ["Sheet1!$B$3:$B$5", "SUM(Sheet1!$B$3:$B$5)+Sheet1!$B$5"];
-    assert_eq!(saved_names(&path), names);
+    // The table stays with its sheet; the copy, which has none, reads its cells.
+    assert!(holds_table(&path));
+    assert_eq!(saved_names(&path), AS_WRITTEN);
     let xml = part(&path, "xl/workbook.xml").unwrap();
     assert!(xml.contains("$B$3:$B$5</definedName>"), "{xml}");
-    assert!(!xml.contains("Table1["), "{xml}");
 
     book.undo().unwrap();
     assert_eq!(shown(&book), ["36", "50", "100"]);
     let path = dir.path().join("undone.xlsx");
     save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
-    assert!(!part(&path, "xl/workbook.xml").unwrap().contains("Table1["));
+    assert!(holds_table(&path));
+    assert_eq!(saved_names(&path), AS_WRITTEN);
 }
 
 #[test]
@@ -223,15 +224,14 @@ fn a_file_that_keeps_the_table_keeps_the_names_of_all_of_it() {
 
 #[test]
 fn a_save_that_drops_the_table_writes_all_its_cells_in_the_names() {
-    // A formula in the header, and another kind of file, which writes every part.
-    let drops = [("=\"Renamed\"", "xlsx"), ("Qty", "xlsm")];
-    for (target, (header, extension)) in TARGETS
+    // A header that names nothing, also in another kind of file, which writes every part.
+    for (target, extension) in TARGETS
         .into_iter()
-        .flat_map(|target| drops.map(|d| (target, d)))
+        .flat_map(|target| ["xlsx", "xlsm"].map(|extension| (target, extension)))
     {
         let dir = tempfile::tempdir().unwrap();
         let mut book = opened_whole(&dir.path().join("table.xlsx"));
-        book.set_input(DATA, at("B2"), header).unwrap();
+        support::lose_header(&mut book, DATA, at("B2"));
         let path = dir.path().join("saved").with_extension(extension);
         let names = [
             "ROWS(Sheet1!$A$3:$B$5)",
