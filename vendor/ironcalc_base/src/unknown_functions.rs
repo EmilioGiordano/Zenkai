@@ -169,7 +169,7 @@ pub fn reads_a_name_over_names(root: &Node) -> bool {
 
 // The first sheet of `Sheet1:Sheet3!A1`, which parses as a range from a name that is not known to a
 // cell of the last sheet.
-fn first_of_several_sheets<'n>(left: &'n Node, right: &Node) -> Option<&'n str> {
+pub(crate) fn first_of_several_sheets<'n>(left: &'n Node, right: &Node) -> Option<&'n str> {
     let names_last_sheet = matches!(
         right,
         Node::ReferenceKind {
@@ -196,7 +196,7 @@ fn first_of_several_sheets<'n>(left: &'n Node, right: &Node) -> Option<&'n str> 
 
 // Whether the sheet of a reference is several, `'Sheet1:My Sheet'!A1`: no sheet has a colon in its
 // name.
-fn is_several_sheets(sheet: &str) -> bool {
+pub(crate) fn is_several_sheets(sheet: &str) -> bool {
     !is_of_another_workbook(sheet) && sheet.contains(':')
 }
 
