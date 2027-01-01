@@ -230,12 +230,14 @@ fn has_unknown_attribute(node: roxmltree::Node<'_, '_>) -> bool {
 // list of prefixes an older reader may skip. Relationships are reported by what they point at.
 fn loses_nothing(namespace: &str) -> bool {
     const EXCEL: &str = "http://schemas.microsoft.com/office/spreadsheetml/";
+    // The start alone is read, as every attribute of a sheet can be of one long namespace.
     let of_excel = namespace.strip_prefix(EXCEL).unwrap_or_default();
+    let after_year = of_excel.get("2014".len()..).unwrap_or_default();
     namespace == XML
         || namespace == "http://schemas.openxmlformats.org/markup-compatibility/2006"
         || namespace.ends_with("/relationships")
         || of_excel == "2009/9/ac"
-        || of_excel.contains("/revision")
+        || after_year.starts_with("/revision")
 }
 
 // Only a workbook part is built into a tree for its protection; any other part naming one,
