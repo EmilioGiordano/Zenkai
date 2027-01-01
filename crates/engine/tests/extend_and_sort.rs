@@ -161,7 +161,7 @@ fn extend_to_a_target_left_of_the_source_fills_left() {
 #[test]
 fn sort_descending_puts_errors_bools_text_numbers_in_reverse_and_blanks_last() {
     let mut book = Workbook::new_empty().unwrap();
-    let input = rows(&[&["b"], &["3"], &[""], &["=1/0"], &["=1=1"], &["1"], &["a"]]);
+    let input = rows(&[&["3"], &["b"], &[""], &["=1/0"], &["=1=1"], &["1"], &["a"]]);
     book.set_inputs(SHEET, pos(0, 0), &input).unwrap();
     let range = Range::new(pos(0, 0), pos(6, 0));
     book.sort(SHEET, range, ColIdx::clamped(0), true).unwrap();
