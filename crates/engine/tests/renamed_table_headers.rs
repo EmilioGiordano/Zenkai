@@ -631,6 +631,29 @@ fn formats_pasted_over_a_header_that_lost_its_text_name_nothing() {
     assert!(save(&book, &path).contains(&Unsupported::Tables));
 }
 
+// A cut names nothing yet. What is done next to the blank header it leaves names the column.
+#[test]
+fn a_header_written_again_with_what_it_holds_gets_its_column_named() {
+    for (left, named) in [("", "Column1"), ("Units", "Units")] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = opened(&path);
+        book.set_input(DATA, at("F1"), left).unwrap();
+        let moved = book.copy(DATA, range("F1")).unwrap();
+        book.paste(DATA, at("B1"), &moved, true).unwrap();
+        assert_eq!(book.cell(DATA, at("B1")).text, left);
+        assert!(save(&book, &path).contains(&Unsupported::Tables), "{named}");
+        if left.is_empty() {
+            book.clear(DATA, range("B1")).unwrap();
+        } else {
+            book.set_input(DATA, at("B1"), left).unwrap();
+        }
+        assert_eq!(book.cell(DATA, at("B1")).text, named);
+        assert_eq!(save(&book, &path), [], "{named}");
+        assert_eq!(columns(&path), ["Name", named, "Twice"]);
+    }
+}
+
 #[test]
 fn a_paste_taken_back_leaves_the_names_as_they_were() {
     let dir = tempfile::tempdir().unwrap();
