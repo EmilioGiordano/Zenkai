@@ -103,6 +103,47 @@ fn a_hidden_row_does_not_make_the_titles_a_record() {
 }
 
 #[test]
+fn a_hidden_row_keeps_its_formula_and_the_error_it_ignores() {
+    let rows = [
+        ["5", "r1"],
+        ["4", "=A1*10"],
+        ["3", "'7"],
+        ["2", "r4"],
+        ["1", "r5"],
+    ];
+    let mut book = book_of(&rows, 1);
+    let (formula, number_text) = (pos(1, 1), pos(2, 1));
+    book.set_rows_hidden(DATA, Range::single(number_text), true)
+        .unwrap();
+    assert_eq!(
+        book.ignore_number_text(DATA, &[number_text], true).unwrap(),
+        1
+    );
+    let before = records(&book, 0, 4);
+    let state = |book: &Workbook| {
+        (
+            book.cell(DATA, formula).text.to_string(),
+            book.number_text_ignored(DATA, number_text),
+        )
+    };
+    assert_eq!(state(&book), ("50".to_string(), true));
+    sort(&mut book, 0, 4).unwrap();
+    let sorted = records(&book, 0, 4);
+    assert_eq!(sorted[1..3], before[1..3]);
+    assert_eq!(
+        [&sorted[0], &sorted[3], &sorted[4]],
+        ["1 r5", "2 r4", "5 r1"]
+    );
+    assert_eq!(state(&book), ("10".to_string(), true));
+    book.undo().unwrap();
+    assert_eq!(records(&book, 0, 4), before);
+    assert_eq!(state(&book), ("50".to_string(), true));
+    book.redo().unwrap();
+    assert_eq!(records(&book, 0, 4), sorted);
+    assert_eq!(state(&book), ("10".to_string(), true));
+}
+
+#[test]
 fn a_sort_with_one_row_that_shows_leaves_no_undo_step() {
     let mut book = book_of(&RECORDS[..2], 0);
     let depth = book.undo_depth();
