@@ -7,17 +7,56 @@ use super::util::compare_lookup_values;
 // NOTE: We don't know how Excel exactly implements binary search internally.
 // This means that if the values on the lookup range are not in order our results and Excel's will differ
 
+/// The cells of a row or column that a binary search of XLOOKUP or XMATCH looks at: those `read`,
+/// and a `blank` in each one after them up to `whole`. Excel searches all of a whole column or
+/// row, which is read only up to its last used cell.
+pub(crate) struct SearchedCells<'a, T> {
+    pub(crate) read: &'a [T],
+    pub(crate) blank: T,
+    pub(crate) whole: usize,
+}
+
+impl<T: Ord> SearchedCells<'_, T> {
+    pub(crate) fn at(&self, index: usize) -> &T {
+        self.read.get(index).unwrap_or(&self.blank)
+    }
+
+    // The first of the equal cells next to the one at `index`, which is equal to `target`. The
+    // cells after those read are all the same, so none of them is visited.
+    fn first_equal(&self, target: &T, index: usize) -> usize {
+        let mut first = index.min(self.read.len());
+        while first > 1 && self.at(first - 1) == target {
+            first -= 1;
+        }
+        first
+    }
+
+    // As `first_equal`, for the last one.
+    fn last_equal(&self, target: &T, index: usize) -> usize {
+        let after = self.read.iter().skip(index);
+        let end = index + after.take_while(|value| *value == target).count();
+        if end >= self.read.len() && self.blank == *target {
+            self.whole - 1
+        } else {
+            end - 1
+        }
+    }
+}
+
 // Assumes values are in ascending order, returns matching index or the largest value smaller than target.
 // Returns None if target is smaller than the smaller value.
-pub(crate) fn binary_search_or_smaller<T: Ord>(target: &T, array: &[T]) -> Option<i32> {
+pub(crate) fn binary_search_or_smaller<T: Ord>(
+    target: &T,
+    cells: &SearchedCells<T>,
+) -> Option<i32> {
     let mut l = 0;
-    let mut r = array.len();
+    let mut r = cells.whole;
     // Deliberate: Excel keeps an equal value it has seen when a blank to its left, larger than
     // anything else, sends the search further left.
     let mut equal = None;
     while l < r {
         let m = (l + r) / 2;
-        match array[m].cmp(target) {
+        match cells.at(m).cmp(target) {
             Ordering::Less => {
                 l = m + 1;
             }
@@ -39,12 +78,15 @@ pub(crate) fn binary_search_or_smaller<T: Ord>(target: &T, array: &[T]) -> Optio
 
 // Assumes values are in ascending order, returns matching index or the smaller value larger than target.
 // Returns None if target is smaller than the smaller value.
-pub(crate) fn binary_search_or_greater<T: Ord>(target: &T, array: &[T]) -> Option<i32> {
+pub(crate) fn binary_search_or_greater<T: Ord>(
+    target: &T,
+    cells: &SearchedCells<T>,
+) -> Option<i32> {
     let mut l = 0;
-    let mut r = array.len();
+    let mut r = cells.whole;
     while l < r {
-        let mut m = (l + r) / 2;
-        match &array[m].cmp(target) {
+        let m = (l + r) / 2;
+        match cells.at(m).cmp(target) {
             Ordering::Less => {
                 l = m + 1;
             }
@@ -52,19 +94,12 @@ pub(crate) fn binary_search_or_greater<T: Ord>(target: &T, array: &[T]) -> Optio
                 r = m;
             }
             Ordering::Equal => {
-                while m > 1 {
-                    if &array[m - 1] == target {
-                        m -= 1;
-                    } else {
-                        break;
-                    }
-                }
-                return Some(m as i32);
+                return Some(cells.first_equal(target, m) as i32);
             }
         }
     }
     // If target is larger than the maximum return None
-    if r == array.len() {
+    if r == cells.whole {
         return None;
     }
     // Now r points to the rightmost element
@@ -72,14 +107,17 @@ pub(crate) fn binary_search_or_greater<T: Ord>(target: &T, array: &[T]) -> Optio
 }
 
 // Assumes values are in descending order
-pub(crate) fn binary_search_descending_or_smaller<T: Ord>(target: &T, array: &[T]) -> Option<i32> {
-    let n = array.len();
+pub(crate) fn binary_search_descending_or_smaller<T: Ord>(
+    target: &T,
+    cells: &SearchedCells<T>,
+) -> Option<i32> {
+    let n = cells.whole;
     let mut l = 0;
     let mut r = n;
     while l < r {
         let m = (l + r) / 2;
-        let mut index = n - m - 1;
-        match &array[index].cmp(target) {
+        let index = n - m - 1;
+        match cells.at(index).cmp(target) {
             Ordering::Less => {
                 l = m + 1;
             }
@@ -87,14 +125,7 @@ pub(crate) fn binary_search_descending_or_smaller<T: Ord>(target: &T, array: &[T
                 r = m;
             }
             Ordering::Equal => {
-                while index < n - 1 {
-                    if &array[index + 1] == target {
-                        index += 1;
-                    } else {
-                        break;
-                    }
-                }
-                return Some(index as i32);
+                return Some(cells.last_equal(target, index) as i32);
             }
         }
     }
@@ -106,14 +137,17 @@ pub(crate) fn binary_search_descending_or_smaller<T: Ord>(target: &T, array: &[T
 
 // Assumes values are in descending order, returns matching index or the smaller value larger than target.
 // Returns None if target is smaller than the smaller value.
-pub(crate) fn binary_search_descending_or_greater<T: Ord>(target: &T, array: &[T]) -> Option<i32> {
-    let n = array.len();
+pub(crate) fn binary_search_descending_or_greater<T: Ord>(
+    target: &T,
+    cells: &SearchedCells<T>,
+) -> Option<i32> {
+    let n = cells.whole;
     let mut l = 0;
     let mut r = n;
     while l < r {
         let m = (l + r) / 2;
-        let mut index = n - m - 1;
-        match &array[index].cmp(target) {
+        let index = n - m - 1;
+        match cells.at(index).cmp(target) {
             Ordering::Less => {
                 l = m + 1;
             }
@@ -121,14 +155,7 @@ pub(crate) fn binary_search_descending_or_greater<T: Ord>(target: &T, array: &[T
                 r = m;
             }
             Ordering::Equal => {
-                while index < n - 1 {
-                    if &array[index + 1] == target {
-                        index += 1;
-                    } else {
-                        break;
-                    }
-                }
-                return Some(index as i32);
+                return Some(cells.last_equal(target, index) as i32);
             }
         }
     }

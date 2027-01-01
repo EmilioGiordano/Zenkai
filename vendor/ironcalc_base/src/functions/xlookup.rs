@@ -9,7 +9,7 @@ use crate::{
 use super::{
     binary_search::{
         binary_search_descending_or_greater, binary_search_descending_or_smaller,
-        binary_search_or_greater, binary_search_or_smaller,
+        binary_search_or_greater, binary_search_or_smaller, SearchedCells,
     },
     lookup_and_reference::LookupTable,
     util::{compare_neighbours, exact_matcher, neighbour_in_whole, wildcard_matcher},
@@ -248,21 +248,26 @@ impl<'a> Model<'a> {
                 "Cannot use wildcard in binary search".to_string(),
             ));
         }
+        let cells = SearchedCells {
+            read: array,
+            blank: CalcResult::EmptyCell,
+            whole: searched.whole,
+        };
         let found = match (search_mode, match_mode) {
             (SearchMode::BinarySearchAscending, MatchMode::ExactMatchLarger) => {
-                binary_search_or_greater(lookup_value, array)
+                binary_search_or_greater(lookup_value, &cells)
             }
             (SearchMode::BinarySearchDescending, MatchMode::ExactMatchLarger) => {
-                binary_search_descending_or_greater(lookup_value, array)
+                binary_search_descending_or_greater(lookup_value, &cells)
             }
             (SearchMode::BinarySearchDescending, _) => {
-                binary_search_descending_or_smaller(lookup_value, array)
+                binary_search_descending_or_smaller(lookup_value, &cells)
             }
-            _ => binary_search_or_smaller(lookup_value, array),
+            _ => binary_search_or_smaller(lookup_value, &cells),
         };
         match (found, match_mode) {
             (Some(index), MatchMode::ExactMatch) => {
-                let is_equal = exact_matcher(lookup_value)(&array[index as usize]);
+                let is_equal = exact_matcher(lookup_value)(cells.at(index as usize));
                 Ok(is_equal.then_some(index))
             }
             (found, _) => Ok(found),
