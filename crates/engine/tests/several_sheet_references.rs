@@ -59,11 +59,11 @@ fn write_totals(path: &Path) {
         .zip(TOTALS)
         .map(|(row, total)| format!(r#"<row r="{row}">{}</row>"#, stored(total)))
         .collect();
-    write_book(path, "A1:E20", &format!("{totals}{AREAS}"));
+    write_book(path, "A1:E20", &format!("{totals}{AREAS}"), &NAMES);
 }
 
 // With `rows` in the sheet Total.
-fn write_book(path: &Path, dimension: &str, rows: &str) {
+fn write_book(path: &Path, dimension: &str, rows: &str, names: &[(&str, &str)]) {
     let parts = (1..=SHEETS.len()).map(|number| format!("worksheets/sheet{number}.xml"));
     let parts: Vec<String> = parts.collect();
     let relationships = |list: &str| {
@@ -89,7 +89,7 @@ fn write_book(path: &Path, dimension: &str, rows: &str) {
         .map(|(id, part)| relationship(id, "worksheet", part))
         .collect();
     let styles = relationship(SHEETS.len() + 1, "styles", "styles.xml");
-    let names: String = NAMES
+    let names: String = names
         .iter()
         .map(|(name, formula)| format!(r#"<definedName name="{name}">{formula}</definedName>"#))
         .collect();
@@ -408,7 +408,7 @@ fn assert_rows_move_with_their_sums(
     for reader in READERS {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("sums.xlsx");
-        write_book(&path, "A2:E4", &rows);
+        write_book(&path, "A2:E4", &rows, &NAMES);
         let mut book = open(&path, reader);
         assert_sums_at(&book, &unmoved);
         command(&mut book);
@@ -445,4 +445,68 @@ fn removing_duplicates_moves_them_with_their_values() {
         },
         &[(2, 2), (4, 3)],
     );
+}
+
+#[test]
+fn a_name_that_loses_one_of_its_areas_loses_the_values_read_through_it() {
+    type Deletion = fn(&mut Workbook);
+    let deletions: [(&str, Deletion); 3] = [
+        ("rows", |book| {
+            book.delete_rows(TOTAL, RowIdx::clamped(19), 2).unwrap();
+        }),
+        ("a column", |book| {
+            book.delete_columns(TOTAL, ColIdx::clamped(4), 1).unwrap();
+        }),
+        ("a sheet", |book| book.delete_sheet(NOTES).unwrap()),
+    ];
+    let names = [("Areas", "Notes!$B$1,Total!$E$20:$E$21")];
+    let cells = [
+        ("A1", "SUM(Sheet1:Sheet2!A1)", "11"),
+        ("A2", "INDEX(Areas,1,1,2)", "8"),
+        ("A3", "A2*2", "16"),
+    ];
+    let rows: String = (1..)
+        .zip(cells)
+        .map(|(row, cell)| format!(r#"<row r="{row}">{}</row>"#, stored(cell)))
+        .collect();
+    let as_opened = cells.map(|(cell, _, value)| (cell, value));
+    let without_an_area = [
+        ("A1", "11"),
+        ("A2", "#REF!"),
+        ("A3", "#REF!"),
+        ("B1", "#REF!"),
+    ];
+    for reader in READERS {
+        for (deleted, delete) in deletions {
+            let context = format!("{reader:?}, without {deleted}:");
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("areas.xlsx");
+            write_book(&path, "A1:E20", &format!("{rows}{AREAS}"), &names);
+            let mut book = open(&path, reader);
+            assert_total_shows(&book, &as_opened, &context);
+            let assert_lost = |book: &Workbook| {
+                assert_total_shows(book, &without_an_area, &context);
+                let typed_before = book.cell(SheetId(0), at("B1")).text;
+                assert_eq!(typed_before, "#REF!", "{context}");
+            };
+
+            delete(&mut book);
+            // On a sheet before the one of the value that was kept, and after it on the same one.
+            for sheet in [SheetId(0), TOTAL] {
+                book.set_input(sheet, at("B1"), "=INDEX(Areas,1,1,1)")
+                    .unwrap();
+            }
+            assert_lost(&book);
+            for _ in 0..3 {
+                book.undo().unwrap();
+            }
+            assert_total_shows(&book, &as_opened, &context);
+            for _ in 0..3 {
+                book.redo().unwrap();
+            }
+            assert_lost(&book);
+            save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+            assert_lost(&open(&path, reader));
+        }
+    }
 }

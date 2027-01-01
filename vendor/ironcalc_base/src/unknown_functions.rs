@@ -1185,6 +1185,77 @@ mod tests {
         assert_shown(&user, ["8", "16"]);
     }
 
+    // Line edits change the text of a name and not the formulas that were parsed with the one it
+    // had, so the formulas typed before and after one hold different texts of the same name.
+    #[test]
+    fn a_kept_value_goes_by_the_text_its_name_has_now() {
+        let mut seed = Model::new_empty("areas", "en", "UTC", "en").unwrap();
+        for name in ["Sheet2", "Cells", "Last"] {
+            seed.add_sheet(name).unwrap();
+        }
+        let in_areas = "=INDEX(Areas,1,1,2)";
+        seed.set_user_input(1, 1, 1, in_areas.to_string()).unwrap();
+        let unknown = ("=BDP(\"IBM\",\"PX\")", FormulaValue::Number(7.0));
+        let mut book = with_cached(seed, &[(1, 1, unknown.0, unknown.1)]);
+        let kept = book.worksheets[1].sheet_data.get_mut(1, 1).unwrap();
+        *kept.formula_value_mut().unwrap() = FormulaValue::Number(8.0);
+        for (name, formula) in [
+            ("Areas", "Last!$B$1,Cells!$C$5:$D$6"),
+            ("Single", "Cells!$H$20"),
+        ] {
+            book.defined_names.push(DefinedName {
+                name: name.to_string(),
+                formula: formula.to_string(),
+                sheet_id: None,
+            });
+        }
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        model.evaluate_opened().unwrap();
+        let mut user = UserModel::from_model(model);
+        let assert_shown = |user: &UserModel, cells: &[(u32, i32, &str)]| {
+            for (sheet, column, text) in cells {
+                let value = user.get_formatted_cell_value(*sheet, 1, *column).unwrap();
+                assert_eq!(value, *text, "sheet {sheet}, column {column}");
+            }
+        };
+        let as_opened = [(0, 1, "7"), (1, 1, "8")];
+        let without_an_area = [
+            (0, 1, "7"),
+            (0, 2, "#REF!"),
+            (1, 1, "#REF!"),
+            (1, 2, "#REF!"),
+        ];
+        let deletions: [fn(&mut UserModel) -> Result<(), String>; 3] = [
+            |user| user.delete_rows(2, 5, 2),
+            |user| user.delete_columns(2, 3, 2),
+            |user| user.delete_sheet(3),
+        ];
+        for delete in deletions {
+            delete(&mut user).unwrap();
+            // One that is read before the formula with the kept value, and one after it.
+            for sheet in [0, 1] {
+                user.set_user_input(sheet, 1, 2, "=INDEX(Areas,1,1,1)")
+                    .unwrap();
+            }
+            assert_shown(&user, &without_an_area);
+            for _ in 0..3 {
+                user.undo().unwrap();
+            }
+            assert_shown(&user, &as_opened);
+            for _ in 0..3 {
+                user.redo().unwrap();
+            }
+            assert_shown(&user, &without_an_area);
+            for _ in 0..3 {
+                user.undo().unwrap();
+            }
+            // Another name loses its cell.
+            user.delete_rows(2, 20, 1).unwrap();
+            assert_shown(&user, &as_opened);
+            user.undo().unwrap();
+        }
+    }
+
     #[test]
     fn a_formula_that_does_not_parse_keeps_its_text_through_renames_and_copies() {
         let text = "=Missing[Qty]+A10";
