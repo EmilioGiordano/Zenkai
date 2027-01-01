@@ -402,7 +402,7 @@ fn delete_note_action_updates_engine_marks_card_and_status_with_undo_and_redo(
     app.dispatch(actions::DeleteNote);
     assert_eq!(
         app.notice_texts().first().map(String::as_str),
-        Some(t!("note.threads_kept.one"))
+        Some(t!("note.threads_kept", count = 1).as_str())
     );
     assert!(!is_dirty(&mut app));
     assert_eq!(
@@ -421,7 +421,7 @@ fn delete_note_action_updates_engine_marks_card_and_status_with_undo_and_redo(
     assert!(is_dirty(&mut app));
     assert_eq!(
         app.notice_texts().first().map(String::as_str),
-        Some(t!("note.deleted.one", cell = pos("B2")).as_str())
+        Some(t!("note.deleted", count = 1, cell = pos("B2")).as_str())
     );
     assert_eq!(note_cells(&mut app), vec![pos("C2"), pos("D2"), pos("G2")]);
     assert!(app.drawn_bounds("note-card").is_none());
@@ -447,8 +447,8 @@ fn delete_note_action_updates_engine_marks_card_and_status_with_undo_and_redo(
         Some(
             format!(
                 "{}. {}",
-                t!("note.deleted.other", count = 2),
-                t!("note.threads_kept.one")
+                t!("note.deleted", count = 2),
+                t!("note.threads_kept", count = 1)
             )
             .as_str()
         )
@@ -494,4 +494,91 @@ fn clear_all_deletes_cell_and_note_in_one_undo_step(cx: &mut TestAppContext) {
         note_cells(&mut app),
         vec![pos("B2"), pos("C2"), pos("D2"), pos("G2")]
     );
+}
+
+fn unreadable_notes_workbook() -> Workbook {
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_number(0, 0, 10.0).unwrap();
+    let base = source.save_to_buffer().unwrap();
+
+    let vml = format!(
+        concat!(
+            r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" "#,
+            r#"xmlns:o="urn:schemas-microsoft-com:office:office" "#,
+            r#"xmlns:x="urn:schemas-microsoft-com:office:excel">"#,
+            r#"<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout>"#,
+            r#"<v:shapetype id="_x0000_t202"/>{}</xml>"#,
+        ),
+        vml_shape(1025, "A1")
+    );
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(base)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        if name.eq_ignore_ascii_case("xl/worksheets/_rels/sheet1.xml.rels") {
+            continue;
+        }
+        let mut body = Vec::new();
+        entry.read_to_end(&mut body).unwrap();
+        if name == "xl/worksheets/sheet1.xml" {
+            let mut xml = String::from_utf8(body).unwrap();
+            if !xml.contains("xmlns:r=") {
+                xml = xml.replacen(
+                    "<worksheet",
+                    r#"<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#,
+                    1,
+                );
+            }
+            xml = xml.replacen(
+                "</worksheet>",
+                r#"<legacyDrawing r:id="rId1"/></worksheet>"#,
+                1,
+            );
+            body = xml.into_bytes();
+        }
+        out.start_file(name, options).unwrap();
+        out.write_all(&body).unwrap();
+    }
+    let rels = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+        r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/>"#,
+        r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments1.xml"/>"#,
+        r#"</Relationships>"#,
+    );
+    out.start_file("xl/worksheets/_rels/sheet1.xml.rels", options)
+        .unwrap();
+    out.write_all(rels.as_bytes()).unwrap();
+    out.start_file("xl/comments1.xml", options).unwrap();
+    out.write_all(b"<comments><commentList><comment ref=\"A1\"><text><t>broken")
+        .unwrap();
+    out.start_file("xl/drawings/vmlDrawing1.vml", options)
+        .unwrap();
+    out.write_all(vml.as_bytes()).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unreadable-notes.xlsx");
+    std::fs::write(&path, out.finish().unwrap().into_inner()).unwrap();
+    zenkai_engine::open_xlsx(&path).unwrap().workbook
+}
+
+#[gpui_kit::test]
+fn delete_note_on_unreadable_notes_shows_notice_and_leaves_document_unmodified(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, unreadable_notes_workbook());
+    assert!(!is_dirty(&mut app));
+
+    app.select("A1");
+    app.dispatch(actions::DeleteNote);
+    assert_eq!(
+        app.notice_texts().first().map(String::as_str),
+        Some(t!("note.unreadable"))
+    );
+    assert!(!is_dirty(&mut app));
+    assert_eq!(app.with_workbook(|wb, _| wb.undo_depth()), 0);
 }

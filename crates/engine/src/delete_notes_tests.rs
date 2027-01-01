@@ -1,8 +1,11 @@
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::sync::Arc;
 
+use proptest::prelude::*;
 use zenkai_types::{
-    CellPos, ColIdx, NoteKind, NotesDeleted, Range, RowIdx, SheetId, ShownValues, StyleChange,
+    CellNote, CellPos, ColIdx, NoteKind, NotesDeleted, Range, RowIdx, SheetId, ShownValues,
+    StyleChange, selected_notes, selects_deletable_note,
 };
 
 use crate::error::EngineError;
@@ -27,7 +30,9 @@ struct Fixture<'a> {
     second_sheet: bool,
     with_header_picture: bool,
     with_form_control: bool,
+    with_foreign_shape: bool,
     with_merge: bool,
+    with_array_formula: bool,
     with_text_numbers: bool,
     with_header_row: bool,
     comments: &'a str,
@@ -135,6 +140,16 @@ fn write_fixture(path: &Path, fixture: &Fixture<'_>) {
                     1,
                 );
             }
+            if fixture.with_array_formula {
+                xml = xml.replacen(
+                    "</sheetData>",
+                    concat!(
+                        r#"<row r="4"><c r="C4"><f t="array" ref="C4:C5">A1:A2*2</f><v>60</v></c></row>"#,
+                        r#"<row r="5"><c r="C5"><v>20</v></c></row></sheetData>"#,
+                    ),
+                    1,
+                );
+            }
             if fixture.with_merge {
                 xml = xml.replacen(
                     "</sheetData>",
@@ -189,8 +204,11 @@ fn write_fixture(path: &Path, fixture: &Fixture<'_>) {
     out.write_all(fixture.comments.as_bytes()).unwrap();
     out.start_file("xl/drawings/vmlDrawing1.vml", options)
         .unwrap();
-    out.write_all(build_vml(fixture.vml_cells, fixture.with_form_control).as_bytes())
-        .unwrap();
+    let mut vml = build_vml(fixture.vml_cells, fixture.with_form_control);
+    if fixture.with_foreign_shape {
+        vml = vml.replace("</xml>", "<v:rect/></xml>");
+    }
+    out.write_all(vml.as_bytes()).unwrap();
     if let Some(threaded) = fixture.threaded {
         out.start_file("xl/threadedComments/threadedComment1.xml", options)
             .unwrap();
@@ -238,6 +256,13 @@ const RICH_COMMENTS: &str = concat!(
     r#"<comment ref="B3" authorId="1"><text><t>[Threaded comment]&#10;placeholder</t></text></comment>"#,
     r#"<comment ref="G2" authorId="0"><text><t>inner merge</t></text></comment>"#,
     r#"<comment ref="D10" authorId="0"><text><t>past used</t></text></comment>"#,
+    r#"</commentList></comments>"#,
+);
+
+const ONE_COMMENT: &str = concat!(
+    r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+    r#"<authors><author>Alice</author></authors><commentList>"#,
+    r#"<comment ref="A1" authorId="0"><text><t>one</t></text></comment>"#,
     r#"</commentList></comments>"#,
 );
 
@@ -311,9 +336,10 @@ fn delete_notes_handles_cells_ranges_whole_lines_merges_threads_and_noops_in_bot
         );
         assert_eq!(book.undo_depth(), 2);
 
-        // Range covering plain notes and a threaded comment.
+        // Areas covering plain notes and a threaded comment.
         assert_eq!(
-            book.delete_notes(SHEET, &[range("A2:B3")]).unwrap(),
+            book.delete_notes(SHEET, &[range("A2:B2"), range("B3")])
+                .unwrap(),
             NotesDeleted {
                 deleted: vec![at("A2"), at("B2")],
                 threads_kept: 1,
@@ -366,7 +392,8 @@ fn unreadable_notes_cannot_be_deleted_and_do_not_stop_clear_all_in_both_readers(
     write_fixture(
         &path,
         &Fixture {
-            comments: "<comments><commentList><comment ref=\"A1\"><text><t>broken",
+            comments: ONE_COMMENT,
+            with_foreign_shape: true,
             vml_cells: &["A1"],
             ..Fixture::default()
         },
@@ -886,4 +913,304 @@ fn hibernation_recovery_copy_and_undo_limit_preserve_note_deletions() {
         vec![(at("A2"), NoteKind::Note, "two".to_string())]
     );
     assert!(!woken.can_undo());
+}
+
+#[test]
+fn clear_all_over_two_noted_areas_undoes_and_redoes_both_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two-areas.xlsx");
+    let comments = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+        r#"<authors><author>Alice</author></authors><commentList>"#,
+        r#"<comment ref="A1" authorId="0"><text><t>first</t></text></comment>"#,
+        r#"<comment ref="B2" authorId="0"><text><t>second</t></text></comment>"#,
+        r#"<comment ref="D10" authorId="0"><text><t>kept</t></text></comment>"#,
+        r#"</commentList></comments>"#,
+    );
+    write_fixture(
+        &path,
+        &Fixture {
+            comments,
+            vml_cells: &["A1", "B2", "D10"],
+            ..Fixture::default()
+        },
+    );
+
+    let all_three = vec![
+        (at("A1"), NoteKind::Note, "first".to_string()),
+        (at("B2"), NoteKind::Note, "second".to_string()),
+        (at("D10"), NoteKind::Note, "kept".to_string()),
+    ];
+    let kept_only = vec![(at("D10"), NoteKind::Note, "kept".to_string())];
+
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        // Through the multi-area engine path the app uses.
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        let depth = book.undo_depth();
+        book.clear_all_areas(SHEET, &[range("A1"), range("B2")])
+            .unwrap();
+        assert_eq!(book.undo_depth(), depth + 1);
+        assert_eq!(book.input(SHEET, at("A1")), "");
+        assert_eq!(book.input(SHEET, at("B2")), "");
+        assert_eq!(note_summary(&book, SHEET), kept_only);
+
+        book.undo().unwrap();
+        assert_eq!(book.input(SHEET, at("A1")), "30");
+        assert_eq!(book.input(SHEET, at("B2")), "ten");
+        assert_eq!(note_summary(&book, SHEET), all_three);
+
+        book.redo().unwrap();
+        assert_eq!(book.input(SHEET, at("A1")), "");
+        assert_eq!(book.input(SHEET, at("B2")), "");
+        assert_eq!(note_summary(&book, SHEET), kept_only);
+
+        // Through two sequential `clear_all` calls inside one undo step (folds two snapshots).
+        let mut grouped = open_xlsx_with(&path, reader).unwrap().workbook;
+        let depth = grouped.undo_depth();
+        grouped
+            .as_one_undo_step(|book| {
+                book.clear_all(SHEET, range("A1"))?;
+                book.clear_all(SHEET, range("B2"))
+            })
+            .unwrap();
+        assert_eq!(grouped.undo_depth(), depth + 1);
+        assert_eq!(note_summary(&grouped, SHEET), kept_only);
+
+        grouped.undo().unwrap();
+        assert_eq!(note_summary(&grouped, SHEET), all_three);
+
+        grouped.redo().unwrap();
+        assert_eq!(note_summary(&grouped, SHEET), kept_only);
+    }
+}
+
+#[test]
+fn clear_all_refused_on_partial_array_in_later_area_keeps_earlier_note_and_adds_no_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("partial-array.xlsx");
+    let comments = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+        r#"<authors><author>Alice</author></authors><commentList>"#,
+        r#"<comment ref="A1" authorId="0"><text><t>first</t></text></comment>"#,
+        r#"<comment ref="B2" authorId="0"><text><t>second</t></text></comment>"#,
+        r#"</commentList></comments>"#,
+    );
+    write_fixture(
+        &path,
+        &Fixture {
+            with_array_formula: true,
+            comments,
+            vml_cells: &["A1", "B2"],
+            ..Fixture::default()
+        },
+    );
+
+    let before_notes = vec![
+        (at("A1"), NoteKind::Note, "first".to_string()),
+        (at("B2"), NoteKind::Note, "second".to_string()),
+    ];
+
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        assert!(
+            book.clear_all_areas(SHEET, &[range("A1"), range("C5")])
+                .is_err()
+        );
+        assert_eq!(book.input(SHEET, at("A1")), "30");
+        assert_eq!(book.cell(SHEET, at("C4")).text, "60");
+        assert_eq!(book.cell(SHEET, at("C5")).text, "20");
+        assert_eq!(note_summary(&book, SHEET), before_notes);
+        assert_eq!(book.undo_depth(), 0);
+        assert!(!book.can_undo());
+
+        // When the earlier area already deleted its note before the later area is refused.
+        let refused = book.as_one_undo_step_or_nothing(|book| {
+            book.clear_all(SHEET, range("A1"))?;
+            book.clear_all(SHEET, range("C5"))
+        });
+        assert!(refused.is_err());
+        assert_eq!(book.input(SHEET, at("A1")), "30");
+        assert_eq!(book.cell(SHEET, at("C4")).text, "60");
+        assert_eq!(book.cell(SHEET, at("C5")).text, "20");
+        assert_eq!(note_summary(&book, SHEET), before_notes);
+        assert_eq!(book.undo_depth(), 0);
+        assert!(!book.can_undo());
+    }
+}
+
+#[test]
+fn abandoned_edit_group_after_note_delete_restores_notes_and_keeps_undo_and_redo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("abandon.xlsx");
+    let comments = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+        r#"<authors><author>Alice</author></authors><commentList>"#,
+        r#"<comment ref="A1" authorId="0"><text><t>one</t></text></comment>"#,
+        r#"<comment ref="A2" authorId="0"><text><t>two</t></text></comment>"#,
+        r#"<comment ref="B2" authorId="0"><text><t>three</t></text></comment>"#,
+        r#"</commentList></comments>"#,
+    );
+    write_fixture(
+        &path,
+        &Fixture {
+            comments,
+            vml_cells: &["A1", "A2", "B2"],
+            ..Fixture::default()
+        },
+    );
+
+    let all_three = vec![
+        (at("A1"), NoteKind::Note, "one".to_string()),
+        (at("A2"), NoteKind::Note, "two".to_string()),
+        (at("B2"), NoteKind::Note, "three".to_string()),
+    ];
+    let after_a1 = vec![
+        (at("A2"), NoteKind::Note, "two".to_string()),
+        (at("B2"), NoteKind::Note, "three".to_string()),
+    ];
+    let only_b2 = vec![(at("B2"), NoteKind::Note, "three".to_string())];
+
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        book.delete_notes(SHEET, &[range("A1")]).unwrap();
+        book.delete_notes(SHEET, &[range("A2")]).unwrap();
+        book.undo().unwrap();
+        assert_eq!(book.undo_depth(), 1);
+        assert!(book.can_undo());
+        assert!(book.can_redo());
+        assert_eq!(note_summary(&book, SHEET), after_a1);
+
+        let abandoned = book.as_one_undo_step_or_nothing(|book| {
+            book.delete_notes(SHEET, &[range("B2")])?;
+            book.delete_notes(SHEET, &[range("A2")])?;
+            Err::<(), _>(EngineError::Rejected("taken back".to_string()))
+        });
+        assert!(abandoned.is_err());
+        assert_eq!(note_summary(&book, SHEET), after_a1);
+        assert_eq!(book.undo_depth(), 1);
+        assert!(book.can_undo());
+        assert!(book.can_redo());
+
+        book.redo().unwrap();
+        assert_eq!(note_summary(&book, SHEET), only_b2);
+        book.undo().unwrap();
+        assert_eq!(note_summary(&book, SHEET), after_a1);
+        book.undo().unwrap();
+        assert_eq!(note_summary(&book, SHEET), all_three);
+        book.redo().unwrap();
+        assert_eq!(note_summary(&book, SHEET), after_a1);
+        book.redo().unwrap();
+        assert_eq!(note_summary(&book, SHEET), only_b2);
+    }
+}
+
+const SELECTION_GRID: u32 = 12;
+
+fn prop_row() -> impl Strategy<Value = RowIdx> {
+    prop_oneof![
+        8 => (0..SELECTION_GRID).prop_map(|row| RowIdx::clamped(i64::from(row))),
+        1 => Just(RowIdx::LAST),
+    ]
+}
+
+fn prop_col() -> impl Strategy<Value = ColIdx> {
+    prop_oneof![
+        8 => (0..SELECTION_GRID).prop_map(|col| ColIdx::clamped(i64::from(col))),
+        1 => Just(ColIdx::LAST),
+    ]
+}
+
+fn prop_pos() -> impl Strategy<Value = CellPos> {
+    (prop_row(), prop_col()).prop_map(|(row, col)| CellPos::new(row, col))
+}
+
+fn prop_note() -> impl Strategy<Value = CellNote> {
+    (prop_pos(), any::<bool>()).prop_map(|(at, threaded)| CellNote {
+        at,
+        author: None,
+        text: Arc::from(""),
+        kind: if threaded {
+            NoteKind::Threaded
+        } else {
+            NoteKind::Note
+        },
+    })
+}
+
+fn prop_area() -> impl Strategy<Value = Range> {
+    let last_row = RowIdx::LAST;
+    let last_col = ColIdx::LAST;
+    prop_oneof![
+        4 => (prop_pos(), prop_pos()).prop_map(|(a, b)| Range::new(a, b)),
+        1 => (prop_col(), prop_col()).prop_map(move |(c1, c2)| {
+            Range::new(CellPos::new(RowIdx::default(), c1), CellPos::new(last_row, c2))
+        }),
+        1 => (prop_row(), prop_row()).prop_map(move |(r1, r2)| {
+            Range::new(CellPos::new(r1, ColIdx::default()), CellPos::new(r2, last_col))
+        }),
+        1 => Just(Range::new(CellPos::default(), CellPos::new(last_row, last_col))),
+    ]
+}
+
+fn prop_disjoint_merges() -> impl Strategy<Value = Vec<Range>> {
+    prop::collection::vec((prop_pos(), prop_pos()), 0..16).prop_map(|pairs| {
+        let mut merges: Vec<Range> = Vec::new();
+        for (a, b) in pairs {
+            let candidate = Range::new(a, b);
+            if candidate.cell_count() > 1
+                && !merges
+                    .iter()
+                    .any(|existing| existing.intersects(&candidate))
+            {
+                merges.push(candidate);
+            }
+        }
+        merges
+    })
+}
+
+fn selected_one_by_one(
+    notes: &[CellNote],
+    areas: &[Range],
+    merges: &[Range],
+) -> Vec<(usize, RowIdx)> {
+    notes
+        .iter()
+        .enumerate()
+        .filter_map(
+            |(place, note)| match merges.iter().find(|merge| merge.contains(note.at)) {
+                Some(merge) => areas
+                    .iter()
+                    .any(|area| area.intersects(merge))
+                    .then_some((place, merge.start.row)),
+                None => areas
+                    .iter()
+                    .any(|area| area.contains(note.at))
+                    .then_some((place, note.at.row)),
+            },
+        )
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+
+    #[test]
+    fn the_notes_of_a_selection_are_those_found_one_by_one(
+        mut notes in prop::collection::vec(prop_note(), 0..32),
+        merges in prop_disjoint_merges(),
+        areas in prop::collection::vec(prop_area(), 0..16),
+    ) {
+        notes.sort_by_key(|note| (note.at.row, note.at.col));
+        let expected = selected_one_by_one(&notes, &areas, &merges);
+        let deletable = expected
+            .iter()
+            .any(|&(place, _)| notes[place].kind == NoteKind::Note);
+        prop_assert_eq!(selects_deletable_note(&notes, &areas, &merges), deletable);
+        let selected: Vec<_> = selected_notes(&notes, &areas, &merges).into_iter().collect();
+        prop_assert_eq!(selected, expected);
+    }
 }
