@@ -260,7 +260,6 @@ fn a_table_the_insert_drops_takes_no_header() {
     }
 
     let mut book = sales_book(&path);
-    book.set_input(TABLE_SHEET, cell(0, 0), "=\"Renamed\"")
-        .unwrap();
+    crate::table_shift_tests::lose_header(&mut book, TABLE_SHEET, cell(0, 0));
     assert_dropped_with_no_header(&mut book, &saved, "a formula in the header");
 }

@@ -368,18 +368,22 @@ fn styled_note_asks_on_first_change_only_and_threaded_comment_is_read_only(
     let (opened, _dir, _path) = rich_and_threaded_opened();
     let mut app = Harness::open(cx, opened.workbook);
 
-    // Threaded comment: Shift+F2 shows notice and menu does not show Edit note.
+    // Threaded comment: menu offers Show comment and Shift+F2 opens the read-only card.
     app.select("D2");
     assert_eq!(
         app.update(|ws, cx| ws.active_cell_note_menu(cx)),
-        NoteEntry::None
+        NoteEntry::ShowComment
     );
     app.press("shift-f2");
     assert!(!editor_open(&mut app));
-    assert_eq!(
-        app.notice_texts().first().map(String::as_str),
-        Some(t!("note.threaded"))
+    assert!(app.drawn_bounds("note-card").is_some());
+    assert!(
+        !app.notice_texts()
+            .iter()
+            .any(|text| text == t!("note.threaded"))
     );
+    app.press("escape");
+    assert!(app.drawn_bounds("note-card").is_none());
 
     // Styled note: opens without dialog.
     app.select("B2");
