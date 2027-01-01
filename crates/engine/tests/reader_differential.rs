@@ -117,7 +117,7 @@ fn sheet(data: &str) -> String {
     )
 }
 
-const QUIRKS: [(&str, &str); 27] = [
+const QUIRKS: [(&str, &str); 28] = [
     (
         "formulas without cached values",
         r#"<row r="1"><c r="A1"><f>1+1</f></c><c r="B1"><f>A1*2</f><v/></c><c r="C1"><f>B1+1</f><v></v></c><c r="D1" t="n"><f>C1</f><v/></c><c r="E1" t="str"><f>""</f><v></v></c></row>"#,
@@ -203,6 +203,10 @@ const QUIRKS: [(&str, &str); 27] = [
     (
         "data table",
         r#"<row r="1"><c r="A1"><f t="dataTable" ref="A1:B2"/></c></row>"#,
+    ),
+    (
+        "data table with its values",
+        r#"<row r="1"><c r="A1"><v>5</v></c><c r="B1"><v>6</v></c></row><row r="3"><c r="B3" s="1"><f t="dataTable" ref="B3:C4" dt2D="1" dtr="1" r1="A1" r2="B1" ca="1"/><v>14</v></c><c r="C3" t="str"><v>x</v></c></row><row r="4"><c r="B4" t="b"><v>1</v></c><c r="C4" t="e" s="1"><v>#N/A</v></c></row><row r="6"><c r="B6"><f t="dataTable" ref="B6" r1="A1"/><v>2</v></c></row>"#,
     ),
     (
         "whitespace between rows",
