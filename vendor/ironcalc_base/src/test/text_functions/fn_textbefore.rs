@@ -27,3 +27,25 @@ fn simple_cases() {
     assert_eq!(model._get_text("I2"), *"Jeden,dwa");
     assert_eq!(model._get_formula("I2"), *"=TEXTBEFORE(A2,\",\",2)");
 }
+
+#[test]
+fn a_delimiter_of_more_bytes_than_the_text_is_not_longer_than_it() {
+    let mut model = new_empty_model();
+    for (row, name) in [(1, "TEXTBEFORE"), (2, "TEXTAFTER")] {
+        model._set(
+            &format!("A{row}"),
+            &format!("={name}(\"a\",\"é\",1,0,0,\"none\")"),
+        );
+        model._set(
+            &format!("B{row}"),
+            &format!("={name}(\"a\",\"éé\",1,0,0,\"none\")"),
+        );
+    }
+
+    model.evaluate();
+
+    for row in [1, 2] {
+        assert_eq!(model._get_text(&format!("A{row}")), *"none");
+        assert_eq!(model._get_text(&format!("B{row}")), *"#VALUE!");
+    }
+}
