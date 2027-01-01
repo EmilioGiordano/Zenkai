@@ -166,18 +166,11 @@ fn change_book(app: &mut Harness<'_>, change: impl FnOnce(&mut Workbook)) {
     });
 }
 
-// Zenkai cannot move where a link points, so a row inserted over its target drops that link and
-// keeps the one to the page.
-fn lose_one_link(app: &mut Harness<'_>) {
+// Zenkai cannot move what names the cells of another sheet, so a row inserted over the target of
+// a link drops the links and the chart.
+fn lose_links_and_chart(app: &mut Harness<'_>) {
     change_book(app, |book| {
         book.insert_rows(SheetId(2), RowIdx::clamped(1), 1).unwrap();
-    });
-}
-
-fn assert_lacks_only_a_link(app: &mut Harness<'_>) {
-    app.update(|workspace, _| {
-        let document = workspace.documents.active().unwrap();
-        assert_eq!(document.unseen_losses(), [Unsupported::Hyperlinks]);
     });
 }
 
@@ -198,18 +191,17 @@ fn save_after_a_restart_writes_the_file_when_its_copy_lacks_nothing(
 }
 
 #[gpui_kit::test]
-fn save_after_a_restart_still_asks_when_one_of_two_links_is_gone(
+fn save_after_a_restart_still_asks_when_its_copy_lost_the_links_and_the_chart(
     before: &mut TestAppContext,
     after: &mut TestAppContext,
 ) {
     let desk = Desk::new();
     let mut app = desk.open(before);
-    lose_one_link(&mut app);
+    lose_links_and_chart(&mut app);
     type_in_a1(&mut app, "mine");
     let session = desk.leave(&mut app, "autosave-1-1-7.xlsx");
 
     let mut app = desk.start(session, "mine", after);
-    assert_lacks_only_a_link(&mut app);
     desk.assert_save_asks(&mut app);
     app.dispatch(actions::SaveAs);
     app.choose_new_path(&desk.file());
@@ -233,6 +225,7 @@ fn a_normal_close_records_that_its_copy_lacks_nothing(
     desk.assert_file("mine");
 }
 
+// The copy cannot hold a typed #SPILL!, and still has the links and the chart.
 #[gpui_kit::test]
 fn a_normal_close_records_what_its_copy_lacks(
     before: &mut TestAppContext,
@@ -240,12 +233,19 @@ fn a_normal_close_records_what_its_copy_lacks(
 ) {
     let desk = Desk::new();
     let mut app = desk.open(before);
-    lose_one_link(&mut app);
+    change_book(&mut app, |book| {
+        let cell = CellPos::parse_a1("B1").unwrap();
+        book.set_input(SheetId(0), cell, "#SPILL!").unwrap();
+    });
     type_in_a1(&mut app, "mine");
     let session = desk.close(&mut app, "autosave-1-1-7.xlsx");
 
     let mut app = desk.start(session, "mine", after);
-    assert_lacks_only_a_link(&mut app);
+    app.update(|workspace, _| {
+        let document = workspace.documents.active().unwrap();
+        assert!(document.unsupported.contains(&Unsupported::Charts));
+        assert_eq!(document.unseen_losses(), [Unsupported::ErrorValues]);
+    });
     desk.assert_save_asks(&mut app);
 }
 
@@ -312,7 +312,7 @@ fn what_a_copy_lacks_is_asked_about_after_a_second_restart_too(
 ) {
     let desk = Desk::new();
     let mut app = desk.open(first);
-    lose_one_link(&mut app);
+    lose_links_and_chart(&mut app);
     type_in_a1(&mut app, "mine");
     let session = desk.leave(&mut app, "autosave-1-1-7.xlsx");
 
@@ -334,7 +334,7 @@ fn a_copy_newer_than_the_session_is_asked_about(
     let mut app = desk.open(before);
     type_in_a1(&mut app, "first");
     let session = desk.leave(&mut app, "autosave-1-1-7.xlsx");
-    lose_one_link(&mut app);
+    lose_links_and_chart(&mut app);
     type_in_a1(&mut app, "mine");
     desk.leave(&mut app, "autosave-1-1-7.xlsx");
 
@@ -342,7 +342,7 @@ fn a_copy_newer_than_the_session_is_asked_about(
     desk.assert_save_asks(&mut app);
 }
 
-// The first copy lacks the link and the last one, the only one left, has it.
+// The first copy lacks the links and the chart and the last one, the only one left, has them.
 #[gpui_kit::test]
 fn a_loss_that_was_undone_before_the_restart_is_not_asked_about(
     before: &mut TestAppContext,
@@ -350,7 +350,7 @@ fn a_loss_that_was_undone_before_the_restart_is_not_asked_about(
 ) {
     let desk = Desk::new();
     let mut app = desk.open(before);
-    lose_one_link(&mut app);
+    lose_links_and_chart(&mut app);
     type_in_a1(&mut app, "without");
     desk.leave(&mut app, "autosave-1-1-6.xlsx");
     app.dispatch(actions::Undo);
