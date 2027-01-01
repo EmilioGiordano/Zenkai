@@ -38,3 +38,17 @@ fn a_length_past_i32_is_an_error_not_an_overflow() {
 
     assert_eq!(model._get_text("B1"), *"#VALUE!");
 }
+
+#[test]
+fn the_limit_counts_the_characters_of_accented_texts_and_not_their_bytes() {
+    let mut model = new_empty_model();
+    model._set("B1", "=LEN(REPT(\"é\",20000))");
+    model._set("B2", "=LEN(REPT(\"€\",32767))");
+    model._set("B3", "=REPT(\"€\",32768)");
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("B1"), *"20000");
+    assert_eq!(model._get_text("B2"), *"32767");
+    assert_eq!(model._get_text("B3"), *"#VALUE!");
+}
