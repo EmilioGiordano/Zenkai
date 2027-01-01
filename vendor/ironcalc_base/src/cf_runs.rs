@@ -956,6 +956,7 @@ mod tests {
         MAX_PARTIAL_CELLS,
     };
     use crate::cf_index::checks;
+    use crate::cf_parts::parts_of;
     use crate::cf_types::{
         CfCellResult, CfRule, CfRuleInput, ConditionalFormatting, Icon, PeriodType, TextOperator,
         ValueOperator,
