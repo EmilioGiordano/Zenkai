@@ -298,3 +298,61 @@ fn a_formula_typed_here_has_no_value_to_keep() {
         assert_values_shown(&book, reader);
     }
 }
+
+fn part_of(path: &Path, name: &str) -> String {
+    let file = std::fs::File::open(path).unwrap();
+    let mut xml = String::new();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    let mut part = archive.by_name(name).unwrap();
+    part.read_to_string(&mut xml).unwrap();
+    xml.replace("&apos;", "'")
+}
+
+// What the cells of Total and the names hold once Sheet1 is `First` and Sheet2 is `Bob's`.
+const RENAMED_CELLS: [&str; 2] = [
+    "<f>SUM('First:Bob''s'!A1)</f><v>11</v>",
+    "<f>SUM('First:My Sheet'!A1)</f><v>111</v>",
+];
+const RENAMED_NAMES: [&str; 2] = [">'First:My Sheet'!$A$1<", ">SUM('First:Bob''s'!$A$1)*2<"];
+
+#[test]
+fn a_renamed_sheet_is_followed_in_every_way_of_saving() {
+    for reader in READERS {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("totals.xlsx");
+        write_totals(&path);
+        let mut book = open(&path, reader);
+        book.rename_sheet(SheetId(0), "First").unwrap();
+        book.rename_sheet(SheetId(1), "Bob's").unwrap();
+        assert_values_shown(&book, reader);
+
+        let whole = folder.path().join("whole.xlsx");
+        std::fs::write(&whole, book.to_xlsx().unwrap()).unwrap();
+        let copy = folder.path().join("copy.xlsx");
+        for (saved, target) in [(&copy, SaveTarget::Copy), (&path, SaveTarget::Document)] {
+            save_xlsx(book.save_snapshot(saved, target).unwrap()).unwrap();
+        }
+        for saved in [&whole, &copy, &path] {
+            let (cells, names) = (
+                part_of(saved, TOTAL_PART),
+                part_of(saved, "xl/workbook.xml"),
+            );
+            for cell in RENAMED_CELLS {
+                assert!(cells.contains(cell), "{reader:?}: {cell} in {cells}");
+            }
+            for name in RENAMED_NAMES {
+                assert!(names.contains(name), "{reader:?}: {name} in {names}");
+            }
+            assert_values_shown(&open(saved, reader), reader);
+        }
+
+        book.undo().unwrap();
+        book.undo().unwrap();
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        assert_values_kept(&path, reader);
+        let names = part_of(&path, "xl/workbook.xml");
+        for (_, formula) in NAMES {
+            assert!(names.contains(&format!(">{formula}<")), "{names}");
+        }
+    }
+}

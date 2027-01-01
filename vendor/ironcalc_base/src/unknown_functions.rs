@@ -1106,6 +1106,125 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_sheet_is_followed_by_the_references_over_several_sheets() {
+        let mut seed = Model::new_empty("renamed", "en", "UTC", "en").unwrap();
+        for name in ["Sheet2", "Sheet3", "My Sheet", "Total"] {
+            seed.add_sheet(name).unwrap();
+        }
+        let value = |number: i32| FormulaValue::Number(f64::from(number));
+        let mut book = with_cached(
+            seed,
+            &[
+                (1, 1, "=SUM(Sheet1:Sheet3!B1)", value(1)),
+                (2, 1, "=SUM('Sheet1:My Sheet'!B1:B2)+Sheet3!C1", value(2)),
+                (3, 1, "=Twice", value(3)),
+                (4, 1, "=SUM(Span)", value(4)),
+                (5, 1, "=INDEX(Areas,1,1,2)", value(5)),
+                (6, 1, "=SUM(Sheet1:Sheet3!$B:$B)", value(6)),
+            ],
+        );
+        for (name, formula) in [
+            ("Twice", "SUM(Sheet1:Sheet3!$B$1)*2"),
+            ("Span", "'Sheet1:My Sheet'!$B$1"),
+            ("Areas", "Sheet1:Sheet3!$B$1,Sheet3!$C$1"),
+        ] {
+            book.defined_names.push(DefinedName {
+                name: name.to_string(),
+                formula: formula.to_string(),
+                sheet_id: None,
+            });
+        }
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        model.evaluate_opened().unwrap();
+        let mut user = UserModel::from_model(model);
+        let texts = |user: &UserModel| -> Vec<String> {
+            let model = user.get_model();
+            let of_cells = [1, 2, 6].map(|row| model.get_cell_formula(0, row, 1).unwrap().unwrap());
+            let names = model.workbook.defined_names.iter();
+            of_cells
+                .into_iter()
+                .chain(names.map(|name| name.formula.clone()))
+                .collect()
+        };
+        let mut steps = vec![texts(&user)];
+        for (sheet, name, expected) in [
+            (
+                0,
+                "First",
+                [
+                    "=SUM(First:Sheet3!B1)",
+                    "=SUM('First:My Sheet'!B1:B2)+Sheet3!C1",
+                    "=SUM(First:Sheet3!$B:$B)",
+                    "SUM(First:Sheet3!$B$1)*2",
+                    "'First:My Sheet'!$B$1",
+                    "First:Sheet3!$B$1,Sheet3!$C$1",
+                ],
+            ),
+            // One that needs quotes takes them around both.
+            (
+                2,
+                "Bob's",
+                [
+                    "=SUM('First:Bob''s'!B1)",
+                    "=SUM('First:My Sheet'!B1:B2)+'Bob''s'!C1",
+                    "=SUM('First:Bob''s'!$B:$B)",
+                    "SUM('First:Bob''s'!$B$1)*2",
+                    "'First:My Sheet'!$B$1",
+                    "'First:Bob''s'!$B$1,'Bob''s'!$C$1",
+                ],
+            ),
+            (
+                3,
+                "Mine",
+                [
+                    "=SUM('First:Bob''s'!B1)",
+                    "=SUM(First:Mine!B1:B2)+'Bob''s'!C1",
+                    "=SUM('First:Bob''s'!$B:$B)",
+                    "SUM('First:Bob''s'!$B$1)*2",
+                    "First:Mine!$B$1",
+                    "'First:Bob''s'!$B$1,'Bob''s'!$C$1",
+                ],
+            ),
+            // Neither a sheet inside of the reference nor one out of it is written there.
+            (
+                1,
+                "Inside",
+                [
+                    "=SUM('First:Bob''s'!B1)",
+                    "=SUM(First:Mine!B1:B2)+'Bob''s'!C1",
+                    "=SUM('First:Bob''s'!$B:$B)",
+                    "SUM('First:Bob''s'!$B$1)*2",
+                    "First:Mine!$B$1",
+                    "'First:Bob''s'!$B$1,'Bob''s'!$C$1",
+                ],
+            ),
+        ] {
+            user.rename_sheet(sheet, name).unwrap();
+            assert_eq!(texts(&user), expected, "{name}");
+            steps.push(texts(&user));
+        }
+        let assert_kept = |user: &UserModel| {
+            for row in 1..=6 {
+                let value = user.get_formatted_cell_value(0, row, 1).unwrap();
+                assert_eq!(value, row.to_string(), "A{row}");
+                assert!(is_cached(user.get_model(), row, 1), "A{row}");
+            }
+        };
+        user.evaluate();
+        assert_kept(&user);
+        for step in steps.iter().rev().skip(1) {
+            user.undo().unwrap();
+            assert_eq!(&texts(&user), step);
+            assert_kept(&user);
+        }
+        for step in &steps[1..] {
+            user.redo().unwrap();
+            assert_eq!(&texts(&user), step);
+            assert_kept(&user);
+        }
+    }
+
+    #[test]
     fn a_kept_value_goes_when_an_area_of_its_name_is_deleted() {
         let mut seed = Model::new_empty("areas", "en", "UTC", "en").unwrap();
         seed.add_sheet("Sheet2").unwrap();
