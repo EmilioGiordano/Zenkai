@@ -54,6 +54,9 @@ impl Workspace {
                     document.is_current(generation)
                 });
                 if !current {
+                    if let Err(error) = lost {
+                        tracing::warn!(%error, "a save of a workbook no longer open failed");
+                    }
                     this.save_ended(id, false, window, cx);
                     return;
                 }
