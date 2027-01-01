@@ -44,7 +44,8 @@ pub const SST_BYTES_PER_XML_BYTE: u64 = 2;
 
 // What a formula cell and a formula shape take once the file is open, over their cells and text.
 // Only these are estimated, as the rest is counted: with it they reach the committed peak of every
-// workbook with formulas that the costs above were fitted to.
+// workbook with formulas that the costs above were fitted to. At rest a formula takes 30 to 95 B,
+// and 150 to 185 B once the workbook is edited and saved (1M formulas, 2027-01-01).
 const HELD_BYTES_PER_FORMULA: u64 = 180;
 const HELD_BYTES_PER_SHAPE: u64 = 550;
 
