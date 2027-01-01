@@ -132,7 +132,7 @@ fn specifier_text(specifier: &TableSpecifier) -> &'static str {
 }
 
 // Inside a column name `'` escapes the characters a structured reference uses itself.
-fn escape_column(name: &str) -> String {
+pub(crate) fn escape_column(name: &str) -> String {
     let mut escaped = String::with_capacity(name.len());
     for character in name.chars() {
         if matches!(character, '[' | ']' | '#' | '\'') {

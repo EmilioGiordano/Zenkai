@@ -277,7 +277,8 @@ pub(crate) mod tests {
             book.undo().unwrap();
         }
         assert!(book.undo_history_bytes() > one, "the redo steps count");
-        book.set_input(SHEET, CellPos::default(), "1").unwrap();
+        let below = CellPos::parse_a1("A20").unwrap();
+        book.set_input(SHEET, below, "1").unwrap();
         assert!(book.undo_history_bytes() < one);
     }
 

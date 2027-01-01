@@ -296,6 +296,7 @@ impl PendingRecalculation {
                 | Diff::DuplicateSheet { .. }
                 | Diff::DeleteSheet { .. }
                 | Diff::RenameSheet { .. }
+                | Diff::RenameTableColumns { .. }
                 | Diff::MoveSheet { .. }
                 | Diff::CreateDefinedName { .. }
                 | Diff::DeleteDefinedName { .. }

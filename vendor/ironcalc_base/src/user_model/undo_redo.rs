@@ -570,6 +570,10 @@ impl<'a> UserModel<'a> {
                 } => {
                     self.model.restore_sheet_name(*index, old_value, losses)?;
                 }
+                Diff::RenameTableColumns { renames, losses } => {
+                    needs_evaluation = true;
+                    self.model.restore_table_columns(renames, losses)?;
+                }
                 Diff::MoveSheet {
                     sheet_index,
                     new_index,
@@ -1287,6 +1291,10 @@ impl<'a> UserModel<'a> {
                     losses: _,
                 } => {
                     self.model.rename_sheet_by_index(*index, new_value)?;
+                }
+                Diff::RenameTableColumns { renames, losses: _ } => {
+                    needs_evaluation = true;
+                    self.model.rename_table_columns(renames);
                 }
                 Diff::MoveSheet {
                     sheet_index,

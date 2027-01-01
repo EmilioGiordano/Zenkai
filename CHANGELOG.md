@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files and saving
 
+- Typing another text over the header of a table names its column, as in Excel, and the saved file keeps the table with its filter and style. Before, the save dropped the table.
+  ([#1075](https://github.com/EmilioGiordano/Zenkai/issues/1075))
 - After a restart with unsaved work, saving over the file asks only about what the recovered copy really lacks. Before, it said that charts, images and links would be lost although they were kept.
   ([#1122](https://github.com/EmilioGiordano/Zenkai/issues/1122))
 - An `.xlsx` without a styles part, as some programs write it, opens for editing instead of read-only.

@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Write};
 use std::sync::Arc;
 
-use ironcalc::base::LostColumns;
 use ironcalc::base::types::{Color, DefaultSizes, Table, Workbook};
+use ironcalc::base::{ColumnRenames, LostColumns};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
 use zenkai_types::{CellNote, CellPos, Language, LineAxis, LineOp, SheetZoom};
@@ -37,7 +37,10 @@ use crate::sheet_notes::weigh_shown;
 use crate::sheet_zoom::zoom_of;
 use crate::table_cells::{TablesAsCells, defined_tables};
 use crate::table_columns::lost_columns;
-use crate::table_shift::{MoveOutcome, SheetTables, move_other_sheet, move_same_sheet};
+use crate::table_header_names::with_columns_renamed;
+use crate::table_shift::{
+    CarriedTable, MoveOutcome, SheetTables, move_other_sheet, move_same_sheet,
+};
 use crate::text_runs::TextRuns;
 
 const MAX_ROW: u32 = 1_048_576;
@@ -1218,6 +1221,39 @@ impl Carried {
         });
     }
 
+    // The table whose header row holds the cell. None that names two columns alike, which Excel
+    // never writes.
+    pub(crate) fn table_with_header(&self, sheet_id: u32, pos: CellPos) -> Option<&CarriedTable> {
+        let table = self.sheet_tables(sheet_id)?.list().iter().find(|table| {
+            table.header_rows == 1 && table.range.start.row == pos.row && table.range.contains(pos)
+        })?;
+        let names: HashSet<String> = table
+            .columns
+            .iter()
+            .map(|name| name.to_lowercase())
+            .collect();
+        (names.len() == table.columns.len()).then_some(table)
+    }
+
+    // Whether the part of the table can hold the new names.
+    pub(crate) fn can_rename_columns(&self, renames: &ColumnRenames) -> bool {
+        self.tables
+            .values()
+            .flat_map(SheetTables::list)
+            .find(|table| renames.is_of(&table.name))
+            .is_some_and(|table| with_columns_renamed(table, renames).is_some())
+    }
+
+    // The step after `model_depth` gave columns of a table new names.
+    pub(crate) fn columns_renamed(&mut self, renames: &ColumnRenames, model_depth: usize) {
+        let tables = self.change_tables(|tables| tables.rename_columns(renames));
+        self.changes.push(SheetChange {
+            from: model_depth,
+            elements: Vec::new(),
+            tables,
+        });
+    }
+
     // The tables `change` changes, by their sheet, as it returns them.
     fn change_tables(
         &mut self,
@@ -1240,26 +1276,38 @@ impl Carried {
             if !replayed {
                 continue;
             }
-            for ChangedElement {
-                sheet_id,
-                name,
-                held,
-            } in &mut changed.elements
-            {
-                match self.sheets.get_mut(sheet_id) {
-                    Some(settings) => *held = settings.elements.exchange(name, held.take()),
-                    None => {
-                        tracing::warn!(sheet_id = *sheet_id, "elements of a missing sheet changed");
-                    }
-                }
-            }
-            for (id, held) in &mut changed.tables {
-                match self.tables.get_mut(id) {
-                    Some(tables) => std::mem::swap(tables, held),
-                    None => tracing::warn!(sheet_id = *id, "tables of a missing sheet changed"),
-                }
-            }
+            self.exchange(&mut changed);
             self.changes.push_inverse(step, changed);
+        }
+    }
+
+    // The model took back an open step, which leaves it at `model_depth` with nothing to redo
+    // of it.
+    pub(crate) fn sheet_changes_taken_back(&mut self, model_depth: usize) {
+        while let Some(mut changed) = self.changes.pop(HistoryStep::Undo, model_depth) {
+            self.exchange(&mut changed);
+        }
+    }
+
+    fn exchange(&mut self, changed: &mut SheetChange) {
+        for ChangedElement {
+            sheet_id,
+            name,
+            held,
+        } in &mut changed.elements
+        {
+            match self.sheets.get_mut(sheet_id) {
+                Some(settings) => *held = settings.elements.exchange(name, held.take()),
+                None => {
+                    tracing::warn!(sheet_id = *sheet_id, "elements of a missing sheet changed");
+                }
+            }
+        }
+        for (id, held) in &mut changed.tables {
+            match self.tables.get_mut(id) {
+                Some(tables) => std::mem::swap(tables, held),
+                None => tracing::warn!(sheet_id = *id, "tables of a missing sheet changed"),
+            }
         }
     }
 

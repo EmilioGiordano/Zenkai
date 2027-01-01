@@ -3,6 +3,7 @@
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
+use ironcalc::base::UserModel;
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ValueKind};
 use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
 
@@ -703,7 +704,7 @@ fn fallback_header_mismatch_checks_shifted_position_and_not_stale_position() {
     // Editing a header before a move triggers fallback during the move.
     let mut book = open_xlsx(&path).unwrap().workbook;
     let sheet = SheetId(0);
-    book.set_input(sheet, pos("B2"), "Renamed").unwrap();
+    book.set_input(sheet, pos("B2"), "=\"Renamed\"").unwrap();
     book.insert_rows(sheet, RowIdx::new(0).unwrap(), 1).unwrap();
     let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
     assert!(snap.dropped().contains(&Unsupported::Tables));
@@ -718,7 +719,8 @@ fn fallback_header_mismatch_checks_shifted_position_and_not_stale_position() {
     assert!(snap.dropped().is_empty(), "{:?}", snap.dropped());
     save_xlsx(snap).unwrap();
 
-    book.set_input(sheet, pos("B4"), "BrokenHeader").unwrap();
+    book.set_input(sheet, pos("B4"), "=\"BrokenHeader\"")
+        .unwrap();
     let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
     assert!(snap.dropped().contains(&Unsupported::Tables));
     save_xlsx(snap).unwrap();
@@ -1315,7 +1317,7 @@ fn a_table_dropped_after_a_row_edit_leaves_the_range_it_grew_to() {
     build_sample_book(&path, false);
     let mut book = open_xlsx(&path).unwrap().workbook;
     let sheet = SheetId(0);
-    book.set_input(sheet, pos("B2"), "Renamed").unwrap();
+    book.set_input(sheet, pos("B2"), "=\"Renamed\"").unwrap();
     book.set_input(sheet, pos("F1"), "=SUM(Sales[Price])")
         .unwrap();
 
@@ -1472,9 +1474,13 @@ fn a_history_with_structured_references_leaves_what_a_full_evaluation_gives() {
             }
             let model = book.model.get_model();
             let was_incremental = model.full_evaluations() == before;
-            let mut full = ironcalc::base::Model::from_bytes(&model.to_bytes(), "en").unwrap();
+            // As a workbook wakes: a file opened with the columns it had would keep the values of
+            // the formulas that name a column typed since.
+            let dump = book.model.to_bytes_with_history().unwrap();
+            let mut full = UserModel::from_bytes_with_history(&dump, "en").unwrap();
             full.set_parser_tables(model.parser_tables().clone());
             full.evaluate();
+            let full = full.get_model();
             let sheets = model.workbook.worksheets.iter();
             for (sheet, (kept, full)) in (0..).zip(sheets.zip(&full.workbook.worksheets)) {
                 for (row, column, cell) in full.sheet_data.iter() {

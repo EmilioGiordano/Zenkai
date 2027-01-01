@@ -554,6 +554,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the lexer patch above. Tests: `src/test/test_structured_references.rs`,
   `src/expressions/parser/tests/test_tables.rs` and
   `src/expressions/lexer/test/test_tables.rs`.
+- `UserModel::rename_table_columns` gives columns of a table new names, all at once, in the
+  formulas of the cells, in the defined names and in the tables of the parser, as one step of
+  the history (`Diff::RenameTableColumns`). `ColumnRenames::in_formula` does it in the text of a
+  formula (`src/line_edit/renamed_columns.rs`, `src/line_edit/lost_columns.rs`) (#1075). Needs
+  the structured references patch above. Tests: `src/line_edit/renamed_columns.rs` and
+  `crates/engine/tests/renamed_table_headers.rs`.
 - Table names, column names and the special items of a structured reference match ignoring
   case, as in Excel, and the reference keeps the table's and column's own case
   (`src/expressions/parser/mod.rs`, `src/expressions/lexer/structured_references.rs`)
