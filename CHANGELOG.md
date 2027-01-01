@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#1123](https://github.com/EmilioGiordano/Zenkai/issues/1123))
 - A damaged sheet made to keep Zenkai busy for minutes now opens, or is refused, at once.
   ([#1107](https://github.com/EmilioGiordano/Zenkai/issues/1107))
+- Notes of Excel files are now shown: a red corner on the cell and a card with the text on hover.
+  ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
 - A workbook whose notes are written one per line no longer opens read-only, and texts added to files made by other programs are saved where those programs read them.
   ([#769](https://github.com/EmilioGiordano/Zenkai/issues/769))
 - Dashed, dotted and the other line styles of a border no longer become a thin line when the workbook is saved.

@@ -23,9 +23,9 @@ use zenkai_grid::{
 };
 use zenkai_i18n::t;
 use zenkai_types::{
-    BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign, LineAxis,
-    LineChange, LineSize, NumberFormat, Range, Rgb, Rotation, SheetId, SheetZoom, StyleChange,
-    Underline, VAlign, WorkbookId,
+    BorderPreset, CellNote, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign,
+    LineAxis, LineChange, LineSize, NumberFormat, Range, Rgb, Rotation, SheetId, SheetZoom,
+    StyleChange, Underline, VAlign, WorkbookId,
 };
 
 mod agent_access;
@@ -148,6 +148,9 @@ mod moved_sheet_paths;
 mod multi_area_paths;
 #[cfg(test)]
 mod name_box_paths;
+mod note_card;
+#[cfg(test)]
+mod note_card_paths;
 mod notice_card;
 mod notices;
 #[cfg(test)]
@@ -483,6 +486,7 @@ pub struct Workspace {
     filter_bar: Option<Arc<FilterBar>>,
     filter_list: Option<filters::FilterSession>,
     filter_job: Option<filters::FilterJob>,
+    note_card: note_card::NoteCardState,
     rotation_job: Option<rotation::RotationJob>,
     chart: Option<ChartPanel>,
     palette: Option<Entity<CommandState>>,
@@ -800,6 +804,7 @@ impl Workspace {
             filter_bar: None,
             filter_list: None,
             filter_job: None,
+            note_card: note_card::NoteCardState::default(),
             rotation_job: None,
             chart: None,
             palette: None,
@@ -952,8 +957,10 @@ impl Workspace {
     fn load_sheet_view(&mut self, cx: &mut Context<Self>) {
         self.forget_find_results();
         self.filter_list = None;
+        self.reset_note_hover(cx);
         let view = self.shown_sheet_view(cx);
         self.grid.update(cx, |grid, cx| grid.reset(view, cx));
+        self.sync_active_note_description(cx);
         self.sync_format_painter_grid(cx);
         self.sync_pending_highlight(cx);
         self.sync_review_marks(cx);
@@ -974,8 +981,9 @@ impl Workspace {
                 self.wait_for_workbook(id, cx);
             }
         }
-        let view = view.unwrap_or_else(|empty| *empty);
+        let (view, notes) = view.unwrap_or_else(|empty| (*empty, Arc::default()));
         self.filter_bar = view.filter.clone();
+        self.apply_sheet_notes(notes, cx);
         view
     }
 
@@ -984,9 +992,9 @@ impl Workspace {
     }
 
     // The error is what to show while the workbook is busy.
-    fn sheet_view(&mut self) -> Result<SheetView, Box<SheetView>> {
+    fn sheet_view(&mut self) -> Result<(SheetView, Arc<[CellNote]>), Box<SheetView>> {
         let Some(document) = self.documents.active_mut() else {
-            return Ok(SheetView::default());
+            return Ok((SheetView::default(), Arc::default()));
         };
         let sheet = document.sheet;
         let zoom = document.zoom();
@@ -996,7 +1004,14 @@ impl Workspace {
             .zip(layout)
             .map(|(wb, layout)| {
                 let (frozen_rows, frozen_cols) = wb.frozen(sheet);
-                SheetView {
+                let notes = match wb.cell_notes(sheet) {
+                    Ok(notes) => notes,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not read cell notes of the shown sheet");
+                        Arc::default()
+                    }
+                };
+                let view = SheetView {
                     used_end: wb.used_end(sheet),
                     layout,
                     frozen_rows,
@@ -1008,7 +1023,8 @@ impl Workspace {
                     merges: wb.merged(sheet),
                     filter: filters::filter_bar(&wb, sheet),
                     zoom,
-                }
+                };
+                (view, notes)
             })
             .ok_or_else(|| {
                 Box::new(SheetView {
@@ -1162,6 +1178,7 @@ impl Workspace {
         if missed.view {
             let view = self.shown_sheet_view(cx);
             self.grid.update(cx, |grid, cx| grid.update_view(view, cx));
+            self.sync_active_note_description(cx);
         }
         // Another view shows other cells, and the totals leave out the rows its filter hides.
         let refresh = missed.cells.or(missed.view.then_some(CellsRefresh::Merge));
@@ -1525,16 +1542,20 @@ impl Workspace {
         match event {
             GridEvent::SelectionChanged => {
                 self.visible_mark.clear();
+                self.dismiss_note_hover(cx);
+                self.sync_active_note_description(cx);
                 self.dismiss_error_menu(window, cx);
                 self.refresh_error_state(cx);
                 self.refresh_stats(cx);
                 self.follow_review(cx);
             }
             GridEvent::ViewportChanged => {
+                self.dismiss_note_hover(cx);
                 self.dismiss_error_menu(window, cx);
                 self.schedule_cell_refresh(window, cx)
             }
             GridEvent::ZoomChanged => {
+                self.dismiss_note_hover(cx);
                 let zoom = SheetZoom::from_factor(self.grid.read(cx).zoom());
                 if let Some(document) = self.documents.active_mut() {
                     document.set_zoom(zoom);
@@ -1542,6 +1563,7 @@ impl Workspace {
                 cx.notify();
             }
             GridEvent::EditChanged => {
+                self.dismiss_note_hover(cx);
                 let read_only = self.documents.active().is_some_and(|d| d.read_only);
                 if read_only && self.grid.read(cx).editor().is_some() {
                     self.grid.update(cx, |grid, cx| grid.take_edit(cx));
@@ -1646,7 +1668,10 @@ impl Workspace {
             }
             GridEvent::FillFeedbackChanged => self.update_fill_hint(cx),
             GridEvent::AutoFitRequested { axis, areas } => self.auto_fit(*axis, areas, window, cx),
-            GridEvent::FilterButton(col) => self.open_filter_list(*col, window, cx),
+            GridEvent::FilterButton(col) => {
+                self.dismiss_note_hover(cx);
+                self.open_filter_list(*col, window, cx);
+            }
             GridEvent::EndRequested { extend } => {
                 let Some(end) = self
                     .documents
@@ -1667,6 +1692,12 @@ impl Workspace {
             }
             GridEvent::FormatPainterCancelled => {
                 self.handle_format_painter_esc(cx);
+            }
+            GridEvent::NoteHoverChanged(cell) => {
+                self.on_note_hover_cell(*cell, cx);
+            }
+            GridEvent::NoteHoverDismissed => {
+                self.dismiss_note_hover(cx);
             }
         }
     }
@@ -1929,6 +1960,7 @@ impl Workspace {
                         // layout without moving the selection.
                         let view = this.shown_sheet_view(cx);
                         this.grid.update(cx, |grid, cx| grid.update_view(view, cx));
+                        this.sync_active_note_description(cx);
                     }
                     this.finish_pending_paints(id, generation, true, cx);
                     if marks_changed {
@@ -4814,6 +4846,7 @@ impl Workspace {
                             .children(self.render_review_popover(cx))
                             .children(self.render_error_tag(cx))
                             .children(self.render_error_menu(cx))
+                            .children(self.render_note_card(window, cx))
                             .context_menu({
                                 let grid = self.grid.clone();
                                 let grid_focus = grid.focus_handle(cx);
@@ -4878,6 +4911,7 @@ impl Render for Workspace {
         self.focus_pending_paste_alert(window, cx);
         self.release_review_focus(window, cx);
         self.close_overlay_under_dialog(window, cx);
+        self.dismiss_note_hover_if_blocked(cx);
         if std::mem::take(&mut self.retitle) {
             window.set_window_title(&self.window_title());
         }
@@ -5649,6 +5683,16 @@ impl Render for Workspace {
                 this.decide_held_settings(HeldDecision::Keep, cx)
             }))
             .on_action(cx.listener(|this, _: &LetAgentsEdit, _, cx| this.toggle_agent_editing(cx)))
+            .capture_action(cx.listener(|this, _: &zenkai_grid::Cancel, _, cx| {
+                if this.dismiss_note_card_on_escape(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &DismissNotice, _, cx| {
+                if this.dismiss_note_card_on_escape(cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &DismissNotice, window, cx| this.dismiss_notice(window, cx)),
             )

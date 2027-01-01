@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="es" data-theme="dark" data-dir="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Issue #1115: notas en las celdas, ronda 1</title>
+<style>
+:root{--ui:"Segoe UI",system-ui,-apple-system,sans-serif}
+/* Zenkai Dark, Zenkai Light and High Contrast: stock theme, calm.rs and grid paint.rs */
+[data-theme=dark]{--page:#050505;--page-fg:#a3a3a3;--page-strong:#f2f2f4;--page-line:#26262a;
+ --bg:#0a0a0a;--fg:#fafafa;--muted:#a3a3a3;--border:#262626;--chrome:#171717;--head:#0f0f0f;--head-on:#262626;--grid:#1b1b1b;
+ --acc:#4caf7a;--flag:#4caf7a;--rowsel:#262626;--btn:#262626;--thumb:#4b4b4b;
+ --pop:#0a0a0a;--field:#141414;--wash:#181818;--hair:#222222;--hair2:#353535;--focus:#a3a3a3;--halo:rgba(163,163,163,.22);
+ --lift:0 18px 40px -12px rgba(0,0,0,.72);--mrow:#262626;
+ --red:#f87171;--violet:#a78bfa;--ok-bg:#0f2f1f;--ok:#4ade80}
+[data-theme=light]{--page:#dcdce0;--page-fg:#4a4c52;--page-strong:#1a1b1e;--page-line:#b9bac0;
+ --bg:#ffffff;--fg:#0a0a0a;--muted:#6b6b6b;--border:#e5e5e5;--chrome:#f8f8f8;--head:#fafafa;--head-on:#e5e5e5;--grid:#efefef;
+ --acc:#217346;--flag:#217346;--rowsel:#f5f5f5;--btn:#e5e5e5;--thumb:#acacac;
+ --pop:#ffffff;--field:#ffffff;--wash:#f5f5f5;--hair:#e6e6e6;--hair2:#c9c9c9;--focus:#535353;--halo:rgba(83,83,83,.16);
+ --lift:0 18px 40px -12px rgba(10,10,10,.14),0 2px 6px rgba(10,10,10,.06);--mrow:#f5f5f5;
+ --red:#b91c1c;--violet:#6d3fd1;--ok-bg:#dcfce7;--ok:#15803d}
+[data-theme=hc]{--page:#1c1c1c;--page-fg:#ffffff;--page-strong:#ffffff;--page-line:#ffffff;
+ --bg:#000000;--fg:#ffffff;--muted:#ffffff;--border:#ffffff;--chrome:#000000;--head:#000000;--head-on:#ffffff;--grid:#999999;
+ --acc:#ffff00;--flag:#00ff00;--rowsel:#333333;--btn:#000000;--thumb:#ffffff;
+ --pop:#000000;--field:#000000;--wash:#333333;--hair:#ffffff;--hair2:#ffffff;--focus:#ffff00;--halo:transparent;
+ --lift:none;--mrow:#333333;
+ --red:#ff6b6b;--violet:#d0a8ff;--ok-bg:#000000;--ok:#ffffff}
+[data-dir="1"]{--mark:var(--red)}
+[data-dir="2"]{--mark:var(--violet)}
+[data-dir="3"]{--mark:var(--fg)}
+
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--page-fg);font:13px/1.45 var(--ui);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0}
+.page{width:1240px;margin:0 auto;padding:16px 0 28px}
+
+/* The switch and the hints: outside the window, not part of the design */
+.switch{display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.switch .lb{font-size:12px}
+.seg{display:inline-flex;border:1px solid var(--page-line);border-radius:8px;padding:2px;gap:2px}
+.seg button{height:26px;padding:0 12px;border-radius:6px;cursor:pointer;white-space:nowrap}
+.seg button[aria-pressed=true]{background:var(--page-strong);color:var(--page);font-weight:600}
+.seg button:focus-visible{outline:2px solid var(--page-strong);outline-offset:2px}
+.switch .sp{flex:1}
+.hints{margin:12px 0 0;max-width:1240px;font-size:12.5px;line-height:1.7}
+kbd{font:11.5px "Cascadia Mono",Consolas,monospace;border:1px solid var(--page-line);border-radius:4px;padding:0 5px;color:var(--page-strong)}
+
+/* Window */
+.win{position:relative;width:1240px;height:764px;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;user-select:none;cursor:default}
+.title{height:34px;flex:none;display:flex;align-items:center;background:var(--chrome);border-bottom:1px solid var(--border);padding-left:20px;gap:16px;position:relative;font-size:13px}
+.title .app{color:var(--muted)}
+.title .doc{position:absolute;left:0;right:0;text-align:center;pointer-events:none}
+.title .sp{flex:1}
+.title .wb{width:34px;display:flex;justify-content:center}
+.tools{height:36px;flex:none;display:flex;align-items:center;gap:2px;background:var(--chrome);border-bottom:1px solid var(--border);padding:0 8px}
+.tools span.ic{width:32px;height:30px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center}
+.tools i{width:1px;height:16px;background:var(--border);margin:0 6px}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.fbar{height:32px;flex:none;display:flex;align-items:center;padding:0 8px;gap:8px;border-bottom:1px solid var(--border)}
+.fbar div{height:26px;border:1px solid var(--border);border-radius:5px;display:flex;align-items:center;padding:0 8px;white-space:nowrap;overflow:hidden}
+.fbar .nb{width:96px}.fbar .ct{flex:1}
+.fbar em{width:20px;text-align:center;color:var(--muted);font-family:Georgia,serif;font-size:13px}
+#grid{position:relative;flex:1;overflow:hidden;outline:none}
+.h,.c{position:absolute;overflow:hidden;white-space:nowrap;font-size:13px;line-height:19px}
+.h{background:var(--head);color:var(--muted);text-align:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);font-size:12px}
+.h.on{background:var(--head-on);color:var(--acc)}
+[data-theme=hc] .h.on{color:#000}
+.c{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);padding:0 4px}
+.c.r{text-align:right}.c.b{font-weight:600}
+.c.fill{background:#ffeb9c;color:#000;border-color:#ffeb9c}
+.c .err{position:absolute;left:0;top:0}
+.fb{position:absolute;right:1px;top:2px;width:16px;height:16px;border:1px solid var(--border);border-radius:2px;background:var(--btn)}
+.fb svg{position:absolute;inset:-1px;width:16px;height:16px;fill:var(--muted)}
+#sel{position:absolute;border:2px solid var(--acc);pointer-events:none;z-index:2}
+#sel::after{content:"";position:absolute;right:-5px;bottom:-5px;width:7px;height:7px;background:var(--acc);border:1px solid var(--bg)}
+#sel.nofill::after{display:none}
+#src{position:absolute;pointer-events:none;z-index:2;border:1px solid var(--focus);display:none}
+[data-theme=hc] #src{border-color:#fff}
+#marks{position:absolute;inset:0;pointer-events:none;z-index:3}
+#marks svg{position:absolute;overflow:visible}
+#marks .k{fill:var(--bg)}#marks .m{fill:var(--mark)}
+.vbar,.hbar{position:absolute;background:var(--thumb);border-radius:5px}
+.vbar{right:1px;top:22px;width:10px;height:440px}
+.tabs{height:32px;flex:none;display:flex;background:var(--chrome);border-top:1px solid var(--border)}
+.tabs span{display:flex;align-items:center;padding:0 14px;color:var(--muted);border-right:1px solid var(--border)}
+.tabs .on{background:var(--bg);color:var(--fg)}
+.status{height:26px;flex:none;display:flex;align-items:center;gap:14px;padding:0 12px;background:var(--chrome);border-top:1px solid var(--border);font-size:12px;color:var(--muted)}
+.status #msg{color:var(--fg);flex:1}
+.status .ag{border:1px solid var(--ok);border-radius:5px;padding:0 7px;color:var(--ok);background:var(--ok-bg);height:19px;line-height:17px}
+
+/* Stock gpui-component PopupMenu, as docs/design/context-menus draws it */
+.menu{position:absolute;z-index:20;display:none;flex-direction:column;gap:2px;padding:4px;background:var(--pop);color:var(--fg);border-radius:6px;box-shadow:0 0 0 1px var(--border),var(--lift);outline:none}
+[data-theme=hc] .menu{box-shadow:0 0 0 1px #fff}
+.menu .mi{height:26px;padding:0 8px;border-radius:6px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px;line-height:20px;white-space:nowrap}
+.menu .mi.sel{background:var(--mrow)}
+.menu .mi .hk{font-size:12px;color:var(--muted)}
+.menu .sep{height:0;margin:2px -4px;border-bottom:2px solid var(--border)}
+
+/* The note, common to the three directions */
+#card{position:absolute;z-index:10;display:none;font-size:13px;line-height:19px;outline:none}
+#card.show{display:block;animation:in 90ms ease-out}
+@keyframes in{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){#card.show{animation:none}}
+#card .body{max-height:var(--max);overflow-y:auto;white-space:pre-wrap;overflow-wrap:anywhere;scrollbar-width:thin;scrollbar-color:var(--sb) transparent;outline:none}
+#card .who{font-size:12px;line-height:18px;font-weight:600;color:var(--c-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#card .kind{font-size:12px;line-height:18px;color:var(--c-muted);margin-bottom:6px}
+#card .reply + .reply{margin-top:8px}
+#card textarea{display:block;width:100%;resize:none;border:0;padding:0;margin:0;background:transparent;color:inherit;font:inherit;outline:none;max-height:var(--max);min-height:38px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--sb) transparent;caret-color:currentColor}
+#card textarea::placeholder{color:var(--c-muted);opacity:1}
+#card .hint{margin-top:6px;font-size:12px;line-height:16px;color:var(--c-muted)}
+#card{--max:228px;--c-muted:var(--muted);--sb:var(--thumb);max-width:280px;width:max-content;min-width:120px}
+#card.edit{width:280px}
+
+/* 1. Tarjeta: the calm popover, apart from the cell */
+[data-dir="1"] #card{background:var(--pop);color:var(--fg);border:1px solid var(--hair2);border-radius:8px;padding:9px 12px;box-shadow:var(--lift)}
+[data-dir="1"] #card.edit{border-color:var(--focus);box-shadow:0 0 0 3px var(--halo),var(--lift)}
+[data-dir="1"][data-theme=hc] #card.edit{box-shadow:0 0 0 1px #000,0 0 0 3px #ff0}
+
+/* 2. Margen: the cell opens to the side, one line joins both */
+[data-dir="2"] #card{background:var(--field);color:var(--fg);border:1px solid var(--hair2);border-left:3px solid var(--violet);border-radius:0 6px 6px 0;padding:8px 12px 9px 11px}
+[data-dir="2"] #card.left{border-left:1px solid var(--hair2);border-right:3px solid var(--violet);border-radius:6px 0 0 6px}
+[data-dir="2"] #card.edit{border-top-color:var(--focus);border-bottom-color:var(--focus);border-right-color:var(--focus);box-shadow:0 0 0 3px var(--halo)}
+[data-dir="2"] #card.edit.left{border-left-color:var(--focus);border-right-color:var(--violet)}
+
+/* 3. Globo: inverted, like a tooltip, under the cell */
+[data-dir="3"] #card{--c-muted:#5c5c5c;--sb:#8c8c8c;background:#f3f3f3;color:#0a0a0a;border-radius:6px;padding:7px 10px 8px;max-width:250px}
+[data-dir="3"][data-theme=light] #card{--c-muted:#b8b8b8;background:#191919;color:#ffffff}
+[data-dir="3"][data-theme=hc] #card{--c-muted:#000000;background:#ffffff;color:#000000}
+[data-dir="3"] #card.edit{width:250px;box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--focus)}
+[data-dir="3"] #card::before{content:"";position:absolute;left:var(--notch,14px);top:-4px;width:9px;height:9px;background:inherit;transform:rotate(45deg)}
+[data-dir="3"] #card.up::before{top:auto;bottom:-4px}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="switch" aria-label="Controles de la maqueta">
+    <span class="lb">Dirección</span>
+    <div class="seg" id="dirs" role="group" aria-label="Dirección visual">
+      <button data-v="1">1 Tarjeta (recomendada)</button><button data-v="2">2 Margen</button><button data-v="3">3 Globo</button>
+    </div>
+    <span class="sp"></span>
+    <span class="lb">Tema</span>
+    <div class="seg" id="themes" role="group" aria-label="Tema">
+      <button data-v="dark">Oscuro</button><button data-v="light">Claro</button><button data-v="hc">Alto contraste</button>
+    </div>
+  </div>
+
+  <div class="win" id="win">
+    <div class="title"><svg class="i"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M6 2.5v11M9 6l2 2-2 2"/></svg><span class="app">Zenkai</span><span class="doc">facturas-marzo.xlsx</span><span class="sp"></span>
+      <span class="wb"><svg class="i"><path d="M4 8h8"/></svg></span><span class="wb"><svg class="i"><rect x="4" y="4" width="8" height="8" rx="1"/></svg></span><span class="wb"><svg class="i"><path d="M4 4l8 8M12 4l-8 8"/></svg></span></div>
+    <div class="tools" id="tools" aria-hidden="true"></div>
+    <div class="fbar"><div class="nb" id="nb"></div><em>fx</em><div class="ct" id="ct"></div></div>
+    <div id="grid" role="grid" aria-label="Hoja Facturas" tabindex="0">
+      <div id="cells"></div><div id="src"></div><div id="sel"></div><div id="marks" aria-hidden="true"></div><div class="vbar"></div>
+    </div>
+    <div class="tabs"><span class="on">Facturas</span><span>Proveedores</span><span style="border:0">+</span></div>
+    <div class="status"><span id="msg" role="status">Listo</span><span class="ag">Los agentes pueden editar</span><span>100%</span></div>
+    <div id="card"></div>
+    <div class="menu" id="menu" role="menu" aria-label="Menú de celdas" tabindex="-1"></div>
+  </div>
+
+  <p class="hints">
+    Clic derecho en una celda y <b>Nueva nota</b>, o <kbd>Shift+F2</kbd> en la celda activa. Pasa el cursor por una celda con marca para leerla. <kbd>Esc</kbd> o un clic fuera guarda y cierra; <kbd>Ctrl+Z</kbd> deshace.<br>
+    Casos: J6 es larga y está junto al borde, A28 (combinada) está al fondo, F13 tiene también la marca verde de error, F9 tiene relleno, I1 tiene botón de filtro, C16 es un comentario de Excel 365, B4 viene de Excel con autor.
+    Comparar con la nota abierta: <kbd>Alt+1</kbd> <kbd>Alt+2</kbd> <kbd>Alt+3</kbd>, tema <kbd>Alt+T</kbd>.
+  </p>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const root = document.documentElement, win = $("win"), grid = $("grid"), card = $("card"), menu = $("menu");
+
+// ---- Strings, as the README lists them
+const T = {
+  newNote: "Nueva nota", editNote: "Editar nota", deleteNote: "Eliminar nota", showComment: "Ver comentario",
+  placeholder: "Escribe una nota…", hint: "Esc para guardar y cerrar",
+  deleted: c => `Se eliminó la nota de ${c}. Ctrl+Z para deshacer`,
+  threaded: "Comentario de Excel 365, solo lectura",
+  editor: c => `Nota de la celda ${c}`,
+  describe: n => n.thread ? "Comentario: " + n.thread.map(r => `${r.who}: ${r.text}`).join(". ")
+    : (n.who ? `Nota de ${n.who}: ` : "Nota: ") + n.text,
+};
+const HOVER_DELAY = 300, LEAVE_DELAY = 150, EDGE = 8;
+
+// ---- Sheet
+const RH = 20, HEAD = 22, ROWHEAD = 48, NROWS = 29;
+const cols = [["A",86],["B",166],["C",186],["D",84],["E",84],["F",100],["G",88],["H",104],["I",112],["J",122],["K",58]];
+const colX = []; cols.reduce((x, [, w], i) => (colX[i] = x, x + w), ROWHEAD);
+const head = ["Factura","Proveedor","Concepto","Emisión","Vence","Neto","IVA","Total","Estado","Responsable"];
+const raw = `Aceros del Sur|Chapa galvanizada|03/03|02/04|184500|Pagada|Lucía Paz
+Transportes Vega|Flete a depósito|03/03|18/03|42300|Pagada|Bruno Sosa
+Papelera Norte|Cajas de embalaje|04/03|03/04|61750|Programada|Lucía Paz
+Estudio Lamas|Honorarios contables|05/03|20/03|95000|Pagada|Marta Ríos
+Energía Central|Electricidad de planta|05/03|15/03|128640|Pagada|Marta Ríos
+Ferretería Olmos|Tornillería|06/03|05/04|17890|Programada|Bruno Sosa
+Aceros del Sur|Perfiles de aluminio|07/03|06/04|236400|Programada|Lucía Paz
+Limpieza Total|Servicio mensual|10/03|25/03|38000|Vencida|Marta Ríos
+Imprenta Sol|Etiquetas adhesivas|10/03|09/04|27450|Programada|Bruno Sosa
+Transportes Vega|Flete a clientes|11/03|26/03|51200|Vencida|Bruno Sosa
+Química Andina|Solventes|11/03|10/04|73980|Programada|Lucía Paz
+Seguros Alba|Póliza de vehículos|12/03|12/04|88115|Programada|Marta Ríos
+Papelera Norte|Papel de oficina|13/03|12/04|14300|Programada|Lucía Paz
+Agua Clara|Bidones|13/03|28/03|6240|Pagada|Bruno Sosa
+Taller Mora|Reparación de montacargas|14/03|29/03|112700|Vencida|Bruno Sosa
+Aceros del Sur|Corte y plegado|17/03|16/04|58900|Programada|Lucía Paz
+Red Digital|Internet y telefonía|17/03|27/03|32500|Pagada|Marta Ríos
+Ferretería Olmos|Herramientas de mano|18/03|17/04|44870|Programada|Bruno Sosa
+Imprenta Sol|Catálogo de otoño|19/03|18/04|79600|Programada|Marta Ríos
+Química Andina|Pinturas|20/03|19/04|96350|Programada|Lucía Paz
+Transportes Vega|Flete a depósito|21/03|05/04|42300|Programada|Bruno Sosa
+Estudio Lamas|Liquidación de sueldos|24/03|08/04|47000|Programada|Marta Ríos
+Energía Central|Gas de planta|25/03|04/04|66720|Programada|Marta Ríos
+Limpieza Total|Limpieza de vidrios|26/03|10/04|15500|Programada|Lucía Paz
+Seguros Alba|Seguro de incendio|27/03|27/04|102400|Programada|Marta Ríos
+Taller Mora|Cambio de cubiertas|28/03|12/04|71300|Programada|Bruno Sosa`.split("\n").map(l => l.split("|"));
+const money = n => n.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: "always" });
+const cell = {};
+head.forEach((t, c) => cell[key(0, c)] = { t, b: 1, filter: 1 });
+let net = 0;
+raw.forEach((r, i) => {
+  const n = +r[4], row = i + 1; net += n;
+  [`A-${1041 + i}`, r[0], r[1], r[2], r[3], money(n), money(n * .21), money(n * 1.21), r[5], r[6]]
+    .forEach((t, c) => cell[key(row, c)] = { t, r: c >= 3 && c <= 7 });
+});
+Object.assign(cell[key(8, 5)], { fill: 1 });
+Object.assign(cell[key(12, 5)], { t: "73980,00", r: 0, err: 1 });
+cell[key(27, 0)] = { t: "Total del mes", b: 1 };
+[[5, net], [6, net * .21], [7, net * 1.21]].forEach(([c, n]) => cell[key(27, c)] = { t: money(n), r: 1, b: 1 });
+const merge = { r: 27, c: 0, c2: 4 };
+
+let notes = {
+  B4: { who: "Marta Ríos", text: "Cambió la cuenta bancaria. Confirmar por teléfono antes de pagar." },
+  F9: { text: "Falta la orden de compra." },
+  F13: { text: "Importe copiado del PDF. Revisar los centavos." },
+  I1: { text: "Pagada: ya salió del banco.\nProgramada: tiene fecha de pago.\nVencida: pasó la fecha y no se pagó." },
+  J6: { who: "Marta Ríos", text: "Historial del reclamo con Energía Central:\n\n10/03: llegó la factura con la tarifa anterior y el consumo de dos medidores.\n11/03: Bruno envió las fotos de los medidores y el contrato vigente.\n13/03: respondieron que el segundo medidor es de otro cliente y que harían una nota de crédito.\n15/03: se pagó completa para no perder el descuento por pronto pago.\n\nPendiente: la nota de crédito por 21.300. Si no llega antes del cierre de abril, descontarla de la próxima factura y avisar a contaduría para que no la cargue dos veces." },
+  C16: { thread: [{ who: "Bruno Sosa", text: "¿Esto entra en mantenimiento o en vehículos?" }, { who: "Marta Ríos", text: "Mantenimiento, igual que en febrero." }] },
+  A28: { text: "No incluye las facturas en dólares: están en la hoja Proveedores." },
+};
+const undo = [], redo = [];
+
+function key(r, c) { return cols[c][0] + (r + 1); }
+function norm(p) { return p.r === merge.r && p.c <= merge.c2 ? { r: merge.r, c: 0 } : p; }
+function rect(p) {
+  const last = p.r === merge.r && p.c === 0 ? merge.c2 : p.c;
+  return { x: colX[p.c], y: HEAD + p.r * RH, w: colX[last] + cols[last][1] - colX[p.c], h: RH };
+}
+// Same rectangle in window coordinates, for the card and the menu.
+function inWin(p) { const q = rect(p); return { ...q, x: q.x + grid.offsetLeft, y: q.y + grid.offsetTop }; }
+function put(node, x, y, w, h) { Object.assign(node.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px" }); }
+
+let active = { r: 6, c: 2 };
+function build() {
+  const box = $("cells"), add = (cls, x, y, w, h, text) => {
+    const d = document.createElement("div"); d.className = cls; put(d, x, y, w, h); d.textContent = text; box.append(d); return d;
+  };
+  add("h", 0, 0, ROWHEAD, HEAD, "");
+  cols.forEach(([n, w], c) => add("h", colX[c], 0, w, HEAD, n).dataset.col = c);
+  for (let r = 0; r < NROWS; r++) {
+    add("h", 0, HEAD + r * RH, ROWHEAD, RH, r + 1).dataset.row = r;
+    cols.forEach((_, c) => {
+      if (r === merge.r && c > 0 && c <= merge.c2) return;
+      const q = rect({ r, c }), v = cell[key(r, c)] || { t: "" };
+      const d = add("c" + (v.r ? " r" : "") + (v.b ? " b" : "") + (v.fill ? " fill" : ""), q.x, q.y, q.w, q.h, v.t);
+      d.id = "c" + key(r, c); d.setAttribute("role", "gridcell");
+      if (v.err) d.insertAdjacentHTML("beforeend", '<svg class="err" width="7" height="7"><path d="M0 0h7L0 7z" fill="var(--flag)"/></svg>');
+      if (v.filter) d.insertAdjacentHTML("beforeend", '<span class="fb"><svg viewBox="0 0 16 16"><path d="M4 6h8l-4 5z"/></svg></span>');
+    });
+  }
+}
+// The mark: painted over the selection border, with 1 px of sheet colour around it so it
+// reads on any cell fill.
+const MARKS = {
+  1: '<path class="k" d="M-8.4 0H0V8.4z"/><path class="m" d="M-7 0H0V7z"/>',
+  2: '<path class="k" d="M-4 0H0V12H-4z"/><path class="m" d="M-3 0H0V11H-3z"/>',
+  3: '<circle class="k" cx="-5" cy="5" r="3.6"/><circle class="m" cx="-5" cy="5" r="2.6"/>',
+};
+function drawMarks() {
+  $("marks").innerHTML = Object.keys(notes).map(k => {
+    const q = rect(pos(k));
+    return `<svg width="1" height="1" style="left:${q.x + q.w}px;top:${q.y}px">${MARKS[root.dataset.dir]}</svg>`;
+  }).join("");
+  for (const d of document.querySelectorAll("[role=gridcell]")) {
+    const n = notes[d.id.slice(1)];
+    if (n) d.setAttribute("aria-description", T.describe(n)); else d.removeAttribute("aria-description");
+  }
+}
+function pos(k) { return { r: +k.slice(1) - 1, c: cols.findIndex(([n]) => n === k[0]) }; }
+function name(p) { return key(p.r, p.c); }
+function select(p) {
+  active = norm(p);
+  const q = rect(active); put($("sel"), q.x, q.y, q.w, q.h);
+  for (const h of document.querySelectorAll(".h")) h.classList.toggle("on",
+    h.dataset.row === String(active.r) || (h.dataset.col !== undefined && colX[h.dataset.col] >= q.x && colX[h.dataset.col] < q.x + q.w));
+  const k = name(active);
+  $("nb").textContent = k; $("ct").textContent = (cell[k] || {}).t || "";
+  grid.setAttribute("aria-activedescendant", "c" + k);
+}
+function say(text) { $("msg").textContent = text; }
+
+// ---- The card: hovering, editing or reading with the keyboard
+let mode = null, shown = null, hoverTimer = 0, leaveTimer = 0, dismissed = null;
+const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const whoLine = w => w ? `<div class="who">${esc(w)}</div>` : "";
+
+function open(p, how) {
+  const n = notes[name(p)] || { text: "" };
+  clearTimeout(hoverTimer); clearTimeout(leaveTimer);
+  mode = how; shown = p;
+  card.className = how === "edit" ? "show edit" : "show";
+  card.removeAttribute("role"); card.removeAttribute("aria-label");
+  if (how === "edit") {
+    card.innerHTML = whoLine(n.who) + `<textarea rows="2" spellcheck="false"></textarea><div class="hint">${T.hint}</div>`;
+    const area = card.querySelector("textarea");
+    area.value = n.text; area.placeholder = T.placeholder; area.setAttribute("aria-label", T.editor(name(p)));
+    area.addEventListener("input", place);
+  } else {
+    const inner = n.thread
+      ? n.thread.map(r => `<div class="reply">${whoLine(r.who)}${esc(r.text)}</div>`).join("") : esc(n.text);
+    card.innerHTML = (n.thread ? `<div class="kind">${T.threaded}</div>` : whoLine(n.who)) + `<div class="body">${inner}</div>`;
+    if (how === "hover") card.setAttribute("role", "tooltip");
+  }
+  place();
+  if (how === "edit") { const a = card.querySelector("textarea"); a.focus({ preventScroll: true }); a.setSelectionRange(a.value.length, a.value.length); }
+  if (how === "read") {
+    const b = card.querySelector(".body"); b.tabIndex = -1;
+    b.setAttribute("role", "note"); b.setAttribute("aria-label", T.describe(n)); b.focus({ preventScroll: true });
+  }
+}
+
+function place() {
+  if (!shown) return;
+  const area = card.querySelector("textarea"), dir = root.dataset.dir;
+  if (area) { const top = area.scrollTop; area.style.height = "auto"; area.style.height = Math.min(area.scrollHeight, 228) + "px"; area.scrollTop = top; }
+  card.classList.remove("left", "up");
+  card.style.left = card.style.top = "0px";
+  const q = inWin(shown), w = card.offsetWidth, h = card.offsetHeight, W = win.clientWidth, H = win.clientHeight;
+  let x, y;
+  if (dir === "3") {
+    x = Math.max(EDGE, Math.min(q.x, W - EDGE - w)); y = q.y + q.h + 7;
+    if (y + h > H - EDGE) { y = q.y - 7 - h; card.classList.add("up"); }
+    card.style.setProperty("--notch", Math.max(10, Math.min(q.x + 14 - x, w - 20)) + "px");
+  } else {
+    const gap = dir === "1" ? 6 : -3;
+    x = q.x + q.w + gap; y = q.y;
+    if (x + w > W - EDGE) { x = q.x - gap - w; card.classList.add("left"); }
+    if (y + h > H - EDGE) y = dir === "1" ? H - EDGE - h : q.y + q.h - h;
+  }
+  card.style.left = Math.round(x) + "px"; card.style.top = Math.round(y) + "px";
+  const link = dir !== "2" && !(name(shown) === name(active)), src = $("src"), c = rect(shown);
+  src.style.display = link ? "block" : "none"; put(src, c.x, c.y, c.w, c.h);
+  $("sel").classList.toggle("nofill", mode === "edit");
+}
+
+function change(k, note) {
+  undo.push(notes); redo.length = 0; notes = { ...notes };
+  if (note) notes[k] = note; else delete notes[k];
+  drawMarks();
+}
+// Closing always keeps what was written. An empty note is no note.
+function close(refocus) {
+  if (!mode) return;
+  if (mode === "edit") {
+    const k = name(shown), old = notes[k], text = card.querySelector("textarea").value;
+    if (text.trim() === "") { if (old) { change(k, null); say(T.deleted(k)); } }
+    else if (!old || old.text !== text) { change(k, { ...old, text }); say("Listo"); }
+  }
+  const focus = mode !== "hover";
+  mode = shown = null; card.className = ""; card.innerHTML = ""; $("src").style.display = "none"; $("sel").classList.remove("nofill");
+  if (focus && refocus) grid.focus({ preventScroll: true });
+}
+function noteCommand() { const n = notes[name(active)]; close(false); open(active, n && n.thread ? "read" : "edit"); }
+function deleteNote() { const k = name(active); if (notes[k] && !notes[k].thread) { change(k, null); say(T.deleted(k)); } }
+function travel(from, to) { if (!from.length) return; to.push(notes); notes = from.pop(); drawMarks(); say("Listo"); }
+
+// ---- Pointer
+function hit(e) {
+  const b = grid.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
+  if (x < ROWHEAD || y < HEAD || y >= b.height) return null;
+  const c = colX.findIndex((left, i) => x >= left && x < left + cols[i][1]), r = Math.floor((y - HEAD) / RH);
+  return c < 0 || r >= NROWS ? null : norm({ r, c });
+}
+const same = (a, b) => a && b && a.r === b.r && a.c === b.c;
+let over = null;
+win.addEventListener("mousemove", e => {
+  if (mode === "edit" || mode === "read" || menu.style.display === "flex") return;
+  const onCard = mode === "hover" && card.contains(e.target);
+  if (onCard) { clearTimeout(leaveTimer); leaveTimer = 0; return; }
+  const p = grid.contains(e.target) ? hit(e) : null;
+  if (!same(p, dismissed)) dismissed = null;
+  if (mode === "hover" && same(p, shown)) { clearTimeout(leaveTimer); leaveTimer = 0; over = p; return; }
+  if (mode === "hover" && !leaveTimer) leaveTimer = setTimeout(() => { leaveTimer = 0; if (mode === "hover") close(false); }, LEAVE_DELAY);
+  if (same(p, over)) return;
+  over = p; clearTimeout(hoverTimer);
+  if (p && notes[name(p)] && !dismissed && !(e.buttons & 1))
+    hoverTimer = setTimeout(() => { if (!mode || mode === "hover") { close(false); open(p, "hover"); } }, HOVER_DELAY);
+});
+win.addEventListener("mouseleave", () => { over = null; clearTimeout(hoverTimer); if (mode === "hover") close(false); });
+win.addEventListener("mousedown", e => {
+  if (menu.contains(e.target)) return;
+  hideMenu();
+  if (card.contains(e.target)) {
+    if (mode !== "hover") return;
+    const body = card.querySelector(".body");
+    if (e.target === body && e.offsetX > body.clientWidth) return;
+  }
+  // A click on a hovered card goes to the cell under it: reading never blocks the grid.
+  const p = hit(e);
+  if (mode !== "hover" || !same(p, shown)) { clearTimeout(hoverTimer); close(false); over = dismissed = null; }
+  if (p) select(p);
+  e.preventDefault(); grid.focus({ preventScroll: true });
+});
+win.addEventListener("contextmenu", e => {
+  e.preventDefault();
+  const p = hit(e); if (e.button !== 2 || !p || menu.contains(e.target)) return;
+  const b = win.getBoundingClientRect(); showMenu(e.clientX - b.left - 1, e.clientY - b.top - 1);
+});
+
+// ---- The cell menu, today's rows plus the notes group
+const SEP = null;
+function rows() {
+  const n = notes[name(active)];
+  const mine = !n ? [[T.newNote, "Shift+F2", noteCommand]]
+    : n.thread ? [[T.showComment, "Shift+F2", noteCommand]]
+    : [[T.editNote, "Shift+F2", noteCommand], [T.deleteNote, "", deleteNote]];
+  const off = t => [t[0], t[1] || "", () => say(`«${t[0]}» no hace nada en esta maqueta`)];
+  const clearCell = all => () => { const d = $("c" + name(active)); if (d.firstChild && d.firstChild.nodeType === 3) d.firstChild.data = ""; $("ct").textContent = ""; if (cell[name(active)]) cell[name(active)].t = ""; if (all && notes[name(active)]) change(name(active), null); };
+  return [
+    ...[["Cortar", "Ctrl+X"], ["Copiar", "Ctrl+C"], ["Pegar", "Ctrl+V"], ["Pegar valores", "Ctrl+Shift+V"], ["Pegado especial…", "Ctrl+Alt+V"]].map(off), SEP,
+    ...[["Insertar filas arriba"], ["Insertar columnas a la izquierda"], ["Eliminar filas"], ["Eliminar columnas"]].map(off), SEP,
+    ["Borrar contenido", "Delete", clearCell(false)], off(["Borrar formatos"]), ["Borrar todo", "", clearCell(true)], SEP,
+    ...[["Ordenar de A a Z"], ["Ordenar de Z a A"]].map(off), SEP,
+    ...mine, SEP,
+    off(["Formato de celdas…", "Ctrl+1"]), SEP,
+    ...[["Quitar duplicados…"], ["Texto en columnas…"]].map(off), SEP,
+    off(["Generar datos…", "Ctrl+Alt+G"]), SEP, off(["Insertar gráfico", "Alt+F1"]),
+  ];
+}
+let items = [], at = -1;
+function mark(i) { at = i; items.forEach((d, j) => d.classList.toggle("sel", j === i)); if (i >= 0) menu.setAttribute("aria-activedescendant", items[i].id); }
+function showMenu(x, y) {
+  menu.innerHTML = ""; items = [];
+  for (const r of rows()) {
+    const d = document.createElement("div");
+    if (!r) { d.className = "sep"; menu.append(d); continue; }
+    d.className = "mi"; d.id = "mi" + items.length; d.setAttribute("role", "menuitem");
+    d.innerHTML = `<span>${r[0]}</span>` + (r[1] ? `<span class="hk">${r[1]}</span>` : "");
+    d.run = r[2]; const i = items.length;
+    d.addEventListener("mousemove", () => mark(i));
+    d.addEventListener("mouseup", () => run(i));
+    items.push(d); menu.append(d);
+  }
+  menu.style.display = "flex"; mark(-1);
+  menu.style.left = Math.min(x, win.clientWidth - menu.offsetWidth - EDGE) + "px";
+  menu.style.top = Math.max(EDGE, Math.min(y, win.clientHeight - menu.offsetHeight - EDGE)) + "px";
+  menu.focus({ preventScroll: true });
+}
+function hideMenu() { if (menu.style.display === "flex") { menu.style.display = "none"; grid.focus({ preventScroll: true }); } }
+function run(i) { if (i < 0) return; const f = items[i].run; hideMenu(); f(); }
+menu.addEventListener("keydown", e => {
+  const n = items.length, k = e.key;
+  if (k === "ArrowDown") mark((at + 1) % n); else if (k === "ArrowUp") mark(at < 0 ? n - 1 : (at + n - 1) % n);
+  else if (k === "Enter") run(at); else if (k === "Escape") hideMenu(); else return;
+  e.preventDefault(); e.stopPropagation();
+});
+
+// ---- Keyboard
+function move(dr, dc) {
+  const span = active.r === merge.r && active.c === 0 && dc > 0 ? merge.c2 : 0;
+  select({ r: Math.max(0, Math.min(NROWS - 1, active.r + dr)), c: Math.max(0, Math.min(cols.length - 1, active.c + dc + span)) });
+}
+card.addEventListener("keydown", e => {
+  if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); close(true); }
+  e.stopPropagation();
+});
+grid.addEventListener("keydown", e => {
+  const step = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], Enter: [1, 0] }[e.key];
+  if (e.altKey) return;
+  if (step && !e.ctrlKey) { clearTimeout(hoverTimer); close(false); move(...step); }
+  else if (e.key === "F2" && e.shiftKey) noteCommand();
+  else if (e.key === "Escape") { clearTimeout(hoverTimer); if (mode === "hover") { dismissed = shown; close(false); } }
+  else if (e.ctrlKey && e.key.toLowerCase() === "z") travel(undo, redo);
+  else if (e.ctrlKey && e.key.toLowerCase() === "y") travel(redo, undo);
+  else return;
+  e.preventDefault();
+});
+
+// ---- The switch outside the window; an open note stays open to compare
+function set(attr, value) {
+  root.dataset[attr] = value;
+  for (const [id, a] of [["dirs", "dir"], ["themes", "theme"]])
+    for (const b of $(id).children) b.setAttribute("aria-pressed", b.dataset.v === root.dataset[a]);
+  drawMarks(); place();
+}
+for (const [id, a] of [["dirs", "dir"], ["themes", "theme"]])
+  $(id).addEventListener("click", e => {
+    if (!e.target.dataset.v) return;
+    set(a, e.target.dataset.v);
+    const area = card.querySelector("textarea"); if (area) area.focus({ preventScroll: true });
+  });
+addEventListener("keydown", e => {
+  if (!e.altKey || e.ctrlKey) return;
+  if ("123".includes(e.key)) set("dir", e.key);
+  else if (e.key.toLowerCase() === "t") { const all = ["dark", "light", "hc"]; set("theme", all[(all.indexOf(root.dataset.theme) + 1) % 3]); }
+  else return;
+  e.preventDefault();
+}, true);
+
+const I = {
+  new: '<path d="M9 1.5H4v13h8v-10zM9 1.5v3h3M8 7.5v4M6 9.5h4"/>', open: '<path d="M2 13V3.5h4l1.5 2h5V7M2 13l2-6h10.5l-2 6z"/>',
+  save: '<path d="M2.5 2.5h9l2 2v9h-11zM5 2.5v3.5h5V2.5M4.5 13.5V9h7v4.5"/>', undo: '<path d="M5 3L2 6l3 3M2 6h7.5a4 4 0 010 8H6"/>', redo: '<path d="M11 3l3 3-3 3M14 6H6.500a4 4 0 000 8H10"/>',
+  brush: '<path d="M9 7l4.5-4.500M6 6l4 4-3 4-5-5zM4 11l1.5-1"/>', bold: '<path d="M4.5 3h4a2.5 2.5 0 010 5h-4zM4.5 8h5a2.5 2.5 0 010 5h-5z"/>', italic: '<path d="M7 3h5M4 13h5M9.5 3l-3 10"/>', under: '<path d="M4.5 2.500V7a3.5 3.5 0 007 0V2.500M3.5 13.500h9"/>',
+  font: '<path d="M4 11l4-9 4 9M5.5 8h5M3 14h10"/>', borders: '<path d="M2.5 2.500h11v11h-11zM8 2.500v11M2.5 8h11"/>',
+  left: '<path d="M2 3.500h12M2 8h7M2 12.500h10"/>', center: '<path d="M2 3.500h12M4.5 8h7M3 12.500h10"/>', right: '<path d="M2 3.500h12M7 8h7M4 12.500h10"/>', wrap: '<path d="M2 3.500h12M2 8h10a2 2 0 010 4.500H8M9.5 10.500l-2 2 2 2M2 12.500h3"/>',
+  hash: '<path d="M6 2.500L5 13.500M11 2.500l-1 11M2.5 6h11M2.5 10h11"/>', money: '<path d="M11.5 4.500C11 3.5 9.5 3 8 3 6 3 4.5 4 4.5 5.5 4.5 9 11.5 7 11.5 10.5 11.5 12 10 13 8 13s-3.5-.7-4-2M8 1.500v13"/>', pct: '<path d="M12.5 3.500l-9 9"/><circle cx="4.5" cy="4.5" r="1.7"/><circle cx="11.5" cy="11.5" r="1.7"/>', date: '<path d="M2.5 3.500h11v10h-11zM2.5 6.500h11M5.5 2v3M10.5 2v3"/>',
+  mark: '<path d="M3 13.500h10M5 11l-1-2 6-6 3 3-6 6z"/>', filter: '<path d="M2 3h12L9.5 8.500v5l-3-1.500V8.500z"/>', sum: '<path d="M12 4.500V3H4l4.5 5L4 13h8v-1.5"/>',
+};
+$("tools").innerHTML = "new open save | undo redo | brush | bold italic under | font borders | left center right wrap | hash money pct date | mark filter sum"
+  .split(" ").map(k => k === "|" ? "<i></i>" : `<span class="ic"><svg class="i" viewBox="0 0 16 16">${I[k]}</svg></span>`).join("");
+
+const q = new URLSearchParams(location.search);
+build(); select(active);
+if (["1", "2", "3"].includes(q.get("dir"))) root.dataset.dir = q.get("dir");
+if (["dark", "light", "hc"].includes(q.get("theme"))) root.dataset.theme = q.get("theme");
+set("dir", root.dataset.dir); grid.focus({ preventScroll: true });
+</script>
+</body>
+</html>

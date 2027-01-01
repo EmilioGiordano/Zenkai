@@ -68,6 +68,15 @@ fn high_contrast(cx: &App) -> bool {
 // Contrast calls this, so a frame only reads them.
 pub(crate) fn refresh(cx: &mut App) {
     let calm = Calm::new(cx.theme(), high_contrast(cx));
+    let outline = if calm.high_contrast {
+        calm.ink
+    } else {
+        calm.focus_border
+    };
+    cx.set_global(zenkai_grid::NoteColors {
+        mark: calm.danger_text,
+        outline,
+    });
     cx.set_global(calm);
 }
 
