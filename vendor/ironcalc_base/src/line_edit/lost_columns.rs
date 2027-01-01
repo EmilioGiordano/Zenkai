@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 
+use crate::expressions::utils::decode_xlsx_escapes;
+
 use super::name_text::{
     bracketed, error_literal, is_in_word, is_of_another_workbook, quoted, word, LOST,
 };
@@ -143,7 +145,12 @@ impl LostColumns {
                 .tables
                 .iter()
                 .filter(|(lost_from, _)| *lost_from == table)
-                .any(|(_, lost)| columns_in(inside).iter().any(|name| lost.contains(name)))
+                .any(|(_, lost)| {
+                    columns_in(inside).iter().any(|name| {
+                        lost.contains(name)
+                            || lost.contains(&decode_xlsx_escapes(name).to_lowercase())
+                    })
+                })
     }
 }
 
@@ -212,6 +219,10 @@ mod tests {
                 "{before}"
             );
         }
+        let mut escaped = LostColumns::default();
+        escaped.insert("Sales", names(&["a\nb"]).iter(), &[]);
+        let taken_out = escaped.taken_out("Sales[a_x000a_b]+Sales[a\nb]+Sales[a b]", None);
+        assert_eq!(taken_out.as_deref(), Some("#REF!+#REF!+Sales[a b]"));
         for kept in [
             "Sales[Item]",
             "Sales[]",
