@@ -610,7 +610,7 @@ fn shows_automatic(points: f64, default_pixels: f32) -> bool {
 
 // A file can say anything: what is not a height is hidden, and what is too tall is the
 // tallest row.
-fn row_pixels(points: f64) -> f32 {
+pub(crate) fn row_pixels(points: f64) -> f32 {
     if !points.is_finite() || points <= 0.0 {
         return 0.0;
     }
