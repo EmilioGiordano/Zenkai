@@ -110,7 +110,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || github.ref == 'refs/heads/next'
         shell: bash
         run: |
-          cargo nextest run --config "$TESTS_PROFILE"
+          cargo nextest run --profile ci --config "$TESTS_PROFILE"
           cargo test --doc --config "$TESTS_PROFILE"
 
       - name: Build the test artifacts to warm the cache (main)
