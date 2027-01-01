@@ -132,6 +132,12 @@ impl EngineError {
         }
     }
 
+    pub(crate) fn stopped_on_file() -> EngineError {
+        EngineError::InvalidFile(
+            "the engine stopped on this workbook; the file may be damaged".to_string(),
+        )
+    }
+
     // IronCalc tells its refusals in words. Those a user can meet have a variant, which the app
     // shows in its language; `tests/refusals_of_the_model.rs` meets each one.
     pub(crate) fn of_model(message: String) -> EngineError {

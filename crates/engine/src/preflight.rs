@@ -308,11 +308,9 @@ pub fn run_with_engine_stack<T: Send>(
             .map_err(|e| {
                 EngineError::Rejected(format!("could not start the engine thread: {e}"))
             })?;
-        handle.join().unwrap_or_else(|_| {
-            Err(EngineError::InvalidFile(
-                "the engine stopped on this workbook; the file may be damaged".to_string(),
-            ))
-        })
+        handle
+            .join()
+            .unwrap_or_else(|_| Err(EngineError::stopped_on_file()))
     })
 }
 

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# Lets the tests of another crate stop the engine part way. Never enabled in a release build.
+[features]
+forced-stops = ["ironcalc/forced_stops"]
+
 [dependencies]
 crc32fast = "1"
 csv = "1"
@@ -19,6 +23,7 @@ zip = { version = "0.6", default-features = false, features = ["deflate"] }
 tracing = "0.1"
 
 [dev-dependencies]
+ironcalc = { version = "=0.8.3", features = ["forced_stops"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 rust_xlsxwriter = "0.103"
 tempfile = "3"
