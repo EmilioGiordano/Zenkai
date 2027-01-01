@@ -4,12 +4,12 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::ops::Range;
 
 use ironcalc::base::expressions::utils::quote_name;
-use ironcalc::base::{with_sheet_lost, with_sheets_renamed};
+use ironcalc::base::{with_sheet_lost, with_sheets_renamed, with_sheets_renamed_among};
 use quick_xml::events::{BytesDecl, BytesStart};
 
 use super::{MAX_FORMULA_BYTES, Markup, Scanner, cannot_splice, scanner, skip_space, tag_name};
@@ -115,6 +115,9 @@ const LOST: &str = "#REF!";
 pub struct SheetRenames {
     // By the old name in upper case, as Excel compares them.
     new_names: HashMap<String, String>,
+    // The sheets of the file, in upper case, where they are known. Without them a reference over
+    // several sheets is not told from a range that starts at a name.
+    sheets: HashSet<String>,
     links: Links,
     named: Named,
 }
@@ -126,9 +129,19 @@ impl SheetRenames {
                 .into_iter()
                 .map(|(old, new)| (old.to_uppercase(), new.to_string()))
                 .collect(),
+            sheets: HashSet::new(),
             links: Links::Follow,
             named: Named::NewName,
         }
+    }
+
+    // Not for sheets that are deleted: what is left of a reference over several is not known.
+    pub(crate) fn among<'a>(&self, sheets: impl IntoIterator<Item = &'a str>) -> SheetRenames {
+        let mut renames = self.clone();
+        if self.links == Links::Follow {
+            renames.sheets = sheets.into_iter().map(str::to_uppercase).collect();
+        }
+        renames
     }
 
     // To find what reads sheets that are deleted, which get a name no sheet can have.
@@ -165,7 +178,8 @@ impl SheetRenames {
 
     // `None` when `formula` names none of the sheets.
     fn in_formula(&self, formula: &str) -> io::Result<Option<String>> {
-        match with_sheets_renamed(formula, |sheet| self.new_name(sheet)) {
+        let is_sheet = |name: &str| self.sheets.contains(&name.to_uppercase());
+        match with_sheets_renamed_among(formula, |sheet| self.new_name(sheet), is_sheet) {
             Some(Cow::Owned(_)) if self.named == Named::Lost => self.lost_whole(formula).map(Some),
             Some(Cow::Owned(renamed)) if renamed.chars().nth(MAX_FORMULA_CHARS).is_some() => Err(
                 cannot_splice("a formula is too long with the new name of a sheet"),

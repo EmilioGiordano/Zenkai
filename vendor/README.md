@@ -872,6 +872,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `CellStore::append` moves the rows of another store into the first, so a caller that
   reads a sheet in pieces can build each piece in its own store and join them
   (`src/cell_store.rs`). Stands on its own. Test in the module.
+- `CellStore::row_cells_between` gives the cells of one row between two columns, from either end,
+  without reading the others (`src/cell_store.rs`). Needs the `CellStore` patch. Test:
+  `the_cells_between_two_columns_of_a_row_are_read_from_either_end` in the module.
 - `Model::delete_columns` removes the `CellStore` rows it leaves without cells, so the used
   range matches the cells; rows that were already empty and row height, style and hidden
   state (kept in `Worksheet::rows`) stay. Needs the `CellStore` patch. IronCalc's own
@@ -953,6 +956,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `UnquotedStyles` in `src/formula_styles.rs`, `src/user_model/fill_formula.rs`). Depends on the
   `fill_formula` and `fill_formula_and_style` patches above. Test:
   `a_fill_that_keeps_the_formats_matches_giving_each_cell_its_own_back` in
+  `src/test/user_model/test_fill_formula_random.rs`.
+- `UserModel::repeat_formulas` fills a block of a column with the formulas and whole cell formats
+  of several cells of it, one under the other again and again, as the fill handle does from
+  several rows, as one edit and one diff that keeps nothing per cell over an empty area (new
+  `Diff::RepeatFormulas`). `can_repeat_formulas` says, changing nothing, whether it would; it is
+  refused for what `fill_formula` is in any of its sources (`src/user_model/repeat_formulas.rs`).
+  Depends on the `fill_formula`, `fill_formula_and_style` and redo patches around this one.
+  Tests: `formulas_repeated_from_a_block_match_each_cell_filled_on_its_own` and
+  `a_block_that_cannot_be_repeated_as_formulas_changes_nothing` in
   `src/test/user_model/test_fill_formula_random.rs`.
 - Redoing a fill never fails for what an array covers or a formula gives at that moment, as
   neither is part of the step: an array in the area gives up its cells as when something is typed
@@ -1336,6 +1348,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   take other bytes in lower case, as `Ⱥ` does, so a match has its place in the text
   (`src/functions/text/util.rs`, `textsplit.rs`, `common.rs`). Stands on its own. Tests:
   `src/test/text_functions/fn_textbefore.rs`, `src/test/text_functions/fn_textsplit.rs`.
+- TEXTBEFORE and TEXTAFTER with a negative instance look at the first letter of the text too, so
+  `TEXTAFTER("aXb","a",-1)` is `Xb` and not `#N/A` (`text_sensitive_reverse` in
+  `src/functions/text/util.rs`). Stands on its own. Tests: the same file and
+  `src/test/text_functions/fn_textbefore.rs`.
 - BASE returns `#NUM!`, as Excel does, for a minimum length past 255 instead of padding its
   result to whatever length a file asks for
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Tests:
@@ -1597,6 +1613,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   a line edit does not change (`Names` in `src/unknown_functions.rs`). Needs the patch above.
   Tests: `a_kept_value_goes_when_an_area_of_its_name_is_deleted` and
   `a_kept_value_goes_by_the_text_its_name_has_now` in `src/unknown_functions.rs`.
+- A reference over several sheets, `Sheet1:Sheet3!A1`, keeps its text when rows, columns or cells
+  move on one of the sheets, as the one with quotes already did: the parser holds its cells as those
+  of a sheet that is missing (`held_over_several_sheets` in `src/expressions/parser/mod.rs`). Needs
+  the two patches above that read a sheet first and keep the values. Tests:
+  `a_reference_over_several_sheets_stays_when_cells_of_one_of_them_move` in
+  `src/unknown_functions.rs` and `crates/engine/tests/several_sheet_references.rs`.
+- Renaming a sheet follows in the references over several sheets that start or end at it, in the
+  formulas of cells and names, with quotes around both sheets when one needs them
+  (`rename_sheet_at_ends` in `src/sheet_references.rs`, `with_sheets_renamed_among` in
+  `src/line_edit/name_text.rs`, `quote_sheets` in `src/expressions/utils/mod.rs`). Rules and data
+  validations, which cannot hold them, stay. Needs the patch above. Tests:
+  `a_renamed_sheet_is_followed_by_the_references_over_several_sheets` in
+  `src/unknown_functions.rs`,
+  `the_ends_of_a_reference_over_several_sheets_take_their_new_names` in
+  `src/line_edit/name_text.rs` and `crates/engine/tests/several_sheet_references.rs`.
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
   `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
@@ -2625,6 +2656,18 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   criteria index and range totals patches above. Tests: `src/test/test_indexes_over_spills.rs` (every
   answer against a model that keeps nothing, and how many indexes are built), `src/spill_writes.rs`,
   `src/lookup_indexes.rs` and `src/criteria_ranges.rs`.
+- RANK, RANK.EQ, RANK.AVG, LARGE, SMALL, PERCENTILE, QUARTILE and PERCENTRANK (each with its .INC and
+  .EXC), and MEDIAN of one argument, share the numbers of a range of 64 cells or more in order during
+  one evaluation, or one run of the conditional formatting rules (`src/ordered_ranges.rs`, the hooks
+  in `src/model.rs`, `src/incremental.rs`, `src/cf_runs.rs`, `src/new_empty.rs` and
+  `src/spill_writes.rs`). The first formula over a range reads it as before and the second keeps it,
+  within 64 MB, or keeps where its first error is. It is kept only when every number was finite, no
+  circular reference was met and no spill wrote while it was read. The numbers still count for the
+  bytes that a formula holds, and a name evaluated again still reads each cell, so the limits refuse
+  the same formulas. Needs the patches above on the numbers of a range, the bytes of a formula, the
+  work of names, the range totals, for the places of its hooks, and what a spill drops. Tests:
+  `src/ordered_ranges.rs` and `src/test/test_ordered_ranges.rs` (against a model that keeps nothing,
+  and how many times a range is ordered).
 - The functions that take one value answer once per element of a range or an array, so
   `SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds instead of giving `#N/IMPL!`. One table says which
   arguments of which functions (`src/functions/one_value.rs`), used by `Model::evaluate_function`

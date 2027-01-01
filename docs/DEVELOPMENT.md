@@ -323,6 +323,16 @@ million cell reads for each calculation:
 .\target\release\zenkai-bench.exe scale-stage spills --lookups 10000 --rows 100000
 ```
 
+What formulas that order a range cost: over `--rows` numbers in column A it times one RANK, one
+MEDIAN and one LARGE alone, then `--formulas` of each filled down in one step, then an edit of one
+number. Formulas over the same range share its order; without it, 10,000 formulas over 100,000 rows
+are 1,000 million cell reads for each function, and 100,000 formulas ten times that, so raise it
+only on a build that shares it:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage ranks --formulas 10000 --rows 100000
+```
+
 ## CI
 
 GitHub Actions, in `.github/workflows/`:

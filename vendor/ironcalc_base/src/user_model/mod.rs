@@ -15,6 +15,7 @@ mod named_cell_styles;
 mod paint_format;
 pub(crate) mod recalculation;
 mod remove_duplicates;
+mod repeat_formulas;
 mod sequence_detector;
 mod set_inputs;
 mod ui;

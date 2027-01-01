@@ -10,14 +10,14 @@ use crate::scale_stage::{emit, ms};
 const SHEET: SheetId = SheetId(0);
 const DATA_ROWS: u32 = 1_000_000;
 
-fn at(row: u32, column: u32) -> CellPos {
+pub fn at(row: u32, column: u32) -> CellPos {
     CellPos::new(
         RowIdx::clamped(i64::from(row)),
         ColIdx::clamped(i64::from(column)),
     )
 }
 
-fn fill_down(workbook: &mut Workbook, column: u32, rows: u32, input: &str) -> Result<f64> {
+pub fn fill_down(workbook: &mut Workbook, column: u32, rows: u32, input: &str) -> Result<f64> {
     let from = at(0, column);
     let start = Instant::now();
     workbook.fill_with(SHEET, from, input, Range::new(from, at(rows - 1, column)))?;
