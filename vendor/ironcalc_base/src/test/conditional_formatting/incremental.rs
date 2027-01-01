@@ -320,7 +320,7 @@ fn results(model: &UserModel) -> Vec<String> {
     for sheet in 0..SHEETS {
         for row in 1..=ROWS {
             for column in 1..=COLUMNS {
-                let cell = model.get_model().cf_results(sheet, row, column);
+                let cell = model.get_model().every_cf_result(sheet, row, column);
                 results.push(format!("{cell:?}"));
             }
         }

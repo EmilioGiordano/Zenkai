@@ -2027,6 +2027,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formats blanks, against 16 for the area (`src/cf_index.rs`, `src/cf_runs.rs`). Needs the
   conditional formatting runs patch and the cellIs comparison patch (blank results). Tests:
   the end of `src/cf_runs.rs`.
+- A cell that many rules over one area reach takes only the results that tell how it looks: the
+  last one to change each part of a format, from the last rule that stops the others on
+  (`src/cf_parts.rs`, `Model::cf_results` in `src/cf_runs.rs`). A blank looks at few of the rules.
+  A cell with a value goes back from the last rule with a result for it until all that the rules of
+  the sheet may change is decided, which may take every one of them. The tree of the areas that format
+  blanks keeps, for each node with halves, the last rule below it to change each part, so a blank
+  finds those without listing the rest, and equal areas end up together in it
+  (`src/cf_index.rs`). It adds at most 14 bytes per area and 4 per rule. The same results as
+  applying every rule. Needs the rule index above. Tests:
+  `a_blank_that_many_rules_format_looks_at_few_of_them`,
+  `many_rules_over_the_same_cells_look_as_applying_every_one`,
+  `results_of_every_kind_at_one_cell_look_as_applying_every_one` and
+  `the_indexed_lookup_gives_what_looking_at_every_rule_gives` in `src/cf_runs.rs`.
 - `Model::is_conditionally_formatted` tells whether a rule gave something to a cell, so a
   caller that already read the cell's own style reads no other for a cell no rule formats
   (`src/conditional_formatting.rs`). Needs the rule index above to be cheap. Test:
