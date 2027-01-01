@@ -1,5 +1,6 @@
 mod auto_filter;
 mod conditional_formatting;
+mod data_tables;
 mod metadata;
 mod part_names;
 mod rich_errors;
@@ -36,6 +37,7 @@ use shared_strings::{read_shared_strings, SharedStrings};
 pub use shared_strings::read_shared_strings_from_string;
 
 pub use auto_filter::is_auto_filter_damaged;
+pub use data_tables::{has_whole_data_table, keeps_data_table_value};
 pub use part_names::{
     relationship_part_name, relationships_part, AmbiguousPart, PartEntries, MAX_TARGET_BYTES,
 };
