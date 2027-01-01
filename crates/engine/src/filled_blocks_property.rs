@@ -13,6 +13,7 @@ use crate::auto_filter::rows_around;
 use crate::error::EngineError;
 use crate::fill::{FillDirection, FillMode};
 use crate::range_set::RangeSet;
+use crate::shared_copies::FilledFormat;
 use crate::shared_copies_property::{
     Compared, SHEET, Setup, State, assert_evaluated_whole, cell, cells_of, entered, formula,
     has_cycle_with_an_array, pos, prepared, sets_a_format, setup, shown, used_ends, value,
@@ -633,6 +634,150 @@ fn formulas_repeated_up_keep_their_places_in_the_block() {
         ("B2", "=A2+1", "3"),
     ];
     assert_fills_as_one(&mut book, &fill, &cells);
+}
+
+// Rows 6, 7 and 10 are filtered out, and the cells of B in them hold a text.
+fn filtered() -> Workbook {
+    let mut setups: Vec<Setup> = (1..=ROWS_FILTERED)
+        .flat_map(|row| {
+            let shown = if matches!(row, 6 | 7 | 10) { "y" } else { "x" };
+            [
+                Setup::Set(SHEET, at(&format!("A{row}")), row.to_string()),
+                Setup::Set(SHEET, at(&format!("F{row}")), shown.to_string()),
+            ]
+        })
+        .collect();
+    for row in [6, 7, 10] {
+        let kept = "kept".to_string();
+        setups.push(Setup::Set(SHEET, at(&format!("B{row}")), kept));
+    }
+    setups.push(Setup::Filter(at("F1").col));
+    let book = book_of(&setups, None);
+    let skipped = book.skipped_rows(SHEET, range("B1:B12")).unwrap();
+    let mut skipped: Vec<u32> = skipped.into_iter().collect();
+    skipped.sort_unstable();
+    assert_eq!(skipped, [5, 6, 9]);
+    book
+}
+
+const ROWS_FILTERED: u32 = 12;
+
+// The rows a filter hides keep their cells, and count in the pattern.
+#[test]
+fn a_block_dragged_across_filtered_rows_keeps_its_places_and_their_cells() {
+    let down = (
+        ["B4", "B5"],
+        "B4:B12",
+        [
+            ("B6", "kept"),
+            ("B7", "kept"),
+            ("B8", "=A8*2"),
+            ("B9", "=A9+1"),
+            ("B10", "kept"),
+            ("B11", "=A11+1"),
+            ("B12", "=A12*2"),
+            ("B2", ""),
+        ],
+    );
+    let up = (
+        ["B11", "B12"],
+        "B2:B12",
+        [
+            ("B10", "kept"),
+            ("B9", "=A9*2"),
+            ("B8", "=A8+1"),
+            ("B7", "kept"),
+            ("B6", "kept"),
+            ("B5", "=A5*2"),
+            ("B3", "=A3*2"),
+            ("B2", "=A2+1"),
+        ],
+    );
+    for ([first, second], target, cells) in [down, up] {
+        let fill = Fill::Handle {
+            source: Range::new(at(first), at(second)),
+            target: range(target),
+            mode: FillMode::Auto,
+        };
+        let filled = || {
+            let mut book = filtered();
+            for (a1, formula) in [(first, "*2"), (second, "+1")] {
+                let row = a1.trim_start_matches('B');
+                book.set_input(SHEET, at(a1), &format!("=A{row}{formula}"))
+                    .unwrap();
+            }
+            book
+        };
+        let (mut once, mut each) = (filled(), filled());
+        let (before, depth) = (State::of(&once), once.undo_depth());
+        fill.write(&mut once).unwrap();
+        for (a1, input) in cells {
+            assert_eq!(once.input(SHEET, at(a1)), input, "{a1} of {target}");
+        }
+        write_each_line(&mut each, &fill).unwrap();
+        let compared = Compared::default();
+        assert_alike(&once, &each, &compared).unwrap();
+        assert_evaluated_whole(&once, &compared).unwrap();
+        assert_eq!(once.undo_depth(), depth + 1);
+        let after = State::of(&once);
+        once.undo().unwrap();
+        before.assert_is_back(&once, false, &compared).unwrap();
+        once.redo().unwrap();
+        after.assert_is_back(&once, false, &compared).unwrap();
+        assert_eq!(compared.left_out.get(), 0);
+    }
+}
+
+// Row 4 would write over the first cell of an array. The rows before it stay filled, as one
+// step, as when each was filled on its own.
+#[test]
+fn a_fill_sideways_refused_after_joined_rows_leaves_what_filling_each_row_does() {
+    let book = || {
+        let mut book = numbered();
+        book.fill_with(SHEET, at("B1"), "=A1*2", range("B1:B6"))
+            .unwrap();
+        book.model
+            .set_user_array_formula(0, 4, 4, 1, 2, "=7+1")
+            .unwrap();
+        book
+    };
+    let (mut once, mut each) = (book(), book());
+    let (before, depth) = (State::of(&once), once.undo_depth());
+    let refused = once.fill(SHEET, range("B1:D6"), false);
+    assert!(matches!(refused, Err(EngineError::ArrayCellsKept)));
+
+    let written = each.in_fill_group(SHEET, range("C1:D6"), |book| {
+        for row in 1..=3 {
+            let line = range(&format!("C{row}:D{row}"));
+            let source = at(&format!("B{row}"));
+            book.fill_shared(SHEET, source, line, FilledFormat::OfSource)?;
+        }
+        let texts = vec!["=B4*2".to_string(), "=C4*2".to_string()];
+        book.set_inputs(SHEET, at("C4"), &[texts])
+    });
+    let written = each.settled(written);
+    assert!(matches!(written, Err(EngineError::ArrayCellsKept)));
+
+    for (a1, input) in [
+        ("C1", "=B1*2"),
+        ("D3", "=C3*2"),
+        ("C4", ""),
+        ("C5", ""),
+        ("C6", ""),
+    ] {
+        assert_eq!(once.input(SHEET, at(a1)), input, "{a1}");
+    }
+    let compared = Compared::default();
+    let after = State::of(&once);
+    assert_alike(&once, &each, &compared).unwrap();
+    for book in [&mut once, &mut each] {
+        assert_eq!(book.undo_depth(), depth + 1);
+        book.undo().unwrap();
+        before.assert_is_back(book, false, &compared).unwrap();
+        book.redo().unwrap();
+        after.assert_is_back(book, false, &compared).unwrap();
+    }
+    assert_eq!(compared.left_out.get(), 0);
 }
 
 // A cell in the way keeps in the undo step a place for each cell of its row, not of the others.
