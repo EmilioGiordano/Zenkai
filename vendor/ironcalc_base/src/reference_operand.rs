@@ -13,7 +13,7 @@ pub(crate) type ReadArgument<'a> = fn(&mut Model<'a>, &Node, CellReferenceIndex)
 impl<'a> Model<'a> {
     // What `@` leaves of an operand, one cell or one value at most: the cell of a reference in the
     // row or column of the formula, or the top left value of an array, wherever the formula is.
-    pub(crate) fn intersect(&self, operand: CalcResult, cell: CellReferenceIndex) -> CalcResult {
+    fn intersect(&self, operand: CalcResult, cell: CellReferenceIndex) -> CalcResult {
         match operand {
             CalcResult::Range { left, right } => {
                 match implicit_intersection(&cell, &Range { left, right }) {
@@ -40,13 +40,16 @@ impl<'a> Model<'a> {
         }
     }
 
-    // The argument `@` is written before, once `@` is applied.
-    pub(crate) fn intersected_argument(
+    // What `@` leaves of the node it is written before. No array is held after it.
+    pub(crate) fn intersected(
         &mut self,
         child: &Node,
         cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
     ) -> CalcResult {
-        let operand = self.evaluate_argument(child, cell);
+        let held = self.live_bytes;
+        let operand = read(self, child, cell);
+        self.live_bytes = held;
         self.intersect(operand, cell)
     }
 
@@ -61,14 +64,22 @@ impl<'a> Model<'a> {
             Node::FunctionKind {
                 kind: Function::Index,
                 args,
-            } => self.index_reference(args, cell),
+            } => {
+                let held = self.live_bytes;
+                let mut value = self.index_reference(args, cell);
+                self.leave_only(held, &mut value, cell);
+                value
+            }
             node @ Node::DefinedNameKind((name, scope, _)) => {
                 match self.get_parsed_defined_name(name, *scope) {
                     Ok(Some(ParsedDefinedName::CellReference(reference))) => {
                         self.reference_range(reference, reference)
                     }
                     Ok(Some(ParsedDefinedName::Formula(formula))) => {
-                        self.evaluate_name(&formula, NameReading::Reference, cell)
+                        let held = self.live_bytes;
+                        let mut value = self.evaluate_name(&formula, NameReading::Reference, cell);
+                        self.leave_only(held, &mut value, cell);
+                        value
                     }
                     _ => self.evaluate_node_with_reference(node, cell),
                 }
@@ -76,8 +87,7 @@ impl<'a> Model<'a> {
             Node::ImplicitIntersection { child, .. }
                 if matches!(child.without_parentheses(), Node::DefinedNameKind(_)) =>
             {
-                let operand = self.evaluate_reference_operand(child, cell);
-                self.intersect(operand, cell)
+                self.intersected(child, cell, Self::evaluate_reference_operand)
             }
             node => self.evaluate_node_with_reference(node, cell),
         }
@@ -101,17 +111,23 @@ impl<'a> Model<'a> {
                     None => self.evaluate_node_in_context(node, cell),
                 }
             }
-            Node::FunctionKind { kind, args } => match kind {
-                Function::Index => self.index_reference(args, cell),
-                Function::If => self.if_reading(args, cell, Self::evaluate_argument),
-                Function::Ifs => self.ifs_reading(args, cell, Self::evaluate_argument),
-                Function::Switch => self.switch_reading(args, cell, Self::evaluate_argument),
-                Function::Choose => self.choose_reading(args, cell, Self::evaluate_argument),
-                Function::Let => self.evaluate_let(args, cell, Self::evaluate_argument),
-                // Deliberate Excel quirk: IFERROR and IFNA give the value of a cell, not the cell.
-                Function::Xlookup => self.xlookup_reading(args, cell, Self::evaluate_argument),
-                _ => self.evaluate_node_in_context(node, cell),
-            },
+            Node::FunctionKind { kind, args } => {
+                let held = self.live_bytes;
+                let mut value = match kind {
+                    Function::Index => self.index_reference(args, cell),
+                    Function::If => self.if_reading(args, cell, Self::evaluate_argument),
+                    Function::Ifs => self.ifs_reading(args, cell, Self::evaluate_argument),
+                    Function::Switch => self.switch_reading(args, cell, Self::evaluate_argument),
+                    Function::Choose => self.choose_reading(args, cell, Self::evaluate_argument),
+                    Function::Let => self.evaluate_let(args, cell, Self::evaluate_argument),
+                    // Deliberate Excel quirk: IFERROR and IFNA give the value of a cell, not the
+                    // cell.
+                    Function::Xlookup => self.xlookup_reading(args, cell, Self::evaluate_argument),
+                    _ => return self.evaluate_node_in_context(node, cell),
+                };
+                self.leave_only(held, &mut value, cell);
+                value
+            }
             Node::ImplicitIntersection { child, .. }
                 if matches!(
                     child.without_parentheses(),

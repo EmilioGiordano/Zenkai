@@ -4,6 +4,7 @@ use bitcode::{Decode, Encode};
 
 use crate::{
     cf_types::CfRule,
+    constants::{LAST_COLUMN, LAST_ROW},
     expressions::{
         parser::{
             cut_range::{after_cut, AfterCut},
@@ -372,11 +373,15 @@ impl<'a> Model<'a> {
                     ) else {
                         continue;
                     };
-                    let cell = format!("{sheet}!${first_column}${}", reads.row);
+                    let (first_row, last_row) = (reads.row, reads.row + reads.height - 1);
                     if is_cell {
-                        cell
+                        format!("{sheet}!${first_column}${first_row}")
+                    } else if reads.height == LAST_ROW {
+                        format!("{sheet}!${first_column}:${last_column}")
+                    } else if reads.width == LAST_COLUMN {
+                        format!("{sheet}!${first_row}:${last_row}")
                     } else {
-                        format!("{cell}:${last_column}${}", reads.row + reads.height - 1)
+                        format!("{sheet}!${first_column}${first_row}:${last_column}${last_row}")
                     }
                 }
                 // Excel writes the sheet before it, a form the lexer does not read.

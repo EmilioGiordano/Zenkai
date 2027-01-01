@@ -919,7 +919,7 @@ impl Workspace {
                     // A save that ran meanwhile removed the copy and the document no longer
                     // stands on it; a copy moved after that is replaced or removed by the next
                     // autosave.
-                    if document.restored || document.path.is_none() {
+                    if document.restored.is_some() || document.path.is_none() {
                         document.mark_recovery_adopted();
                     }
                 }
@@ -1062,6 +1062,7 @@ mod tests {
             dirty: true,
             read_only: false,
             unsupported: Vec::new(),
+            copy_lacks: None,
             sheet: zenkai_types::SheetId(0),
             view: ViewState::default(),
             size: None,
@@ -1082,7 +1083,7 @@ mod tests {
                 hibernation: Some(Hibernation {
                     dump: dump.clone(),
                     kept,
-                    restored: false,
+                    restored: None,
                 }),
                 zooms: Vec::new(),
                 announced: false,
@@ -1405,7 +1406,7 @@ mod tests {
     }
 
     #[test]
-    fn without_an_engine_stamp_a_file_modified_after_the_unload_counts_as_changed() {
+    fn without_an_engine_stamp_a_file_of_another_time_counts_as_changed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         std::fs::write(&path, b"first").unwrap();
@@ -1413,7 +1414,7 @@ mod tests {
         setup.link.rested = Some(Box::new(Rested {
             file: FileSeen {
                 stamp: None,
-                at: SystemTime::now(),
+                at: recovery::written_at(&path).unwrap(),
             },
             hibernation: None,
             zooms: Vec::new(),

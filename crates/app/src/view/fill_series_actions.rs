@@ -239,7 +239,7 @@ impl Workspace {
             }
             Err(error) => {
                 tracing::warn!(%error, "Fill Series could not plan the fill");
-                self.notify(Severity::Error, error.to_string(), cx);
+                self.notify_edit_error(&error, cx);
                 self.focus_grid(window, cx);
             }
             Ok(plan) => match plan.written() {

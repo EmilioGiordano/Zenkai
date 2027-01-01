@@ -3,7 +3,7 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 
 use super::blocks::{Block, Kind, Style};
-use crate::interface_scale::rem_px;
+use crate::interface_scale::{self, rem_px};
 
 const INDENT_STEP: f32 = 18.0;
 const MARKER_WIDTH: f32 = 20.0;
@@ -24,6 +24,7 @@ pub(super) struct Look {
 impl Look {
     pub(super) fn new(window: &Window, cx: &App, factor: f32) -> Look {
         let theme = cx.theme();
+        let scale = interface_scale::shown(cx).factor() * factor;
         Look {
             font: window.text_style().font(),
             mono: theme.mono_font_family.clone(),
@@ -31,8 +32,8 @@ impl Look {
             muted: theme.muted_foreground,
             code_background: theme.muted,
             border: theme.border,
-            body_size: theme.font_size * factor,
-            code_size: theme.mono_font_size * factor,
+            body_size: theme.font_size * scale,
+            code_size: theme.mono_font_size * scale,
         }
     }
 

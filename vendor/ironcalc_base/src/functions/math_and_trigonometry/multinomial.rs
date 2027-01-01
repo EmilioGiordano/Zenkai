@@ -1,4 +1,5 @@
 use crate::{
+    array_room::reference_size,
     calc_result::CalcResult,
     expressions::{
         parser::{ArrayNode, Node},
@@ -26,7 +27,9 @@ impl<'a> Model<'a> {
 
         let mut values: Vec<u64> = Vec::new();
 
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held + size_of_val(values.as_slice());
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(v) => {
                     if v < 0.0 {
@@ -45,6 +48,11 @@ impl<'a> Model<'a> {
                             cell,
                             "Ranges are in different sheets".to_string(),
                         );
+                    }
+                    let (rows, columns) = reference_size(left, right);
+                    let count = rows.saturating_mul(columns);
+                    if let Err(error) = self.room_for::<u64>(1, count, cell) {
+                        return error;
                     }
                     for row in left.row..=right.row {
                         for column in left.column..=right.column {

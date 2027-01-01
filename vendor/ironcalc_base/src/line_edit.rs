@@ -30,6 +30,7 @@ mod lost_columns;
 mod merges;
 mod name_text;
 mod names;
+mod renamed_columns;
 
 pub use formats::RowInsert;
 pub use lost_columns::LostColumns;
@@ -38,6 +39,7 @@ pub(crate) use name_text::{
 };
 pub use name_text::{with_sheet_lost, with_sheet_renamed, with_sheets_renamed};
 pub(crate) use names::LostName;
+pub use renamed_columns::ColumnRenames;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Axis {

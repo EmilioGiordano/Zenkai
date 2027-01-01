@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use ironcalc::base::LostColumns;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::types::{Workbook, Worksheet};
+use ironcalc::base::{ColumnRenames, LostColumns};
 use zenkai_types::{Language, LineOp, Range};
 use zenkai_xlsx_reader::{SheetRenames, SheetTablePart, with_sheets_renamed_in_xml};
 
@@ -13,6 +13,7 @@ use crate::table_cells::TablesAsCells;
 use crate::table_columns::{
     columns_after, edit_columns, formulas_without, formulas_without_sheet, inserted_inside,
 };
+use crate::table_header_names::with_columns_renamed;
 use crate::table_headers::header_matches_at;
 use crate::table_range::{mark_range_conflicts, shift_table_range};
 use crate::table_xml::{
@@ -45,6 +46,14 @@ impl CarriedTable {
             columns: self.columns.clone(),
         }
     }
+
+    pub(crate) fn with_xml(&self, xml: String) -> CarriedTable {
+        CarriedTable {
+            digest: xml_digest(&xml),
+            xml: xml.into(),
+            ..self.clone()
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,7 +65,7 @@ pub(crate) enum SheetTables {
 }
 
 impl SheetTables {
-    fn list(&self) -> &[CarriedTable] {
+    pub(crate) fn list(&self) -> &[CarriedTable] {
         match self {
             SheetTables::Tracked(tables) => tables,
             SheetTables::Unmanaged { .. } => &[],
@@ -90,6 +99,11 @@ impl SheetTables {
                 ..table.clone()
             })
         })
+    }
+
+    // Gives the columns their new names. Returns the tables as they were when one changes.
+    pub(crate) fn rename_columns(&mut self, renames: &ColumnRenames) -> Option<SheetTables> {
+        self.replace(|table| with_columns_renamed(table, renames))
     }
 
     // Writes the tables that are gone as their cells in the formulas of the tables, on `sheet`.

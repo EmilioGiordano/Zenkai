@@ -12,13 +12,13 @@ use crate::actions::{CheckForUpdates, UpdateNow};
 use crate::calm::{Calm, Rule};
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
+use crate::markdown_pane::READING_WIDTH;
 use crate::updates::{RELEASES_PAGE, Version};
 use crate::view::dialog_button::{
     ButtonLook, bar_button, in_place, press_button, pressable, pressing, shortcut_button, stop_of,
     with_shortcut_tip,
 };
 
-const COLUMN_WIDTH: f32 = 640.0;
 const TITLE_SIZE: f32 = 20.0;
 const VERSION_SIZE: f32 = 15.0;
 const SECTION_GAP: f32 = 16.0;
@@ -131,6 +131,7 @@ impl NotesView {
         let muted = calm.muted_text;
         let text = match &section.blocks {
             Some(blocks) => v_flex()
+                .debug_selector(|| format!("whats-new-text-{index}"))
                 .gap_1p5()
                 .children(
                     blocks
@@ -282,8 +283,9 @@ impl Render for NotesView {
         let mut banner = None;
         let mut column = v_flex()
             .w_full()
-            .max_w(rem_px(COLUMN_WIDTH))
+            .max_w(rem_px(READING_WIDTH * factor))
             .mx_auto()
+            .debug_selector(|| "whats-new-column".to_string())
             .px_6()
             .py_5()
             .gap_4()
@@ -339,6 +341,7 @@ impl Render for NotesView {
             .child(
                 div()
                     .id("whats-new-scroll")
+                    .debug_selector(|| "whats-new-scroll".to_string())
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()

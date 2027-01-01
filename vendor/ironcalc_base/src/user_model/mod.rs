@@ -7,6 +7,7 @@ mod clipboard;
 mod column_styles;
 mod common;
 mod conditional_formatting;
+mod cut_lines;
 mod fill_formula;
 mod fill_style;
 pub(crate) mod history;

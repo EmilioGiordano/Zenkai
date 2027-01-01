@@ -180,12 +180,19 @@ impl InternalClip {
         if let Some(refused) = refused_for_areas(used.block_count(), cut) {
             return Ok(refused);
         }
+        // What reads whole lines, or cells of them past the used area, follows their cut too.
+        let cut_whole =
+            (cut && is_whole_line(range) && shape == CopyShape::whole(range)).then_some(range);
         let blocks = used
             .blocks()
             .into_iter()
             .map(|block| {
                 Ok(ClipBlock {
-                    copied: workbook.copy_unless_cancelled(sheet, block.source, cancel)?,
+                    copied: workbook.copy_unless_cancelled(
+                        sheet,
+                        cut_whole.unwrap_or(block.source),
+                        cancel,
+                    )?,
                     source: block.source,
                     row_offset: block.row_offset,
                     col_offset: block.col_offset,

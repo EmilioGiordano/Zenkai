@@ -285,7 +285,7 @@ fn a_transposed_paste_keeps_only_references_that_stay_put() {
     assert!(!this_row.contains("Tbl1["), "{this_row}");
 }
 
-// A header edit makes a save that copies from the file drop the sheet's link to its table,
+// A formula in a header makes a save that copies from the file drop the sheet's link to its table,
 // so the sheet written again names no table: its formulas are written as ranges.
 #[test]
 fn a_patch_save_that_drops_the_table_writes_ranges() {
@@ -293,7 +293,7 @@ fn a_patch_save_that_drops_the_table_writes_ranges() {
     let path = dir.path().join("table.xlsx");
     table_book(&path, "Tbl1");
     let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
-    book.set_input(SHEET, at("A1"), "Renamed").unwrap();
+    book.set_input(SHEET, at("A1"), "=\"Renamed\"").unwrap();
 
     let saved = dir.path().join("saved.xlsx");
     save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
@@ -352,7 +352,7 @@ fn a_patch_save_that_drops_the_table_writes_ref_for_missing_totals() {
     let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
     book.set_input(SHEET, at("F1"), "=SUM(Tbl1[#Totals])")
         .unwrap();
-    book.set_input(SHEET, at("A1"), "Renamed").unwrap();
+    book.set_input(SHEET, at("A1"), "=\"Renamed\"").unwrap();
 
     let saved = dir.path().join("saved.xlsx");
     save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
@@ -435,7 +435,7 @@ fn table_read_from_another_sheet(path: &Path) {
     book.save(path).unwrap();
 }
 
-// A header edit unlinks the table of Sheet1. A copy of the rows of Sheet2 would name a table
+// A formula in a header unlinks the table of Sheet1. A copy of the rows of Sheet2 would name a table
 // the file no longer holds, which Excel repairs, so its formula is written as the range.
 fn unlinking_a_table_writes_ranges_on_another_sheet(edit_on_reader: Option<&str>) {
     let dir = tempfile::tempdir().unwrap();
@@ -444,7 +444,7 @@ fn unlinking_a_table_writes_ranges_on_another_sheet(edit_on_reader: Option<&str>
     let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
     let reader = SheetId(1);
     assert_eq!(book.cell(reader, at("A1")).text, "36");
-    book.set_input(SHEET, at("A1"), "Renamed").unwrap();
+    book.set_input(SHEET, at("A1"), "=\"Renamed\"").unwrap();
     if let Some(cell) = edit_on_reader {
         book.set_input(reader, at(cell), "7").unwrap();
     }

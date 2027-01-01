@@ -278,6 +278,9 @@ impl<'a> Model<'a> {
                             }
                         }
                     }
+                    if !self.has_room_for(size_of_val(values.as_slice())) {
+                        return Err(self.array_too_large(*cell));
+                    }
                 }
             }
             CalcResult::Array(arr) => {
@@ -311,6 +314,7 @@ impl<'a> Model<'a> {
                 handle_non_number_cell()?;
             }
         }
+        self.room_for::<f64>(1, values.len(), *cell)?;
         Ok(values)
     }
 
@@ -814,8 +818,10 @@ impl<'a> Model<'a> {
         if rate.is_error() {
             return rate;
         }
-        let mut values = Vec::new();
+        let mut values: Vec<f64> = Vec::new();
+        let held = self.live_bytes;
         for arg in &args[1..] {
+            self.live_bytes = held + size_of_val(values.as_slice());
             match self.evaluate_argument(arg, cell) {
                 CalcResult::Number(value) => values.push(value),
                 CalcResult::Range { left, right } => {

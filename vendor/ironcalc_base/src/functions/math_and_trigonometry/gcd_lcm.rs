@@ -93,7 +93,9 @@ impl<'a> Model<'a> {
             None
         };
 
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(value) => {
                     if let Some(res) = handle_number(value) {
