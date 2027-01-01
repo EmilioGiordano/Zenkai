@@ -212,6 +212,9 @@ mod sheet_layout_paths;
 #[cfg(test)]
 mod sheet_zoom_paths;
 mod size_dialog;
+mod sort_warning;
+#[cfg(test)]
+mod sort_warning_paths;
 mod space_panel;
 #[cfg(test)]
 mod status_totals_paths;
@@ -383,6 +386,7 @@ use paste_special_dialog::PasteSpecialDialog;
 use search::SearchOverlay;
 use sidebar::SidebarState;
 use size_dialog::SizeDialog;
+use sort_warning::SelectionSort;
 use theme_picker::ThemePicker;
 use title_bar::PalettePlace;
 
@@ -3871,7 +3875,13 @@ impl Workspace {
                 },
             );
         } else {
-            self.sort_range(sheet, range, key, descending, window, cx);
+            let sort = SelectionSort {
+                sheet,
+                range,
+                key,
+                descending,
+            };
+            self.sort_selection(sort, window, cx);
         }
     }
 
