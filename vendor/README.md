@@ -1540,6 +1540,29 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/lib.rs`). Needs the unknown function cached values patch. Tests:
   `formulas_that_read_another_workbook_keep_their_cached_values` in `src/unknown_functions.rs`
   and `a_name_reads_another_workbook_only_through_a_link` in `src/line_edit/name_text.rs`.
+- A sheet comes before a name or a table called like it as the first one of a reference over
+  several sheets: `Sales:Costs!A1` is no range from the table Sales. It gives `#NAME?`, as any
+  other reference over several sheets without quotes (`src/expressions/parser/mod.rs`). Depends
+  on no other patch. Test:
+  `a_sheet_comes_before_a_name_or_a_table_in_a_reference_over_several_sheets` in
+  `src/expressions/parser/tests/test_tables.rs`.
+- A formula from an opened file with a reference over several sheets, `Sheet1:Sheet3!A1` or
+  `'Sheet1:My Sheet'!A1`, or with a name of several sheets or areas, keeps its cached value like an
+  unknown function instead of evaluating to `#NAME?` or `#REF!`, and dependents read the kept
+  value. `Model::unparsed_formulas` counts it, also when a name leads there. A reference over
+  several sheets keeps naming its cells when Remove Duplicates moves the value
+  (`src/unknown_functions.rs`, `reads_several_at_once` in `src/line_edit/name_text.rs`). Needs the
+  unknown function cached values patch, the two above, and the one that keeps the links of a
+  moved value. Tests:
+  `formulas_that_read_several_sheets_or_areas_at_once_keep_their_cached_values` in
+  `src/unknown_functions.rs`, `a_name_of_several_sheets_or_areas_is_told_from_one_that_is_broken`
+  in `src/line_edit/name_text.rs` and `crates/engine/tests/several_sheet_references.rs`.
+- Deleting rows, columns or a sheet leaves to the evaluation the values kept for a name that lost
+  an area, which then give `#REF!`; undo gives them back (`src/user_model/common.rs`). What a name
+  reads is told by the text it has in the workbook and not by the one in the parsed formulas, which
+  a line edit does not change (`Names` in `src/unknown_functions.rs`). Needs the patch above.
+  Tests: `a_kept_value_goes_when_an_area_of_its_name_is_deleted` and
+  `a_kept_value_goes_by_the_text_its_name_has_now` in `src/unknown_functions.rs`.
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
   `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
