@@ -142,15 +142,49 @@ fn a_text_that_is_no_time_is_still_no_number() {
         "1:2:3:4",
         "32/13/2020 10:30",
         "-12:30",
-        " 12:30",
         "12:30\t",
         "12:30\u{a0}",
-        " 2024-01-10 ",
     ] {
         let mut model = with_text(text);
-        for formula in ["=A1*24", "=VALUE(A1)"] {
+        for formula in ["=A1*24", "=VALUE(A1)", "=NUMBERVALUE(A1)"] {
             assert_eq!(value_of(&mut model, formula), "#VALUE!", "{text} {formula}");
         }
+    }
+}
+
+#[test]
+fn value_takes_the_spaces_before_a_time_and_arithmetic_does_not() {
+    for (text, number) in [(" 12:30", "0.520833333"), (" 2024-01-10 ", "45301")] {
+        let mut model = with_text(text);
+        assert_eq!(value_of(&mut model, "=VALUE(A1)"), number, "{text}");
+        assert_eq!(value_of(&mut model, "=A1*24"), "#VALUE!", "{text}");
+    }
+}
+
+#[test]
+fn numbervalue_reads_a_date_or_a_time() {
+    let mut model = new_empty_model();
+    for (formula, value) in [
+        ("=NUMBERVALUE(\"12:30\")", "0.520833333"),
+        ("=NUMBERVALUE(\"1/1/2020\")", "43831"),
+        ("=NUMBERVALUE(\"12:30\",\",\",\".\")", "0.520833333"),
+        ("=NUMBERVALUE(\"12:30%\")", "#VALUE!"),
+        ("=NUMBERVALUE(\"\")", "#VALUE!"),
+        ("=NUMBERVALUE(\"1,234.5\")", "1234.5"),
+    ] {
+        assert_eq!(value_of(&mut model, formula), value, "{formula}");
+    }
+}
+
+#[test]
+fn sum_count_and_average_read_a_time_written_as_an_argument() {
+    let mut model = new_empty_model();
+    for (formula, value) in [
+        ("=SUM(\"12:30\")*24", "12.5"),
+        ("=COUNT(\"12:30\")", "1"),
+        ("=AVERAGE(\"12:30\",\"6:00\")*24", "9.25"),
+    ] {
+        assert_eq!(value_of(&mut model, formula), value, "{formula}");
     }
 }
 
