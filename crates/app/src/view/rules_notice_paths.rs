@@ -1,13 +1,18 @@
+use std::path::PathBuf;
+use std::time::Instant;
+
 use gpui_kit::{Context, TestAppContext};
+use zenkai_agent::protected_view::FileOrigin;
 use zenkai_engine::{Engine, HighlightRule, Preset, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, Range, SheetId, WorkbookId};
 
 use super::harness::Harness;
-use super::workbooks::Opened;
+use super::workbooks::{LinkLoad, Opened};
 use super::{Severity, Workspace};
 use crate::actions::Redo;
-use crate::documents::Provenance;
+use crate::documents::{Intent, Provenance};
+use crate::files::FileLoad;
 
 const RULE_CELLS: &str = "A1:A300";
 // Room for what the rule gives to a few of its cells and not to all of them, as each takes some
@@ -191,6 +196,56 @@ fn a_workbook_that_comes_back_from_rest_does_not_tell_it_again(cx: &mut TestAppC
     app.select("C1");
     app.commit_to_selection("2");
     assert_eq!(times_told(&mut app), 0);
+}
+
+// The workbook left memory and its file is read again, as when its tab is shown.
+fn read_again(app: &mut Harness<'_>, id: WorkbookId, file_changed: bool) {
+    app.update_in(|workspace, window, cx| {
+        assert!(workspace.documents.unload(id));
+        workspace.documents.want(id, Intent::Switch);
+        assert!(workspace.documents.start_loading(id).is_some());
+        let file = FileLoad {
+            workbook: book(300),
+            unsupported: Vec::new(),
+            read_only: false,
+            origin: FileOrigin::Local,
+            reader_fallback: None,
+            csv: None,
+        };
+        let load = LinkLoad::Loaded {
+            file: Box::new(file),
+            provenance: Provenance::File,
+            copy: None,
+            recovery_lost: false,
+            dump_lost: false,
+            file_changed,
+            spent_dump: None,
+        };
+        workspace.finish_load(id, load, Instant::now(), window, cx);
+    });
+    app.settle();
+}
+
+#[gpui_kit::test]
+fn a_file_that_another_program_changed_tells_it_again(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    // A blank workbook gives its place to the next one.
+    app.select("C1");
+    app.commit_to_selection("1");
+    let other = app.update(|workspace, _| workspace.documents.shown_id().unwrap());
+    let id = app.update_in(|workspace, window, cx| {
+        let path = PathBuf::from("rules.xlsx");
+        workspace.open_document(book(300), Some(path), Vec::new(), window, cx)
+    });
+    app.settle();
+    assert_eq!(times_told(&mut app), 1);
+    for (file_changed, times) in [(false, 1), (true, 2)] {
+        show(&mut app, other);
+        read_again(&mut app, id, file_changed);
+        let shown = app.update(|workspace, _| workspace.documents.shown_id());
+        assert_eq!(shown, Some(id));
+        assert_eq!(times_told(&mut app), times);
+    }
 }
 
 #[gpui_kit::test]

@@ -817,7 +817,7 @@ impl Workspace {
         .detach();
     }
 
-    fn finish_load(
+    pub(super) fn finish_load(
         &mut self,
         id: WorkbookId,
         load: LinkLoad,
@@ -857,6 +857,7 @@ impl Workspace {
                     && let Some(document) = self.documents.get_mut(id)
                 {
                     document.announced = false;
+                    document.rules_left_out_told = false;
                 }
                 self.refuse_orphaned_agent_change(window, cx);
                 if let Some(copy) = copy {
