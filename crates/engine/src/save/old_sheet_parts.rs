@@ -2,6 +2,7 @@
 // part of a sheet it writes whole before the new one or meanwhile.
 use std::io::Cursor;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use proptest::prelude::*;
 use rust_xlsxwriter::{
@@ -110,6 +111,22 @@ fn save_reading_beside(book: &Workbook, path: &Path, read_beside_from: u64) -> S
     }
 }
 
+fn second() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    now.as_secs()
+}
+
+// A file holds the second it was saved in, so two saves are the same only within one.
+fn within_one_second<T>(saves: impl Fn() -> T) -> T {
+    loop {
+        let start = second();
+        let saved = saves();
+        if second() == start {
+            return saved;
+        }
+    }
+}
+
 fn plain(rows: u32) -> Look {
     Look {
         rows,
@@ -167,8 +184,11 @@ fn without_room_for_a_thread_the_old_sheet_is_looked_through_first() {
         }
         let mut book = open_xlsx(&path).unwrap().workbook;
         book.rename_sheet(SheetId(0), "Sales").unwrap();
-        let before = save_reading_beside(&book, &path, BEFORE);
-        let alone = no_threads::with(|| save_reading_beside(&book, &path, MEANWHILE));
+        let (before, alone) = within_one_second(|| {
+            let before = save_reading_beside(&book, &path, BEFORE);
+            let alone = no_threads::with(|| save_reading_beside(&book, &path, MEANWHILE));
+            (before, alone)
+        });
         assert_eq!(before.outcome.is_err(), is_refused);
         assert_eq!(alone.outcome, before.outcome);
         assert!(alone.bytes == before.bytes, "refused: {is_refused}");
@@ -244,8 +264,10 @@ proptest! {
             book.set_input(SheetId(sheet), cell, &number.to_string()).unwrap();
         }
 
-        let before = save_reading_beside(&book, &path, BEFORE);
-        let meanwhile = save_reading_beside(&book, &path, read_beside_from);
+        let (before, meanwhile) = within_one_second(|| {
+            let before = save_reading_beside(&book, &path, BEFORE);
+            (before, save_reading_beside(&book, &path, read_beside_from))
+        });
         prop_assert!(before.outcome.is_ok(), "{:?}", before.outcome);
         prop_assert_eq!(&before.outcome, &meanwhile.outcome);
         prop_assert!(before.bytes == meanwhile.bytes, "the files are not the same");
