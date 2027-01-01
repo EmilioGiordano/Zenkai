@@ -54,6 +54,34 @@ fn every_place_that_names_a_sheet_gets_the_new_name_escaped() {
 }
 
 #[test]
+fn only_sheets_that_went_past_each_other_keep_a_part_from_a_copy() {
+    let in_file = [(1, "Data"), (2, "My Sheet"), (3, "Q&A's"), (4, "Año")];
+    // `Data` went past `My Sheet` alone.
+    let moved = SheetRenames::moved(in_file, &[2, 1, 3, 4]);
+    for (formula, passed) in [
+        ("'Data:My Sheet'!$A$1", true),
+        ("'my sheet:DATA'!$A$1", true),
+        ("'Data:Q&A''s'!$A$1", false),
+        ("Data:Año!$A$1", false),
+        ("Data!$A$1:$A$3", false),
+        // The quote left open keeps these from being read.
+        ("'Data:My Sheet'!$A$1&\"", true),
+        ("SUM('Data':'My Sheet'!$A$1)&\"", true),
+        ("SUM(data:'my sheet'!$A$1)&\"", true),
+        ("'Data:Q&A''s'!$A$1&\"", false),
+        ("'Q&A''s:Año'!$A$1&\"", false),
+        ("Data!$A$1:$A$3,'My Sheet'!$A$1&\"", false),
+        ("Data!$A$1:'My Sheet'!$B$2&\"", false),
+        (": Data, My Sheet!&\"", false),
+        ("Data:My Sheet&\"", false),
+    ] {
+        let part = format!("<c><f>{}</f></c>", super::escaped(formula));
+        let named = names_renamed_sheet(part.as_bytes(), &moved, RowFormulas::OfThePart);
+        assert_eq!(named.unwrap(), passed, "{formula}");
+    }
+}
+
+#[test]
 fn a_reference_elsewhere_and_prose_stay() {
     for xml in [
         "<c:s><c:f>Other!$A$1</c:f><c:f>[1]Data!$A$1</c:f><c:f>Data2!A1</c:f></c:s>",

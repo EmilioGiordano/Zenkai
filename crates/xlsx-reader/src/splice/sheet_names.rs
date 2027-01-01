@@ -112,6 +112,79 @@ enum Named {
 
 const LOST: &str = "#REF!";
 
+// Where the sheets of the file are in it and now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Moved {
+    // By the name in upper case.
+    places: HashMap<String, (usize, usize)>,
+    // The bytes of the longest of those names.
+    longest: usize,
+}
+
+impl Moved {
+    fn new<'a>(in_file: impl IntoIterator<Item = (u32, &'a str)>, now: &[u32]) -> Moved {
+        let places_now: HashMap<u32, usize> = now.iter().copied().zip(0..).collect();
+        let places: HashMap<String, (usize, usize)> = in_file
+            .into_iter()
+            .enumerate()
+            .filter_map(|(place, (id, name))| {
+                Some((name.to_uppercase(), (place, *places_now.get(&id)?)))
+            })
+            .collect();
+        Moved {
+            longest: places.keys().map(String::len).max().unwrap_or(0),
+            places,
+        }
+    }
+
+    // Whether `formula` reads several sheets whose first and last went past each other.
+    fn passed_in(&self, formula: &str) -> bool {
+        match ends_over_several_sheets(formula) {
+            Some(ends) => ends
+                .iter()
+                .any(|(first, last)| self.passed(&first.to_uppercase(), &last.to_uppercase())),
+            None => self.passed_in_unread(formula),
+        }
+    }
+
+    // Both names in upper case.
+    fn passed(&self, first: &str, last: &str) -> bool {
+        let places = self.places.get(first).zip(self.places.get(last));
+        places.is_some_and(|(first, last)| (first.0 < last.0) != (first.1 < last.1))
+    }
+
+    // In a text that cannot be read it is not known where the name before a colon starts, so each
+    // place that leaves the name of a sheet there counts.
+    fn passed_in_unread(&self, text: &str) -> bool {
+        if !text.contains(':') {
+            return false;
+        }
+        let text = text.replace("''", "'").to_uppercase();
+        let mut colon = None;
+        for (at, c) in text.char_indices() {
+            match (c, colon) {
+                (':', _) => colon = Some(at),
+                ('!', Some(colon)) if at - colon <= self.longest + "':'".len() => {
+                    let last = text[colon + 1..at].trim_matches('\'');
+                    let before = text[..colon].trim_end_matches('\'');
+                    let passed = self.places.contains_key(last)
+                        && before
+                            .char_indices()
+                            .rev()
+                            .map(|(start, _)| &before[start..])
+                            .take_while(|first| first.len() <= self.longest)
+                            .any(|first| self.passed(first, last));
+                    if passed {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
 // The sheets that get another name, all at once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SheetRenames {
@@ -122,9 +195,8 @@ pub struct SheetRenames {
     sheets: HashSet<String>,
     links: Links,
     named: Named,
-    // Only to find the references over several sheets that `moved` tells: the places of each sheet,
-    // by its name in upper case, in the file and now.
-    places: HashMap<String, (usize, usize)>,
+    // Only to find what `moved` tells.
+    moved: Option<Moved>,
 }
 
 impl SheetRenames {
@@ -137,7 +209,7 @@ impl SheetRenames {
             sheets: HashSet::new(),
             links: Links::Follow,
             named: Named::NewName,
-            places: HashMap::new(),
+            moved: None,
         }
     }
 
@@ -147,34 +219,10 @@ impl SheetRenames {
         in_file: impl IntoIterator<Item = (u32, &'a str)>,
         now: &[u32],
     ) -> SheetRenames {
-        let places_now: HashMap<u32, usize> = now.iter().copied().zip(0..).collect();
-        let places = in_file
-            .into_iter()
-            .enumerate()
-            .filter_map(|(place, (id, name))| {
-                Some((name.to_uppercase(), (place, *places_now.get(&id)?)))
-            })
-            .collect();
         SheetRenames {
             links: Links::Stay,
-            places,
+            moved: Some(Moved::new(in_file, now)),
             ..SheetRenames::default()
-        }
-    }
-
-    fn reads_ends_that_passed(&self, formula: &str) -> bool {
-        match ends_over_several_sheets(formula) {
-            Some(ends) => ends.iter().any(|(first, last)| {
-                let place = |sheet: &str| self.places.get(&sheet.to_uppercase());
-                place(first)
-                    .zip(place(last))
-                    .is_some_and(|(first, last)| (first.0 < last.0) != (first.1 < last.1))
-            }),
-            None => {
-                let text = formula.replace("''", "'").to_uppercase();
-                let named = self.places.keys().filter(|name| text.contains(*name));
-                text.contains(':') && named.count() > 1
-            }
         }
     }
 
@@ -203,7 +251,7 @@ impl SheetRenames {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.new_names.is_empty() && self.places.is_empty()
+        self.new_names.is_empty() && self.moved.is_none()
     }
 
     pub(crate) fn new_name(&self, sheet: &str) -> Option<&str> {
@@ -219,9 +267,8 @@ impl SheetRenames {
 
     // `None` when `formula` names none of the sheets.
     fn in_formula(&self, formula: &str) -> io::Result<Option<String>> {
-        if !self.places.is_empty() {
-            let passed = self.reads_ends_that_passed(formula);
-            return Ok(passed.then(|| formula.to_string()));
+        if let Some(moved) = &self.moved {
+            return Ok(moved.passed_in(formula).then(|| formula.to_string()));
         }
         let is_sheet = |name: &str| self.sheets.contains(&name.to_uppercase());
         match with_sheets_renamed_among(formula, |sheet| self.new_name(sheet), is_sheet) {
