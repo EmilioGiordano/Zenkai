@@ -105,6 +105,8 @@ mod sort_range;
 mod spare_room_tests;
 mod stale_temps;
 mod stopped_edit;
+#[cfg(test)]
+mod stopped_edit_tests;
 mod stored_rows;
 mod streamed_write;
 mod style_growth;
