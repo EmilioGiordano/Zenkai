@@ -1325,6 +1325,24 @@ mod tests {
         assert_as_opened_from(&user, 1, "done again");
     }
 
+    // The name of a copy has a space, so it cannot take the place of one end without quotes.
+    #[test]
+    fn a_copy_of_a_sheet_keeps_the_references_over_several_sheets_that_end_at_it() {
+        let mut user = book_over_several_sheets();
+        let formulas = ["=SUM(First:Last!B9)", "=SUM('First:My Sheet'!B9)", "=Twice"];
+        for (row, formula) in (1..).zip(formulas) {
+            user.set_user_input(3, row, 1, formula).unwrap();
+        }
+        let names = user.get_model().workbook.defined_names.len();
+        user.duplicate_sheet(3).unwrap();
+        for (row, formula) in (1..).zip(formulas) {
+            let copied = user.get_model().get_cell_formula(4, row, 1).unwrap();
+            assert_eq!(copied.as_deref(), Some(formula));
+        }
+        assert_eq!(user.get_model().workbook.defined_names.len(), names);
+        assert_as_opened_from(&user, 1, "copied");
+    }
+
     #[test]
     fn a_renamed_sheet_is_followed_by_the_references_over_several_sheets() {
         let mut seed = Model::new_empty("renamed", "en", "UTC", "en").unwrap();
