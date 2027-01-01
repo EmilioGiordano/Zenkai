@@ -1,5 +1,5 @@
 use zenkai_grid::Layout;
-use zenkai_types::{CellPos, ColIdx, LineAxis, Range, RowIdx};
+use zenkai_types::{CellPos, ColIdx, LineAxis, MAX_COLS, MAX_ROWS, Range, RowIdx};
 
 use crate::line_size::Lines;
 
@@ -90,6 +90,18 @@ impl CopyShape {
                 .filter(|(first, _)| *first <= end.col)
                 .map(|(first, last)| (*first, (*last).min(end.col)))
                 .collect(),
+        }
+    }
+
+    // Where a copy of `range` lands, of which `used` holds the cells inside the used area. Whole
+    // lines that leave hidden cells out are no longer as long as the sheet: they end where their
+    // values do.
+    pub fn landing(&self, range: Range, used: &CopyShape) -> CopyShape {
+        let shorter_cols = range.rows() == MAX_ROWS && self.row_count() < MAX_ROWS;
+        let shorter_rows = range.cols() == MAX_COLS && self.col_count() < MAX_COLS;
+        CopyShape {
+            rows: if shorter_cols { &used.rows } else { &self.rows }.clone(),
+            cols: if shorter_rows { &used.cols } else { &self.cols }.clone(),
         }
     }
 

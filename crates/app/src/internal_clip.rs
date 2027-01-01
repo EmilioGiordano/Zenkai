@@ -120,11 +120,11 @@ pub enum CopyOutcome {
 fn text_fields(
     workbook: &Workbook,
     sheet: SheetId,
-    blocks: &[ClipBlock],
+    used: &CopyShape,
     cancel: &AtomicBool,
 ) -> Result<TextFields, EngineError> {
     let mut fields = Vec::new();
-    for block in blocks {
+    for block in used.blocks() {
         let first = block.source.start;
         for pos in block.source.positions() {
             if pos.col == first.col && cancel.load(Ordering::Relaxed) {
@@ -177,22 +177,24 @@ impl InternalClip {
         if used.cell_count() > clipboard::MAX_COPY_CELLS {
             return Ok(CopyOutcome::TooLarge);
         }
-        if let Some(refused) = refused_for_areas(used.block_count(), cut) {
+        // The blocks reach past the used area, so that the blank cells there are pasted too. A cut
+        // takes the one that holds cells.
+        let landing = shape.landing(range, &used);
+        let (areas, taken) = if cut {
+            (used.block_count(), 1)
+        } else {
+            (landing.block_count(), usize::MAX)
+        };
+        if let Some(refused) = refused_for_areas(areas, cut) {
             return Ok(refused);
         }
-        // What reads whole lines, or cells of them past the used area, follows their cut too.
-        let cut_whole =
-            (cut && is_whole_line(range) && shape == CopyShape::whole(range)).then_some(range);
-        let blocks = used
+        let blocks = landing
             .blocks()
             .into_iter()
+            .take(taken)
             .map(|block| {
                 Ok(ClipBlock {
-                    copied: workbook.copy_unless_cancelled(
-                        sheet,
-                        cut_whole.unwrap_or(block.source),
-                        cancel,
-                    )?,
+                    copied: workbook.copy_unless_cancelled(sheet, block.source, cancel)?,
                     source: block.source,
                     row_offset: block.row_offset,
                     col_offset: block.col_offset,
@@ -203,7 +205,7 @@ impl InternalClip {
             [only] => only.copied.text.clone(),
             _ => clipboard::shown_text(workbook, sheet, &used, cancel)?,
         };
-        let texts = Arc::new(text_fields(workbook, sheet, &blocks, cancel)?);
+        let texts = Arc::new(text_fields(workbook, sheet, &used, cancel)?);
         let cells = if is_whole_line(range) {
             used
         } else {
@@ -260,7 +262,7 @@ impl InternalClip {
                 })
     }
 
-    // Returns the areas it wrote, which leave out the copied cells past the used area.
+    // Returns the areas it wrote.
     pub fn paste(
         &self,
         workbook: &mut Workbook,
