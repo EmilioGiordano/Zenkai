@@ -14,7 +14,7 @@ use zenkai_engine::{Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_x
 use zenkai_types::{CellPos, Range, RowIdx, SheetId};
 
 type Edit<'a> = &'a dyn Fn(&str) -> String;
-// The sheet, the part and the name of a table.
+// The sheet, the name and the range of a table.
 type Link = (usize, &'static str, &'static str);
 
 const DATA: SheetId = SheetId(0);
