@@ -207,6 +207,8 @@ mod sheet_layout_paths;
 #[cfg(test)]
 mod sheet_zoom_paths;
 mod size_dialog;
+#[cfg(test)]
+mod sort_warning_paths;
 mod space_panel;
 #[cfg(test)]
 mod status_totals_paths;
