@@ -123,7 +123,7 @@ mod tests {
     use zenkai_i18n::t;
     use zenkai_types::{CellNote, CellPos, NoteKind, NotesDeleted, Range};
 
-    use super::{delete_notice, has_deletable_note};
+    use super::{delete_notice, selects_deletable_note};
 
     fn at(a1: &str) -> CellPos {
         CellPos::parse_a1(a1).unwrap()
