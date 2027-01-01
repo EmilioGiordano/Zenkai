@@ -8,7 +8,6 @@ use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
 use super::{Overwrite, Severity, Workspace, file_job_refusal};
-use crate::autosave::Due;
 use crate::csv_export_size::ExportSize;
 use crate::csv_options::{CsvBinding, Losses};
 use crate::csv_save::{CsvSave, CsvSaveRequest, LargeWrite, save_csv_file};
@@ -203,6 +202,7 @@ impl Workspace {
                     }
                     let text = t!("notice.saved_active_sheet_only", path = path.display());
                     self.notify(Severity::Warning, text, cx);
+                    self.persist_session(cx);
                 } else {
                     self.retire_recovery_copy(id, cx);
                     self.notify(Severity::Info, t!("notice.saved"), cx);
@@ -256,10 +256,6 @@ impl Workspace {
             }
         };
         self.flush_edits(id, cx);
-        if sheets > 1 && self.departure.is_none() {
-            // A copy older than the file would bring back what the save replaced.
-            self.renew_recovery_copy(id, Due::Overdue, window, cx);
-        }
         self.save_ended(id, fully_saved, window, cx);
         if follow_up == AfterJob::SaveAgain {
             self.save_again(id, window, cx);

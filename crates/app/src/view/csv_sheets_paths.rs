@@ -166,7 +166,7 @@ fn each_save_says_that_only_one_sheet_was_written_and_asks_once(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn the_recovery_copy_stays_and_has_what_the_save_wrote(cx: &mut TestAppContext) {
+fn the_recovery_copy_stays_and_the_next_autosave_renews_it(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let mut app = open_text(cx, &directory.path().join("book.csv"), CSV);
     type_in_a_new_sheet(&mut app, "kept");
@@ -177,6 +177,8 @@ fn the_recovery_copy_stays_and_has_what_the_save_wrote(cx: &mut TestAppContext) 
 
     save_keeping_the_csv(&mut app);
 
+    assert_eq!(first_cells(&copy), ["a", "kept"]);
+    autosave(&mut app, directory.path());
     assert_eq!(first_cells(&copy), ["edited", "kept"]);
     app.update(|workspace, _| {
         let document = workspace.documents.active().unwrap();
