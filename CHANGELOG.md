@@ -13,6 +13,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files and saving
 
+- After a restart with unsaved work, saving over the file asks only about what the recovered copy really lacks. Before, it said that charts, images and links would be lost although they were kept.
+  ([#1122](https://github.com/EmilioGiordano/Zenkai/issues/1122))
+- An `.xlsx` without a styles part, as some programs write it, opens for editing instead of read-only.
+  ([#1123](https://github.com/EmilioGiordano/Zenkai/issues/1123))
+- A damaged sheet made to keep Zenkai busy for minutes now opens, or is refused, at once.
+  ([#1107](https://github.com/EmilioGiordano/Zenkai/issues/1107))
 - A workbook whose notes are written one per line no longer opens read-only, and texts added to files made by other programs are saved where those programs read them.
   ([#769](https://github.com/EmilioGiordano/Zenkai/issues/769))
 - Dashed, dotted and the other line styles of a border no longer become a thin line when the workbook is saved.
@@ -82,6 +88,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Editing
 
+- Cutting a whole column or row takes with it the formulas and names that read all of it: after cutting column A to D, `=SUM(A:A)` becomes `=SUM(D:D)`, as in Excel. Before, it stayed on the empty column and gave 0.
+  ([#721](https://github.com/EmilioGiordano/Zenkai/issues/721))
 - Paste Special closes when another sheet is shown, so it no longer pastes into a sheet it was not opened on.
   ([#1007](https://github.com/EmilioGiordano/Zenkai/issues/1007))
 - Editing a cell with thousands of lines stays fast, and the line of the caret is always in view.
@@ -171,6 +179,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Window and appearance
 
+- What's New uses the width of the window, up to a comfortable reading width, and its text follows the interface size.
+  ([#1113](https://github.com/EmilioGiordano/Zenkai/issues/1113))
+- An edit that Zenkai refuses, such as typing over part of an array, is explained in Spanish when the interface is in Spanish.
+  ([#1057](https://github.com/EmilioGiordano/Zenkai/issues/1057))
 - What's New shows the notes of the installed version and the earlier ones when Zenkai is up to date, also without a connection. Before, it was empty after an update.
   ([#1111](https://github.com/EmilioGiordano/Zenkai/issues/1111))
 - Muted text can be read on highlighted rows and on the status bar in every theme, and the buttons of the title bar keep their focus line when the mouse moves.
