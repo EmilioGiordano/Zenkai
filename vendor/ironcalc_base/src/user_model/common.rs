@@ -1059,8 +1059,14 @@ impl<'a> UserModel<'a> {
 
         let row_height = self.model.get_row_height(sheet, row)?;
         let cell_height = entered_height(value, style.font.sz);
-        if cell_height > row_height {
-            // Entered text is a fit, not a height set by hand: a row with its own height keeps it.
+        // Entered text is a fit, not a height set by hand: a row with its own height keeps it.
+        let keeps_its_height = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .row_entry(row)
+            .is_some_and(|entry| entry.custom_height || entry.hidden);
+        if cell_height > row_height && !keeps_its_height {
             let changes = self
                 .model
                 .workbook
