@@ -39,6 +39,7 @@ fn every_place_that_names_a_sheet_gets_the_new_name_escaped() {
             format!("<a><hyperlink ref=\"A1\" location='{NEW}!B2' display=\"Data!B2\"/></a>"),
         ),
         ("<x><x:FmlaLink>Data!$C$1</x:FmlaLink></x>", format!("<x><x:FmlaLink>{NEW}!$C$1</x:FmlaLink></x>")),
+        ("<cfvo type=\"num\" val=\"Data!$A$1\"/>", format!("<cfvo type=\"num\" val=\"{NEW}!$A$1\"/>")),
         ("<xdr:sp textlink=\"Data!$A$1\"/>", format!("<xdr:sp textlink=\"{NEW}!$A$1\"/>")),
         (
             "<a><worksheetSource ref=\"A1:B3\" sheet=\"Data\"/></a>",

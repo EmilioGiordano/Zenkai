@@ -5,10 +5,11 @@
     reason = "a failed unwrap in a test is a failed test"
 )]
 
-use std::io::Write;
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use rust_xlsxwriter::Workbook as Source;
+use tempfile::TempDir;
 use zenkai_engine::{
     Blanks, Engine, Orientation, PasteContent, SaveTarget, Workbook, XlsxReader, open_xlsx_with,
     save_xlsx,
@@ -53,16 +54,20 @@ fn write(path: &Path, rules: &str) {
         sheet.write_number(row, 2, value).unwrap();
     }
     source.save(path).unwrap();
-    let mut parts = parts(path);
-    let xml = String::from_utf8(parts[SHEET_PART].clone()).unwrap();
-    let ruled = xml.replace("</sheetData>", &format!("</sheetData>{rules}"));
-    assert_ne!(ruled, xml);
-    parts.insert(SHEET_PART.to_string(), ruled.into_bytes());
+    let plain = std::fs::read(path).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(plain)).unwrap();
     let mut file = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
-    for (name, content) in parts {
-        file.start_file(name, zip::write::FileOptions::default())
+    for index in 0..archive.len() {
+        let mut part = archive.by_index(index).unwrap();
+        let mut content = String::new();
+        part.read_to_string(&mut content).unwrap();
+        if part.name() == SHEET_PART {
+            assert!(content.contains("</sheetData>"));
+            content = content.replace("</sheetData>", &format!("</sheetData>{rules}"));
+        }
+        file.start_file(part.name(), zip::write::FileOptions::default())
             .unwrap();
-        file.write_all(&content).unwrap();
+        file.write_all(content.as_bytes()).unwrap();
     }
     file.finish().unwrap();
 }
@@ -71,11 +76,12 @@ fn open(path: &Path, reader: XlsxReader) -> Workbook {
     open_xlsx_with(path, reader).unwrap().workbook
 }
 
-fn book_with(rules: &str, reader: XlsxReader) -> Workbook {
+// The book is saved from its file, which goes with the folder.
+fn book_with(rules: &str, reader: XlsxReader) -> (Workbook, TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
     write(&path, rules);
-    open(&path, reader)
+    (open(&path, reader), dir)
 }
 
 type Shades = Vec<Option<Rgb>>;
@@ -85,7 +91,7 @@ fn shades_on(book: &Workbook, sheet: SheetId, area: &str) -> Shades {
     (start.row.get()..=end.row.get())
         .map(|row| {
             let cell = CellPos::new(RowIdx::new(row).unwrap(), start.col);
-            book.cell(sheet, cell).style.fill
+            book.shown_style(sheet, cell).unwrap().fill
         })
         .collect()
 }
@@ -123,7 +129,7 @@ fn saved_copy(book: &Workbook) -> String {
 fn a_scale_between_two_cells_is_painted_from_them() {
     for reader in READERS {
         for kind in ["num", "formula"] {
-            let mut book = book_with(&scale(kind, ["$C$1", "$C$2"]), reader);
+            let (mut book, _file) = book_with(&scale(kind, ["$C$1", "$C$2"]), reader);
             let painted = between(3.0, 8.0);
             assert_eq!(shades(&book), painted, "{reader:?}, {kind}");
             book.set_input(SHEET, at("C1"), "5").unwrap();
@@ -151,7 +157,7 @@ fn what_the_cells_of_the_thresholds_hold_decides_as_in_excel() {
         (["'3", "8"], unpainted()),
     ];
     for kind in ["num", "formula"] {
-        let mut book = book_with(&scale(kind, ["$C$1", "$C$2"]), XlsxReader::Fast);
+        let (mut book, _file) = book_with(&scale(kind, ["$C$1", "$C$2"]), XlsxReader::Fast);
         for (inputs, painted) in &cases {
             for (cell, input) in ["C1", "C2"].into_iter().zip(inputs) {
                 book.set_input(SHEET, at(cell), input).unwrap();
@@ -169,14 +175,14 @@ fn what_the_cells_of_the_thresholds_hold_decides_as_in_excel() {
 #[test]
 fn a_percent_and_a_percentile_are_taken_from_their_cells() {
     for reader in READERS {
-        let mut book = book_with(&scale("percent", ["$C$3", "$C$4"]), reader);
+        let (mut book, _file) = book_with(&scale("percent", ["$C$3", "$C$4"]), reader);
         assert_eq!(shades(&book), between(3.7, 8.2), "{reader:?}");
         book.set_input(SHEET, at("C3"), "50").unwrap();
         assert_eq!(shades(&book), between(5.5, 8.2), "{reader:?}");
         book.set_input(SHEET, at("C3"), "abc").unwrap();
         assert_eq!(shades(&book), unpainted(), "{reader:?}");
 
-        let mut book = book_with(&scale("percentile", ["$C$3-30", "$C$4+20"]), reader);
+        let (mut book, _file) = book_with(&scale("percentile", ["$C$3-30", "$C$4+20"]), reader);
         assert_eq!(shades(&book), between(1.0, 10.0), "{reader:?}");
         book.set_input(SHEET, at("C4"), "=NA()").unwrap();
         assert_eq!(shades(&book), unpainted(), "{reader:?}");
@@ -188,7 +194,7 @@ fn a_threshold_follows_its_cell_when_lines_and_sheets_change() {
     for reader in READERS {
         for kind in TYPES {
             let rule = scale(kind, ["Data!$C$1", "$C$2"]);
-            let mut book = book_with(&rule, reader);
+            let (mut book, _file) = book_with(&rule, reader);
             let val = |formula: &str| format!(r#"<cfvo type="{kind}" val="{formula}"/>"#);
             let assert_saved = |book: &Workbook, formulas: [&str; 2], step: &str| {
                 let sheet = saved_copy(book);
@@ -221,9 +227,36 @@ fn a_threshold_follows_its_cell_when_lines_and_sheets_change() {
     }
 }
 
+// The name of the sheet in the file is changed where the save copies the part.
+#[test]
+fn a_renamed_sheet_has_its_new_name_in_the_thresholds_of_every_save() {
+    for formula in ["Data!$C$1", "SUM(Data!$C$1:$C$2)"] {
+        for kind in TYPES {
+            for reader in READERS {
+                for target in [SaveTarget::Document, SaveTarget::Copy] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let path = dir.path().join("book.xlsx");
+                    write(&path, &every_rule(kind, formula));
+                    let mut book = open(&path, reader);
+                    book.rename_sheet(SHEET, "R&D").unwrap();
+                    let saved = match target {
+                        SaveTarget::Document => path,
+                        SaveTarget::Copy => dir.path().join("copy.xlsx"),
+                    };
+                    let sheet = saved_sheet(&book, &saved, target);
+                    let written = formula.replace("Data", "&apos;R&amp;D&apos;");
+                    let sheet = sheet.replace('\'', "&apos;");
+                    let what = format!("{kind}, {reader:?}, {target:?}");
+                    assert_every_threshold(&sheet, kind, &written, &what);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_scale_is_painted_from_its_cells_where_a_row_inserted_left_them() {
-    let mut book = book_with(&scale("num", ["$C$1", "$C$2"]), XlsxReader::Fast);
+    let (mut book, _file) = book_with(&scale("num", ["$C$1", "$C$2"]), XlsxReader::Fast);
     book.insert_rows(SHEET, at("A1").row, 1).unwrap();
     assert_eq!(shades_on(&book, SHEET, "A2:A11"), between(3.0, 8.0));
     book.set_input(SHEET, at("C2"), "5").unwrap();
@@ -232,7 +265,7 @@ fn a_scale_is_painted_from_its_cells_where_a_row_inserted_left_them() {
 
 #[test]
 fn a_rule_copied_keeps_the_cells_and_the_types_of_its_thresholds() {
-    let mut book = book_with(&scale("num", ["$C$1", "$C$2"]), XlsxReader::Fast);
+    let (mut book, _file) = book_with(&scale("num", ["$C$1", "$C$2"]), XlsxReader::Fast);
     let copied = book.copy(SHEET, range("A1:A10")).unwrap();
     book.paste_special(
         SHEET,
@@ -258,7 +291,7 @@ fn a_rule_copied_keeps_the_cells_and_the_types_of_its_thresholds() {
 fn a_rule_at_rest_keeps_its_thresholds() {
     let dir = tempfile::tempdir().unwrap();
     for kind in TYPES {
-        let book = book_with(&scale(kind, ["$C$1", "$C$2"]), XlsxReader::Fast);
+        let (book, _file) = book_with(&scale(kind, ["$C$1", "$C$2"]), XlsxReader::Fast);
         let dump = dir.path().join(format!("{kind}.zkh"));
         let kept = book.hibernate(&dump).unwrap();
         let mut awake = Workbook::wake(&dump, &kept).unwrap();
@@ -362,7 +395,7 @@ fn every_rule_saves_the_types_and_the_formulas_it_had() {
 fn a_threshold_that_is_no_formula_paints_nothing() {
     for formula in ["$C$1+", "1,5", "NaN", "inf", ""] {
         for kind in TYPES {
-            let book = book_with(&scale(kind, [formula, "$C$2"]), XlsxReader::Fast);
+            let (book, _file) = book_with(&scale(kind, [formula, "$C$2"]), XlsxReader::Fast);
             assert_eq!(shades(&book), unpainted(), "{kind}, {formula:?}");
         }
     }
