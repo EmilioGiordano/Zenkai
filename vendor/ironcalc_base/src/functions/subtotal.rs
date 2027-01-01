@@ -99,7 +99,7 @@ impl<'a> Model<'a> {
         let Node::ImplicitIntersection { child, .. } = arg.without_parentheses() else {
             return Ok(self.evaluate_reference_operand(arg, cell));
         };
-        match self.intersected_argument(child, cell) {
+        match self.intersected(child, cell, Self::evaluate_argument) {
             only @ CalcResult::Range { .. } => Ok(only),
             error @ CalcResult::Error { .. } => Err(error),
             _ => Err(CalcResult::new_error(

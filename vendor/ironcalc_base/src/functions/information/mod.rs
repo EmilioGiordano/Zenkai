@@ -190,7 +190,7 @@ impl<'a> Model<'a> {
                 CalcResult::Range { .. }
             )),
             Node::ImplicitIntersection { child, .. } => CalcResult::Boolean(matches!(
-                self.intersected_argument(child, cell),
+                self.intersected(child, cell, Self::evaluate_argument),
                 CalcResult::Range { .. }
             )),
             _ => CalcResult::Boolean(false),

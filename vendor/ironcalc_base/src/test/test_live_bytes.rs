@@ -555,6 +555,12 @@ fn every_way_to_read_an_argument_leaves_only_its_value() {
         "IF(TRUE,Several)",
         "IF(TRUE,OFFSET(A1,{0,1,2},0))",
         "OFFSET(A1,{0,1,2},0)",
+        "LET(v,{1;2;3},IF(TRUE,v+{4;5;6}))",
+        "INDEX(IF(TRUE,{1,2;3,4}),0,1)",
+        "@{1;2;3}",
+        "@IF(TRUE,{1;2;3}+{4;5;6})",
+        "@Several",
+        "INDEX(@Several,1)",
     ] {
         for (way, read) in READINGS {
             let (value, model) = read_with(read, expression, None);
@@ -577,6 +583,8 @@ fn every_way_to_read_an_argument_keeps_a_refusal() {
         "SWITCH(COUNT(SUM(SEQUENCE(99))),1,A1,B2)",
         "CHOOSE(1+COUNT(SUM(SEQUENCE(99))),B2,A1)",
         "INDEX(A1:C4,2,1+COUNT(SEQUENCE(99))/99)",
+        "LET(v,SEQUENCE(99),IF(TRUE,SUM(v)))",
+        "@SEQUENCE(99)",
         "XLOOKUP(COUNT(SUM(SEQUENCE(99))),{1,0},A2:B2)",
     ] {
         for (way, read) in READINGS {

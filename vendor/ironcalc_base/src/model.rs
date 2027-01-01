@@ -464,10 +464,7 @@ impl<'a> Model<'a> {
                 child,
             } => match self.first_of_reference(child, cell) {
                 Some(first) => first,
-                None => {
-                    let operand = self.evaluate_node_with_reference(child, cell);
-                    self.intersect(operand, cell)
-                }
+                None => self.intersected(child, cell, Self::evaluate_node_with_reference),
             },
             Node::ParenthesesKind { child } => self.evaluate_node_with_reference(child, cell),
             _ => self.evaluate_node_in_context(node, cell),
@@ -989,8 +986,7 @@ impl<'a> Model<'a> {
                 }
                 // Evaluated once: a LAMBDA that calls itself, or a chain of names, would double it
                 // at each one.
-                let operand = self.evaluate_node_with_reference(child, cell);
-                match self.intersect(operand, cell) {
+                match self.intersected(child, cell, Self::evaluate_node_with_reference) {
                     CalcResult::Range { left, .. } => self.evaluate_cell(left),
                     value => value,
                 }
