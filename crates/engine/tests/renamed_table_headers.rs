@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 
 use rust_xlsxwriter::{Formula, Note, Table, TableColumn, Workbook as Source, Worksheet};
+use zenkai_engine::find::{Case, Extent, Matcher, Replaced, Scope, replace_all};
 use zenkai_engine::{
     Blanks, Engine, EngineError, FillMode, GoalSeek, MathPaste, Operand, Operation, Orientation,
     PasteContent, SaveTarget, TextToColumns, Unsupported, Workbook, YearlessDates, open_xlsx,
@@ -1101,4 +1102,87 @@ fn a_cell_of_the_table_below_its_header_names_nothing() {
     assert_eq!(book.cell(DATA, at("E1")).text, "12");
     assert_eq!(save(&book, &path), []);
     assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
+}
+
+// The cells replaced and skipped.
+fn replaced(book: &mut Workbook, query: &str, with: &str, scope: &Scope) -> (usize, usize) {
+    let matcher = Matcher::new(query, Case::Ignore, Extent::Part).unwrap();
+    let never = AtomicBool::new(false);
+    let (told, result) = replace_all(book, &matcher, with, scope, TYPED_IN_2026, &never);
+    result.unwrap();
+    match told {
+        Replaced::All { cells, skipped } => (cells, skipped),
+        other => panic!("{other:?}"),
+    }
+}
+
+// Measured in Excel, but for the last one, where the new name holds the text looked for, and for
+// the counts, which it does not tell a macro.
+#[test]
+fn replace_all_over_a_header_names_its_column_and_the_formulas_follow() {
+    for (query, with, name) in [
+        ("Qty", "Amount", "Amount"),
+        ("Qty", "Name", "Name2"),
+        ("Qty", "", "Column1"),
+        ("Qty", "Qty2", "Qty2"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = opened(&path);
+        let sheet = Scope::Sheets(vec![DATA]);
+        let told = replaced(&mut book, query, with, &sheet);
+        assert_eq!(told, (1, 0), "{with}");
+        assert_reads(&book, name, &format!("[{name}]"));
+        assert_eq!(book.undo_depth(), 1, "{with}");
+        book.undo().unwrap();
+        assert_reads(&book, "Qty", "[Qty]");
+        book.redo().unwrap();
+        assert_eq!(save(&book, &path), [], "{with}");
+        assert_eq!(columns(&path), ["Name", name, "Twice"]);
+    }
+}
+
+#[test]
+fn replace_all_writes_what_the_new_names_leave_to_replace() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_input(DATA, at("G1"), "Qty").unwrap();
+    book.set_input(DATA, at("G2"), "=SUM(Ventas[Qty])&\"Qty\"")
+        .unwrap();
+    let sheet = Scope::Sheets(vec![DATA]);
+    assert_eq!(replaced(&mut book, "Qty", "Amount", &sheet), (3, 0));
+    assert_eq!(book.cell(DATA, at("G1")).text, "Amount");
+    assert_eq!(
+        book.input(DATA, at("G2")),
+        "=SUM(Ventas[Amount])&\"Amount\""
+    );
+    // Here G2 would be replaced twice where it reads the column, so the rest of it is left.
+    assert_eq!(replaced(&mut book, "Amount", "Amount2", &sheet), (2, 1));
+    assert_eq!(book.cell(DATA, at("G1")).text, "Amount2");
+    assert_eq!(
+        book.input(DATA, at("G2")),
+        "=SUM(Ventas[Amount2])&\"Amount\""
+    );
+    assert_reads(&book, "Amount2", "[Amount2]");
+}
+
+// Measured in Excel: a formula alone cannot name a column the table does not have.
+#[test]
+fn replace_all_away_from_the_headers_names_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = opened(&dir.path().join("book.xlsx"));
+    let away = Scope::Selection(DATA, vec![range("E1:E2")]);
+    assert_eq!(replaced(&mut book, "Qty", "Amount", &away), (0, 1));
+    assert_reads(&book, "Qty", "[Qty]");
+    assert_eq!(book.input(DATA, at("E1")), "=SUM(Ventas[Qty])");
+}
+
+#[test]
+fn a_formula_replaced_into_a_header_leaves_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = opened(&dir.path().join("book.xlsx"));
+    let header = Scope::Selection(DATA, vec![range("B1")]);
+    assert_eq!(replaced(&mut book, "Qty", "=1+1", &header), (1, 0));
+    assert_reads(&book, "0", "[0]");
 }
