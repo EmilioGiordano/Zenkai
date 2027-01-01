@@ -36,6 +36,8 @@ mod fill;
 mod fill_formats;
 mod fill_moments;
 #[cfg(test)]
+mod filled_blocks_property;
+#[cfg(test)]
 mod filled_table_columns_tests;
 mod filter_criteria;
 mod filtered_clear;
