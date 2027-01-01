@@ -9,6 +9,7 @@ use crate::scale_fill;
 use crate::scale_filter::{self, Criterion};
 use crate::scale_hibernate;
 use crate::scale_memory as mem;
+use crate::scale_ranks;
 use crate::scale_reads;
 use crate::scale_replace;
 use crate::scale_rows::{self, FormulaColumn};
@@ -66,6 +67,10 @@ pub fn run(args: &[&str]) -> Result<()> {
             shares.parse().map_err(|e| anyhow!("bad shares: {e}"))?,
             running.parse().map_err(|e| anyhow!("bad running: {e}"))?,
         ),
+        ["ranks", "--formulas", formulas, "--rows", rows] => scale_ranks::run(
+            formulas.parse().map_err(|e| anyhow!("bad formulas: {e}"))?,
+            rows.parse().map_err(|e| anyhow!("bad rows: {e}"))?,
+        ),
         ["spills", "--lookups", lookups, "--rows", rows] => scale_spills::run(
             lookups.parse().map_err(|e| anyhow!("bad lookups: {e}"))?,
             rows.parse().map_err(|e| anyhow!("bad rows: {e}"))?,
@@ -80,7 +85,8 @@ pub fn run(args: &[&str]) -> Result<()> {
              reads <file> | rows <file> [--formulas] | \
              hibernate --rows <n> --out <dump file> | \
              totals --shares <n> --running <n> | \
-             spills --lookups <n> --rows <n>"
+             spills --lookups <n> --rows <n> | \
+             ranks --formulas <n> --rows <n>"
         ),
     }
 }
