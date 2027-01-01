@@ -303,6 +303,17 @@ pub fn quote_name(name: &str) -> String {
     name.to_string()
 }
 
+/// The sheets of a reference over several, `Sheet1:Sheet3`, with quotes around both when one needs
+/// them. A first sheet called as a column is, as in `Jan:Dec!A1`, is read here only with them.
+pub fn quote_sheets(first: &str, last: &str) -> String {
+    let sheets = format!("{first}:{last}");
+    let reads_as_column = is_valid_column(&first.to_uppercase());
+    if reads_as_column || name_needs_quoting(first) || name_needs_quoting(last) {
+        return format!("'{}'", sheets.replace('\'', "''"));
+    }
+    sheets
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +357,19 @@ mod tests {
 
         assert_eq!(quote_name("B1048576"), "'B1048576'");
         assert_eq!(quote_name("B1048577"), "B1048577");
+    }
+
+    #[test]
+    fn the_sheets_of_a_reference_over_several_take_quotes_together() {
+        for (first, last, quoted) in [
+            ("Sheet1", "Sheet3", "Sheet1:Sheet3"),
+            ("Sheet1", "My Sheet", "'Sheet1:My Sheet'"),
+            ("Bob's", "Sheet3", "'Bob''s:Sheet3'"),
+            ("Q1", "Q4", "'Q1:Q4'"),
+            ("Jan", "Total", "'Jan:Total'"),
+            ("Total", "Jan", "Total:Jan"),
+        ] {
+            assert_eq!(quote_sheets(first, last), quoted);
+        }
     }
 }
