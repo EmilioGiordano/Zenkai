@@ -6,6 +6,7 @@ use crate::{
         token::Error,
         types::CellReferenceIndex,
     },
+    functions::text::util::lowered_in_place,
     model::Model,
 };
 
@@ -105,15 +106,14 @@ impl<'a> Model<'a> {
         let pad_node = pad_with.as_ref().unwrap_or(&na_node);
 
         // Normalize to comparison strings for optional case-insensitive matching.
-        // For ASCII delimiters to_lowercase() is a 1:1 byte mapping, so positions
-        // derived from `cmp_text` are valid indices into the original `text`.
+        // Positions derived from `cmp_text` are valid indices into the original `text`.
         let cmp_text: String;
         let cmp_col_delims: Vec<String>;
         let cmp_row_delims: Vec<String>;
         if case_insensitive {
-            cmp_text = text.to_lowercase();
-            cmp_col_delims = col_delims.iter().map(|s| s.to_lowercase()).collect();
-            cmp_row_delims = row_delims.iter().map(|s| s.to_lowercase()).collect();
+            cmp_text = lowered_in_place(&text);
+            cmp_col_delims = col_delims.iter().map(|s| lowered_in_place(s)).collect();
+            cmp_row_delims = row_delims.iter().map(|s| lowered_in_place(s)).collect();
         } else {
             cmp_text = text.clone();
             cmp_col_delims = col_delims.clone();
@@ -255,8 +255,8 @@ impl<'a> Model<'a> {
 /// in `cmp_delims`, using `cmp` (a parallel comparison string, e.g. lowercased) to
 /// locate match positions. The same byte offsets are applied to `original`.
 ///
-/// This works correctly as long as `cmp` and `original` share the same byte layout
-/// for non-delimiter characters — true for ASCII case-insensitive comparisons.
+/// This works correctly as long as `cmp` and `original` share the same byte layout,
+/// as a text and its `lowered_in_place` do.
 fn split_by_any(original: &str, cmp: &str, cmp_delims: &[String]) -> Vec<String> {
     let delims: Vec<&str> = cmp_delims
         .iter()
