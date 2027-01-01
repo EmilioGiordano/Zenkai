@@ -66,12 +66,15 @@ fn run_cell(cell: Option<&GridCell>, filled: bool) -> RunCell {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use proptest::prelude::*;
     use zenkai_engine::{Engine, Workbook};
     use zenkai_grid::RunsWindow;
     use zenkai_types::{CellPos, ColIdx, HAlign, Range, RowIdx, SheetId, StyleChange, WorkbookId};
 
     use super::center_runs_for;
-    use crate::document::{Document, read_cells};
+    use crate::document::{Document, contents_of, read_cell, read_cells};
     use crate::spaces::SpaceId;
 
     const SHEET: SheetId = SheetId(0);
@@ -157,5 +160,166 @@ mod tests {
         let cells = read_cells(&workbook, SHEET, &shown, false);
         let runs = center_runs_for(&workbook, SHEET, &window(0, 0, 6), &shown, &cells, false);
         assert!(runs.is_empty());
+    }
+
+    const ROWS: i64 = 6;
+    // A run is cut at 512 columns, as the grid does.
+    const LONGEST: i64 = 512;
+
+    #[derive(Clone, Debug)]
+    enum Step {
+        Align {
+            rows: (i64, i64),
+            cols: (i64, i64),
+            align: HAlign,
+        },
+        Wrap(i64, i64),
+        Type(i64, i64, &'static str),
+    }
+
+    fn steps() -> impl Strategy<Value = Vec<Step>> {
+        let last_row = i64::from(RowIdx::LAST.get());
+        let last_col = i64::from(ColIdx::LAST.get());
+        let row = || 0..ROWS;
+        // Near the edges of the screen, or as far as a run goes.
+        let col = || prop_oneof![3 => 0..90i64, 1 => 0..1_200i64];
+        let rows = prop_oneof![row().prop_map(|row| (row, row)), Just((0, last_row))];
+        let cols = prop_oneof![(col(), col()), Just((0, last_col))];
+        let align = prop_oneof![
+            4 => Just(HAlign::CenterContinuous),
+            1 => Just(HAlign::General),
+            1 => Just(HAlign::Left),
+        ];
+        let text = prop_oneof![Just("title"), Just("7"), Just("=\"\"")];
+        let step = prop_oneof![
+            4 => (rows, cols, align).prop_map(|(rows, cols, align)| Step::Align { rows, cols, align }),
+            1 => (row(), col()).prop_map(|(row, col)| Step::Wrap(row, col)),
+            6 => (row(), col(), text).prop_map(|(row, col, text)| Step::Type(row, col, text)),
+        ];
+        prop::collection::vec(step, 1..24)
+    }
+
+    fn cell(row: i64, col: i64) -> CellPos {
+        CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col))
+    }
+
+    fn built(steps: &[Step]) -> Workbook {
+        let mut workbook = Workbook::new_empty().unwrap();
+        for step in steps {
+            match *step {
+                Step::Align { rows, cols, align } => {
+                    let range = Range::new(cell(rows.0, cols.0), cell(rows.1, cols.1));
+                    let align = StyleChange::Align(align);
+                    workbook.apply_style(SHEET, range, align).unwrap();
+                }
+                Step::Wrap(row, col) => {
+                    let range = Range::single(cell(row, col));
+                    let wrap = StyleChange::Wrap(true);
+                    workbook.apply_style(SHEET, range, wrap).unwrap();
+                }
+                Step::Type(row, col, text) => {
+                    workbook.set_input(SHEET, cell(row, col), text).unwrap();
+                }
+            }
+        }
+        workbook
+    }
+
+    // The run each column of a pane is in, if any, found by walking back from the column one
+    // cell at a time. The pane goes from `floor` to `ceiling`.
+    fn walked(
+        workbook: &Workbook,
+        row: i64,
+        (floor, ceiling): (i64, i64),
+        shown: (i64, i64),
+    ) -> BTreeSet<(i64, i64, i64)> {
+        let contents = contents_of(workbook, SHEET).unwrap();
+        let joins = |col: i64| {
+            let at = cell(row, col);
+            !contents(at).is_filled() && workbook.h_align(SHEET, at) == HAlign::CenterContinuous
+        };
+        let starts = |col: i64| {
+            contents(cell(row, col)).is_filled()
+                && read_cell(workbook, SHEET, cell(row, col), false).is_some_and(|read| {
+                    read.style.align == HAlign::CenterContinuous
+                        && !read.style.wrap
+                        && !read.text.is_empty()
+                })
+        };
+        let mut runs = BTreeSet::new();
+        for col in shown.0..=shown.1 {
+            let mut before = (floor.max(col - LONGEST + 1)..=col).rev();
+            let Some(start) = before.find(|&col| !joins(col)).filter(|&start| starts(start)) else {
+                continue;
+            };
+            let limit = ceiling.min(start + LONGEST - 1);
+            let past = (start + 1..=limit).find(|&col| !joins(col));
+            runs.insert((row, start, past.map_or(limit, |past| past - 1)));
+        }
+        runs
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        #[test]
+        fn the_runs_are_those_found_cell_by_cell(
+            steps in steps(),
+            frozen in prop_oneof![Just(0i64), 1..4i64],
+            left in prop_oneof![4i64..60, 60i64..1_100],
+            hidden in prop::option::of((1i64..10, 1i64..5)),
+        ) {
+            let right = left + 20;
+            let workbook = built(&steps);
+            let rows = (0, ROWS - 1);
+            let columns = |first: i64, last: i64| {
+                Range::new(cell(rows.0, first), cell(rows.1, last))
+            };
+            let mut read = match hidden {
+                Some((at, count)) => vec![
+                    columns(left, left + at - 1),
+                    columns(left + at + count, right),
+                ],
+                None => vec![columns(left, right)],
+            };
+            if frozen > 0 {
+                read.push(columns(0, frozen - 1));
+            }
+            let mut expected = BTreeSet::new();
+            for row in rows.0..=rows.1 {
+                if frozen > 0 {
+                    let pane = (0, frozen - 1);
+                    expected.extend(walked(&workbook, row, pane, pane));
+                }
+                let pane = (frozen, i64::from(ColIdx::LAST.get()));
+                expected.extend(walked(&workbook, row, pane, (left, right)));
+            }
+            let window = RunsWindow {
+                rows: (rows.0..=rows.1).map(RowIdx::clamped).collect(),
+                frozen_cols: u16::try_from(frozen).unwrap(),
+                scroll_left: ColIdx::clamped(left),
+                scroll_right: ColIdx::clamped(right),
+            };
+
+            let document = Document::new(WorkbookId(0), SpaceId(0), 1, workbook, None, Vec::new());
+            let cells = document.cells(&read, false).unwrap();
+            let workbook = document.workbook().unwrap();
+            let found = center_runs_for(&workbook, SHEET, &window, &read, &cells, false);
+            let found: BTreeSet<_> = found
+                .iter()
+                .map(|started| {
+                    let run = started.run;
+                    let cols = (i64::from(run.start.get()), i64::from(run.end.get()));
+                    (i64::from(run.row.get()), cols.0, cols.1)
+                })
+                .collect();
+            // Nothing is drawn for a run with none of its columns on screen.
+            let is_read = |&(_, start, end): &(i64, i64, i64)| {
+                read.iter().any(|range| (start..=end).any(|col| range.contains(cell(0, col))))
+            };
+            let found: BTreeSet<_> = found.into_iter().filter(is_read).collect();
+            let expected: BTreeSet<_> = expected.into_iter().filter(is_read).collect();
+            prop_assert_eq!(found, expected);
+        }
     }
 }
