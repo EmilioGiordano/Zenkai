@@ -1501,6 +1501,19 @@ pub fn write_document_copy(
     )
 }
 
+// What a save of another kind of file at `target` would drop, and what the workbook has `unseen`
+// of its own file.
+pub fn losses_of_copy(
+    shared: &RwLock<Workbook>,
+    target: &Path,
+    unseen: Vec<Unsupported>,
+) -> Result<Vec<Unsupported>, EngineError> {
+    let snapshot = read_shared(shared).save_snapshot(target, SaveTarget::Document)?;
+    let mut lost = unseen;
+    add_kinds(&mut lost, snapshot.dropped());
+    Ok(lost)
+}
+
 // What every edit that writes something changes: it leaves an undo step or logs a change.
 #[derive(PartialEq, Eq)]
 pub struct EditTrace {

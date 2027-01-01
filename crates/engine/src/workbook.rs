@@ -31,7 +31,7 @@ use crate::fill_formats::{SourceFormat, WrittenLine, is_dollar_amount};
 use crate::fill_moments::Moments;
 use crate::fonts::underline_of;
 use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
-use crate::inputs_plan::{holds_cached_array, plan_inputs};
+use crate::inputs_plan::{holds_fixed_array, plan_inputs};
 use crate::model::{
     CachedModel, HistoryStep, content_cells_within, for_each_within, position, walk_within,
 };
@@ -50,7 +50,6 @@ use crate::shared_copies::FilledFormat;
 use crate::sheet_elements::{Followed, NotesShown, NotesState, Relationships};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
-use crate::sort_header::sort_has_header;
 use crate::table_headers::tables_on;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::trace::DirectDependents;
@@ -631,7 +630,7 @@ fn shows_automatic(points: f64, default_pixels: f32) -> bool {
 
 // A file can say anything: what is not a height is hidden, and what is too tall is the
 // tallest row.
-fn row_pixels(points: f64) -> f32 {
+pub(crate) fn row_pixels(points: f64) -> f32 {
     if !points.is_finite() || points <= 0.0 {
         return 0.0;
     }
@@ -1724,7 +1723,7 @@ impl Workbook {
             .worksheet(sheet.0)
             .map_err(|_| EngineError::UnknownSheet(sheet))?
             .sheet_data;
-        if holds_cached_array(sheet_data, range) {
+        if holds_fixed_array(sheet_data, range) {
             return Err(EngineError::ArrayCellsKept);
         }
         let moves = order
@@ -3084,10 +3083,15 @@ impl Engine for Workbook {
         self.check_sort_range(sheet, range)?;
         let (rows, skipped) = self.shown_and_hidden_rows(sheet, range)?;
         let (data_rows, target) = match rows.split_first() {
-            Some((_, rest @ [first, ..])) if sort_has_header(self, sheet, range, &rows)? => (
-                rest,
-                Range::new(CellPos::new(*first, range.start.col), range.end),
-            ),
+            Some((top, rest @ [_, ..]))
+                if *top == range.start.row && self.sort_range_has_header(sheet, range)? =>
+            {
+                let below = RowIdx::clamped(i64::from(top.get()) + 1);
+                (
+                    rest,
+                    Range::new(CellPos::new(below, range.start.col), range.end),
+                )
+            }
             _ => (&rows[..], range),
         };
         let Some(moves) = self.sorted_moves(sheet, target, data_rows, key, descending)? else {

@@ -157,6 +157,7 @@ pub(crate) fn get_workbook_xml(
     tables: &HashMap<String, Table>,
     selected_sheet: u32,
     load: LoadCalculation,
+    keeps_table: &dyn Fn(&str) -> bool,
 ) -> String {
     // sheets
     // <sheet name="Sheet1" sheetId="1" r:id="rId1"/>
@@ -214,8 +215,8 @@ pub(crate) fn get_workbook_xml(
         name_attributes.push(format!("name=\"{name}\"{local_sheet_id}"));
         written_names.push(defined_name);
     }
-    // This part goes with no table parts, so a name reads the range a table gave it.
-    let formulas = defined_name_formulas(workbook, tables, &written_names, &|_| false);
+    // A name reads the range a table gave it, unless the part of the table goes with this one.
+    let formulas = defined_name_formulas(workbook, tables, &written_names, keeps_table);
     let mut defined_names_str: Vec<String> = name_attributes
         .iter()
         .zip(formulas)

@@ -154,6 +154,7 @@ mod unused_texts;
 #[cfg(test)]
 mod used_end_property;
 mod watch;
+mod whole_tables;
 mod workbook;
 mod xlsx_read;
 mod yearless_date;
