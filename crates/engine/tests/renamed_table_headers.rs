@@ -760,6 +760,48 @@ fn a_header_cut_away_gets_a_name_of_its_own() {
     }
 }
 
+#[test]
+fn headers_cut_onto_their_neighbours_give_each_column_the_next_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    let cut = book.copy(DATA, range("A1:B1")).unwrap();
+    book.paste(DATA, at("B1"), &cut, true).unwrap();
+    for _ in 0..2 {
+        assert_eq!(book.input(DATA, at("E1")), "=SUM(Ventas[Name])");
+        assert_eq!(book.cell(DATA, at("E1")).text, "9");
+        assert_eq!(save(&book, &path), []);
+        assert_eq!(columns(&path), ["Column1", "Name", "Qty"]);
+        book.undo().unwrap();
+        assert_reads(&book, "Qty", "[Qty]");
+        assert_eq!(save(&book, &path), []);
+        assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
+        book.redo().unwrap();
+    }
+}
+
+#[test]
+fn a_table_cut_whole_onto_the_headers_of_another_names_only_those() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened_with(&path, |data| {
+        let columns = ["One", "Two"].map(|header| TableColumn::new().set_header(header));
+        let table = Table::new().set_name("Otra").set_columns(&columns);
+        data.add_table(0, 6, 2, 7, &table).unwrap();
+        data.write_number(1, 7, 5.0).unwrap();
+        data.write_number(2, 7, 6.0).unwrap();
+    });
+    let cut = book.copy(DATA, range("G1:H3")).unwrap();
+    book.paste(DATA, at("A1"), &cut, true).unwrap();
+    assert_eq!(book.input(DATA, at("E1")), "=SUM(Ventas[Two])");
+    assert_eq!(book.cell(DATA, at("E1")).text, "15");
+    assert_eq!(book.cell(DATA, at("G1")).text, "");
+    assert!(save(&book, &path).contains(&Unsupported::Tables));
+    book.undo().unwrap();
+    assert_reads(&book, "Qty", "[Qty]");
+    assert_eq!(book.cell(DATA, at("H1")).text, "Two");
+}
+
 // Measured in Excel, which drops the table only when it is cleared.
 #[test]
 fn blank_cells_pasted_over_a_whole_table_give_its_columns_names() {
