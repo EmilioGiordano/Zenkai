@@ -61,6 +61,7 @@ impl RangeCells {
         while self.row <= self.last_row {
             let column = match walk {
                 RangeWalk::Every => Some(self.column),
+                RangeWalk::Occupied if self.column <= self.occupied_to => Some(self.column),
                 RangeWalk::Occupied => {
                     let sheet_data = &model.workbook.worksheets[self.sheet as usize].sheet_data;
                     if self.worksheet_last_row.is_none()
@@ -78,10 +79,7 @@ impl RangeCells {
                         }
                     }
                     // Looking up the only cell of a row costs as much as evaluating it.
-                    let is_known = self.column <= self.occupied_to
-                        || self.first_column == self.last_column
-                        || self.column > self.last_column;
-                    if is_known {
+                    if self.first_column == self.last_column {
                         Some(self.column)
                     } else {
                         let run = sheet_data.next_run(self.row, self.column, self.last_column);
@@ -94,21 +92,28 @@ impl RangeCells {
             };
             match column.filter(|column| *column <= self.last_column) {
                 Some(column) => {
-                    self.column = column + 1;
-                    return Some(CellReferenceIndex {
+                    let reference = CellReferenceIndex {
                         sheet: self.sheet,
                         row: self.row,
                         column,
-                    });
+                    };
+                    if column == self.last_column {
+                        self.start_next_row();
+                    } else {
+                        self.column = column + 1;
+                    }
+                    return Some(reference);
                 }
-                None => {
-                    self.row += 1;
-                    self.column = self.first_column;
-                    self.occupied_to = 0;
-                }
+                None => self.start_next_row(),
             }
         }
         None
+    }
+
+    fn start_next_row(&mut self) {
+        self.row += 1;
+        self.column = self.first_column;
+        self.occupied_to = 0;
     }
 }
 
