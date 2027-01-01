@@ -10,10 +10,16 @@ fn notes_in(notes: &[CellNote], range: Range) -> impl Iterator<Item = usize> + '
         .filter(move |&place| range.contains(notes[place].at))
 }
 
-// A merged area is one cell, so touching any part of it selects all its notes.
-fn touched<'a>(areas: &'a [Range], merges: &'a [Range]) -> impl Iterator<Item = &'a Range> {
+// A merged area is one cell, so touching any part of it selects all its notes. Few merged areas
+// have a note, so that is asked before looking through the areas.
+fn touched<'a>(
+    notes: &'a [CellNote],
+    areas: &'a [Range],
+    merges: &'a [Range],
+) -> impl Iterator<Item = &'a Range> {
     merges
         .iter()
+        .filter(|merge| notes_in(notes, **merge).next().is_some())
         .filter(|merge| areas.iter().any(|area| area.intersects(merge)))
 }
 
@@ -28,7 +34,7 @@ pub fn selected_notes(
     for area in areas {
         selected.extend(notes_in(notes, *area).map(|place| (place, notes[place].at.row)));
     }
-    for merge in touched(areas, merges) {
+    for merge in touched(notes, areas, merges) {
         selected.extend(notes_in(notes, *merge).map(|place| (place, merge.start.row)));
     }
     selected
@@ -37,6 +43,6 @@ pub fn selected_notes(
 pub fn selects_deletable_note(notes: &[CellNote], areas: &[Range], merges: &[Range]) -> bool {
     areas
         .iter()
-        .chain(touched(areas, merges))
+        .chain(touched(notes, areas, merges))
         .any(|range| notes_in(notes, *range).any(|place| notes[place].kind == NoteKind::Note))
 }
