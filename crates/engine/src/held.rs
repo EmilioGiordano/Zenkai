@@ -30,6 +30,9 @@ struct Owned {
     elements: BTreeSet<Unsupported>,
     // Reached through its relationships part.
     linked: BTreeSet<Unsupported>,
+    // Zenkai added notes to a sheet whose relationships already led to an image. The notes'
+    // own drawing counts as one too, and it stays where the other goes.
+    images_beside_notes: bool,
 }
 
 impl Owned {
@@ -40,6 +43,7 @@ impl Owned {
     fn rewritten(&self, written: BTreeSet<Unsupported>, relationships: Relationships) -> Owned {
         Owned {
             elements: written,
+            images_beside_notes: self.images_beside_notes && relationships == Relationships::Kept,
             linked: match relationships {
                 // The page setup is written without the id of its printer settings part
                 // (`sheet_settings`), so that link goes even while the part stays.
@@ -75,10 +79,12 @@ impl Owned {
     // Compared source by source: an element written without, such as a slicer list, is lost
     // even while the relationships still point at parts of the same kind.
     fn lost_in(&self, after: &Owned) -> BTreeSet<Unsupported> {
+        let images_lost = self.images_beside_notes && !after.images_beside_notes;
         self.elements
             .difference(&after.elements)
             .chain(self.linked.difference(&after.linked))
             .copied()
+            .chain(images_lost.then_some(Unsupported::Images))
             .collect()
     }
 }
@@ -163,6 +169,7 @@ impl Held {
                         .filter(|kind| LINKABLE.contains(kind))
                         .collect(),
                 },
+                images_beside_notes: false,
             })
             .collect();
         // What a sheet with unknown links shows may be in parts no kind was found in.
@@ -203,7 +210,7 @@ impl Held {
                 .into_iter()
                 .map(|elements| Owned {
                     elements,
-                    linked: BTreeSet::new(),
+                    ..Owned::default()
                 })
                 .collect(),
             owners: LinkOwners::Worksheets,
@@ -240,6 +247,7 @@ impl Held {
 
     pub(crate) fn note_parts_added(&mut self, index: usize, drawing: &str) {
         if let Some(owned) = self.sheets.get_mut(index) {
+            owned.images_beside_notes |= owned.linked.contains(&Unsupported::Images);
             owned.linked.extend(OF_NOTES);
         }
         self.book.extend(OF_NOTES);
