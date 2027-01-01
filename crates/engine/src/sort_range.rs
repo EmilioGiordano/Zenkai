@@ -1,14 +1,15 @@
 // Which rows of the range asked for a sort reads and writes.
 
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use ironcalc::base::types::Cell;
-use zenkai_types::{CellPos, ColIdx, Range, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
-use crate::auto_filter::worksheet;
+use crate::auto_filter::{slice_in, worksheet};
 use crate::error::EngineError;
 use crate::model::{for_each_within, position, walk_within};
-use crate::workbook::{Engine, Workbook};
+use crate::workbook::{Engine, Workbook, row_i32};
 
 // The cells a sort may hold, formatted blanks included. Each takes 104 bytes while its row moves,
 // 40 of them kept for the undo: about 104 MB at most.
@@ -60,5 +61,27 @@ impl Workbook {
             return Err(EngineError::SortTooManyCells);
         }
         Ok(Some(sorted))
+    }
+
+    // The rows of `range` that show, and the hidden ones, 0-based. As in Excel, only the first
+    // ones are sorted: a hidden row stays in place, whether a filter or the user hid it.
+    pub(crate) fn shown_and_hidden_rows(
+        &self,
+        sheet: SheetId,
+        range: Range,
+    ) -> Result<(Vec<RowIdx>, HashSet<u32>), EngineError> {
+        let rows = row_i32(range.start.row)..=row_i32(range.end.row);
+        self.model.with_hidden_rows(sheet, |hidden| {
+            let hidden = slice_in(hidden, rows.clone());
+            let shown = rows
+                .filter(|row| hidden.binary_search(row).is_err())
+                .map(|row| position(row, 1).row)
+                .collect();
+            let hidden = hidden
+                .iter()
+                .filter_map(|row| u32::try_from(*row - 1).ok())
+                .collect();
+            (shown, hidden)
+        })
     }
 }

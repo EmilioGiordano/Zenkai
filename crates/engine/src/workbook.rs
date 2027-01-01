@@ -961,7 +961,7 @@ impl Workbook {
         }
     }
 
-    // The rows of `range` a filter hides keep what they hold, their ignores too.
+    // The skipped rows of `range` keep what they hold, their ignores too.
     fn forget_shown_ignores(&mut self, sheet: SheetId, range: Range, skipped: &HashSet<u32>) {
         let shown = if skipped.is_empty() {
             RangeSet::of([range])
@@ -2941,12 +2941,7 @@ impl Engine for Workbook {
         let Some(range) = self.sorted_range(sheet, range, key)? else {
             return Ok(());
         };
-        // As Excel does, only the rows a filter shows are sorted; those it hides stay put.
-        let skipped = self.skipped_rows(sheet, range)?;
-        let rows: Vec<RowIdx> = (range.start.row.get()..=range.end.row.get())
-            .filter(|row| !skipped.contains(row))
-            .map(|row| RowIdx::clamped(i64::from(row)))
-            .collect();
+        let (rows, skipped) = self.shown_and_hidden_rows(sheet, range)?;
         let (data_rows, target) = match rows.split_first() {
             Some((_, rest @ [first, ..])) if sort_has_header(self, sheet, range, &rows)? => (
                 rest,
