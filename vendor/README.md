@@ -1711,6 +1711,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
   workbook part can write the names that moved. Stands on its own. Test:
   `crates/engine/tests/line_names.rs`.
+- `ironcalc::export::get_package_parts` takes `keeps_table`, so a caller that writes the part of a
+  table gets the defined names that read it by its name (`src/export/mod.rs`,
+  `src/export/workbook.rs`). Needs the patch above. Test: `crates/engine/tests/whole_save_tables.rs`.
 - Redo makes a new or duplicated sheet again with the shared formulas it held when undo
   removed it (`formulas` in `Diff::NewSheet` and `Diff::DuplicateSheet`,
   `Model::number_formulas_as` in `src/new_empty.rs`). Undo steps keep cells with their
