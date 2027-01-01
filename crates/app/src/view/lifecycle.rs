@@ -45,7 +45,7 @@ pub(super) enum Persistence {
     Off,
 }
 
-struct RecoveryBatch {
+pub(super) struct RecoveryBatch {
     writes: Vec<RecoveryWrite>,
     texts: Vec<TextRecoveryWrite>,
     edits: Vec<(WorkbookId, u64)>,
@@ -618,8 +618,16 @@ impl Workspace {
             .collect()
     }
 
-    // `None` while a recalculation or an autosave still holds a workbook that needs saving.
-    fn begin_recovery_writes(&mut self, plan: &ClosePlan, cx: &App) -> Option<RecoveryBatch> {
+    // `None` while a recalculation or an autosave still holds a workbook that needs saving, or
+    // a copy has not reached the clipboard.
+    pub(super) fn begin_recovery_writes(
+        &mut self,
+        plan: &ClosePlan,
+        cx: &App,
+    ) -> Option<RecoveryBatch> {
+        if self.running_copy.is_running() {
+            return None;
+        }
         // A workbook the plan discards must be idle too: an autosave finishing after its copy
         // was deleted would leave a file the next start offers as crash recovery.
         if self

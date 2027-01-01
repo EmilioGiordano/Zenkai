@@ -48,6 +48,7 @@ mod announced_paths;
 mod areas;
 #[cfg(test)]
 mod autofit_paths;
+mod background_copy;
 #[cfg(test)]
 mod background_copy_paths;
 #[cfg(test)]
@@ -272,9 +273,7 @@ use crate::font_names::SystemFonts;
 use crate::format_dialog::{FormatDialog, FormatTab};
 use crate::go_to::{self, GoToError};
 use crate::interface_scale::{self, rem_px};
-use crate::internal_clip::{
-    CopyOutcome, CopyStamp, InternalClip, RunningCopy, copy_still_current, refused_for_areas,
-};
+use crate::internal_clip::{CopyOutcome, InternalClip, RunningCopy, refused_for_areas};
 use crate::jump::jump_target;
 use crate::keymap;
 use crate::line_size::Lines;
@@ -332,6 +331,7 @@ mod title_bar;
 mod title_bar_paths;
 #[cfg(test)]
 mod undo_limit_paths;
+mod waiting_paste;
 #[cfg(test)]
 mod whole_line_edit_paths;
 #[cfg(test)]
@@ -467,6 +467,7 @@ pub struct Workspace {
     pending_paints: Vec<format_painter::PendingPaint>,
     visible_mark: VisibleMark,
     running_copy: RunningCopy,
+    waiting_paste: Option<waiting_paste::WaitingPaste>,
     // The AutoFilter of the sheet on screen, as the grid last drew it.
     filter_bar: Option<Arc<FilterBar>>,
     filter_list: Option<filters::FilterSession>,
@@ -783,6 +784,7 @@ impl Workspace {
             pending_paints: Vec::new(),
             visible_mark: VisibleMark::default(),
             running_copy: RunningCopy::default(),
+            waiting_paste: None,
             filter_bar: None,
             filter_list: None,
             filter_job: None,
@@ -1721,8 +1723,6 @@ impl Workspace {
         let Some(document) = self.documents.get_mut(id) else {
             return false;
         };
-        // A copy still running describes cells this edit is about to change.
-        self.running_copy.supersede();
         if document.queue_user_edit(Box::new(edit)).is_err() {
             self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             return false;
@@ -1730,6 +1730,7 @@ impl Workspace {
         if shown {
             window.set_window_title(&self.documents.shown_title());
         }
+        self.cancel_copy_of(id, cx);
         self.flush_edits(id, cx);
         true
     }
@@ -2947,7 +2948,7 @@ impl Workspace {
         read_only
     }
 
-    fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+    fn copy(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         if cut && self.refuse_read_only(cx) {
             return;
         }
@@ -2971,6 +2972,7 @@ impl Workspace {
         self.disarm_format_painter(crate::format_painter::Input::CopyOrCut, cx);
         // A copy still running in the background must not land over this newer one.
         self.running_copy.supersede();
+        self.drop_waiting_paste(cx);
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -3000,9 +3002,11 @@ impl Workspace {
             None => CopyShape::of(range, scope, layout),
         }
         .leaving_out_rows(hidden_rows);
-        // Several rectangles are several engine copies: they run off the UI thread.
-        if shape.block_count() > 1 {
-            self.copy_in_background(range, marquee, shape, cut, cx);
+        // Several rectangles are several engine copies: they run off the UI thread, as a large
+        // one does.
+        let cells = shape.within(end).cell_count();
+        if shape.block_count() > 1 || cells > clipboard::MAX_CELLS_COPIED_AT_ONCE {
+            self.copy_in_background(range, marquee, shape, cut, window, cx);
             return;
         }
         let never = AtomicBool::new(false);
@@ -3010,57 +3014,6 @@ impl Workspace {
             .workbook()
             .map(|workbook| InternalClip::copy(&workbook, sheet, range, shape, cut, &never));
         self.finish_copy(outcome, sheet, &marquee, cx);
-    }
-
-    fn copy_in_background(
-        &mut self,
-        range: Range,
-        marquee: Vec<Range>,
-        shape: CopyShape,
-        cut: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(document) = self.documents.active() else {
-            return;
-        };
-        let Some(shared) = document.begin_read() else {
-            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-            return;
-        };
-        let sheet = document.sheet;
-        let Some(started) = self.copy_stamp() else {
-            return;
-        };
-        let cancel = self.running_copy.cancel();
-        self.start_long_job(LongJob::Calculating, cx);
-        cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_executor()
-                .spawn(async move {
-                    let workbook = document::read_shared(&shared);
-                    InternalClip::copy(&workbook, sheet, range, shape, cut, &cancel)
-                })
-                .await;
-            let update = this.update(cx, |this, cx| {
-                this.end_long_job(LongJob::Calculating, cx);
-                if copy_still_current(started, this.copy_stamp()) {
-                    this.finish_copy(Some(outcome), sheet, &marquee, cx);
-                }
-            });
-            if let Err(error) = update {
-                tracing::debug!(%error, "workspace closed during a copy");
-            }
-        })
-        .detach();
-    }
-
-    fn copy_stamp(&self) -> Option<CopyStamp> {
-        let document = self.documents.active()?;
-        Some(CopyStamp {
-            request: self.running_copy.request(),
-            document: document.id,
-            generation: document.generation(),
-        })
     }
 
     // The frames are drawn only on the sheet copied from: a switch while a copy runs keeps
@@ -3120,6 +3073,9 @@ impl Workspace {
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paste_waits(waiting_paste::PasteCommand::Paste, window, cx) {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
@@ -3297,6 +3253,9 @@ impl Workspace {
     // Excel's Paste Values: the values shown in the copied cells, without formulas or
     // formats; works for copies from Zenkai and from other programs alike.
     fn paste_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paste_waits(waiting_paste::PasteCommand::Values, window, cx) {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
@@ -3407,6 +3366,7 @@ impl Workspace {
             return;
         };
         document.sheet = sheet;
+        self.drop_waiting_paste(cx);
         self.tab_color = None;
         self.unhide = None;
         self.move_copy = None;
@@ -4398,6 +4358,7 @@ impl Workspace {
             LongJob::Saving => t!("busy.saving"),
             LongJob::SplittingColumns => t!("busy.splitting_columns"),
             LongJob::Calculating => t!("busy.calculating"),
+            LongJob::Copying => t!("busy.copying"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
             LongJob::PastingSpecial => self.paste_special_busy_label(),
             LongJob::CondFmt => t!("busy.condfmt"),
@@ -4884,6 +4845,7 @@ impl Render for Workspace {
         let root = Self::with_goal_seek_actions(root, cx);
         let root = Self::with_fill_series_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
+        let root = Self::with_waiting_paste_actions(root, cx);
         let root = Self::with_find_actions(root, cx);
         let theme = cx.theme();
         root.relative()
@@ -4982,10 +4944,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &Copy, window, cx| {
                 if !this.forward_to_pdf(window, cx, |view, _, cx| view.copy_selection(cx)) {
-                    this.copy(false, cx);
+                    this.copy(false, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Cut, _, cx| this.copy(true, cx)))
+            .on_action(cx.listener(|this, _: &Cut, window, cx| this.copy(true, window, cx)))
             .on_action(cx.listener(|this, _: &Paste, window, cx| this.paste(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleBold, window, cx| {
                 this.toggle_flag(|s| s.bold, StyleChange::Bold, window, cx)
