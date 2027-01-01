@@ -592,7 +592,7 @@ impl Document {
             .before_queued
             .take()
             .map(|before| (before, self.edit_count));
-        let waiting = self.waiting_zooms();
+        let waiting = self.zooms.waiting().clone();
         if !waiting.is_empty() {
             // Before the edits, as one of them can copy or delete the sheet of a zoom.
             edits.insert(
@@ -1910,7 +1910,7 @@ mod tests {
         let document =
             edited_after_a_zoom_that_waits(Box::new(|book| book.duplicate_sheet(SheetId(0))));
         assert_eq!(percents(&document), [70, 70, 100]);
-        assert!(document.waiting_zooms().is_empty());
+        assert!(document.zooms.waiting().is_empty());
     }
 
     #[test]
