@@ -518,6 +518,32 @@ fn paint_format_clears_the_first_of_repeated_row_entries_in_place() {
 }
 
 #[test]
+fn paint_format_keeping_quotes_leaves_each_text_as_it_was() {
+    let mut model = new_empty_user_model();
+    model
+        .update_range_style(&area(0, 1, 1, 1, LAST_ROW), "font.b", "true")
+        .unwrap();
+    model.set_user_input(0, 1, 1, "'=1").unwrap();
+    for (row, text) in [(1, "plain"), (2, "'=2"), (9, "'=9")] {
+        model.set_user_input(0, row, 2, text).unwrap();
+    }
+    let depth = model.undo_depth();
+    let (source, target) = (area(0, 1, 1, 1, LAST_ROW), area(0, 1, 2, 1, LAST_ROW));
+    model.paint_format_keeping_quotes(&source, &target).unwrap();
+    assert_eq!(model.undo_depth(), depth + 1);
+    for (row, quoted) in [(1, false), (2, true), (9, true), (20, false)] {
+        let style = model.get_cell_style(0, row, 2).unwrap();
+        assert!(style.font.b, "{row}");
+        assert_eq!(style.quote_prefix, quoted, "{row}");
+    }
+    let again = model.paint_format_keeping_quotes(&source, &target).unwrap();
+    assert!(again.is_none());
+    model.undo().unwrap();
+    let style = model.get_cell_style(0, 9, 2).unwrap();
+    assert!(!style.font.b && style.quote_prefix);
+}
+
+#[test]
 fn paint_styles_gives_each_cell_its_format_in_one_step_and_keeps_quotes() {
     let mut model = new_empty_user_model();
     model
