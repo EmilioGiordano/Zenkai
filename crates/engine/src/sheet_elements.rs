@@ -1041,6 +1041,10 @@ impl Elements {
                 links_unread: false,
                 validations_lost: self.validations_lost,
             },
+            Remains::TablesAlone => Elements {
+                linked: self.left_in(Remains::TablesOnly).linked,
+                ..self.left_in(Remains::Nothing)
+            },
         }
     }
 

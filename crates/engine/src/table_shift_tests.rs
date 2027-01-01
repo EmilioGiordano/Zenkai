@@ -1053,29 +1053,18 @@ fn deleting_a_table_sheet_keeps_the_table_of_a_sheet_left() {
     let mut book = open_with_tables(&path, &[(0, "Costs"), (1, "Sales")]);
     book.delete_sheet(SheetId(1)).unwrap();
 
-    // A save as another kind of file writes every part, and no table part among them.
+    // A save as another kind of file writes every part, the one of the table among them.
     let other = dir.path().join("two_tables.xlsm");
     let whole = book.save_snapshot(&other, SaveTarget::Copy).unwrap();
-    assert!(
-        whole.dropped().contains(&Unsupported::Tables),
-        "{:?}",
-        whole.dropped()
-    );
-
-    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
-    assert!(snapshot.dropped().is_empty(), "{:?}", snapshot.dropped());
-    save_xlsx(snapshot).unwrap();
-    let names: Vec<String> = open_xlsx(&path)
-        .unwrap()
-        .workbook
-        .model
-        .get_model()
-        .workbook
-        .tables
-        .keys()
-        .cloned()
-        .collect();
-    assert_eq!(names, ["Costs"]);
+    let document = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    for (snapshot, saved) in [(whole, &other), (document, &path)] {
+        assert!(snapshot.dropped().is_empty(), "{:?}", snapshot.dropped());
+        save_xlsx(snapshot).unwrap();
+        let reopened = open_xlsx(saved).unwrap().workbook;
+        let tables = &reopened.model.get_model().workbook.tables;
+        let names: Vec<&String> = tables.keys().collect();
+        assert_eq!(names, ["Costs"]);
+    }
 }
 
 #[test]

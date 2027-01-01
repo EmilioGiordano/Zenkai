@@ -161,7 +161,7 @@ fn extend_to_a_target_left_of_the_source_fills_left() {
 #[test]
 fn sort_descending_puts_errors_bools_text_numbers_in_reverse_and_blanks_last() {
     let mut book = Workbook::new_empty().unwrap();
-    let input = rows(&[&["b"], &["3"], &[""], &["=1/0"], &["=1=1"], &["1"], &["a"]]);
+    let input = rows(&[&["3"], &["b"], &[""], &["=1/0"], &["=1=1"], &["1"], &["a"]]);
     book.set_inputs(SHEET, pos(0, 0), &input).unwrap();
     let range = Range::new(pos(0, 0), pos(6, 0));
     book.sort(SHEET, range, ColIdx::clamped(0), true).unwrap();
@@ -399,6 +399,32 @@ fn sort_sorts_a_numeric_first_row_with_the_rest_and_its_formats() {
     book.undo().unwrap();
     assert_eq!(column_inputs(&book, 0, 3), ["30", "10", "20"]);
     assert!(book.cell(SHEET, pos(0, 0)).style.bold);
+}
+
+// Measured in Excel 16: the second titles go with the texts, the first ones stay.
+#[test]
+fn a_sort_over_two_tables_keeps_the_titles_of_the_first_one() {
+    let mut book = Workbook::new_empty().unwrap();
+    let input = rows(&[
+        &["Name", "Total"],
+        &["c", "3"],
+        &["a", "1"],
+        &["", ""],
+        &["City", "Sum"],
+        &["z", "9"],
+        &["y", "0"],
+    ]);
+    book.set_inputs(SHEET, pos(0, 0), &input).unwrap();
+    let range = Range::new(pos(0, 0), pos(6, 1));
+    book.sort(SHEET, range, ColIdx::clamped(1), false).unwrap();
+    assert_eq!(
+        column_inputs(&book, 0, 7),
+        ["Name", "y", "a", "c", "z", "City", ""]
+    );
+    assert_eq!(
+        column_inputs(&book, 1, 7),
+        ["Total", "0", "1", "3", "9", "Sum", ""]
+    );
 }
 
 #[test]

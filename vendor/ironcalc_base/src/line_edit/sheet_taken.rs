@@ -58,6 +58,11 @@ impl<'a> SheetTaken<'a> {
         self.to.is_none()
     }
 
+    /// Its name before, as it is spelled.
+    pub fn sheet_name(&self) -> &'a str {
+        self.sheets.get(self.sheet).map_or("", String::as_str)
+    }
+
     // As the parser finds a sheet: the one spelled so, else the first in any case.
     fn place(&self, name: &str) -> Option<usize> {
         let exact = self.by_name.get(name);

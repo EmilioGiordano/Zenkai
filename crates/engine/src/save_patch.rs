@@ -43,7 +43,7 @@ use crate::sheet_settings::{Carried, SheetSettings};
 use crate::sheet_zoom::{sheet_zooms, zoom_edit};
 use crate::table_cells::TablesAsCells;
 use crate::table_headers::{headers_match, tables_on};
-use crate::table_links::{TableLink, table_relationships};
+use crate::table_links::{STRICT_NAMESPACES, TableLink, table_relationships};
 use crate::table_range::tables_valid_on_sheet;
 use crate::table_references::{forget_dropped_tables, kept_tables, names_any_table};
 use crate::table_shift::{CarriedTable, SheetTables, xml_digest};
@@ -51,6 +51,7 @@ use crate::text_runs::TextRuns;
 use crate::unused_texts::{
     EMPTY_ITEM, TextLimits, fits, packing, unused_in, used_among, with_equal_texts, without_unused,
 };
+use crate::whole_tables::WholeTables;
 
 const EXTERNAL_LINK_RELATIONSHIPS: &str = "xl/externallinks/_rels/";
 
@@ -93,9 +94,6 @@ impl SheetPatch {
         self.cells().is_some()
     }
 }
-
-// Of a file in the strict variant of the format, whose relationships have other types.
-const STRICT_NAMESPACES: &str = "http://purl.oclc.org/ooxml/";
 
 pub(crate) struct PatchPlan {
     pub(crate) base: Arc<SavedFile>,
@@ -484,6 +482,10 @@ pub(crate) fn patch_plan(
     let names_now = sheet_names(data.book);
     let renamed = renamed_sheets(saved, &names_now);
     let certain = base.sheet_list == SheetList::Editable && saved.names_place == NamesPlace::Found;
+    if lacks_writable_tables(saved, data.book, carried, &origins) {
+        tracing::info!("the file lacks a table it can hold; the save writes everything");
+        return Ok(None);
+    }
     let states = state_edits(saved, data.book);
     // Like a zoom, no reason to write everything.
     let front = front_now(on_disk, data.book, &deleted).filter(|_| certain);
@@ -1035,6 +1037,36 @@ pub(crate) fn patch_plan(
     }))
 }
 
+// Whether a file that was written whole, which has nothing else to lose, lacks a table that
+// another whole save would write.
+fn lacks_writable_tables(
+    saved: &Contents,
+    book: &Workbook,
+    carried: &Carried,
+    origins: &[Option<usize>],
+) -> bool {
+    let written_whole = |remains: &Remains| match remains {
+        Remains::Nothing | Remains::TablesAlone => true,
+        Remains::All
+        | Remains::TablesOnly
+        | Remains::NotesOnly
+        | Remains::NotesAndTables
+        | Remains::Relinked
+        | Remains::Unlinked
+        | Remains::Unmatched => false,
+    };
+    if !carried.holds_tables() || !saved.remains.iter().all(written_whole) {
+        return false;
+    }
+    let tables = WholeTables::of(book, carried);
+    (0..origins.len()).any(|index| {
+        let in_file = saved.kept_table_rels.get(index).and_then(Option::as_ref);
+        let links_none = saved.remains.get(index) == Some(&Remains::Nothing);
+        let has = |rel_id: &String| !links_none && in_file.is_none_or(|ids| ids.contains(rel_id));
+        tables.rel_ids(index).iter().any(|rel_id| !has(rel_id))
+    })
+}
+
 // The `.rels` part of a sheet whose tables the save links again.
 #[derive(Debug)]
 struct LinksAgain {
@@ -1105,10 +1137,7 @@ fn tables_to_link(
     {
         return None;
     }
-    let links = left.iter().map(|table| TableLink {
-        rel_id: table.rel_id.clone(),
-        part: table.part.clone(),
-    });
+    let links = left.iter().map(|table| TableLink::to(table));
     Some(links.collect())
 }
 

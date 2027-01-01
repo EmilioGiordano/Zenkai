@@ -60,6 +60,17 @@ fn workbook_with(dir: &Path, drawn: Drawn) -> PathBuf {
     path
 }
 
+fn tables_of_first_sheet(path: &Path) -> usize {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut sheet = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut sheet)
+        .unwrap();
+    sheet.matches("<tablePart ").count()
+}
+
 // A form control hangs from a relationship of a type the reader does not list, and then what
 // else the sheet points at is not known.
 fn add_a_control(path: &Path) {
@@ -225,8 +236,9 @@ fn a_deleted_sheet_an_undo_brings_back_is_told_once() {
     }
 }
 
+// The save after the undo writes every part, in either kind of file.
 #[test]
-fn a_table_of_a_deleted_sheet_an_undo_brings_back_is_told_once() {
+fn a_table_of_a_deleted_sheet_an_undo_brings_back_is_written_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("table.xlsx");
     let mut source = Source::new();
@@ -245,13 +257,10 @@ fn a_table_of_a_deleted_sheet_an_undo_brings_back_is_told_once() {
         book.delete_sheet(DRAWN).unwrap();
         save(&book, &saved);
         book.undo().unwrap();
-        let dropped = save(&book, &saved);
-        assert!(
-            dropped.contains(&Unsupported::Tables),
-            "{extension}: {dropped:?}"
-        );
-        let dropped = save(&book, &saved);
-        assert!(dropped.is_empty(), "{extension} told twice: {dropped:?}");
+        for _ in 0..2 {
+            assert_eq!(save(&book, &saved), [], "{extension}");
+            assert_eq!(tables_of_first_sheet(&saved), 1, "{extension}");
+        }
     }
 }
 
