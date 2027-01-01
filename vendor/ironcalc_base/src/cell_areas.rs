@@ -12,7 +12,7 @@ pub(crate) const MIN_AREA_CELLS: usize = if cfg!(test) { 4 } else { 256 };
 pub(crate) const MAX_AREAS: usize = 32;
 
 /// A block of cells of a sheet, both corners (row, column) in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CellArea {
     pub(crate) sheet: u32,
     pub(crate) first: (i32, i32),
