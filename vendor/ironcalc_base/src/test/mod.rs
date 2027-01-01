@@ -171,6 +171,7 @@ mod test_networkdays;
 mod test_now;
 mod test_numbers_of_ranges;
 mod test_one_value_functions_over_arrays;
+mod test_ordered_ranges;
 mod test_parentheses;
 mod test_percentage;
 mod test_range_array_limit;

@@ -84,6 +84,8 @@ mod name_formulas;
 mod name_rename;
 mod name_use;
 pub mod open_budget;
+#[cfg(test)]
+mod ordered_ranges;
 mod range_cells;
 mod range_totals;
 mod reference_operand;

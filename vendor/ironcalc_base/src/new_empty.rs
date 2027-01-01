@@ -41,6 +41,8 @@ use crate::name_cuts::NameCuts;
 use crate::name_formulas::refuse_endless_names;
 use crate::name_use::NameUse;
 use crate::open_budget::ResultText;
+#[cfg(test)]
+use crate::ordered_ranges::OrderedRanges;
 use crate::range_totals::RangeTotals;
 use crate::sheet_references::SheetLosses;
 use crate::spill_reads::SpillReads;
@@ -856,6 +858,8 @@ impl<'a> Model<'a> {
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),
             range_totals: RangeTotals::new(),
+            #[cfg(test)]
+            ordered_ranges: OrderedRanges::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
             formula_evaluations: 0,
