@@ -18,6 +18,8 @@ use zenkai_engine::{
 };
 use zenkai_types::{CellPos, CellView, SheetId};
 
+mod support;
+
 const SHEET: &str = "xl/worksheets/sheet1.xml";
 const SHEET_RELS: &str = "xl/worksheets/_rels/sheet1.xml.rels";
 const DATA: SheetId = SheetId(0);
@@ -171,7 +173,7 @@ fn a_sheet_written_whole_leaves_no_relationships_part_behind() {
     for index in 0..SPELLINGS.len() {
         let spelled = spelled(&plain, index);
         let mut book = open_xlsx(&spelled).unwrap().workbook;
-        book.set_input(DATA, pos("A1"), "=\"Renamed\"").unwrap();
+        support::lose_header(&mut book, DATA, pos("A1"));
         let target = dir.path().join(format!("renamed{index}.xlsx"));
         save_xlsx(book.save_snapshot(&target, SaveTarget::Document).unwrap()).unwrap();
         let left: Vec<String> = names(&target)
@@ -180,6 +182,6 @@ fn a_sheet_written_whole_leaves_no_relationships_part_behind() {
             .collect();
         assert!(left.is_empty(), "{index}: {left:?}");
         let reopened = open_xlsx(&target).unwrap().workbook;
-        assert_eq!(reopened.cell(DATA, pos("A1")).text, "Renamed", "{index}");
+        assert_eq!(reopened.cell(DATA, pos("A1")).text, "#DIV/0!", "{index}");
     }
 }

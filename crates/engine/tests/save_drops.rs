@@ -18,6 +18,8 @@ use zenkai_engine::{
 };
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 
+mod support;
+
 #[path = "save_drops/after_rules.rs"]
 mod after_rules;
 #[path = "save_drops/details.rs"]
@@ -927,8 +929,7 @@ fn a_formula_in_a_table_header_drops_its_tables_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let path = source(dir.path(), with_table);
     let mut book = open_xlsx(&path).unwrap().workbook;
-    book.set_input(SheetId(0), pos("A1"), "=\"Renamed\"")
-        .unwrap();
+    support::lose_header(&mut book, SheetId(0), pos("A1"));
     let saved = save(&book, &dir.path().join("header.xlsx"));
     assert!(
         saved.dropped.contains(&Unsupported::Tables),
