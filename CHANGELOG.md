@@ -234,6 +234,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Sorting and filtering
 
+- Sort A to Z and Z to A ask before sorting one selected column or row with more data around it: expand the selection, so each row stays whole, or continue with the current selection.
+  ([#424](https://github.com/EmilioGiordano/Zenkai/issues/424))
+- Whole columns can be sorted: a sort takes the rows down to the last one with contents, up to 1,000,000 used cells.
+  ([#482](https://github.com/EmilioGiordano/Zenkai/issues/482))
+- A sort leaves the rows hidden by hand and the rows of height 0 in place, guesses the titles as Excel does, and is refused when hidden rows hold an array formula of several cells.
+  ([#1142](https://github.com/EmilioGiordano/Zenkai/issues/1142))
+- A sort from one cell leaves that cell selected and the sheet where it was, so a second sort goes by the same column.
+  ([#1201](https://github.com/EmilioGiordano/Zenkai/issues/1201))
+- A sort keeps the part of a range that is left on the sheet, and the address of references that name a sheet, as Excel does.
+  ([#1140](https://github.com/EmilioGiordano/Zenkai/issues/1140))
 - Sorting and Remove Duplicates keep notes, threaded comments and links beside their records, and say so when a sheet's notes or links cannot be moved.
   ([#1100](https://github.com/EmilioGiordano/Zenkai/issues/1100))
 - In Spanish, the list of a filter shows and searches dates with the month names the cells show, such as `ene` instead of `Jan`.
