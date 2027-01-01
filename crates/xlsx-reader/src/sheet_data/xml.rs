@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use ironcalc::base::expressions::utils::decode_formula_escapes;
 use quick_xml::events::{BytesStart, Event};
 
 use super::runs::RunsXml;
@@ -199,7 +200,7 @@ impl<'a> Scanner<'a, '_> {
             reference: reference.map(Cow::into_owned),
             si: si.map(Cow::into_owned),
             calculate_always: ca.as_deref() == Some("1"),
-            text,
+            text: text.map(without_escapes),
             all_attributes,
         })
     }
@@ -363,6 +364,13 @@ fn attributes_run_together(raw: &[u8]) -> bool {
 
 pub(super) fn is_xml_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
+}
+
+fn without_escapes(formula: Cow<'_, str>) -> Cow<'_, str> {
+    if !formula.contains("_x") {
+        return formula;
+    }
+    Cow::Owned(decode_formula_escapes(&formula))
 }
 
 fn is_plain_name(name: &[u8]) -> bool {

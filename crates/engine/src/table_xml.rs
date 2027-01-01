@@ -1,5 +1,6 @@
 use std::ops::Range as ByteRange;
 
+use ironcalc::base::expressions::utils::decode_formula_escapes;
 use roxmltree::Node;
 use zenkai_types::{
     CellPos, ColIdx, LineAxis, LineChange, LineOp, MAX_COLS, MAX_ROWS, Range, RowIdx,
@@ -117,11 +118,11 @@ pub(crate) fn calculated_column_formulas(xml: &str) -> Vec<(u16, String)> {
                 return None;
             }
             let formula: String = node.children().filter_map(|c| c.text()).collect();
-            let formula = formula.trim();
+            let formula = decode_formula_escapes(formula.trim());
             if formula.is_empty() || formula.chars().count() > MAX_FORMULA_CHARS {
                 return None;
             }
-            Some((u16::try_from(offset).ok()?, formula.to_string()))
+            Some((u16::try_from(offset).ok()?, formula))
         })
         .collect()
 }
@@ -637,6 +638,15 @@ mod tests {
             .is_none()
         );
         assert!(rewrite_table_other_sheet(&xml, op, "Sheet1", "Sheet2", &sheets).is_none());
+    }
+
+    #[test]
+    fn a_calculated_column_formula_is_read_without_the_escapes_of_its_texts() {
+        let xml = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" ref="A1:B3"><tableColumns count="2"><tableColumn id="1" name="A"/><tableColumn id="2" name="B"><calculatedColumnFormula>T[[#This Row],[A]]&amp;"_x005F_x0041_"</calculatedColumnFormula></tableColumn></tableColumns></table>"#;
+        assert_eq!(
+            calculated_column_formulas(xml),
+            [(1, r#"T[[#This Row],[A]]&"_x0041_""#.to_string())]
+        );
     }
 
     #[test]
