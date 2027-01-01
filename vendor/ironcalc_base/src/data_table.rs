@@ -8,7 +8,7 @@ use crate::expressions::{
     types::Area,
     utils::{is_valid_row, number_to_column, parse_reference_a1},
 };
-use crate::model::Model;
+use crate::model::{formula_value_to_spill_value, Model};
 use crate::types::{ArrayKind, Cell};
 
 /// Why an edit that deletes or moves away an input cell of a data table is refused: the table
@@ -221,6 +221,28 @@ impl Cell {
 }
 
 impl Model<'_> {
+    /// The cell (`row`, `column`) of a data table as one that only holds its value, which is what
+    /// a copy of it takes. None for a cell that is in no data table.
+    pub(crate) fn data_table_value(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+    ) -> Result<Option<Cell>, String> {
+        let worksheet = self.workbook.worksheet(sheet)?;
+        Ok(match worksheet.cell(row, column) {
+            Some(Cell::ArrayFormula(array)) if matches!(array.kind, ArrayKind::DataTable(_)) => {
+                let value = formula_value_to_spill_value(&array.v);
+                Some(Cell::new_spill_cell(array.s, (row, column), value))
+            }
+            Some(cell @ Cell::SpillCell(spill)) => worksheet
+                .cell(spill.a.0, spill.a.1)
+                .filter(|first| first.data_table().is_some())
+                .map(|_| cell.clone()),
+            _ => None,
+        })
+    }
+
     pub(crate) fn has_data_table_in(&self, area: &Area) -> Result<bool, String> {
         let cells = &self.workbook.worksheet(area.sheet)?.sheet_data;
         let last = (area.row + area.height - 1, area.column + area.width - 1);

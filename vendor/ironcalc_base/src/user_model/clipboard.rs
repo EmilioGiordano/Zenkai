@@ -142,16 +142,24 @@ impl<'a> UserModel<'a> {
             let mut text_row = Vec::new();
             for column in column_start..=column_end {
                 let text = self.get_formatted_cell_value(sheet, row, column)?;
-                let content = self.get_cell_content(sheet, row, column)?;
+                let of_data_table = self.model.data_table_value(sheet, row, column)?;
+                let content = match &of_data_table {
+                    Some(cell) => self.model.localized_value_content(cell)?,
+                    None => self.get_cell_content(sheet, row, column)?,
+                };
                 let style = self.model.get_style_for_cell(sheet, row, column)?;
-                let is_spill = matches!(
-                    self.model.get_cell_structure(sheet, row, column)?,
-                    CellStructure::SpillArray { .. } | CellStructure::SpillDynamic { .. }
-                );
-                let is_string_cell = matches!(
-                    self.model.workbook.worksheet(sheet)?.cell(row, column),
-                    Some(Cell::SharedString { .. })
-                );
+                let is_spill = of_data_table.is_none()
+                    && matches!(
+                        self.model.get_cell_structure(sheet, row, column)?,
+                        CellStructure::SpillArray { .. } | CellStructure::SpillDynamic { .. }
+                    );
+                let is_string_cell = match &of_data_table {
+                    Some(cell) => cell.is_entered_or_spilled_text(),
+                    None => matches!(
+                        self.model.workbook.worksheet(sheet)?.cell(row, column),
+                        Some(Cell::SharedString { .. })
+                    ),
+                };
                 let input = match self.model.get_cell_value_by_index(sheet, row, column)? {
                     CellValue::String(text) if is_string_cell => CellInput::Literal(text),
                     _ => CellInput::Typed,
