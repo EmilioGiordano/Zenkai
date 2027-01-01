@@ -672,8 +672,8 @@ impl Model<'_> {
     }
 
     // Evaluates the rules of the sheet that are left out, from the one that wins on, until one
-    // does not fit. False when it might fit without the `later` bytes that the sheets after this
-    // one hold, which a whole pass would only give out after this sheet.
+    // does not fit. False when one fits only in the `later` bytes that the sheets after this one
+    // hold, which a whole pass gives out after this sheet.
     fn evaluate_cf_left_out(
         &mut self,
         sheet: u32,
@@ -681,16 +681,23 @@ impl Model<'_> {
         today: Option<i64>,
         later: u64,
     ) -> bool {
+        self.cf_room.give_back(later);
+        let mut takes_from_later = false;
         while let Some(at) = cf_sheet.left_out.checked_sub(1) {
             let left = self.cf_room.left();
             if !self.evaluate_cf_run(sheet, cf_sheet, at, today) {
                 cf_sheet.not_enough = left;
                 cf_sheet.changed = 0;
-                return later == 0;
+                break;
             }
             cf_sheet.left_out = at;
+            takes_from_later = self.cf_room.left() < later;
+            if takes_from_later {
+                break;
+            }
         }
-        true
+        self.cf_room.take(later);
+        !takes_from_later
     }
 
     /// How many conditional formatting rules the last evaluation left out because what they give
@@ -770,7 +777,7 @@ impl Model<'_> {
     // `evaluate_conditional_formatting` gives, provided nothing but the `changed` cells and
     // which rows of those sheets are hidden changed since it ran. A rule that was left out is
     // only tried again when it has a chance to fit, so it may come back later than there. False
-    // when what the other rules give fits no more, or when a rule could take the place of some on a
+    // when what the other rules give fits no more, or when a rule takes the place of some on a
     // later sheet: then only a whole pass tells which to leave out.
     fn reevaluate_conditional_formatting(
         &mut self,

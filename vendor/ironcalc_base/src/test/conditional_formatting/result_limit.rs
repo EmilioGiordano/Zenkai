@@ -332,6 +332,43 @@ fn a_rule_comes_back_in_the_place_of_one_on_a_later_sheet() {
     assert_eq!(left_out(&model), [0, 1]);
 }
 
+// A volatile rule is tried again at every edit.
+#[test]
+fn a_rule_too_large_for_the_place_of_later_ones_leaves_them_as_they_are() {
+    let fill = |last: i32| {
+        let inputs = (1..=last).map(|row| (row, 1, "1".to_string()));
+        inputs.collect::<Vec<_>>()
+    };
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+    model.new_sheet().unwrap();
+    let positive = cell_is(ValueOperator::GreaterThan, "0", None);
+    for (sheet, rule) in [(0, formula("=A1+0*NOW()>0", 0)), (1, positive)] {
+        model
+            .add_conditional_formatting(sheet, "A1:A200", rule)
+            .unwrap();
+    }
+    model.set_user_inputs(0, fill(100)).unwrap();
+    let limit = least(&model.to_bytes());
+    model.set_user_inputs(0, fill(200)).unwrap();
+    model.set_user_inputs(1, fill(100)).unwrap();
+    let mut model = within(&model.to_bytes(), limit);
+    let left_out = |model: &UserModel| [0, 1].map(|at| model.get_model().cf_rules_left_out_of(at));
+    assert_eq!(left_out(&model), [1, 0]);
+    let whole_passes = |model: &UserModel| model.get_model().conditional_formatting_evaluations();
+    let before = whole_passes(&model);
+    for input in ["1", "2"] {
+        offered::take();
+        model.set_user_input(0, 1, 3, input).unwrap();
+        assert_ne!(offered::take(), 0);
+        let recalculation = model.get_model().last_recalculation();
+        assert_eq!(recalculation, Recalculation::Incremental);
+        assert_eq!(left_out(&model), [1, 0]);
+    }
+    assert_eq!(whole_passes(&model), before);
+    model.evaluate();
+    assert_eq!(left_out(&model), [1, 0]);
+}
+
 #[test]
 fn a_rule_that_does_not_fit_is_not_evaluated_to_its_end() {
     for (_, _, rule) in rules() {
