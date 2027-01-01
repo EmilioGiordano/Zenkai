@@ -1113,6 +1113,7 @@ mod tests {
                 }),
                 zooms: Vec::new(),
                 announced: false,
+                rules_left_out_told: false,
             })),
         };
         Setup {
@@ -1309,6 +1310,7 @@ mod tests {
             hibernation,
             zooms: Vec::new(),
             announced: false,
+            rules_left_out_told: false,
         }));
         let Some(LinkLoad::Loaded { file_changed, .. }) = read(&setup.link) else {
             panic!("the link did not load");
@@ -1327,6 +1329,7 @@ mod tests {
             hibernation,
             zooms: Vec::new(),
             announced: false,
+            rules_left_out_told: false,
         }));
         let Some(LinkLoad::Loaded {
             file_changed,
@@ -1425,6 +1428,7 @@ mod tests {
             hibernation: None,
             zooms: Vec::new(),
             announced: false,
+            rules_left_out_told: false,
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::fs::write(&path, b"second, longer").unwrap();
@@ -1445,6 +1449,7 @@ mod tests {
             hibernation: None,
             zooms: Vec::new(),
             announced: false,
+            rules_left_out_told: false,
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1485,6 +1490,7 @@ mod tests {
             hibernation,
             zooms: Vec::new(),
             announced: false,
+            rules_left_out_told: false,
         }));
         setup.link.path = Some(file);
         setup.link.recovery = None;

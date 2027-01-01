@@ -126,8 +126,9 @@ pub struct Rested {
     pub hibernation: Option<Hibernation>,
     // By sheet position; empty in a link restored from a session, whose file has the say.
     pub zooms: Vec<SheetZoom>,
-    // `Document::announced` when it went to rest.
+    // `Document::announced` and `Document::rules_left_out_told` when it went to rest.
     pub announced: bool,
+    pub rules_left_out_told: bool,
 }
 
 pub fn display_name(path: Option<&Path>, untitled: u32) -> String {
@@ -345,6 +346,7 @@ impl Document {
                 hibernation: None,
                 zooms: self.zooms().all(),
                 announced: self.announced,
+                rules_left_out_told: self.rules_left_out_told,
             })),
         }
     }
@@ -373,6 +375,7 @@ impl Document {
                 }),
                 zooms: self.zooms().all(),
                 announced: self.announced,
+                rules_left_out_told: self.rules_left_out_told,
             })),
             ..self.to_link()
         }

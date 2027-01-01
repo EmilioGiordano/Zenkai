@@ -147,6 +147,16 @@ fn a_workbook_off_screen_tells_it_once_it_is_shown(cx: &mut TestAppContext) {
     assert_eq!(times_told(&mut app), 1);
 }
 
+// Less memory was left for its rules than before it rested.
+#[gpui_kit::test]
+fn a_workbook_that_comes_back_from_rest_with_fewer_rules_tells_it(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    open(&mut app, book(300), |workspace, cx| {
+        workspace.announce_opened(None, Opened::Woken, cx);
+    });
+    assert_eq!(times_told(&mut app), 1);
+}
+
 #[gpui_kit::test]
 fn a_workbook_that_comes_back_from_rest_does_not_tell_it_again(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
