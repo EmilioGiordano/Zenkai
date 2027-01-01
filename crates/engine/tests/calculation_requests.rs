@@ -505,9 +505,11 @@ fn a_formula_that_reads_a_data_table_from_another_sheet_asks_too() {
 
 #[test]
 fn the_request_goes_with_the_edits_and_with_the_data_table() {
+    // No name of the file reads it, so that it can be deleted.
+    let sheet = SheetId(2);
     let dir = tempfile::tempdir().unwrap();
     let path = file_with(dir.path(), &[], OPTIONS);
-    add_data_table(&path, SHEET2, "");
+    add_data_table(&path, sheet, "");
     let mut book = open(&path, XlsxReader::Fast);
     type_in(&mut book, TOTAL, "J1", "4");
     assert!(asks_every_way(&book, &path));
@@ -515,39 +517,35 @@ fn the_request_goes_with_the_edits_and_with_the_data_table() {
     assert!(!asks_every_way(&book, &path));
     book.redo().unwrap();
     assert!(asks_every_way(&book, &path));
-    book.clear(SHEET2, Range::new(at("B21"), at("B22")))
-        .unwrap();
+    book.clear(sheet, Range::new(at("B21"), at("B22"))).unwrap();
     assert!(!asks_every_way(&book, &path));
     book.undo().unwrap();
     assert!(asks_every_way(&book, &path));
-    book.duplicate_sheet(SHEET2).unwrap();
-    book.delete_sheet(SHEET2).unwrap();
+    book.duplicate_sheet(sheet).unwrap();
+    book.delete_sheet(sheet).unwrap();
     assert!(asks_every_way(&book, &path));
-    book.delete_sheet(SHEET2).unwrap();
+    book.delete_sheet(sheet).unwrap();
     assert!(!asks_every_way(&book, &path));
 }
 
 #[test]
 fn a_data_table_changes_no_other_option_of_the_calculation() {
     for reader in READERS {
-        for options in [
-            r#"<calcPr calcId="191029" calcMode="manual"/>"#,
-            r#"<calcPr calcId="191029" calcMode="autoNoTable"/>"#,
-            r#"<calcPr calcId="191029" calcMode="autoNoTable" fullCalcOnLoad="1"/>"#,
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = file_with(dir.path(), &[], options);
-            add_data_table(&path, TOTAL, "");
-            let mut book = open(&path, reader);
-            assert_eq!(asks_every_way(&book, &path), options.contains(ASKS));
-            assert!(workbook_part(&path).contains(options), "{options}");
-            type_in(&mut book, SHEET2, "A1", "20");
-            assert!(asks_every_way(&book, &path), "{options}");
-            let mode = options.split(' ').nth(2).unwrap().trim_end_matches("/>");
-            for name in ["book.xlsx", "package.xlsx", "recovery.xlsx", "recovery.zkr"] {
-                let part = workbook_part(&dir.path().join(name));
-                assert!(part.contains(mode), "{name}: {part}");
-                assert_eq!(part.matches("fullCalcOnLoad").count(), 1, "{name}: {part}");
+        for mode in ["manual", "autoNoTable"] {
+            for own in ["", r#" fullCalcOnLoad="1""#] {
+                let mode = format!(r#"calcMode="{mode}""#);
+                let dir = tempfile::tempdir().unwrap();
+                let path = file_with(dir.path(), &[], &format!("<calcPr {mode}{own}/>"));
+                add_data_table(&path, TOTAL, "");
+                let mut book = open(&path, reader);
+                assert_eq!(asks_every_way(&book, &path), !own.is_empty(), "{mode}");
+                type_in(&mut book, SHEET2, "A1", "20");
+                assert!(asks_every_way(&book, &path), "{mode}{own}");
+                let asking = format!(r#"<calcPr {mode} {ASKS}/>"#);
+                for name in ["book.xlsx", "package.xlsx", "recovery.xlsx", "recovery.zkr"] {
+                    let part = workbook_part(&dir.path().join(name));
+                    assert!(part.contains(&asking), "{reader:?} {name}: {part}");
+                }
             }
         }
     }
