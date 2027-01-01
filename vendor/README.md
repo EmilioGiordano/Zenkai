@@ -806,11 +806,23 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
   match patch above. Tests in
   `src/test/lookup_and_reference/test_sorted_lookups.rs`.
+- MATCH, VLOOKUP, HLOOKUP and LOOKUP with sorted values look first at the lower of the two cells in
+  the middle, as Excel does, which gives its answer when the values are out of order
+  (`SearchedVector::find_sorted` in `src/functions/binary_search.rs`, #1093). Needs the patch above.
+  Tests: `src/test/lookup_and_reference/test_sorted_lookups.rs`.
 - The binary searches of XLOOKUP and XMATCH for an equal or the next smaller item in values that
   ascend keep an equal value they have seen, as Excel does; upstream went on to its left and lost
   it when a blank, larger than anything else, was there (`binary_search_or_smaller` in
   `src/functions/binary_search.rs`, #1093). Stands on its own. Tests:
   `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- The binary searches of XLOOKUP and XMATCH for the next larger item in values that ascend halve the
+  values as the one for the next smaller does, so both find the same of several equal values, as
+  Excel does (`binary_search_ascending` in `src/functions/binary_search.rs`, #1093). Upstream walked
+  back from the first one it met and stopped at the second cell. Needs the patch above. Tests:
+  `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- A number, a text or a boolean is smaller than an empty argument, as it is than a blank cell; upstream
+  took each as larger than the other (`Ord for CalcResult` in `src/calc_result.rs`, #1093). Stands on
+  its own. Tests: `src/test/lookup_and_reference/test_binary_lookups.rs`.
 - XLOOKUP refuses wildcards in a binary search always, as XMATCH does; upstream refused them only
   when it found something (`Model::xlookup_position` in `src/functions/xlookup.rs`, #1093). Stands
   on its own. Tests: `src/test/lookup_and_reference/test_binary_lookups.rs`.
