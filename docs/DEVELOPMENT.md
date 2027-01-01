@@ -302,6 +302,15 @@ it only on a build that shares the totals:
 .\target\release\zenkai-bench.exe scale-stage totals --shares 100 --running 20000
 ```
 
+What formulas that spill cost beside a table they search: it puts `--rows` keys with two values each
+in A:C, fills an XLOOKUP that spills both values down `--lookups` rows, then edits the table, and
+prints the time of both. The lookups share one index of the keys; without it, these are about 500
+million cell reads for each calculation:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage spills --lookups 10000 --rows 100000
+```
+
 ## CI
 
 GitHub Actions, in `.github/workflows/`:
