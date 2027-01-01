@@ -569,6 +569,9 @@ fn a_fill_over_a_header_names_its_column() {
     assert_written(&path, ["", ""], ["Name", "Name2"], |book| {
         book.fill(DATA, range("A1:B1"), false)
     });
+    assert_written(&path, ["", ""], ["Same", "Same2"], |book| {
+        book.fill_with(DATA, at("A1"), "Same", range("A1:B1"))
+    });
 }
 
 #[test]
