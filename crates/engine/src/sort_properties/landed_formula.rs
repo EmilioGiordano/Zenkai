@@ -51,6 +51,20 @@ fn corner(text: &str) -> Option<(Corner<'_>, &str)> {
     Some((Corner { fixed, row, column }, after))
 }
 
+// The sheet named before the first cell that a formula of this row and column reads, with its row
+// and column.
+pub(super) fn first_read(formula: &str, row: i32, column: i32) -> Option<(&str, i32, i32)> {
+    formula.char_indices().find_map(|(start, _)| {
+        let (read, _) = corner(&formula[start..])?;
+        let (fixed, distance, _) = number(read.column.strip_prefix('C')?)?;
+        let named = formula[..start].strip_suffix('!').unwrap_or("");
+        let name = named.rfind(|letter: char| !letter.is_alphanumeric());
+        let sheet = &named[name.map_or(0, |letter| letter + 1)..];
+        let read_column = if fixed { distance } else { column + distance };
+        Some((sheet, read.read_from(row), read_column))
+    })
+}
+
 // The distances stay. What they read off the sheet is lost, with the name of its sheet, and the
 // upper row of a range is its first while both are on the sheet.
 pub(super) fn landed_on(formula: &str, row: i32) -> String {

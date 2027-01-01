@@ -72,7 +72,7 @@ impl Table {
         Ok(Workbook::from_inputs_with_text(&inputs, |_| false)?)
     }
 
-    // Each value and formula, and what the formulas of the first and the last column show.
+    // Each value and formula, and what each formula shows.
     fn check(&self, step: &str, workbook: &Workbook, order: Order) -> Result<()> {
         let first_key = self.key(0, order);
         for row in 0..self.rows {
@@ -89,9 +89,14 @@ impl Table {
             }
             if self.cells == Cells::WithFormulas {
                 let total = key + key % 1000 + first_key;
-                for (column, expected) in [(FIRST_FORMULA, key * 2), (COLUMNS - 1, total)] {
+                let expected = [
+                    (key * 2).to_string(),
+                    format!("City{}x", key % 500),
+                    total.to_string(),
+                ];
+                for (column, expected) in (FIRST_FORMULA..).zip(expected) {
                     let shown = workbook.cell(SHEET, at(row, column)).text;
-                    if shown != expected.to_string() {
+                    if shown != expected {
                         bail!(
                             "{step}: {} shows {shown:?} instead of {expected}",
                             at(row, column)

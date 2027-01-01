@@ -6,7 +6,7 @@ use rust_xlsxwriter::{Format, Formula, Url, Worksheet};
 use zenkai_types::{Range, SheetId};
 
 use super::package::{Files, entries};
-use super::sheets::case;
+use super::sheets::{Command, case};
 use super::state::{SheetState, first_difference};
 use super::{DATA, pos};
 use crate::error::EngineError;
@@ -98,6 +98,7 @@ proptest! {
             Blocker::Spill,
             Blocker::Link,
         ]),
+        command in prop::sample::select(vec![Command::Sort, Command::OfFilter]),
     ) {
         let (case, over) = case.reversed_around_two_blank_rows();
         let dir = tempfile::tempdir().unwrap();
@@ -107,6 +108,14 @@ proptest! {
             |path| blocker.edit_file(path, over),
         );
         blocker.type_in(&mut book, over);
+        let case = match command {
+            Command::Sort => case,
+            // A filter is an edit too, so this is after it.
+            Command::OfFilter => {
+                book.toggle_auto_filter(DATA, case.range()).unwrap();
+                case.of_filter()
+            }
+        };
         let (before, file) = (SheetState::of_all(&book), Files::of(&book, dir.path()));
         let (depth, redo) = (book.undo_depth(), book.can_redo());
 
@@ -119,7 +128,9 @@ proptest! {
             Err(EngineError::SortTooManyCells)
         ));
         prop_assert!(book.sort(SheetId(9), case.range(), key, false).is_err());
-        prop_assert!(book.sort_filter(DATA, key, false).is_err());
+        if command == Command::Sort {
+            prop_assert!(book.sort_filter(DATA, key, false).is_err());
+        }
 
         prop_assert_eq!(first_difference(&before, &SheetState::of_all(&book)), None);
         prop_assert_eq!((book.undo_depth(), book.can_redo()), (depth, redo));

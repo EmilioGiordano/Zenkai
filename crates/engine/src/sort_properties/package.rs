@@ -43,7 +43,7 @@ fn without_save_time(core: &str) -> String {
 // The file as each way to save writes it: every part from the model, and only what changed, with
 // the rest copied from the file the workbook was opened from. Only the second has the notes.
 pub(super) struct Files {
-    whole: Parts,
+    pub(super) whole: Parts,
     pub(super) patched: Parts,
 }
 
@@ -68,6 +68,37 @@ fn part_difference(one: &Parts, two: &Parts) -> Option<String> {
         .chain(two.keys())
         .find(|name| one.get(*name) != two.get(*name))
         .map(|name| format!("{name}:\n{:?}\nand\n{:?}", one.get(name), two.get(name)))
+}
+
+fn elements<'a>(xml: &'a str, left_out: &[&str]) -> Vec<&'a str> {
+    let document = roxmltree::Document::parse(xml).unwrap();
+    let children = document.root_element().children();
+    children
+        .filter(|node| node.is_element() && !left_out.contains(&node.tag_name().name()))
+        .map(|node| &xml[node.range()])
+        .collect()
+}
+
+// What a sort leaves in place in the file: the sheet without its cells, its links, where it was
+// being looked at, its filter, which remembers the sort, and its columns, which each way to save
+// spells its own way; its tables, and the names of the workbook.
+pub(super) fn beside_cells(parts: &Parts) -> Vec<&str> {
+    let moved = [
+        "sheetData",
+        "hyperlinks",
+        "dimension",
+        "sheetViews",
+        "autoFilter",
+        "cols",
+    ];
+    let mut beside = elements(&parts["xl/worksheets/sheet1.xml"], &moved);
+    let of_workbook = elements(&parts["xl/workbook.xml"], &["bookViews"]);
+    beside.extend(of_workbook);
+    let tables = parts
+        .iter()
+        .filter(|(name, _)| name.starts_with("xl/tables/"));
+    beside.extend(tables.map(|(_, text)| text.as_str()));
+    beside
 }
 
 fn texts_of(node: roxmltree::Node) -> String {

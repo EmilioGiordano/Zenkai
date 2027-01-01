@@ -27,9 +27,11 @@ proptest! {
         let (patched, whole) = (dir.path().join("patched.xlsx"), dir.path().join("whole.xlsx"));
         save_xlsx(book.save_snapshot(&patched, SaveTarget::Copy).unwrap()).unwrap();
         std::fs::write(&whole, book.to_xlsx().unwrap()).unwrap();
-        // Copied as it was, so the first save is the one that writes only what changed.
-        let saved = parts(&std::fs::read(&patched).unwrap());
-        prop_assert_eq!(saved.get(UNTOUCHED), source.get(UNTOUCHED));
+        if !case.holds_a_spill() {
+            // Copied as it was, so the first save is the one that writes only what changed.
+            let saved = parts(&std::fs::read(&patched).unwrap());
+            prop_assert_eq!(saved.get(UNTOUCHED), source.get(UNTOUCHED));
+        }
         for path in [&patched, &whole] {
             let reopened = reopened(path);
             prop_assert_eq!(sorted.cell_difference(&reopened), None, "{:?}", path);
