@@ -134,16 +134,7 @@ pub fn enter_values(
                 .collect()
         })
         .collect();
-    let rows = i64::try_from(inputs.len()).unwrap_or(i64::MAX);
-    let cols = inputs.iter().map(Vec::len).max().unwrap_or_default();
-    let cols = i64::try_from(cols).unwrap_or(i64::MAX);
-    if rows == 0 || cols == 0 {
-        return Ok(());
-    }
-    let end = CellPos::new(origin.row.offset(rows - 1), origin.col.offset(cols - 1));
-    workbook.naming_headers(sheet, &[Range::new(origin, end)], |workbook| {
-        workbook.set_inputs(sheet, origin, &inputs)
-    })
+    workbook.enter_block(sheet, origin, &inputs)
 }
 
 // The copied cells as an operation reads them: what each one computes to, never its formula.

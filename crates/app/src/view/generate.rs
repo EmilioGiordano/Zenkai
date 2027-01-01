@@ -175,7 +175,7 @@ impl Workspace {
         let (origin, rows, selection) =
             (write.block.origin, write.block.rows, write.block.selection);
         self.edit_on(sheet, window, cx, move |workbook, sheet| {
-            workbook.set_inputs(sheet, origin, &rows)
+            workbook.enter_block(sheet, origin, &rows)
         });
         self.grid.update(cx, |grid, cx| {
             grid.select(selection.start, selection.end, cx)

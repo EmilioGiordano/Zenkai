@@ -1,7 +1,7 @@
 // What typing writes in a cell, by the cell's number format, and the text editing a cell starts
 // from, so that typing it back changes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use ironcalc::base::number_format::to_excel_precision_str;
 use ironcalc::base::types::Cell;
@@ -14,6 +14,7 @@ use crate::day_first_date::{DayFirst, read_day_first};
 use crate::error::EngineError;
 use crate::inputs_plan::array_split_by;
 use crate::rectangles::covering_rectangles;
+use crate::table_header_names::FORMULA_OVER_HEADER;
 use crate::text_convert::TargetFormat;
 use crate::text_write::TargetFormats;
 use crate::typed_time::read_time;
@@ -212,6 +213,62 @@ impl Workbook {
     ) -> Result<(), EngineError> {
         // Before anything parses it: a formula far past the limit would exhaust the stack.
         check_input(text)?;
+        let headers = match self.is_formula(text) {
+            true => self.header_cells_for_a_formula(sheet, range)?,
+            false => Vec::new(),
+        };
+        if headers.is_empty() {
+            return self.fill_each(sheet, from, text, range, dates);
+        }
+        if range.cell_count() > MAX_FILL_CELLS {
+            return Err(EngineError::FillTooManyCells);
+        }
+        // The formula never reaches a header: what it gives would name the column for a moment,
+        // and move the number of another one.
+        let headers: HashSet<CellPos> = headers.into_iter().collect();
+        let others = range.positions().filter(|pos| !headers.contains(pos));
+        let parts = covering_rectangles(others.collect());
+        self.as_one_undo_step_or_nothing(|book| {
+            for part in &parts {
+                book.fill_each(sheet, from, text, *part, dates)?;
+            }
+            // Last, so that a formula that reads one of these columns follows its new name.
+            range
+                .positions()
+                .filter(|pos| headers.contains(pos))
+                .try_for_each(|pos| book.set_input(sheet, pos, FORMULA_OVER_HEADER))
+        })
+    }
+
+    // The headers in `range` where a formula typed stays one. A cell formatted as text takes it
+    // as a text.
+    pub(crate) fn header_cells_for_a_formula(
+        &self,
+        sheet: SheetId,
+        range: Range,
+    ) -> Result<Vec<CellPos>, EngineError> {
+        let skipped = self.skipped_rows(sheet, range)?;
+        Ok(self
+            .header_rows(sheet)
+            .into_iter()
+            .filter_map(|row| row.intersection(&range))
+            .flat_map(|cells| cells.positions().collect::<Vec<_>>())
+            .filter(|pos| !skipped.contains(&pos.row.get()))
+            .filter(|pos| {
+                let format = self.cell(sheet, *pos).style.num_fmt;
+                TargetFormat::of_code(&format) != TargetFormat::Text
+            })
+            .collect())
+    }
+
+    fn fill_each(
+        &mut self,
+        sheet: SheetId,
+        from: CellPos,
+        text: &str,
+        range: Range,
+        dates: YearlessDates,
+    ) -> Result<(), EngineError> {
         let days = self.date_system();
         let cut = self.cut_typed_digits(text, TargetFormat::General);
         if let Some(cut) = cut.as_deref().filter(|_| self.is_formula(text)) {

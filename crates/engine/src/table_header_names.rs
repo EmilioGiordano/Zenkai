@@ -3,11 +3,12 @@
 // step of the edit. A header that gets no name here keeps the table out of the next save, which
 // warns (see `table_headers`).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use ironcalc::base::ColumnRenames;
 use ironcalc::base::types::{Cell, FormulaValue};
-use zenkai_types::{CellPos, Language, Range, SheetId};
+use zenkai_types::{CellPos, ColIdx, Language, Range, RowIdx, SheetId};
 use zenkai_xlsx_reader::decode_xlsx_escapes;
 
 use crate::error::EngineError;
@@ -15,10 +16,13 @@ use crate::table_columns::{new_names, with_column_formulas};
 use crate::table_shift::CarriedTable;
 use crate::table_xml::column_name;
 use crate::table_xml_edit::{escape_xml_text, find_attribute_value_range, is_main, splice_edits};
-use crate::workbook::{DroppedTables, Workbook, col_i32, row_i32};
+use crate::workbook::{DroppedTables, Engine, Workbook, col_i32, row_i32};
 
 // In the characters Excel counts, which are UTF-16 units.
 const MAX_NAME_UNITS: usize = 255;
+
+// What Excel leaves in a header when a formula is typed over it, whatever the formula gives.
+pub(crate) const FORMULA_OVER_HEADER: &str = "'0";
 
 // A table with a header row, and the names its columns have before they get new ones.
 struct Header {
@@ -132,6 +136,67 @@ impl Workbook {
         })
     }
 
+    // `rows` from `origin` on, as one undo step that names the columns of the headers among them.
+    pub fn enter_block(
+        &mut self,
+        sheet: SheetId,
+        origin: CellPos,
+        rows: &[Vec<String>],
+    ) -> Result<(), EngineError> {
+        let last = |count: usize| i64::try_from(count).unwrap_or(i64::MAX) - 1;
+        let cols = rows.iter().map(Vec::len).max().unwrap_or_default();
+        if cols == 0 {
+            return Ok(());
+        }
+        let end = CellPos::new(
+            origin.row.offset(last(rows.len())),
+            origin.col.offset(last(cols)),
+        );
+        let range = Range::new(origin, end);
+        let mut rows = Cow::Borrowed(rows);
+        for pos in self.header_cells_for_a_formula(sheet, range)? {
+            let row = (pos.row.get() - origin.row.get()) as usize;
+            let col = usize::from(pos.col.get() - origin.col.get());
+            let text = rows.get(row).and_then(|row| row.get(col));
+            if text.is_some_and(|text| self.is_formula(text)) {
+                rows.to_mut()[row][col] = FORMULA_OVER_HEADER.to_string();
+            }
+        }
+        self.naming_headers(sheet, &[range], |book| {
+            book.set_inputs(sheet, origin, &rows)
+        })
+    }
+
+    // As `naming_headers`, for an `edit` that writes only the `cells`, which can be many.
+    pub(crate) fn naming_headers_among<T>(
+        &mut self,
+        sheet: SheetId,
+        cells: impl Iterator<Item = CellPos>,
+        edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        let rows = self.header_rows(sheet);
+        let over: Vec<Range> = cells
+            .filter(|cell| rows.iter().any(|row| row.contains(*cell)))
+            .map(Range::single)
+            .collect();
+        self.naming_headers(sheet, &over, edit)
+    }
+
+    // The cells that hold the headers of each table of the sheet.
+    pub(crate) fn header_rows(&self, sheet: SheetId) -> Vec<Range> {
+        let Some(id) = self.sheet_key(sheet) else {
+            return Vec::new();
+        };
+        let last = CellPos::new(RowIdx::clamped(i64::MAX), ColIdx::clamped(i64::MAX));
+        self.carried
+            .tables_with_header_in(id, Range::new(CellPos::default(), last))
+            .map(|table| {
+                let end = CellPos::new(table.range.start.row, table.range.end.col);
+                Range::new(table.range.start, end)
+            })
+            .collect()
+    }
+
     // As Excel does with a formula typed over the header of a table.
     pub(crate) fn formula_typed_over_header(
         &mut self,
@@ -153,7 +218,7 @@ impl Workbook {
         if !holds_formula || self.headers_in(&typed).is_empty() {
             return Ok(());
         }
-        self.enter_in_cell(sheet, pos, "'0")
+        self.enter_in_cell(sheet, pos, FORMULA_OVER_HEADER)
     }
 
     fn headers_in(&self, written: &Written) -> Vec<Header> {
