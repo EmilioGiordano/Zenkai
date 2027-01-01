@@ -5,6 +5,7 @@ use roxmltree::Node;
 
 use crate::error::XlsxError;
 
+use super::shared_strings::decode_xlsx_escapes;
 use super::util::{get_bool, get_bool_false};
 
 // <table name="Table" displayName="Table" totalsRowCount ref="A1:D6">
@@ -163,7 +164,7 @@ pub(crate) fn load_table<R: Read + std::io::Seek>(
 
         columns.push(TableColumn {
             id,
-            name: column_name.to_string(),
+            name: decode_xlsx_escapes(column_name),
             totals_row_label: None,
             header_row_dxf_id,
             data_dxf_id,
@@ -210,4 +211,28 @@ pub(crate) fn load_table<R: Read + std::io::Seek>(
         has_filters,
         sheet_name: sheet_name.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use std::io::{Cursor, Write};
+
+    use super::load_table;
+
+    #[test]
+    fn a_column_name_is_read_without_its_escapes() {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .start_file("table1.xml", zip::write::FileOptions::default())
+            .unwrap();
+        let xml = r#"<table name="T" ref="A1:C2"><tableColumns count="3">
+            <tableColumn id="1" name="a_x000a_b"/><tableColumn id="2" name="a_x005F_x000a_b"/>
+            <tableColumn id="3" name="a_b"/></tableColumns></table>"#;
+        writer.write_all(xml.as_bytes()).unwrap();
+        let mut archive = zip::ZipArchive::new(writer.finish().unwrap()).unwrap();
+        let table = load_table(&mut archive, "table1.xml", "Sheet1").unwrap();
+        let names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["a\nb", "a_x000a_b", "a_b"]);
+    }
 }
