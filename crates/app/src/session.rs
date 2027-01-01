@@ -397,6 +397,7 @@ pub fn link_of(
                 },
                 hibernation: None,
                 zooms: Vec::new(),
+                announced: false,
             })
         }),
     }

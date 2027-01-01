@@ -1977,6 +1977,11 @@ impl Workbook {
         }
     }
 
+    // The sheet in front: the one its file was saved on until `select_sheet` or an edit changes it.
+    pub fn selected_sheet(&self) -> SheetId {
+        SheetId(self.model.get_selected_sheet())
+    }
+
     pub fn zoom(&self, sheet: SheetId) -> SheetZoom {
         self.sheet_key(sheet)
             .map_or_else(SheetZoom::default, |id| self.carried.zoom(id))
@@ -2450,6 +2455,11 @@ impl Workbook {
     pub fn read_links_of(&mut self, file: Option<&std::path::Path>) {
         self.saved.read_links_of(file);
         self.carried.read_links_of(file);
+    }
+
+    // The file the workbook came from is also at `to`, unchanged, and saves copy from there.
+    pub fn file_moved(&self, from: &std::path::Path, to: &std::path::Path) {
+        self.saved.moved(from, to);
     }
 
     pub fn format_edits(&self) -> crate::model::FormatEdits {

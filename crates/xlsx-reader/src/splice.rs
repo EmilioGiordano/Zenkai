@@ -704,7 +704,9 @@ fn head<R: Read>(
         let is_dimension = own == b"dimension";
         let foreign_data = name == b"sheetData" || name.ends_with(b":sheetData");
         let foreign_views = name == b"sheetViews" || name.ends_with(b":sheetViews");
-        let before_views = is_dimension || own == b"sheetPr";
+        // Under any prefix, as a sheet can give its namespace more than one.
+        let local = name.rsplit(|byte| *byte == b':').next().unwrap_or_default();
+        let before_views = matches!(local, b"sheetPr" | b"dimension");
         match kind {
             Markup::Other => {
                 if name == b"?xml" {

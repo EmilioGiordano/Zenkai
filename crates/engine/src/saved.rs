@@ -405,6 +405,13 @@ impl Contents {
         }
     }
 
+    // The sheet on screen could not take the place of the one `file` has in front.
+    pub(crate) fn keep_front_of(&mut self, file: &Contents) {
+        let in_file = file.sheet_ids.get(file.selected);
+        let place = self.sheet_ids.iter().position(|id| Some(id) == in_file);
+        self.selected = place.unwrap_or(self.selected);
+    }
+
     // What the file holds that a save writing every part leaves out. Excel deletes a sheet's
     // tables with it: those only deleted sheets linked are no loss while no sheet left has one.
     // `written` is what that save writes of each sheet.
@@ -606,6 +613,40 @@ impl SavedSlot {
 
     pub(crate) fn set_known(&self, known: Option<KnownFile>) {
         self.lock().known = known.map(Arc::new);
+    }
+
+    // The file at `from` can be found at `to` from now on, unchanged.
+    pub(crate) fn moved(&self, from: &Path, to: &Path) {
+        let mut held = self.lock();
+        if let Some(file) = held.file.as_ref().filter(|file| file.path == from) {
+            let file = SavedFile {
+                path: to.to_path_buf(),
+                stamp: file.stamp,
+                contents: file.contents.clone(),
+                unspliceable: file.unspliceable.clone(),
+                sheet_list: file.sheet_list,
+            };
+            held.file = Some(Arc::new(file));
+        }
+        if let Some(known) = held.known.as_ref().filter(|known| known.path == from) {
+            let known = KnownFile {
+                path: to.to_path_buf(),
+                stamp: known.stamp,
+            };
+            held.known = Some(Arc::new(known));
+        }
+    }
+
+    // A slot that holds another file than `base` by now is left alone.
+    pub(crate) fn forget(&self, base: &Arc<SavedFile>) {
+        let mut held = self.lock();
+        if held
+            .file
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, base))
+        {
+            held.file = None;
+        }
     }
 
     // Keeps the file `base` for later saves, minus the splice of `part`. A slot that holds
