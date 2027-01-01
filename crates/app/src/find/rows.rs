@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicBool;
 
 use gpui_kit::SharedString;
 use zenkai_engine::find::{Cancelled, checkpoint};
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, Workbook, with_large_stack};
 use zenkai_types::{CellPos, DefinedName, GoToTarget, SheetId, SheetInfo, parse_go_to};
 
 use super::{Found, MAX_MATCHES};
@@ -85,6 +85,14 @@ fn cell_names(
 }
 
 pub fn result_rows(
+    workbook: &Workbook,
+    matches: &[Found],
+    cancel: &AtomicBool,
+) -> Result<Vec<ResultRow>, Cancelled> {
+    with_large_stack(|| read_rows(workbook, matches, cancel))
+}
+
+fn read_rows(
     workbook: &Workbook,
     matches: &[Found],
     cancel: &AtomicBool,

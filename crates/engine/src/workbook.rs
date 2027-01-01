@@ -4422,7 +4422,7 @@ impl Engine for Workbook {
             }
             if !matches!(cell, Cell::EmptyCell { .. }) {
                 let pos = position(row, col);
-                if !self.input(sheet, pos).is_empty() {
+                if cell.has_formula() || !self.input(sheet, pos).is_empty() {
                     cells.push(pos);
                 }
             }
