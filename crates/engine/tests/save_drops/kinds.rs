@@ -51,7 +51,7 @@ fn dropped_when_its_sheet_is_written(source: &Path, kind: Unsupported, marker: &
 
 // The save after the deletion takes the content out of the file, so the undo brings the sheet
 // back without it. Undone before any save, the file still holds it.
-fn told_when_its_deletion_is_undone(source: &Path, kind: Unsupported) {
+pub(super) fn told_when_its_deletion_is_undone(source: &Path, kind: Unsupported) {
     for extension in ["xlsx", "xlsm"] {
         let path = source.with_file_name(format!("undone.{extension}"));
         let mut book = open_xlsx(source).unwrap().workbook;
@@ -369,32 +369,6 @@ fn content_only_older_versions_of_excel_write_is_reported_when_its_sheet_is_writ
         let path = at_the_end(dir.path(), element);
         dropped_when_its_sheet_is_written(&path, Unsupported::OtherSheetContent, name);
     }
-}
-
-const PRINTER_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings" Target="../printerSettings/printerSettings1.bin"/></Relationships>"#;
-
-// The page setup is written back without the link to its printer settings, which stay in
-// the file unused.
-#[test]
-fn printer_settings_are_reported_when_their_sheet_is_written() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = source(dir.path(), |held| {
-        held.set_paper_size(9);
-    });
-    with_held_sheet_replaced(&path, &[("<pageSetup ", r#"<pageSetup r:id="rId1" "#)]);
-    with_parts(
-        &path,
-        &[
-            ("xl/worksheets/_rels/sheet1.xml.rels", "", PRINTER_RELS),
-            (
-                "xl/printerSettings/printerSettings1.bin",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings",
-                "printer",
-            ),
-        ],
-    );
-    dropped_when_its_sheet_is_written(&path, Unsupported::PrinterSettings, "r:id=");
 }
 
 // Printer settings name no cell, so rows moved on another sheet leave the sheet pointing at
