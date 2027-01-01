@@ -1341,6 +1341,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   take other bytes in lower case, as `Ⱥ` does, so a match has its place in the text
   (`src/functions/text/util.rs`, `textsplit.rs`, `common.rs`). Stands on its own. Tests:
   `src/test/text_functions/fn_textbefore.rs`, `src/test/text_functions/fn_textsplit.rs`.
+- TEXTBEFORE and TEXTAFTER with a negative instance look at the first letter of the text too, so
+  `TEXTAFTER("aXb","a",-1)` is `Xb` and not `#N/A` (`text_sensitive_reverse` in
+  `src/functions/text/util.rs`). Stands on its own. Tests: the same file and
+  `src/test/text_functions/fn_textbefore.rs`.
 - BASE returns `#NUM!`, as Excel does, for a minimum length past 255 instead of padding its
   result to whatever length a file asks for
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Tests:
