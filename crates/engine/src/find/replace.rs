@@ -389,15 +389,37 @@ pub fn replace_all(
     if headers.writes() == 0 || !whole.fits {
         return write_plan(workbook, whole, &cancelled);
     }
-    // As in Excel, the formulas follow the new names of the columns, and only what they still
-    // hold of the text looked for is replaced.
+    let replan = |workbook: &Workbook| -> Result<(Plan, Plan), Cancelled> {
+        Ok((plan_in(workbook, scope)?, plan_headers(workbook)?))
+    };
+    replace_headers_first(
+        workbook,
+        headers,
+        &whole,
+        replan,
+        (matcher, with),
+        &cancelled,
+    )
+}
+
+// As in Excel, the formulas follow the new names of the columns, and only what they still hold of
+// the text looked for is replaced. `whole` is the plan of the scope before the headers change, and
+// `replan` gives that of the scope and that of its headers after it.
+fn replace_headers_first(
+    workbook: &mut Workbook,
+    headers: Plan,
+    whole: &Plan,
+    replan: impl Fn(&Workbook) -> Result<(Plan, Plan), Cancelled>,
+    (matcher, with): (&Matcher, &str),
+    cancelled: &dyn Fn() -> bool,
+) -> (Replaced, Result<(), EngineError>) {
     let mut too_large = None;
-    let written = in_one_step(workbook, &cancelled, |workbook| {
+    let written = in_one_step(workbook, cancelled, |workbook| {
         let (count, skipped) = (headers.count, headers.skipped);
-        let Some(refused) = write_sheets(workbook, headers.sheets, &cancelled)? else {
+        let Some(refused) = write_sheets(workbook, headers.sheets, cancelled)? else {
             return Ok(None);
         };
-        let (Ok(mut rest), Ok(again)) = (plan_in(workbook, scope), plan_headers(workbook)) else {
+        let Ok((mut rest, again)) = replan(workbook) else {
             return Ok(None);
         };
         rest.count -= again.count;
@@ -411,11 +433,11 @@ pub fn replace_all(
                 let rows = workbook.header_rows(*sheet);
                 writes.retain(|(pos, _)| !rows.iter().any(|row| row.contains(*pos)));
             }
-            leave_renamed(&mut rest, &whole, matcher, with);
+            leave_renamed(&mut rest, whole, matcher, with);
         }
         let count = count + rest.count;
         let skipped = skipped + refused + rest.skipped;
-        let refused = write_sheets(workbook, rest.sheets, &cancelled)?;
+        let refused = write_sheets(workbook, rest.sheets, cancelled)?;
         Ok(refused.map(|refused| (count, skipped + refused)))
     });
     match (written, too_large) {
@@ -595,7 +617,8 @@ mod tests {
     use zenkai_types::{CellPos, Range, SheetId};
 
     use super::{
-        REPLACE_BUDGET_BYTES, Replaced, plan, replace_all, replace_one, replaced_bytes, write_plan,
+        Cancelled, Plan, REPLACE_BUDGET_BYTES, Replaced, header_scopes, joined, plan, replace_all,
+        replace_headers_first, replace_one, replaced_bytes, write_plan,
     };
     use crate::find::scan::CHECK_EVERY;
     use crate::find::{Case, Extent, Found, LookIn, Matcher, Scope, Search, SearchOrder};
@@ -743,6 +766,117 @@ mod tests {
         let (outcome, result) = write_plan(book, plan, &cancelled);
         result.unwrap();
         outcome
+    }
+
+    // Sheets with a table each, both with a column `1`, which a formula beside each one sums.
+    fn two_tables() -> Workbook {
+        let mut source = rust_xlsxwriter::Workbook::new();
+        for name in ["First", "Second"] {
+            let columns =
+                ["1", "Name"].map(|header| rust_xlsxwriter::TableColumn::new().set_header(header));
+            let table = rust_xlsxwriter::Table::new()
+                .set_name(name)
+                .set_columns(&columns);
+            let sheet = source.add_worksheet();
+            sheet.add_table(0, 0, 3, 1, &table).unwrap();
+            let sum = rust_xlsxwriter::Formula::new(format!("=SUM({name}[1])+1"));
+            sheet.write_formula(0, 3, sum).unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        source.save(&path).unwrap();
+        crate::open_xlsx(&path).unwrap().workbook
+    }
+
+    #[test]
+    fn a_replace_all_over_headers_cancelled_at_any_point_takes_the_names_back() {
+        let mut book = two_tables();
+        let second = SheetId(1);
+        let note = CellPos::parse_a1("G1").unwrap();
+        book.set_input(SHEET, note, "undone").unwrap();
+        book.undo().unwrap();
+        let state = |book: &Workbook| [contents(book, SHEET), contents(book, second)];
+        let (before, depth) = (state(&book), book.undo_depth());
+        let scope = Scope::Sheets(vec![SHEET, second]);
+        let (finds, with) = (matcher("1"), "x");
+        let never = AtomicBool::new(false);
+        let plan_in = |book: &Workbook, scope: &Scope| {
+            plan(
+                book,
+                &finds,
+                with,
+                scope,
+                ENGLISH_2026,
+                REPLACE_BUDGET_BYTES,
+                &never,
+            )
+        };
+        let replan = |book: &Workbook| -> Result<(Plan, Plan), Cancelled> {
+            let headers = header_scopes(book, &scope)
+                .iter()
+                .map(|headers| plan_in(book, headers))
+                .collect::<Result<Vec<Plan>, Cancelled>>()?;
+            Ok((plan_in(book, &scope)?, joined(headers)))
+        };
+        let mut cancels = 0;
+        loop {
+            let (whole, headers) = replan(&book).unwrap();
+            let asked = Cell::new(0);
+            let cancelled = || asked.replace(asked.get() + 1) >= cancels;
+            let (outcome, result) = replace_headers_first(
+                &mut book,
+                headers,
+                &whole,
+                replan,
+                (&finds, with),
+                &cancelled,
+            );
+            result.unwrap();
+            if !matches!(outcome, Replaced::Cancelled) {
+                break;
+            }
+            assert!(
+                state(&book) == before,
+                "cancelled after {cancels} questions"
+            );
+            assert_eq!(book.undo_depth(), depth);
+            book.redo().unwrap();
+            assert_eq!(input(&book, SHEET, "G1"), "undone");
+            book.undo().unwrap();
+            cancels += 1;
+        }
+        // Before each sheet and after them, for the headers and for the rest, and at the end.
+        assert!(cancels >= 6, "{cancels}");
+        assert_eq!(book.undo_depth(), depth + 1);
+        for (sheet, table) in [(SHEET, "First"), (second, "Second")] {
+            assert_eq!(book.cell(sheet, CellPos::default()).text, "x");
+            assert_eq!(input(&book, sheet, "D1"), format!("=SUM({table}[x])+x"));
+        }
+        book.undo().unwrap();
+        assert!(state(&book) == before);
+    }
+
+    #[test]
+    fn replace_one_over_a_header_names_its_column() {
+        let mut book = two_tables();
+        let at = Found {
+            sheet: SHEET,
+            pos: CellPos::default(),
+        };
+        let search = Search {
+            matcher: matcher("1"),
+            look_in: LookIn::Formulas,
+            order: SearchOrder::ByRows,
+            scope: Scope::Sheets(vec![SHEET]),
+            language: ENGLISH_2026.language,
+        };
+        let never = AtomicBool::new(false);
+        let replaced = replace_one(&mut book, at, "Sum", &search, ENGLISH_2026, &never);
+        assert!(matches!(replaced, Replaced::One { refused: None, .. }));
+        assert_eq!(input(&book, SHEET, "D1"), "=SUM(First[Sum])+1");
+        assert_eq!(input(&book, SheetId(1), "D1"), "=SUM(Second[1])+1");
+        book.undo().unwrap();
+        assert_eq!(input(&book, SHEET, "D1"), "=SUM(First[1])+1");
     }
 
     fn contents(book: &Workbook, sheet: SheetId) -> Vec<(String, String, String)> {
