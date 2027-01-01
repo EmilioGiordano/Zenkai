@@ -365,6 +365,8 @@ mod restart_loss_paths;
 #[cfg(test)]
 mod restored_parts_paths;
 mod search;
+#[cfg(test)]
+mod search_accents_paths;
 mod sidebar;
 mod theme_picker;
 #[cfg(test)]
