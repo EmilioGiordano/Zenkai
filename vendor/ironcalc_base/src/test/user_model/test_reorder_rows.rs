@@ -78,6 +78,23 @@ fn rows_left_out_of_the_moves_stay_put() {
 }
 
 #[test]
+fn the_blank_cells_a_reorder_writes_are_told_before_it() {
+    let mut model = table(&[&["c"], &["a", "1"], &["b"]]);
+    model
+        .update_range_style(&area(1, 1, 16_384, 1), "font.b", "true")
+        .unwrap();
+    let before = cells(&model).len();
+    let whole = area(1, 1, 5, 3);
+    for (moves, told) in [(vec![(2, 3), (3, 2)], 0), (vec![(1, 3), (3, 1)], 4 + 3)] {
+        assert_eq!(model.cells_reordering_restyles(&whole, &moves), Ok(told));
+        model.reorder_rows(&whole, &moves).unwrap();
+        assert_eq!(cells(&model).len() - before, told as usize);
+    }
+    let outside = area(1, 16_384, 2, 3);
+    assert!(model.cells_reordering_restyles(&outside, &[]).is_err());
+}
+
+#[test]
 fn moves_that_change_nothing_add_no_undo_step() {
     let mut model = table(&[&["a"], &["b"]]);
     model

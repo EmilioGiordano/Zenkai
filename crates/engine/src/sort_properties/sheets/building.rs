@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use rust_xlsxwriter::{Format, Note, Url, Workbook as Source, Worksheet};
+use rust_xlsxwriter::{
+    DocProperties, ExcelDateTime, Format, Note, Url, Workbook as Source, Worksheet,
+};
 use zenkai_types::{SheetId, ShownValues};
 
 use super::{COLUMNS, Carried, Case, Content, Place, row_format};
@@ -54,6 +56,9 @@ impl Case {
 
     fn write_source(&self, path: &Path, edit: impl FnOnce(&mut Worksheet)) {
         let mut book = Source::new();
+        // The same for every file, for two of a case to be equal.
+        let created = ExcelDateTime::from_ymd(2026, 12, 27).unwrap();
+        book.set_properties(&DocProperties::new().set_creation_datetime(&created));
         let sheet = book.add_worksheet().set_name("Data").unwrap();
         if let Some((column, format)) = self.column_format {
             sheet
@@ -83,7 +88,7 @@ impl Case {
         let untouched = book.add_worksheet().set_name("Untouched").unwrap();
         untouched.write_string(0, 0, "as it was").unwrap();
         for over in &self.over_the_cells {
-            over.write(&mut book, self.range());
+            over.write(&mut book, self.range(), self.asked());
         }
         book.save(path).unwrap();
     }
@@ -120,8 +125,7 @@ impl Case {
         let Some((column, filtered_out)) = self.filter else {
             return;
         };
-        let range = self.range();
-        book.toggle_auto_filter(DATA, range).unwrap();
+        book.toggle_auto_filter(DATA, self.asked()).unwrap();
         let Some(filtered_out) = filtered_out else {
             return;
         };
