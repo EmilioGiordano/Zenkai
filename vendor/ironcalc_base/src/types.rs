@@ -2,7 +2,10 @@ use bitcode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fmt::Display};
 
-use crate::{cell_store::CellStore, cf_types::ConditionalFormatting, expressions::token::Error};
+use crate::{
+    cell_store::CellStore, cf_types::ConditionalFormatting, data_table::DataTable,
+    expressions::token::Error,
+};
 
 fn default_as_false() -> bool {
     false
@@ -598,13 +601,16 @@ pub enum SpillValue {
     Error(Error),
 }
 
-/// Whether an array formula is a CSE (Ctrl+Shift+Enter) formula or a dynamic formula.
+/// Whether an array formula is a CSE (Ctrl+Shift+Enter) formula, a dynamic formula or a what-if
+/// data table.
 #[derive(Encode, Decode, Debug, Clone, PartialEq)]
 pub enum ArrayKind {
     /// Ctrl+Shift+Enter array formula: fills a fixed declared range.
     Cse,
     /// Dynamic array formula: spills into adjacent cells automatically.
     Dynamic,
+    /// What-if data table: fills a fixed range with the values of the file, never evaluated.
+    DataTable(DataTable),
 }
 
 // A cell in a worksheet.
@@ -614,7 +620,7 @@ pub enum ArrayKind {
 // * `si`   — shared string index (SharedString cells only)
 // * `v`    — evaluated value (formula/spill cells)
 // * `r`    — spill range (width, height) for array/dynamic formula anchors
-// * `kind` — Cse or Dynamic for array formula anchors
+// * `kind` — Cse, Dynamic or DataTable for array formula anchors
 // * `a`    — anchor cell (row, column) for spill cells
 #[derive(Encode, Decode, Debug, Clone, PartialEq)]
 pub enum Cell {
@@ -635,7 +641,7 @@ pub enum Cell {
     SpillCell(Box<SpillCellValue>),
 }
 
-// `kind` distinguishes CSE from dynamic; `r` is the spill range (width, height).
+// `kind` distinguishes CSE, dynamic and data table; `r` is the spill range (width, height).
 // `v` is `Unevaluated` transiently during evaluation, then holds the anchor cell result.
 #[derive(Encode, Decode, Debug, Clone, PartialEq)]
 pub struct ArrayFormulaCell {

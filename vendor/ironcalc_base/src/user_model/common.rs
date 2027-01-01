@@ -3603,7 +3603,9 @@ impl<'a> UserModel<'a> {
             }
             Cell::ArrayFormula(array) => Ok(match array.kind {
                 ArrayKind::Dynamic => CellArrayStructure::DynamicAnchor(array.r.0, array.r.1),
-                ArrayKind::Cse => CellArrayStructure::ArrayAnchor(array.r.0, array.r.1),
+                ArrayKind::Cse | ArrayKind::DataTable(_) => {
+                    CellArrayStructure::ArrayAnchor(array.r.0, array.r.1)
+                }
             }),
         }
     }
