@@ -376,6 +376,7 @@ pub trait Engine: Send {
     fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> DirectDependents;
     fn unknown_functions(&self) -> &[String];
     fn unparsed_formulas(&self) -> usize;
+    fn data_tables(&self) -> usize;
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos>;
     // The first `limit` filled cells inside `range`, by row; the rest of the sheet is not read.
     fn filled_cells_within(&self, sheet: SheetId, range: Range, limit: usize) -> Vec<CellPos>;
@@ -2371,6 +2372,9 @@ impl Workbook {
         pos: CellPos,
         text: &str,
     ) -> Result<(), EngineError> {
+        if self.is_data_table_formula(sheet, pos, text) {
+            return Err(EngineError::ArrayCellsKept);
+        }
         self.log_content(sheet, Range::single(pos));
         let written = self.write_cell(sheet, pos, text, |model, row, col| {
             model.set_user_input(sheet.0, row, col, text)
@@ -4363,6 +4367,10 @@ impl Engine for Workbook {
 
     fn unparsed_formulas(&self) -> usize {
         self.model.unparsed_formulas()
+    }
+
+    fn data_tables(&self) -> usize {
+        self.model.data_tables()
     }
 
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {

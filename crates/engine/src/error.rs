@@ -135,8 +135,9 @@ impl EngineError {
     // IronCalc tells its refusals in words. Those a user can meet have a variant, which the app
     // shows in its language; `tests/refusals_of_the_model.rs` meets each one.
     pub(crate) fn of_model(message: String) -> EngineError {
-        const OF_AN_ARRAY: [&str; 4] = [
+        const OF_AN_ARRAY: [&str; 5] = [
             "is part of an array formula",
+            "a data table without its input cells",
             "contains array formulas",
             "holds part of an array",
             "would break an array formula",

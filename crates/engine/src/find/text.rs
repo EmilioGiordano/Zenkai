@@ -119,7 +119,8 @@ impl<'a> TextReader<'a> {
             Cell::CellFormula { .. } | Cell::ArrayFormula(_) => {
                 let holds = match cell {
                     Cell::ArrayFormula(array)
-                        if array.kind == ArrayKind::Cse && array.r != (1, 1) =>
+                        if cell.data_table().is_some()
+                            || (array.kind == ArrayKind::Cse && array.r != (1, 1)) =>
                     {
                         Holds::Array
                     }

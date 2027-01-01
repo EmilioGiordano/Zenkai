@@ -308,7 +308,7 @@ impl Workbook {
             EntryContent::Array { size, .. } => size != (1, 1),
             EntryContent::Stored(stored) => stored
                 .array
-                .is_some_and(|(kind, size)| kind == ArrayKind::Cse && size != (1, 1)),
+                .is_some_and(|(kind, size)| kind != ArrayKind::Dynamic && size != (1, 1)),
             EntryContent::ArrayPart(_) | EntryContent::StoredPart { .. } => true,
             EntryContent::Input(_) | EntryContent::Spilled(_) => false,
         }
@@ -403,6 +403,14 @@ impl Workbook {
             .worksheet(sheet.0)
             .ok()?
             .cell(row_i32(pos.row), col_i32(pos.col))
+    }
+
+    // Whether `text` is the formula of a data table of one cell. Excel takes a value over the
+    // table, but its formula is not one that can be typed.
+    pub(crate) fn is_data_table_formula(&self, sheet: SheetId, pos: CellPos, text: &str) -> bool {
+        self.stored_cell(sheet, pos)
+            .is_some_and(|cell| cell.data_table().is_some())
+            && self.same_input(sheet, pos) == text
     }
 
     // The input that enters the same text, value or formula in the cell itself.

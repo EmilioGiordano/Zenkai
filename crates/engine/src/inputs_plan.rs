@@ -73,13 +73,16 @@ pub(crate) fn plan_inputs<'a>(
     Ok(plan)
 }
 
-// A cached array of more than one cell with a cell in `area`: its cells cannot be reordered
-// apart, as nothing computes them again.
+// A cached array of more than one cell, or a data table, with a cell in `area`: its cells cannot
+// be reordered apart, as nothing computes them again, and a data table reads the same inputs
+// wherever its rows go.
 pub(crate) fn holds_cached_array(sheet_data: &CellStore, area: Range) -> bool {
     let mut holds = false;
     for_each_within(sheet_data, area, |_, _, cell| {
         holds |= match cell {
-            Cell::ArrayFormula(array) => array.v.is_cached() && array.r != (1, 1),
+            Cell::ArrayFormula(array) => {
+                array.v.is_cached() && (array.r != (1, 1) || cell.data_table().is_some())
+            }
             Cell::SpillCell(spill) => sheet_data
                 .get(spill.a.0, spill.a.1)
                 .is_some_and(Cell::is_cached_value),

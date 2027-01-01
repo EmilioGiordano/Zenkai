@@ -225,7 +225,7 @@ fn cell_hash(row: i32, column: i32, cell: &Cell, formulas: &[u64]) -> Result<u64
         }
         Cell::ArrayFormula(array) => {
             (formula_hash(formulas, array.f)?, array.s, array.r).hash(&mut hasher);
-            std::mem::discriminant(&array.kind).hash(&mut hasher);
+            array.kind.hash(&mut hasher);
             hash_formula_value(&mut hasher, &array.v);
         }
         Cell::SpillCell(spill) => {
