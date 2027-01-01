@@ -1,0 +1,355 @@
+// Spec: once a cell was edited, a workbook with formulas that Excel can calculate and Zenkai cannot
+// asks Excel for a full calculation on opening, unless it keeps the value of a function that Excel
+// may not know.
+#![allow(clippy::unwrap_used)]
+
+use std::io::{Cursor, Read, Write};
+use std::path::{Path, PathBuf};
+
+use rust_xlsxwriter::Formula;
+use zenkai_engine::{Engine, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx};
+use zenkai_types::{CellPos, Range, RowIdx, SheetId, StyleChange};
+
+const READERS: [XlsxReader; 2] = [XlsxReader::Fast, XlsxReader::IronCalc];
+const WORKBOOK_PART: &str = "xl/workbook.xml";
+// Each of the first three has a number in A1, and the formulas are in column A of the last one.
+const SHEETS: [&str; 4] = ["Sheet1", "Sheet2", "My Sheet", "Total"];
+const SHEET2: SheetId = SheetId(1);
+const TOTAL: SheetId = SheetId(3);
+const OPTIONS: &str = r#"<calcPr calcId="191029" iterate="1"/>"#;
+const ASKS: &str = r#"fullCalcOnLoad="1""#;
+// Only a save that copies the part from the file keeps it.
+const COPIED: &str = "<fileVersion";
+
+const SEVERAL: (&str, &str) = ("SUM(Sheet1:Sheet2!A1)", "11");
+const ADD_IN: (&str, &str) = ("MYADDIN(1)", "5");
+const LINK: (&str, &str) = ("[1]Sheet1!A1", "7");
+const NAMES: [(&str, &str); 4] = [
+    ("Areas", "Total!$D$20,Total!$E$20:$E$21"),
+    ("Twice", "SUM(Sheet1:Sheet2!$A$1)*2"),
+    ("Added", "MYADDIN(1)+1"),
+    ("Over", "Twice+1"),
+];
+
+fn at(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+// The parts of the package with `edit` done to the one of the workbook.
+fn edit_workbook_part(path: &Path, edit: impl Fn(&str) -> String) {
+    let mut plain = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..plain.len() {
+        let mut entry = plain.by_index(index).unwrap();
+        let mut body = String::new();
+        entry.read_to_string(&mut body).unwrap();
+        if entry.name() == WORKBOOK_PART {
+            body = edit(&body);
+        }
+        zip.start_file(entry.name(), zip::write::FileOptions::default())
+            .unwrap();
+        zip.write_all(body.as_bytes()).unwrap();
+    }
+    std::fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
+}
+
+// The names go in by hand, as `rust_xlsxwriter` checks them.
+fn file_with(dir: &Path, formulas: &[(&str, &str)], options: &str) -> PathBuf {
+    let path = dir.join("book.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    for (name, number) in SHEETS.iter().zip([1, 10, 100, 0]) {
+        let sheet = source.add_worksheet();
+        sheet.set_name(*name).unwrap();
+        sheet.write_number(0, 9, 3).unwrap();
+        if *name != SHEETS[3] {
+            sheet.write_number(0, 0, number).unwrap();
+            continue;
+        }
+        for (row, (formula, value)) in (0..).zip(formulas) {
+            let formula = Formula::new(*formula).set_result(*value);
+            sheet.write_formula(row, 0, formula).unwrap();
+        }
+    }
+    source.save(&path).unwrap();
+    let names: String = NAMES
+        .iter()
+        .map(|(name, text)| format!(r#"<definedName name="{name}">{text}</definedName>"#))
+        .collect();
+    edit_workbook_part(&path, |part| {
+        let start = part.find("<calcPr").unwrap();
+        let end = start + part[start..].find("/>").unwrap() + "/>".len();
+        assert!(part.contains(COPIED) && !part.contains("<definedNames>"));
+        format!(
+            "{}<definedNames>{names}</definedNames>{options}{}",
+            &part[..start],
+            &part[end..]
+        )
+    });
+    path
+}
+
+fn open(path: &Path, reader: XlsxReader) -> Workbook {
+    let opened = open_xlsx_with(path, reader).unwrap();
+    assert_eq!(opened.fallback, None, "{reader:?}");
+    opened.workbook
+}
+
+fn save(book: &Workbook, path: &Path, target: SaveTarget) {
+    save_xlsx(book.save_snapshot(path, target).unwrap()).unwrap();
+}
+
+fn workbook_part(path: &Path) -> String {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut part = String::new();
+    archive
+        .by_name(WORKBOOK_PART)
+        .unwrap()
+        .read_to_string(&mut part)
+        .unwrap();
+    part
+}
+
+fn asks(path: &Path) -> bool {
+    workbook_part(path).contains(ASKS)
+}
+
+fn type_in(book: &mut Workbook, sheet: SheetId, cell: &str, text: &str) {
+    book.set_input(sheet, at(cell), text).unwrap();
+}
+
+// Whether the book asks, which has to be the same whatever way it is saved. The document is the
+// last one, as the next save starts from it.
+#[track_caller]
+fn asks_every_way(book: &Workbook, document: &Path) -> bool {
+    let beside = |name: &str| document.with_file_name(name);
+    let mut files = Vec::new();
+    for name in ["recovery.xlsx", "recovery.zkr"] {
+        save(book, &beside(name), SaveTarget::Copy);
+        files.push(beside(name));
+    }
+    std::fs::write(beside("package.xlsx"), book.to_xlsx().unwrap()).unwrap();
+    files.push(beside("package.xlsx"));
+    save(book, document, SaveTarget::Document);
+    files.push(document.to_path_buf());
+    let answers: Vec<bool> = files.iter().map(|file| asks(file)).collect();
+    assert!(
+        answers.iter().all(|answer| *answer == answers[0]),
+        "{files:?}: {answers:?}"
+    );
+    answers[0]
+}
+
+// Of a file with `formulas` and an edit in a cell beside them.
+fn asks_after_an_edit(formulas: &[(&str, &str)], reader: XlsxReader) -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_with(dir.path(), formulas, OPTIONS);
+    let mut book = open(&path, reader);
+    type_in(&mut book, SHEET2, "A1", "20");
+    for (row, (_, value)) in (1..).zip(formulas) {
+        let shown = book.cell(TOTAL, at(&format!("A{row}"))).text;
+        assert_eq!(shown, *value, "{reader:?}: {formulas:?}");
+    }
+    asks_every_way(&book, &path)
+}
+
+#[test]
+fn a_formula_that_only_excel_calculates_asks_after_an_edit() {
+    for reader in READERS {
+        for formula in [
+            SEVERAL,
+            ("SUM('Sheet1:My Sheet'!A1)", "111"),
+            ("SUM(Areas)", "8"),
+            ("Twice", "22"),
+            ("Over", "23"),
+            ("_xlfn.AGGREGATE(9,6,J1:J2)", "3"),
+            ("AGGREGATE(9,6,J1:J2)+Twice", "25"),
+            ("_xlfn.FORECAST.ETS(3,J1:J2,J1:J2)", "4"),
+            ("USDOLLAR(J1)", "3"),
+        ] {
+            assert!(
+                asks_after_an_edit(&[formula], reader),
+                "{reader:?} {formula:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_kept_value_of_a_function_excel_may_not_know_asks_for_nothing() {
+    for reader in READERS {
+        for formulas in [
+            &[ADD_IN][..],
+            &[ADD_IN, SEVERAL],
+            &[("Added", "6"), SEVERAL],
+            &[("_xll.MYADDIN(1)", "5"), SEVERAL],
+            &[("_xlfn.STOCKHISTORY(\"MSFT\",1)", "9"), SEVERAL],
+            &[("SUM(Sheet1:Sheet2!A1)+MYADDIN(1)", "16")],
+            // Formulas that are not read here at all.
+            &[("SUM(D1:D2 D2:D3)+MYADDIN(1)", "5"), SEVERAL],
+        ] {
+            assert!(
+                !asks_after_an_edit(formulas, reader),
+                "{reader:?} {formulas:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_is_kept_for_another_reason_neither_asks_nor_stops_others() {
+    for reader in READERS {
+        for formula in [LINK, ("SUM(D1:D2 D2:D3)", "5"), ("J1*2", "6")] {
+            assert!(!asks_after_an_edit(&[formula], reader), "{formula:?}");
+            assert!(
+                asks_after_an_edit(&[formula, SEVERAL], reader),
+                "{formula:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_workbook_that_was_not_edited_asks_for_nothing() {
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file_with(dir.path(), &[SEVERAL], OPTIONS);
+        let mut book = open(&path, reader);
+        assert!(!asks_every_way(&book, &path), "{reader:?}");
+        // A format changes no value.
+        book.apply_style(TOTAL, Range::single(at("A1")), StyleChange::Bold(true))
+            .unwrap();
+        assert!(!asks_every_way(&book, &path), "{reader:?}");
+    }
+}
+
+#[test]
+fn an_undo_of_every_edit_takes_the_request_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_with(dir.path(), &[SEVERAL], OPTIONS);
+    let mut book = open(&path, XlsxReader::Fast);
+    type_in(&mut book, SHEET2, "A1", "20");
+    type_in(&mut book, SHEET2, "A1", "30");
+    assert!(asks_every_way(&book, &path));
+    let asking = OPTIONS.replace("/>", &format!(" {ASKS}/>"));
+    assert!(workbook_part(&path).contains(&asking));
+    book.undo().unwrap();
+    assert!(asks_every_way(&book, &path));
+    book.undo().unwrap();
+    assert!(!asks_every_way(&book, &path));
+    assert!(workbook_part(&path).contains(OPTIONS));
+    book.redo().unwrap();
+    assert!(asks_every_way(&book, &path));
+}
+
+#[test]
+fn an_edit_of_the_rows_or_of_the_order_of_the_sheets_asks_too() {
+    type Edit = fn(&mut Workbook);
+    let edits: [(&str, Edit); 3] = [
+        ("rows", |book| {
+            book.insert_rows(SHEET2, RowIdx::clamped(0), 1).unwrap();
+        }),
+        ("rows deleted", |book| {
+            book.delete_rows(SHEET2, RowIdx::clamped(0), 1).unwrap();
+        }),
+        ("sheets", |book| book.move_sheet(SheetId(2), 1).unwrap()),
+    ];
+    for (name, edit) in edits {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file_with(dir.path(), &[SEVERAL], OPTIONS);
+        let mut book = open(&path, XlsxReader::Fast);
+        edit(&mut book);
+        assert!(asks_every_way(&book, &path), "{name}");
+    }
+}
+
+// It shows an error here, and Excel would take that from the file.
+#[test]
+fn a_formula_over_several_sheets_typed_here_asks_while_a_cell_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new.xlsx");
+    let mut book = Workbook::new_empty().unwrap();
+    for _ in 0..2 {
+        book.add_sheet().unwrap();
+    }
+    type_in(&mut book, SheetId(0), "B1", "5");
+    assert!(!asks_every_way(&book, &path));
+    type_in(&mut book, SheetId(0), "B1", "=SUM(Sheet1:Sheet3!A1)");
+    assert!(asks_every_way(&book, &path));
+    // A function that nobody knows keeps no value of a file, so it stops nothing.
+    type_in(&mut book, SheetId(0), "B2", "=MYADDIN(1)");
+    assert!(asks_every_way(&book, &path));
+    type_in(&mut book, SheetId(0), "B1", "5");
+    assert!(!asks_every_way(&book, &path));
+}
+
+#[test]
+fn a_request_of_the_file_stays_as_it_was() {
+    let own = r#"<calcPr fullCalcOnLoad="1" iterate="1"/>"#;
+    for formulas in [&[SEVERAL][..], &[ADD_IN], &[("J1*2", "6")]] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file_with(dir.path(), formulas, own);
+        let mut book = open(&path, XlsxReader::Fast);
+        assert!(asks_every_way(&book, &path), "{formulas:?}");
+        type_in(&mut book, SHEET2, "A1", "20");
+        assert!(asks_every_way(&book, &path), "{formulas:?}");
+        assert!(workbook_part(&path).contains(own), "{formulas:?}");
+    }
+}
+
+#[test]
+fn a_file_saved_here_goes_on_asking_when_it_is_opened_again() {
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file_with(dir.path(), &[SEVERAL], OPTIONS);
+        let mut book = open(&path, reader);
+        type_in(&mut book, SHEET2, "A1", "20");
+        assert!(asks_every_way(&book, &path));
+        for name in ["book.xlsx", "recovery.xlsx", "recovery.zkr"] {
+            let saved = dir.path().join(name);
+            let mut again = open(&saved, reader);
+            assert_eq!(again.cell(TOTAL, at("A1")).text, SEVERAL.1);
+            let copy = dir.path().join("again.xlsx");
+            save(&again, &copy, SaveTarget::Document);
+            assert_eq!(workbook_part(&copy).matches("fullCalcOnLoad").count(), 1);
+            type_in(&mut again, SHEET2, "A1", "30");
+            save(&again, &copy, SaveTarget::Document);
+            assert_eq!(workbook_part(&copy).matches("fullCalcOnLoad").count(), 1);
+            assert!(asks(&copy), "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_workbook_that_left_memory_asks_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_with(dir.path(), &[SEVERAL], OPTIONS);
+    let mut book = open(&path, XlsxReader::Fast);
+    type_in(&mut book, SHEET2, "A1", "20");
+    let dump = dir.path().join("dump.bin");
+    let kept = book.hibernate(&dump).unwrap();
+    drop(book);
+    let mut woken = Workbook::wake(&dump, &kept).unwrap();
+    assert!(asks_every_way(&woken, &path));
+    woken.undo().unwrap();
+    assert!(!asks_every_way(&woken, &path));
+}
+
+// The request is not worth a save that fails, or one that writes everything and loses what
+// Zenkai does not model.
+#[test]
+fn a_file_whose_options_cannot_be_edited_is_copied_without_the_request() {
+    let wrapped = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback><calcPr iterate="1"/></mc:Fallback></mc:AlternateContent>"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_with(dir.path(), &[SEVERAL], wrapped);
+    let mut book = open(&path, XlsxReader::Fast);
+    for number in ["20", "30"] {
+        type_in(&mut book, SHEET2, "A1", number);
+        save(&book, &path, SaveTarget::Document);
+        let part = workbook_part(&path);
+        assert!(part.contains(wrapped) && part.contains(COPIED), "{part}");
+        assert_eq!(
+            open(&path, XlsxReader::Fast).input(SHEET2, at("A1")),
+            number
+        );
+    }
+}
