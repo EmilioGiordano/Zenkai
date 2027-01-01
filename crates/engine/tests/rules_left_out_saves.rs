@@ -5,8 +5,6 @@
     reason = "a failed unwrap in a test is a failed test"
 )]
 
-use std::collections::BTreeMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -18,7 +16,7 @@ use zenkai_engine::{
 use zenkai_types::{CellPos, RowIdx, SheetId};
 
 mod support;
-use support::pixel_png::PIXEL_PNG;
+use support::{parts, pixel_png::PIXEL_PNG};
 
 const READERS: [XlsxReader; 2] = [XlsxReader::Fast, XlsxReader::IronCalc];
 const SHEET: SheetId = SheetId(0);
@@ -118,18 +116,6 @@ fn edit_and_save(folder: &Path, reader: XlsxReader, shown: Shown) {
     edit(&mut woken, 19);
     save(&woken, &path, &[]);
     std::fs::copy(&path, second).unwrap();
-}
-
-fn parts(path: &Path) -> BTreeMap<String, Vec<u8>> {
-    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
-    (0..archive.len())
-        .map(|index| {
-            let mut entry = archive.by_index(index).unwrap();
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).unwrap();
-            (entry.name().to_string(), bytes)
-        })
-        .collect()
 }
 
 // The budget of the open is read from the environment, which a test cannot change for itself.
