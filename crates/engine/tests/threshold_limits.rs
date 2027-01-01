@@ -118,6 +118,22 @@ fn a_threshold_is_refused_past_the_limits_of_a_formula_and_not_before() {
 }
 
 #[test]
+fn a_threshold_with_many_brackets_in_a_text_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let text = "(".repeat(MAX_FORMULA_DEPTH + 1);
+    for rule in RULES {
+        for value in TYPES {
+            write(&path, rule, value, &format!("LEN(&quot;{text}&quot;)"));
+            for reader in READERS {
+                let opened = open_xlsx_with(&path, reader);
+                assert!(opened.is_ok(), "{rule:?}, {value}, {reader:?}");
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "run on its own by the test below"]
 fn in_a_process_of_its_own() {
     let Some(path) = std::env::var_os(PATH_VARIABLE) else {

@@ -218,6 +218,9 @@ pub struct DefinedName {
     pub name: String,
     pub formula: String,
     pub sheet_id: Option<u32>,
+    /// What a file says of it besides its name and its sheet, such as `hidden` or `comment`:
+    /// each attribute with its value as the file has it, `_xHHHH_` sequences included.
+    pub attributes: Vec<(String, String)>,
 }
 
 /// * state:

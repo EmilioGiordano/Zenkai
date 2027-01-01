@@ -39,7 +39,8 @@ pub(crate) fn kept_by(book: &Workbook) -> Kept {
             book.defined_names
                 .iter()
                 .flat_map(|name| [&name.name, &name.formula]),
-        );
+        )
+        + attributes_bytes(&book.defined_names);
     let columns = book.tables.values().map(|table| {
         let names = table.columns.iter().map(|column| &column.name);
         list_bytes::<TableColumn>(table.columns.capacity()) + texts_bytes(names)
@@ -90,6 +91,14 @@ fn styles_bytes(styles: &Styles) -> usize {
         + list_bytes::<CellXfs>(styles.cell_xfs.capacity())
         + list_bytes::<CellStyles>(styles.cell_styles.capacity())
         + list_bytes::<Dxf>(styles.dxfs.capacity())
+}
+
+fn attributes_bytes(names: &[DefinedName]) -> usize {
+    let of_names = names.iter().map(|name| {
+        let texts = name.attributes.iter().flat_map(|(key, value)| [key, value]);
+        list_bytes::<(String, String)>(name.attributes.capacity()) + texts_bytes(texts)
+    });
+    of_names.sum()
 }
 
 fn texts_bytes<'t>(texts: impl IntoIterator<Item = &'t String>) -> usize {
@@ -176,6 +185,15 @@ mod tests {
                 name: "name".to_string(),
                 formula,
                 sheet_id: None,
+                attributes: Vec::new(),
+            });
+        });
+        assert_counts("attributes of names", 1000, |book, text| {
+            book.defined_names.push(DefinedName {
+                name: "name".to_string(),
+                formula: "1".to_string(),
+                sheet_id: None,
+                attributes: vec![("comment".to_string(), text)],
             });
         });
         assert_counts("comments", 1000, |book, text| {

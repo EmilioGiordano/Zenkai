@@ -1102,6 +1102,7 @@ fn two_sheets_with_links(date_system: DateSystem) -> UserModel<'static> {
         name: "linked".to_string(),
         formula: "'[2]My Sheet'!$A$1:$A$3".to_string(),
         sheet_id: None,
+        attributes: Vec::new(),
     });
     for (sheet, row, column, formula, value) in [
         (0, 1, 1, "=[1]Sheet1!A1", 1.5),

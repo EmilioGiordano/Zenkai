@@ -797,6 +797,43 @@ mod tests {
         assert_eq!(shown(format!("=0{}", "%".repeat(longest - 2))), "0");
     }
 
+    // As deep as the characters of a formula let brackets go, past what a file may hold.
+    #[test]
+    #[ignore = "run on its own by the test below"]
+    fn a_formula_of_brackets_alone() {
+        let room = zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS - 2;
+        let closed = format!("={}1{}", "(".repeat(room / 2), ")".repeat(room / 2));
+        let unclosed = format!("={}1", "(".repeat(room));
+        for (formula, shown) in [(closed, Some("1")), (unclosed, None)] {
+            let text = run_with_engine_stack(move || {
+                let mut book = crate::Workbook::new_empty()?;
+                book.model
+                    .set_user_input(0, 1, 1, &formula)
+                    .map_err(EngineError::Rejected)?;
+                let (sheet, cell) = (zenkai_types::SheetId(0), zenkai_types::CellPos::default());
+                Ok(crate::Engine::cell(&book, sheet, cell).text)
+            });
+            if let Some(shown) = shown {
+                assert_eq!(text.unwrap(), shown);
+            }
+        }
+    }
+
+    #[test]
+    fn engine_stack_survives_the_longest_formula_of_brackets() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "preflight::tests::a_formula_of_brackets_alone",
+                "--exact",
+                "--ignored",
+            ])
+            .output()
+            .unwrap();
+        let told = String::from_utf8_lossy(&child.stdout);
+        assert_eq!(child.status.code(), Some(0), "{told}");
+        assert!(told.contains("1 passed"), "{told}");
+    }
+
     fn shown(formula: String) -> String {
         let result = run_with_engine_stack(move || {
             let mut book = crate::Workbook::new_empty()?;

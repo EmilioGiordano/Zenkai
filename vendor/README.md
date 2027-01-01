@@ -484,6 +484,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   default one, so a caller does not copy the index beside new styles (`src/import/worksheets.rs`,
   `src/import/mod.rs`). Test: `a_column_style_past_cell_xfs_is_not_copied_beside_new_styles` in
   `crates/engine/tests/no_styles_part.rs`.
+- The import keeps the attributes the schema gives a `<definedName>` besides its name and its sheet,
+  such as `hidden` and `comment`, and the export writes them back with their `_xHHHH_` sequences as
+  the file had them; both dropped them, so a hidden name showed. One with a value outside the schema
+  is left out, and the export leaves out those that say which macro a name is (`function`,
+  `vbProcedure`, `xlm`, `functionGroupId`, `shortcutKey`), as it writes no macros. The name of a
+  sheet's AutoFilter is still written from the filter (`src/import/workbook.rs`,
+  `src/export/workbook.rs`, `src/export/escape.rs`). Needs `DefinedName::attributes` of the
+  `ironcalc_base` patch. Tests: `the_attributes_of_a_name_are_read_as_they_were_written` and
+  `the_name_of_a_macro_is_written_as_a_plain_one` in `src/export/test/test_export.rs`,
+  `an_attribute_of_a_name_outside_the_schema_is_not_kept` in `src/import/workbook.rs` and
+  `crates/engine/src/name_attributes_tests.rs`.
 - The import decodes the `_xHHHH_` escapes in the name of a table column, such as the `_x000a_` of
   a line break, which the header cell holds as the character. A formula may name the column either
   way: `decode_xlsx_escapes` moved to `expressions::utils` of `ironcalc_base`, where the lookup of a
@@ -3033,6 +3044,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `end_edit_group` no longer evaluates a group with no diffs and nothing pending
   (`src/user_model/common.rs`). Stands on its own. Tests:
   `src/test/user_model/test_empty_step.rs`.
+- `DefinedName::attributes` holds what a file says of a name besides its text, and follows it: a name
+  that is renamed, moved to another scope or given another formula keeps them, a copied sheet takes
+  them with its names, and undoing the deletion of a name gives them back
+  (`Diff::DeleteDefinedName` keeps them, so the bitcode encoding of the workbook and of the history
+  changes) (`src/types.rs`, `src/model.rs`, `src/new_empty.rs`,
+  `src/user_model/{common,history,undo_redo}.rs`, `src/user_model/history/size.rs`). Stands on its
+  own. Test: `the_attributes_of_a_name_follow_it` in `src/test/user_model/test_defined_names.rs`.
 
 Zenkai-only, not for upstream:
 
