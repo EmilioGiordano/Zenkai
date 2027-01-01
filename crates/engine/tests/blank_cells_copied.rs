@@ -427,19 +427,36 @@ fn a_whole_column_pasted_brings_its_format_to_the_end() {
 
 #[test]
 fn the_formats_of_a_whole_column_go_to_its_end_and_leave_the_contents() {
-    let mut book = book_with_an_italic_column();
-    for quoted in ["B5", "B30"] {
+    let mut book = book();
+    let other = book.add_sheet().unwrap();
+    for cell in ["C1", "C2"] {
+        book.set_input(other, at(cell), "x").unwrap();
+    }
+    let column = range("C1:C1048576");
+    book.apply_style(other, column, StyleChange::Italic(true))
+        .unwrap();
+    // One beside the cells the copy holds and one below them.
+    for quoted in ["B2", "B30"] {
         book.set_input(DATA, at(quoted), "'=1+1").unwrap();
     }
+    let copied = book.copy(other, column).unwrap();
     in_one_step(&mut book, |book| {
         let (formats, as_copied) = (PasteContent::Formats, Orientation::AsCopied);
-        special(book, "F1:F1048576", "B1", formats, as_copied, Blanks::Paste);
+        book.paste_special(
+            DATA,
+            range("B1"),
+            &copied,
+            formats,
+            as_copied,
+            Blanks::Paste,
+        )
+        .unwrap();
     });
-    assert_eq!(texts(&book, "B1:B4"), ["b1", "b2", "b3", "b4"]);
-    for quoted in ["B5", "B30"] {
+    assert_eq!(texts(&book, "B3:B6"), ["b3", "b4", "b5", "b6"]);
+    for quoted in ["B2", "B30"] {
         assert_eq!(book.input(DATA, at(quoted)), "'=1+1");
     }
-    for cell in ["B1", "B6", "B7", "B30", "B1048576"] {
+    for cell in ["B1", "B2", "B6", "B7", "B30", "B1048576"] {
         assert!(is_italic(&book, cell) && !is_bold(&book, cell), "{cell}");
     }
 }
