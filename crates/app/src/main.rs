@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accents;
 mod actions;
 mod agent_folder;
 mod agent_mark;

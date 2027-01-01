@@ -6,6 +6,8 @@ use zenkai_agent::chat::state::{AgentState, ContextUsage};
 use zenkai_agent::settings::AgentId;
 use zenkai_i18n::t;
 
+use crate::accents::Query;
+
 const HOUR: u64 = 3_600;
 const DAY: u64 = 24 * HOUR;
 
@@ -202,10 +204,8 @@ pub fn agent_ids(rows: &[Row]) -> Vec<AgentId> {
 }
 
 pub fn filter(mut rows: Vec<Row>, query: &str, hidden: &BTreeSet<AgentId>) -> Vec<Row> {
-    let query = query.trim().to_lowercase();
-    if !query.is_empty() {
-        rows.retain(|row| row.title.to_lowercase().contains(&query));
-    }
+    let query = Query::new(query.trim());
+    rows.retain(|row| query.is_in(&row.title));
     if !hidden.is_empty() {
         rows.retain(|row| !hidden.contains(&row.agent));
     }
@@ -452,6 +452,8 @@ mod tests {
         let found = filter(all.clone(), "fresh", &BTreeSet::new());
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].title, "Fresh work");
+        let accented = filter(all.clone(), "frésh", &BTreeSet::new());
+        assert_eq!(accented.len(), 1);
         assert!(filter(all, "ventas", &BTreeSet::new()).is_empty());
     }
 

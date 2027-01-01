@@ -283,6 +283,7 @@ use region_scan::{Verdict, any_time};
 use typing_kept::Typing;
 use zenkai_agent::settings::{HeldChange, PermissionMode};
 
+use crate::accents;
 use crate::actions::*;
 use crate::agent_settings::{self, AgentConfig, HeldDecision};
 use crate::auto_sum;
@@ -365,6 +366,8 @@ mod restart_loss_paths;
 #[cfg(test)]
 mod restored_parts_paths;
 mod search;
+#[cfg(test)]
+mod search_accents_paths;
 mod sidebar;
 mod theme_picker;
 #[cfg(test)]
@@ -1286,7 +1289,8 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let mut names = NameCutter::new(place.width, state.focus_handle(cx), window, cx);
         let toggles = self.palette_toggles(cx);
-        let groups = palette::groups(&self.recent, toggles, |name, action| {
+        let query = accents::Query::of(state, cx);
+        let groups = palette::groups(&self.recent, toggles, &query, |name, action| {
             names.cut(name, action, window, cx)
         });
         Some(command_overlay(
@@ -1295,6 +1299,7 @@ impl Workspace {
                 .fold(Command::new(state), Command::group)
                 .placeholder(t!("palette.placeholder"))
                 .empty(|_, _, cx| nothing_matches(t!("palette.none"), cx))
+                .on_query(accents::reveal_highlight(state))
                 .rounded(rem_px(SHELL_RADIUS))
                 .border_color(Calm::of(cx).hairline_strong)
                 .on_confirm(move |_, window, cx| {

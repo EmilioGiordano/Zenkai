@@ -5,6 +5,7 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::{OverlayPlace, Workspace, command_overlay, nothing_matches};
+use crate::accents::{self, Query};
 use crate::actions::CloseSearch;
 use crate::file_search::{self, Group, Target};
 
@@ -70,6 +71,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let search = self.search.as_ref()?;
         let entity = cx.entity().downgrade();
+        let query = Query::of(&search.state, cx);
         let command = search
             .groups
             .iter()
@@ -81,12 +83,19 @@ impl Workspace {
                         CommandItem::new()
                             .label(hit.label.clone())
                             .keywords([hit.detail.clone()])
+                            .keywords(query.keywords([hit.label.as_str(), hit.detail.as_str()]))
                             .child(move |_, cx| {
                                 h_flex()
                                     .w_full()
                                     .min_w_0()
                                     .gap_3()
-                                    .child(div().min_w_0().truncate().child(label.clone()))
+                                    .child(
+                                        div()
+                                            .debug_selector(|| format!("file-hit-{label}"))
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(label.clone()),
+                                    )
                                     .child(
                                         div()
                                             .debug_selector(|| "file-hit-detail".into())
@@ -103,6 +112,7 @@ impl Workspace {
             .fold(Command::new(&search.state), Command::group)
             .placeholder(t!("search.placeholder"))
             .empty(|_, _, cx| nothing_matches(t!("search.none"), cx))
+            .on_query(accents::reveal_highlight(&search.state))
             .on_confirm(move |path, window, cx| {
                 let update = entity.update(cx, |this, cx| {
                     this.confirm_search(path.section, path.row, window, cx)
