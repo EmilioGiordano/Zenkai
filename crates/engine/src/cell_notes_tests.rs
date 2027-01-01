@@ -348,6 +348,36 @@ fn cell_notes_follow_row_column_sort_undo_and_redo_on_both_readers() {
 }
 
 #[test]
+fn the_notes_of_a_hidden_row_stay_in_a_sort() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hidden.xlsx");
+    write_xlsx_with_notes(
+        &path,
+        SAMPLE_COMMENTS,
+        &vml_drawing(&["A1", "A2", "A3", "B3"]),
+        Some(SAMPLE_THREADED),
+    );
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    book.set_rows_hidden(SHEET, Range::parse_a1("A3").unwrap(), true)
+        .unwrap();
+    let initial = book.cell_notes(SHEET).unwrap().to_vec();
+    let range = Range::parse_a1("A1:B3").unwrap();
+    book.sort(SHEET, range, ColIdx::new(0).unwrap(), false)
+        .unwrap();
+    let sorted = [
+        note("A1", Some("Alice"), "ten note", NoteKind::Note),
+        note("A2", Some("Alice"), "thirty note", NoteKind::Note),
+        note("A3", None, "twenty note", NoteKind::Note),
+        note("B3", None, "", NoteKind::Threaded),
+    ];
+    assert_eq!(&*book.cell_notes(SHEET).unwrap(), sorted);
+    book.undo().unwrap();
+    assert_eq!(&*book.cell_notes(SHEET).unwrap(), initial.as_slice());
+    book.redo().unwrap();
+    assert_eq!(&*book.cell_notes(SHEET).unwrap(), sorted);
+}
+
+#[test]
 fn cell_notes_follow_remove_duplicates_undo_and_redo_on_both_readers() {
     let comments = concat!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
