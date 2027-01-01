@@ -190,6 +190,26 @@ fn a_format_adds_the_styles_and_keeps_the_note_and_the_chart() {
     }
 }
 
+// The first format added takes the index 1, which column C has pointed at all along.
+#[test]
+fn a_column_style_past_cell_xfs_is_not_copied_beside_new_styles() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    let mut parts = parts(&path);
+    change(&mut parts, SHEET_PART, |xml| {
+        let cols = r#"<cols><col min="3" max="3" width="10" customWidth="1" style="1"/></cols><sheetData>"#;
+        xml.replace("<sheetData>", cols)
+    });
+    write_parts(&path, &parts);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    embolden(&mut book, "A2");
+    save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+    for reader in READERS {
+        let book = open_xlsx_with(&path, reader).unwrap().workbook;
+        assert_eq!(["A2", "C2"].map(|cell| is_bold(&book, cell)), [true, false]);
+    }
+}
+
 // Opening it with the default styles would lose its own without a word.
 #[test]
 fn a_workbook_whose_styles_are_under_another_name_is_still_refused() {

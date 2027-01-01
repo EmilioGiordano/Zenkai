@@ -390,6 +390,7 @@ fn read_phases<R: Read + Seek>(
     let ironcalc::import::LoadedWorkbook {
         mut workbook,
         sheets_with_rules_cut,
+        unknown_column_style,
     } = tracing::info_span!("open_ironcalc_load").in_scope(|| {
         guarded(|| {
             ironcalc::import::load_from_xlsx_bytes_reporting(
@@ -412,6 +413,11 @@ fn read_phases<R: Read + Seek>(
     if !same_sheets {
         return Err(ReadError::Unsupported(
             "IronCalc read a different list of sheets".to_string(),
+        ));
+    }
+    if unknown_column_style {
+        return Err(ReadError::Unsupported(
+            "a column style past cellXfs".to_string(),
         ));
     }
     check_not_cancelled(cancel)?;

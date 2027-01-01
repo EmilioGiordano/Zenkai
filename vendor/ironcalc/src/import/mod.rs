@@ -56,6 +56,8 @@ pub struct LoadedWorkbook {
     /// The positions of the sheets that hold conditional formatting rules past the most a
     /// workbook is read with, which were left out.
     pub sheets_with_rules_cut: Vec<usize>,
+    /// Whether a column has a style past `cellXfs`, which was read as the default one.
+    pub unknown_column_style: bool,
 }
 
 fn load_relationships<R: Read + std::io::Seek>(
@@ -215,6 +217,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
         worksheets,
         selected: selected_sheet,
         rules_cut: sheets_with_rules_cut,
+        unknown_column_style,
     } = load_sheets(
         &mut archive,
         &mut entries,
@@ -289,6 +292,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     Ok(LoadedWorkbook {
         workbook,
         sheets_with_rules_cut,
+        unknown_column_style,
     })
 }
 
