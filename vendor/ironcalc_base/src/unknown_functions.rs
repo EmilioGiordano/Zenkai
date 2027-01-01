@@ -642,6 +642,13 @@ impl NameReach {
     }
 }
 
+// The formula of a data table is a call by a name, also when that name is the one of a LAMBDA.
+fn may_have_data_tables(parsed: &[(Node, StaticResult)]) -> bool {
+    parsed
+        .iter()
+        .any(|(node, _)| matches!(node, Node::NamedFunctionKind { .. }))
+}
+
 // What each formula of a sheet calls, and what those calls reach.
 fn calls_of_sheet(
     parsed: &[(Node, StaticResult)],
@@ -683,8 +690,8 @@ impl Model<'_> {
 
     /// The formulas that Excel can calculate and the evaluation here does not, over several sheets
     /// or areas at once or with a function of Excel that is not known here, whatever their cells
-    /// show. Nothing when another cell keeps the value of a formula that Excel may not calculate
-    /// either, as one with a function of an add-in: asked to, it would lose it.
+    /// show, and the data tables. Nothing when another cell keeps the value of a formula that Excel
+    /// may not calculate either, as one with a function of an add-in: asked to, it would lose it.
     pub fn left_to_excel(&self) -> LeftToExcel {
         let names = self.names_as_written();
         let mut left = LeftToExcel::Nothing;
@@ -695,10 +702,15 @@ impl Model<'_> {
             let (per_formula, reach) = calls_of_sheet(parsed, sheet, &names);
             let matters =
                 |calls: &Calls| reach.is_left_to_excel(calls) || reach.may_call_foreign(calls);
-            if !per_formula.iter().any(matters) {
+            if !per_formula.iter().any(matters) && !may_have_data_tables(parsed) {
                 continue;
             }
             for (_, _, cell) in worksheet.sheet_data.iter() {
+                // By the cell, as Excel does not know the function in any other formula.
+                if cell.data_table().is_some() {
+                    left = left.max(LeftToExcel::Formulas);
+                    continue;
+                }
                 let index = cell
                     .get_formula()
                     .and_then(|index| usize::try_from(index).ok());
@@ -815,11 +827,7 @@ impl Model<'_> {
             let sheet = sheet_index as u32;
             let (per_formula, reach) = calls_of_sheet(parsed, sheet, &names);
             let keeps_values = per_formula.iter().any(|calls| reach.keeps_value_of(calls));
-            // The formula of a data table is such a call, also when its name is a LAMBDA.
-            let may_have_tables = parsed
-                .iter()
-                .any(|(node, _)| matches!(node, Node::NamedFunctionKind { .. }));
-            if !keeps_values && !may_have_tables {
+            if !keeps_values && !may_have_data_tables(parsed) {
                 continue;
             }
             keeps_file_values |= keeps_values;

@@ -3020,6 +3020,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   cell it is in, and `Model::get_copied_cell_content` gives the content of one
   (`src/data_table.rs`, `src/cell.rs`, `src/model.rs`, `src/user_model/clipboard.rs`). Needs the
   first of these patches. Test: `copies_of_its_cells_are_values` in the same file.
+- `Model::left_to_excel` counts a data table as a formula that only Excel calculates, by its cell
+  and not by the name of its function (`src/unknown_functions.rs`). Needs the patch that adds it
+  and the first two of these patches. Tests: `a_data_table_is_left_to_excel_while_it_is_there` in
+  the same file and `crates/engine/tests/calculation_requests.rs`.
 
 Zenkai-only, not for upstream:
 
