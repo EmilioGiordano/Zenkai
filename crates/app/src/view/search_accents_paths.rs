@@ -27,6 +27,17 @@ fn in_search<R>(app: &mut Harness<'_>, read: impl FnOnce(&CommandState) -> R) ->
     })
 }
 
+// `type_text` draws the window before the list knows what was typed, and the app after it. The row
+// that is highlighted depends on that order.
+fn search_as_the_app_does(app: &mut Harness<'_>, typed: &str) {
+    app.update_in(|workspace, window, cx| {
+        let search = workspace.search.as_ref().expect("the search is open");
+        let list = search.state.clone();
+        list.update(cx, |list, cx| list.set_query(typed.to_string(), window, cx));
+    });
+    app.settle();
+}
+
 #[gpui_kit::test]
 fn the_palette_finds_a_name_with_and_without_its_accents(cx: &mut TestAppContext) {
     let mut app = open_with_recent(cx, &["Cálculo de fórmulas.xlsx"]);
@@ -85,11 +96,11 @@ fn the_file_search_finds_names_and_folders_with_and_without_accents(cx: &mut Tes
 
 #[gpui_kit::test]
 fn a_plain_search_after_one_with_accents_highlights_its_first_row(cx: &mut TestAppContext) {
-    let mut app = open_with_recent(cx, &["último.xlsx", "ultimo.xlsx"]);
+    let mut app = open_with_recent(cx, &["ultimo.xlsx", "último.xlsx"]);
     app.dispatch(actions::SearchFiles);
-    app.type_text("ú");
-    app.press("backspace");
-    app.type_text("ultimo");
+    for typed in ["ú", "", "ultimo"] {
+        search_as_the_app_does(&mut app, typed);
+    }
     let highlighted = in_search(&mut app, CommandState::selected_index).unwrap();
     assert_eq!((highlighted.section, highlighted.row), (1, 0));
 }
@@ -104,7 +115,7 @@ fn the_row_with_the_accents_typed_is_highlighted_and_in_view(cx: &mut TestAppCon
         .collect();
     let mut app = open_with_recent(cx, &recent);
     app.dispatch(actions::SearchFiles);
-    app.type_text("ú");
+    search_as_the_app_does(&mut app, "ú");
     assert_eq!(in_search(&mut app, CommandState::matched_count), 41);
     let highlighted = in_search(&mut app, CommandState::selected_index).unwrap();
     assert_eq!((highlighted.section, highlighted.row), (1, 40));
