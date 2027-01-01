@@ -16,8 +16,8 @@ use crate::{
         SheetsRead,
     },
     expressions::{parser::Node, types::CellReferenceRC},
+    kept_bytes::kept_by,
     name_dependencies::Names,
-    open_budget::{production_budget_bytes, without_margin, ResultText},
     types::{Cell, Dxf, Worksheet},
     Model,
 };
@@ -661,14 +661,18 @@ impl Model<'_> {
     fn start_cf_room(&mut self) {
         self.cf_room.start();
         let has_rules = |sheet: &Worksheet| !sheet.conditional_formatting.is_empty();
-        if !self.cf_room.has_limit() && self.workbook.worksheets.iter().any(has_rules) {
-            let budget_bytes = production_budget_bytes();
-            self.cf_room.lower_limit(without_margin(budget_bytes));
+        if self.workbook.worksheets.iter().any(has_rules) {
+            self.count_what_rules_share_memory_with();
         }
-        // The results of the formulas were the first to take from the same budget.
-        if let ResultText::Left(left) = self.result_text {
-            self.cf_room.lower_limit_by_result_text(left);
+    }
+
+    // Reads every cell when it is to be counted, and nothing otherwise. Returns whether it was.
+    fn count_what_rules_share_memory_with(&mut self) -> bool {
+        let is_due = !self.cf_room.is_counted();
+        if is_due {
+            self.cf_room.count(kept_by(&self.workbook));
         }
+        is_due
     }
 
     // Evaluates the rules of the sheet that are left out, from the one that wins on, until one
@@ -726,7 +730,8 @@ impl Model<'_> {
     }
 
     /// Lowers the memory for what the conditional formatting rules give, from the next time they
-    /// are all evaluated on. It is otherwise what the workbook left of its open budget.
+    /// are all evaluated on. It is otherwise what the workbook leaves of its open budget, which is
+    /// counted again once many cells were written.
     pub fn limit_conditional_formatting(&mut self, bytes: u64) {
         self.cf_room.lower_limit(bytes);
     }
@@ -758,6 +763,10 @@ impl Model<'_> {
         sheets_with_rows_shown_or_hidden: &[u32],
     ) {
         if self.cf_runs.iter().all(|cf_sheet| cf_sheet.runs.is_empty()) {
+            return;
+        }
+        if self.count_what_rules_share_memory_with() && self.cf_room.is_over() {
+            self.evaluate_conditional_formatting();
             return;
         }
         let changed = Changed::of(changed);

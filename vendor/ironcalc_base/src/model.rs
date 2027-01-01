@@ -2043,7 +2043,7 @@ impl<'a> Model<'a> {
             name_order: Vec::new(),
             cf_runs: Vec::new(),
             cf_sink: CfSink::default(),
-            cf_room: CfRoom::of_opened(open_allowance),
+            cf_room: CfRoom::within(budget_bytes),
             dependencies: None,
             circular_hits: 0,
             circular_cells: HashSet::new(),
@@ -3832,6 +3832,8 @@ impl<'a> Model<'a> {
         // Dropped rather than cleared: on a large sheet it holds an entry per formula.
         self.cells = CellHashMap::default();
         self.settled = true;
+        // Every cell was read to find the formulas, whose results may be longer now.
+        self.cf_room.count_again();
         self.evaluate_conditional_formatting();
     }
 

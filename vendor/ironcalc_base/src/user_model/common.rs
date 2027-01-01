@@ -973,6 +973,7 @@ impl<'a> UserModel<'a> {
             &mut self.pending_recalculation,
             PendingRecalculation::nothing(),
         );
+        self.model.cf_room.set_history(self.history.bytes() as u64);
         self.model.with_room_for_lambdas(|model| match &pending {
             PendingRecalculation::Workbook => model.evaluate_indexed(),
             PendingRecalculation::Cells(edits) => model.evaluate_incremental(edits),

@@ -1,39 +1,73 @@
 use crate::cf_index::CfIndex;
 use crate::cf_results::{CfResults, Given};
-use crate::open_budget::OpenAllowance;
+use crate::kept_bytes::Kept;
+use crate::open_budget::{bytes_for_rules, production_budget_bytes};
+
+// What the workbook keeps is counted again once one in this many of its cells was written, so an
+// edit of one cell reads no other, and counting costs in proportion to what was written.
+const CELLS_PER_WRITTEN: usize = 8;
 
 /// How many bytes the rules of the workbook and what they give to its cells may take.
 #[derive(Default)]
 pub(crate) struct CfRoom {
     // None until the first rule of a workbook that was not opened with a budget.
-    limit: Option<u64>,
-    // None in a workbook that was not opened with a budget.
-    allowance: Option<OpenAllowance>,
+    budget: Option<u64>,
+    // What the budget leaves beside what the workbook keeps. None when that is to be counted.
+    left_by_workbook: Option<u64>,
+    counted_cells: usize,
+    written_cells: usize,
+    // What the undo and redo steps take, which the next count adds to what the workbook keeps.
+    history: u64,
+    lowered_to: Option<u64>,
     used: u64,
 }
 
 impl CfRoom {
-    pub(crate) fn of_opened(allowance: OpenAllowance) -> CfRoom {
+    pub(crate) fn within(budget_bytes: u64) -> CfRoom {
         CfRoom {
-            limit: Some(allowance.bytes_for_rules(allowance.result_text_bytes())),
-            allowance: Some(allowance),
-            used: 0,
+            budget: Some(budget_bytes),
+            ..CfRoom::default()
         }
-    }
-
-    pub(crate) fn has_limit(&self) -> bool {
-        self.limit.is_some()
     }
 
     pub(crate) fn lower_limit(&mut self, limit: u64) {
-        self.limit = Some(self.limit.map_or(limit, |held| held.min(limit)));
+        self.lowered_to = Some(self.lowered_to.map_or(limit, |held| held.min(limit)));
     }
 
-    /// Counts what the results of the formulas took, by what is left for them.
-    pub(crate) fn lower_limit_by_result_text(&mut self, left: u64) {
-        if let Some(allowance) = self.allowance {
-            self.lower_limit(allowance.bytes_for_rules(left));
+    pub(crate) fn set_history(&mut self, bytes: u64) {
+        self.history = bytes;
+    }
+
+    pub(crate) fn add_written(&mut self, cells: usize) {
+        self.written_cells = self.written_cells.saturating_add(cells);
+        if self.written_cells > self.counted_cells / CELLS_PER_WRITTEN {
+            self.count_again();
         }
+    }
+
+    pub(crate) fn count_again(&mut self) {
+        self.left_by_workbook = None;
+    }
+
+    pub(crate) fn is_counted(&self) -> bool {
+        self.left_by_workbook.is_some()
+    }
+
+    pub(crate) fn count(&mut self, kept: Kept) {
+        let budget = *self.budget.get_or_insert_with(production_budget_bytes);
+        let bytes = kept.bytes.saturating_add(self.history);
+        self.left_by_workbook = Some(bytes_for_rules(budget, bytes));
+        self.counted_cells = kept.cells;
+        self.written_cells = 0;
+    }
+
+    fn limit(&self) -> u64 {
+        let limits = [self.left_by_workbook, self.lowered_to];
+        limits.into_iter().flatten().min().unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn is_over(&self) -> bool {
+        self.used > self.limit()
     }
 
     pub(crate) fn start(&mut self) {
@@ -46,7 +80,7 @@ impl CfRoom {
     }
 
     pub(crate) fn left(&self) -> u64 {
-        self.limit.unwrap_or(u64::MAX).saturating_sub(self.used)
+        self.limit().saturating_sub(self.used)
     }
 
     pub(crate) fn take(&mut self, bytes: u64) {

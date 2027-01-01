@@ -2025,11 +2025,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `results_of_every_kind_at_one_cell_look_as_applying_every_one` and
   `the_indexed_lookup_gives_what_looking_at_every_rule_gives` in `src/cf_runs.rs`.
 - What the conditional formatting rules give takes no more than what the open budget leaves beside
-  what the workbook keeps once it is open (`held_bytes` in `src/open_budget.rs`: the cells and
-  strings counted by their types and the room of their lists, the formulas estimated), or
-  `LEAST_RULES_SHARE_PERCENT` of that budget when that is more, or than the whole budget in a new
-  workbook (`src/cf_room.rs`). The budget itself covers the peak of reading the file, most of which
-  is free again when the rules are evaluated. Each sheet is evaluated
+  what the workbook keeps, or `LEAST_RULES_SHARE_PERCENT` of that budget when that is more
+  (`src/cf_room.rs`). The budget covers the peak of reading a file, most of which is free again when
+  the rules are evaluated. What the workbook keeps is counted by the types and the room of the lists
+  that hold it, with its formulas and names estimated and the undo history added
+  (`src/kept_bytes.rs`): at every full evaluation, and once an eighth of the cells was written since
+  the last count. Each sheet is evaluated
   from the rule that wins on, and the first one that does not fit is left out whole, with every rule
   it wins over, as soon as its results pass what is left. The count is the memory of the tables and
   lists that hold the results (`src/cf_results.rs`), of the index of their cells, once for all the
@@ -2042,7 +2043,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   again: at once for a short rule, after more changed cells or at the next whole pass for a long one.
   The rules stay in the workbook. `Model::conditional_formatting_rules_left_out` tells how many are
   left out and `Model::limit_conditional_formatting` lowers the limit. Needs the two patches above
-  and the open budget. Tests: `src/test/conditional_formatting/result_limit.rs`.
+  and the open budget. Tests: `result_limit.rs` and `memory_share.rs` in
+  `src/test/conditional_formatting`, and `src/kept_bytes.rs`.
 - `Model::is_conditionally_formatted` tells whether a rule gave something to a cell, so a
   caller that already read the cell's own style reads no other for a cell no rule formats
   (`src/conditional_formatting.rs`). Needs the rule index above to be cheap. Test:

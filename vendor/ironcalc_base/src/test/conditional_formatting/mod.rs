@@ -5,6 +5,7 @@ mod cell_is;
 mod duplicates;
 mod formula;
 mod incremental;
+mod memory_share;
 mod preview;
 mod priority;
 mod range;
