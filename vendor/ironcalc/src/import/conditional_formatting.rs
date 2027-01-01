@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use ironcalc_base::cf_types::{
-    icon_set_icons, CfRule, Cfvo, ColorScaleThreshold, ConditionalFormatting, DataBarAxisPosition,
-    DataBarDirection, DataBarLook, Icon, IconThreshold, PeriodType, TextOperator, ValueOperator,
+    icon_set_icons, CfRule, Cfvo, CfvoFormulaType, ColorScaleThreshold, ConditionalFormatting,
+    DataBarAxisPosition, DataBarDirection, DataBarLook, Icon, IconThreshold, PeriodType,
+    TextOperator, ValueOperator,
 };
 use roxmltree::Node;
 
@@ -54,10 +55,7 @@ impl RuleRoom {
 }
 
 fn rule_text_bytes(rule: &CfRule) -> usize {
-    let cfvo = |cfvo: &Cfvo| match cfvo {
-        Cfvo::Formula(formula) => formula.len(),
-        Cfvo::Min | Cfvo::Max | Cfvo::Number(_) | Cfvo::Percent(_) | Cfvo::Percentile(_) => 0,
-    };
+    let cfvo = |cfvo: &Cfvo| cfvo.formula().map_or(0, str::len);
     let color = |color: &Color| match color {
         Color::Rgb(rgb) => rgb.len(),
         Color::Theme(..) | Color::None => 0,
@@ -123,7 +121,7 @@ fn parse_cfvo(node: Node) -> Result<Cfvo, XlsxError> {
         "num" => Ok(Cfvo::Number(val.parse::<f64>().unwrap_or(0.0))),
         "percent" => Ok(Cfvo::Percent(val.parse::<f64>().unwrap_or(0.0))),
         "percentile" => Ok(Cfvo::Percentile(val.parse::<f64>().unwrap_or(0.0))),
-        "formula" => Ok(Cfvo::Formula(val.to_string())),
+        "formula" => Ok(Cfvo::Formula(CfvoFormulaType::Formula, val.to_string())),
         // autoMin/autoMax are Excel 2010+ extensions; treat as Min/Max
         "autoMin" => Ok(Cfvo::Min),
         "autoMax" => Ok(Cfvo::Max),
@@ -150,7 +148,7 @@ fn parse_cfvo_x14(node: Node) -> Option<Cfvo> {
         "num" => Some(Cfvo::Number(val.parse::<f64>().unwrap_or(0.0))),
         "percent" => Some(Cfvo::Percent(val.parse::<f64>().unwrap_or(0.0))),
         "percentile" => Some(Cfvo::Percentile(val.parse::<f64>().unwrap_or(0.0))),
-        "formula" => Some(Cfvo::Formula(val.to_string())),
+        "formula" => Some(Cfvo::Formula(CfvoFormulaType::Formula, val.to_string())),
         _ => None,
     }
 }

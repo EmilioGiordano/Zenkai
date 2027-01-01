@@ -1,7 +1,7 @@
 use super::{escape::escape_xml, number_text::NumberText};
 use ironcalc_base::cf_types::{
-    icon_set_icons, CfRule, Cfvo, ConditionalFormatting, DataBarAxisPosition, DataBarDirection,
-    DataBarLook, Icon, IconThreshold, PeriodType, TextOperator, ValueOperator,
+    icon_set_icons, CfRule, Cfvo, CfvoFormulaType, ConditionalFormatting, DataBarAxisPosition,
+    DataBarDirection, DataBarLook, Icon, IconThreshold, PeriodType, TextOperator, ValueOperator,
 };
 use ironcalc_base::expressions::parser::{
     new_parser_english,
@@ -11,53 +11,45 @@ use ironcalc_base::expressions::parser::{
 use ironcalc_base::expressions::types::CellReferenceRC;
 use ironcalc_base::types::{Color, Workbook, Worksheet};
 
-fn cfvo_xml(cfvo: &Cfvo) -> String {
+// The type of a threshold in the file, and its value as XML for one that has it.
+fn type_and_value(cfvo: &Cfvo) -> (&'static str, Option<String>) {
+    let number = |value: f64| Some(NumberText(value).to_string());
     match cfvo {
-        Cfvo::Min => r#"<cfvo type="min"/>"#.to_string(),
-        Cfvo::Max => r#"<cfvo type="max"/>"#.to_string(),
-        Cfvo::Number(n) => format!(r#"<cfvo type="num" val="{}"/>"#, NumberText(*n)),
-        Cfvo::Percent(p) => format!(r#"<cfvo type="percent" val="{}"/>"#, NumberText(*p)),
-        Cfvo::Percentile(p) => format!(r#"<cfvo type="percentile" val="{}"/>"#, NumberText(*p)),
-        Cfvo::Formula(f) => format!(r#"<cfvo type="formula" val="{}"/>"#, escape_xml(f)),
+        Cfvo::Min => ("min", None),
+        Cfvo::Max => ("max", None),
+        Cfvo::Number(value) => ("num", number(*value)),
+        Cfvo::Percent(value) => ("percent", number(*value)),
+        Cfvo::Percentile(value) => ("percentile", number(*value)),
+        Cfvo::Formula(of, formula) => {
+            let name = match of {
+                CfvoFormulaType::Formula => "formula",
+                CfvoFormulaType::Number => "num",
+                CfvoFormulaType::Percent => "percent",
+                CfvoFormulaType::Percentile => "percentile",
+            };
+            (name, Some(escape_xml(formula).into_owned()))
+        }
     }
+}
+
+fn cfvo_xml(cfvo: &Cfvo) -> String {
+    cfvo_with_gte_xml(cfvo, true)
 }
 
 fn cfvo_with_gte_xml(cfvo: &Cfvo, is_strict: bool) -> String {
     let gte = if is_strict { "" } else { r#" gte="0""# };
-    match cfvo {
-        Cfvo::Min => format!(r#"<cfvo type="min"{gte}/>"#),
-        Cfvo::Max => format!(r#"<cfvo type="max"{gte}/>"#),
-        Cfvo::Number(n) => format!(r#"<cfvo type="num" val="{}"{gte}/>"#, NumberText(*n)),
-        Cfvo::Percent(p) => format!(r#"<cfvo type="percent" val="{}"{gte}/>"#, NumberText(*p)),
-        Cfvo::Percentile(p) => {
-            format!(r#"<cfvo type="percentile" val="{}"{gte}/>"#, NumberText(*p))
-        }
-        Cfvo::Formula(f) => format!(r#"<cfvo type="formula" val="{}"{gte}/>"#, escape_xml(f)),
+    match type_and_value(cfvo) {
+        (name, Some(value)) => format!(r#"<cfvo type="{name}" val="{value}"{gte}/>"#),
+        (name, None) => format!(r#"<cfvo type="{name}"{gte}/>"#),
     }
 }
 
 fn cfvo_x14_xml(cfvo: &Cfvo) -> String {
-    match cfvo {
-        Cfvo::Min => r#"<x14:cfvo type="min"/>"#.to_string(),
-        Cfvo::Max => r#"<x14:cfvo type="max"/>"#.to_string(),
-        Cfvo::Number(n) => format!(
-            r#"<x14:cfvo type="num"><xm:f>{}</xm:f></x14:cfvo>"#,
-            NumberText(*n)
-        ),
-        Cfvo::Percent(p) => format!(
-            r#"<x14:cfvo type="percent"><xm:f>{}</xm:f></x14:cfvo>"#,
-            NumberText(*p)
-        ),
-        Cfvo::Percentile(p) => {
-            format!(
-                r#"<x14:cfvo type="percentile"><xm:f>{}</xm:f></x14:cfvo>"#,
-                NumberText(*p)
-            )
+    match type_and_value(cfvo) {
+        (name, Some(value)) => {
+            format!(r#"<x14:cfvo type="{name}"><xm:f>{value}</xm:f></x14:cfvo>"#)
         }
-        Cfvo::Formula(f) => format!(
-            r#"<x14:cfvo type="formula"><xm:f>{}</xm:f></x14:cfvo>"#,
-            escape_xml(f)
-        ),
+        (name, None) => format!(r#"<x14:cfvo type="{name}"/>"#),
     }
 }
 
@@ -671,13 +663,6 @@ fn build_cf_rule_xml(
     Some(rule)
 }
 
-fn threshold_formula(cfvo: &mut Cfvo) -> Option<&mut String> {
-    match cfvo {
-        Cfvo::Formula(formula) => Some(formula),
-        Cfvo::Min | Cfvo::Max | Cfvo::Number(_) | Cfvo::Percent(_) | Cfvo::Percentile(_) => None,
-    }
-}
-
 fn formulas_mut(rule: &mut CfRule) -> Vec<&mut String> {
     match rule {
         CfRule::CellIs {
@@ -686,20 +671,20 @@ fn formulas_mut(rule: &mut CfRule) -> Vec<&mut String> {
         CfRule::Formula { formula, .. } => vec![formula],
         CfRule::ColorScale { thresholds } => thresholds
             .iter_mut()
-            .filter_map(|threshold| threshold_formula(&mut threshold.cfvo))
+            .filter_map(|threshold| threshold.cfvo.formula_mut())
             .collect(),
         CfRule::DataBar { min, max, .. } => [min, max]
             .into_iter()
             .flatten()
-            .filter_map(threshold_formula)
+            .filter_map(Cfvo::formula_mut)
             .collect(),
         CfRule::IconSet { thresholds, .. } => thresholds
             .iter_mut()
-            .filter_map(|threshold| threshold_formula(&mut threshold.cfvo))
+            .filter_map(|threshold| threshold.cfvo.formula_mut())
             .collect(),
         CfRule::IconRating { thresholds, .. } => thresholds
             .iter_mut()
-            .filter_map(|(cfvo, _)| threshold_formula(cfvo))
+            .filter_map(|(cfvo, _)| cfvo.formula_mut())
             .collect(),
         CfRule::DuplicateValues { .. }
         | CfRule::UniqueValues { .. }

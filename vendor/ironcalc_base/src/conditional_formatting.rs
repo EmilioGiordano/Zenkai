@@ -8,9 +8,9 @@ use crate::{
     cell::CellValue,
     cf_runs::cell_with_value,
     cf_types::{
-        CfCellResult, CfDataBar, CfIcon, CfRating, CfRule, CfRuleInput, Cfvo, ColorScaleThreshold,
-        ConditionalFormatting, ConditionalFormattingView, ExtendedStyle, Icon, IconThreshold,
-        PeriodType, TextOperator, ValueOperator,
+        CfCellResult, CfDataBar, CfIcon, CfRating, CfRule, CfRuleInput, Cfvo, CfvoFormulaType,
+        ColorScaleThreshold, ConditionalFormatting, ConditionalFormattingView, ExtendedStyle, Icon,
+        IconThreshold, PeriodType, TextOperator, ValueOperator,
     },
     expressions::{
         parser::{stringify::to_english_string, Node},
@@ -464,7 +464,14 @@ impl<'a> Model<'a> {
             Cfvo::Number(number) => *number,
             Cfvo::Percent(percent) => at_percent(*percent, values)?,
             Cfvo::Percentile(percentile) => at_percentile(*percentile, values)?,
-            Cfvo::Formula(formula) => self.evaluate_formula(formula, sheet)?,
+            Cfvo::Formula(of, formula) => {
+                let result = self.evaluate_formula(formula, sheet)?;
+                match of {
+                    CfvoFormulaType::Formula | CfvoFormulaType::Number => result,
+                    CfvoFormulaType::Percent => at_percent(result, values)?,
+                    CfvoFormulaType::Percentile => at_percentile(result, values)?,
+                }
+            }
         };
         number.is_finite().then_some(number)
     }
@@ -1595,7 +1602,7 @@ impl<'a> Model<'a> {
     }
 
     fn cfvo_to_internal(&mut self, cfvo: &mut Cfvo, ctx: &CellReferenceRC) -> Result<(), String> {
-        if let Cfvo::Formula(f) = cfvo {
+        if let Some(f) = cfvo.formula_mut() {
             *f = self.user_formula_to_internal(f, ctx)?;
         }
         Ok(())
@@ -1645,7 +1652,7 @@ impl<'a> Model<'a> {
     }
 
     fn cfvo_to_display(&self, cfvo: &mut Cfvo, ctx: &CellReferenceRC) {
-        if let Cfvo::Formula(f) = cfvo {
+        if let Some(f) = cfvo.formula_mut() {
             *f = self.internal_formula_to_display(f, ctx);
         }
     }

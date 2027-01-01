@@ -2,7 +2,9 @@
 #![allow(clippy::panic)]
 
 use crate::{
-    cf_types::{CfRule, CfRuleInput, Cfvo, ColorScaleThreshold, Icon, ValueOperator},
+    cf_types::{
+        CfRule, CfRuleInput, Cfvo, CfvoFormulaType, ColorScaleThreshold, Icon, ValueOperator,
+    },
     test::user_model::util::new_empty_user_model,
     types::{Color, Dxf, Fill},
 };
@@ -1119,15 +1121,18 @@ fn insert_column_updates_formula_in_cf_formula_rule() {
 
 #[test]
 fn insert_row_updates_cfvo_formula_in_data_bar() {
-    // DataBar with Cfvo::Formula("=$A$2") should shift to Cfvo::Formula("=$A$4") when 2 rows inserted above row 2.
+    // DataBar with a formula "=$A$2" should shift to "=$A$4" when 2 rows inserted above row 2.
     let mut model = new_empty_user_model();
     model
         .add_conditional_formatting(
             0,
             "B3:B8",
             CfRuleInput::DataBar {
-                min: Some(Cfvo::Formula("=$A$2".to_string())),
-                max: Some(Cfvo::Formula("=$A$10".to_string())),
+                min: Some(Cfvo::Formula(CfvoFormulaType::Formula, "=$A$2".to_string())),
+                max: Some(Cfvo::Formula(
+                    CfvoFormulaType::Formula,
+                    "=$A$10".to_string(),
+                )),
                 positive_color: Color::Rgb("#0000FF".to_string()),
                 negative_color: Color::Rgb("#FF0000".to_string()),
                 is_gradient: true,
@@ -1140,8 +1145,20 @@ fn insert_row_updates_cfvo_formula_in_data_bar() {
     // Range shifts: B3:B8 → B5:B10
     assert_eq!(list[0].range, "B5:B10");
     if let CfRule::DataBar { min, max, .. } = &list[0].cf_rule {
-        assert_eq!(min.as_ref(), Some(&Cfvo::Formula("=$A$4".to_string())));
-        assert_eq!(max.as_ref(), Some(&Cfvo::Formula("=$A$12".to_string())));
+        assert_eq!(
+            min.as_ref(),
+            Some(&Cfvo::Formula(
+                CfvoFormulaType::Formula,
+                "=$A$4".to_string()
+            ))
+        );
+        assert_eq!(
+            max.as_ref(),
+            Some(&Cfvo::Formula(
+                CfvoFormulaType::Formula,
+                "=$A$12".to_string()
+            ))
+        );
     } else {
         panic!("Expected DataBar CF rule");
     }

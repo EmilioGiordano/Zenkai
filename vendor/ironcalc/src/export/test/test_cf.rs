@@ -7,8 +7,8 @@ use std::io::{Cursor, Read};
 
 use ironcalc_base::{
     cf_types::{
-        icon_set_icons, CfRule, CfRuleInput, Cfvo, ColorScaleThreshold, Icon, IconThreshold,
-        PeriodType, TextOperator, ValueOperator,
+        icon_set_icons, CfRule, CfRuleInput, Cfvo, CfvoFormulaType, ColorScaleThreshold, Icon,
+        IconThreshold, PeriodType, TextOperator, ValueOperator,
     },
     types::{Color, Dxf, DxfFont, Fill},
     Model,
@@ -1202,7 +1202,7 @@ fn rule_formulas_are_saved_with_the_prefixes_excel_expects() {
 
 #[test]
 fn threshold_formulas_are_saved_with_the_prefixes_excel_expects() {
-    let formula = |text: &str| Cfvo::Formula(text.to_string());
+    let formula = |text: &str| Cfvo::Formula(CfvoFormulaType::Formula, text.to_string());
     let scale = CfRuleInput::ColorScale {
         thresholds: vec![
             ColorScaleThreshold {
