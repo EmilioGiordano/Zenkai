@@ -464,6 +464,7 @@ fn cells_cut_or_copied_onto_the_headers_name_their_columns(cx: &mut TestAppConte
         ("J5", "t"),
         ("K5", "t"),
         ("H6", "3"),
+        ("H7", "0"),
     ] {
         app.select(cell);
         app.commit_to_selection(input);
