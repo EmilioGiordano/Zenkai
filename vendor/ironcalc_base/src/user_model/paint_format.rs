@@ -731,7 +731,14 @@ impl UserModel<'_> {
                 plan.cell(ws, row, column, desired, inherited)?;
             }
         }
-        self.apply_plan(target.clone(), plan)
+        let painted = Area {
+            sheet: target.sheet,
+            row: target.row,
+            column: target.column,
+            width: target.width,
+            height: target.height,
+        };
+        self.apply_plan(painted, plan)
     }
 
     fn apply_plan(
