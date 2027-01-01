@@ -790,10 +790,10 @@ mod tests {
     #[test]
     #[ignore = "run on its own by the test below"]
     fn a_formula_of_brackets_alone() {
-        let pairs = (zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS - 2) / 2;
-        let open = "(".repeat(pairs);
-        for (close, shown) in [(")".repeat(pairs), Some("1")), (String::new(), None)] {
-            let formula = format!("={open}1{close}");
+        let room = zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS - 2;
+        let closed = format!("={}1{}", "(".repeat(room / 2), ")".repeat(room / 2));
+        let unclosed = format!("={}1", "(".repeat(room));
+        for (formula, shown) in [(closed, Some("1")), (unclosed, None)] {
             let text = run_with_engine_stack(move || {
                 let mut book = crate::Workbook::new_empty()?;
                 book.model
