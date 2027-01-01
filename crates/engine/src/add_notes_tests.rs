@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
@@ -490,11 +490,14 @@ fn write_custom_sheet_fixture(
                 &format!("{extra_rels}</Relationships>"),
                 1,
             ),
-            None => format!(concat!(
-                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
-                "{extra_rels}</Relationships>",
-            )),
+            None => format!(
+                concat!(
+                    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+                    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+                    "{}</Relationships>",
+                ),
+                extra_rels
+            ),
         };
         out.start_file("xl/worksheets/_rels/sheet1.xml.rels", options)
             .unwrap();
@@ -863,12 +866,15 @@ fn save_existing_comments_and_vml_keeps_neighbours_byte_for_byte() {
         r#"<comment ref="A1" authorId="0" shapeId="0" xr:uid="{AA}">"#,
         r#"<text><r><rPr><b/></rPr><t>kept neighbour</t></r></text></comment>"#,
     );
-    let comments = format!(concat!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-        r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" "#,
-        r#"xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision">"#,
-        r#"<authors><author>Alice</author></authors><commentList>{neighbour}</commentList></comments>"#,
-    ));
+    let comments = format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" "#,
+            r#"xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision">"#,
+            r#"<authors><author>Alice</author></authors><commentList>{}</commentList></comments>"#,
+        ),
+        neighbour
+    );
     write_fixture(
         &path,
         &Fixture {
@@ -1566,17 +1572,17 @@ fn prop_op() -> impl Strategy<Value = Op> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ModelState {
-    notes: BTreeMap<CellPos, (Option<String>, String)>,
-    cells: BTreeMap<CellPos, i32>,
+    notes: HashMap<CellPos, (Option<String>, String)>,
+    cells: HashMap<CellPos, i32>,
 }
 
 impl ModelState {
     fn new(seed: bool) -> ModelState {
-        let mut notes = BTreeMap::new();
+        let mut notes = HashMap::new();
         if seed {
             notes.insert(at("A1"), (Some("Alice".to_string()), "seed".to_string()));
         }
-        let cells = BTreeMap::from([
+        let cells = HashMap::from([
             (pos(0, 0), 30),
             (pos(1, 0), 10),
             (pos(2, 0), 20),
@@ -1586,17 +1592,20 @@ impl ModelState {
     }
 
     fn summary(&self) -> Vec<(CellPos, Option<String>, String)> {
-        self.notes
+        let mut notes: Vec<_> = self
+            .notes
             .iter()
             .map(|(pos, (author, text))| (*pos, author.clone(), text.clone()))
-            .collect()
+            .collect();
+        notes.sort_by_key(|(pos, _, _)| (pos.row, pos.col));
+        notes
     }
 }
 
 fn shift_map<V>(
-    map: BTreeMap<CellPos, V>,
+    map: HashMap<CellPos, V>,
     move_pos: impl Fn(CellPos) -> Option<CellPos>,
-) -> BTreeMap<CellPos, V> {
+) -> HashMap<CellPos, V> {
     map.into_iter()
         .filter_map(|(p, v)| Some((move_pos(p)?, v)))
         .collect()
@@ -1706,13 +1715,14 @@ proptest! {
                 Op::Delete { r1, c1, r2, c2 } => {
                     let area = zenkai_types::Range::new(pos(r1, c1), pos(r2, c2));
                     let outcome = book.delete_notes(SHEET, &[area]).unwrap();
-                    let expected: Vec<CellPos> = model
+                    let mut expected: Vec<CellPos> = model
                         .notes
                         .keys()
                         .copied()
                         .filter(|p| area.contains(*p))
                         .collect();
-                    prop_assert_eq!(outcome.deleted, expected);
+                    expected.sort_by_key(|p| (p.row, p.col));
+                    prop_assert_eq!(&outcome.deleted, &expected);
                     if !expected.is_empty() {
                         undo_stack.push(model.clone());
                         redo_stack.clear();
