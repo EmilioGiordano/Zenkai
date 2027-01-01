@@ -112,7 +112,7 @@ proptest! {
             Command::Sort => case,
             // A filter is an edit too, so this is after it.
             Command::OfFilter => {
-                book.toggle_auto_filter(DATA, case.range()).unwrap();
+                book.toggle_auto_filter(DATA, case.asked()).unwrap();
                 case.of_filter()
             }
         };

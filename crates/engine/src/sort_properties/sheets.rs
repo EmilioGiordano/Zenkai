@@ -30,6 +30,14 @@ enum Place {
     Bottom,
 }
 
+// Where the range asked for ends, with nothing but formats, notes and sizes of rows below the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reach {
+    Table,
+    Past(u32),
+    LastRow,
+}
+
 #[derive(Clone, Debug)]
 enum Content {
     Blank,
@@ -87,6 +95,9 @@ pub(super) struct Case {
     rows: Vec<RowCase>,
     above: u32,
     below: u32,
+    reach: Reach,
+    // The last rows of the table, without contents.
+    blank: u32,
     first: u16,
     last: u16,
     pub(super) key: u16,
@@ -144,6 +155,26 @@ fn row() -> impl Strategy<Value = RowCase> {
         })
 }
 
+fn reach() -> impl Strategy<Value = Reach> {
+    prop_oneof![
+        2 => (1..1500u32).prop_map(Reach::Past),
+        1 => Just(Reach::LastRow),
+    ]
+}
+
+// Sorted over a range that ends past the table.
+pub(super) fn case_past_the_table() -> impl Strategy<Value = Case> {
+    (case(), reach(), 0..4u32).prop_map(|(case, reach, blank)| {
+        Case {
+            reach,
+            blank,
+            below: 0,
+            ..case
+        }
+        .with_few_long_filters()
+    })
+}
+
 pub(super) fn case() -> impl Strategy<Value = Case> {
     let place = prop_oneof![
         3 => Just(Place::Top),
@@ -162,10 +193,14 @@ pub(super) fn case() -> impl Strategy<Value = Case> {
             6 => prop::sample::select(vec!["pear", "fig", "1", "2", "0"]).prop_map(Some),
         ],
     );
+    let reach = prop_oneof![
+        6 => (Just(Reach::Table), Just(0), 0..3u32),
+        4 => (reach(), 0..4u32, Just(0)),
+    ];
     let layout = (
         place,
         0..3u32,
-        0..3u32,
+        reach,
         columns,
         prop::option::weighted(0.4, filter),
         prop::option::weighted(0.2, (0..COLUMNS, 0..ROW_FORMATS)),
@@ -179,7 +214,8 @@ pub(super) fn case() -> impl Strategy<Value = Case> {
     let around = (on_the_rows(), over_the_cells());
     (prop::collection::vec(row(), 8..32), layout, asked, around).prop_map(
         |(rows, layout, (descending, header, command, reopened), around)| {
-            let (place, above, below, (first, last, key), filter, column_format) = layout;
+            let (place, above, reach, (first, last, key), filter, column_format) = layout;
+            let (reach, blank, below) = reach;
             let (on_the_rows, mut over_the_cells) = around;
             if matches!(place, Place::Bottom) {
                 // Seconds for each sheet, as they are read down to its last row.
@@ -191,6 +227,8 @@ pub(super) fn case() -> impl Strategy<Value = Case> {
                 rows,
                 above,
                 below,
+                reach,
+                blank,
                 first,
                 last,
                 key,
@@ -207,6 +245,7 @@ pub(super) fn case() -> impl Strategy<Value = Case> {
                 over_the_cells,
                 reopened,
             }
+            .with_few_long_filters()
         },
     )
 }
@@ -240,6 +279,15 @@ fn title_format() -> Format {
 }
 
 impl Case {
+    // A filter down to the last row is read row by row, which takes seconds.
+    fn with_few_long_filters(mut self) -> Case {
+        let long = self.filter.is_some() && self.reach == Reach::LastRow;
+        if long && !matches!(self.place, Place::Top) {
+            self.reach = Reach::Past(1_500);
+        }
+        self
+    }
+
     fn first_row(&self) -> u32 {
         match self.place {
             Place::Top => 0,
@@ -248,7 +296,7 @@ impl Case {
         }
     }
 
-    // Of the sort; the filter has the same.
+    // Of the cells that a sort may move.
     pub(super) fn range(&self) -> Range {
         let first = self.first_row();
         let last = first + u32::try_from(self.rows.len()).unwrap() - 1;
@@ -258,7 +306,26 @@ impl Case {
         )
     }
 
-    // Its rows and columns, as the model numbers them.
+    // Given to the sort and to the filter.
+    pub(super) fn asked(&self) -> Range {
+        let Range { start, end } = self.range();
+        let last = match self.reach {
+            Reach::Table => end.row.get(),
+            Reach::Past(rows) => (end.row.get() + rows).min(MAX_ROWS - 1),
+            Reach::LastRow => MAX_ROWS - 1,
+        };
+        Range::new(start, pos(last, self.last))
+    }
+
+    // The same sort, over the range as someone would write it.
+    pub(super) fn written_out(&self) -> Case {
+        Case {
+            reach: Reach::Table,
+            ..self.clone()
+        }
+    }
+
+    // The rows and columns of `range`, as the model numbers them.
     pub(super) fn lines(&self) -> (RangeInclusive<i32>, RangeInclusive<i32>) {
         let Range { start, end } = self.range();
         (
@@ -274,6 +341,11 @@ impl Case {
             None => (Content::Blank, None),
         };
         let format = format.map(cell_format);
+        let content = if index + self.blank as usize >= self.rows.len() {
+            Content::Blank
+        } else {
+            content
+        };
         let in_range = (self.first..=self.last).contains(&column);
         if index != self.above as usize || !in_range {
             return (content, format);
@@ -321,7 +393,7 @@ impl Case {
     pub(super) fn sort(&self, book: &mut Workbook) -> Result<(), EngineError> {
         let key = pos(0, self.key).col;
         match self.command {
-            Command::Sort => book.sort(DATA, self.range(), key, self.descending),
+            Command::Sort => book.sort(DATA, self.asked(), key, self.descending),
             Command::OfFilter => book.sort_filter(DATA, key, self.descending),
         }
     }

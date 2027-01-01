@@ -17,6 +17,7 @@ impl Case {
                 .get_or_insert_with(|| vec![(Content::Blank, None); usize::from(COLUMNS)]);
             cells[usize::from(self.last)] = (Content::Number(1000.0 + f64::from(index)), None);
         }
+        self.blank = 0;
         self.key = self.key.min(self.last - 1);
         self.header = Header::Nothing;
         self
@@ -82,6 +83,14 @@ impl Case {
         Case {
             key,
             ..self.clone()
+        }
+    }
+
+    // The same sort from its range, which a filter is over if it has one.
+    pub(in crate::sort_properties) fn asked_from_its_range(self) -> Case {
+        Case {
+            command: Command::Sort,
+            ..self
         }
     }
 
