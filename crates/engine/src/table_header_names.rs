@@ -324,10 +324,16 @@ fn names_with(
     for &column in blank.iter().chain(texts.iter().map(|(column, _)| column)) {
         names[column].clear();
     }
+    // Excel names the blank ones last: a text keeps the name one of them would take.
     let kept: Vec<String> = names
         .iter()
         .filter(|name| !name.is_empty())
         .cloned()
+        .chain(
+            texts
+                .iter()
+                .map(|(_, text)| cut(text, MAX_NAME_UNITS).to_string()),
+        )
         .collect();
     let count = u32::try_from(blank.len()).unwrap_or(u32::MAX);
     for (&column, name) in blank.iter().zip(new_names(&kept, count, language)) {
@@ -533,6 +539,13 @@ mod tests {
         assert_eq!(named(&[0]), ["Column2", "Column1", "B", "Column3"]);
         assert_eq!(named(&[0, 2]), ["Column2", "Column1", "Column4", "Column3"]);
         assert_eq!(named(&[1]), columns);
+        let with_text = names_with(
+            &columns,
+            &[0],
+            &[(2, "column2".to_string())],
+            Language::English,
+        );
+        assert_eq!(with_text, ["Column4", "Column1", "column2", "Column3"]);
         let spanish = names_with(&columns, &[2], &[], Language::Spanish);
         assert_eq!(spanish, ["A", "Column1", "Columna1", "Column3"]);
     }

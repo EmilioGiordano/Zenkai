@@ -760,6 +760,21 @@ fn a_header_cut_away_gets_a_name_of_its_own() {
     }
 }
 
+// Measured in Excel.
+#[test]
+fn a_header_called_as_a_blank_one_keeps_its_name_where_it_is_cut_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_input(DATA, at("A1"), "Column1").unwrap();
+    let cut = book.copy(DATA, range("A1")).unwrap();
+    book.paste(DATA, at("B1"), &cut, true).unwrap();
+    assert_reads(&book, "Column1", "[Column1]");
+    assert_eq!(book.cell(DATA, at("A1")).text, "Column2");
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Column2", "Column1", "Twice"]);
+}
+
 #[test]
 fn headers_cut_onto_their_neighbours_give_each_column_the_next_name() {
     let dir = tempfile::tempdir().unwrap();
