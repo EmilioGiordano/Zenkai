@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use ironcalc::export::escape_xml;
@@ -41,8 +41,8 @@ pub(crate) fn empty_comments_bytes() -> Vec<u8> {
     EMPTY_COMMENTS_XML.as_bytes().to_vec()
 }
 
-pub(crate) fn empty_vml_bytes() -> Vec<u8> {
-    EMPTY_VML_XML.as_bytes().to_vec()
+pub(crate) fn empty_vml_bytes(block: u32) -> Vec<u8> {
+    with_shape_block(EMPTY_VML_XML, block).into_bytes()
 }
 
 pub(crate) fn normalize_author(author: Option<&str>) -> Option<Arc<str>> {
@@ -308,18 +308,38 @@ fn ns_binding(root: Node, uri: &str, fallback: &str) -> (String, Option<String>)
 }
 
 // Excel gives the shapes of each drawing of a workbook their own block of 1024 ids, which the
-// drawing names. Its part number tells the one of a new drawing apart from the others.
+// drawing names.
 const SHAPE_IDS_IN_A_BLOCK: u32 = 1024;
 const LAST_BLOCK: u32 = 1 << 20;
 
-pub(crate) fn with_shape_ids_of(vml: &str, drawing_part: &str) -> String {
-    let stem = drawing_part.strip_suffix(".vml").unwrap_or(drawing_part);
-    let digits = stem.trim_start_matches(|c: char| !c.is_ascii_digit());
-    let block = digits
-        .parse::<u32>()
-        .ok()
-        .filter(|block| (1..=LAST_BLOCK).contains(block))
-        .unwrap_or(1);
+#[derive(Default)]
+pub(crate) struct ShapeBlocks(BTreeSet<u32>);
+
+impl ShapeBlocks {
+    // Read as text, as the drawings of other programs are not always well-formed XML.
+    pub(crate) fn take_those_of(&mut self, vml: &str) {
+        for map in vml.split("idmap").skip(1) {
+            let tag = map.split('>').next().unwrap_or_default();
+            let Some(value) = tag.split("data=").nth(1) else {
+                continue;
+            };
+            let list = value.trim_start_matches(['"', '\'']);
+            let list = list.split(['"', '\'']).next().unwrap_or_default();
+            self.0
+                .extend(list.split(',').filter_map(|n| n.trim().parse::<u32>().ok()));
+        }
+    }
+
+    pub(crate) fn take_free(&mut self) -> u32 {
+        let free = (1..=LAST_BLOCK)
+            .find(|block| !self.0.contains(block))
+            .unwrap_or(1);
+        self.0.insert(free);
+        free
+    }
+}
+
+pub(crate) fn with_shape_block(vml: &str, block: u32) -> String {
     vml.replacen(r#"data="1""#, &format!(r#"data="{block}""#), 1)
 }
 

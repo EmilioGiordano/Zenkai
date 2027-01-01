@@ -28,6 +28,7 @@ use crate::external_links::NamedLinks;
 use crate::file::{Unsupported, create_temp, remove_temp, replace_with};
 use crate::fingerprint::{BookPrint, SheetPrint, book_print, filter_areas, name_formulas};
 use crate::held::Held;
+use crate::new_notes::ShapeBlocks;
 use crate::preflight::run_with_engine_stack;
 use crate::replaced_errors::{ReplacedErrors, StoredErrors};
 use crate::save_parts::{Packing, PartWriter};
@@ -422,6 +423,12 @@ fn package_plan(
     let mut allocated: Vec<Option<AllocatedNotes>> = vec![None; sheets.len()];
     let mut added_types: Vec<(String, String)> = Vec::new();
     let mut note_parts: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut blocks = ShapeBlocks::default();
+    for settings in sheets.iter().filter_map(|job| job.settings.as_ref()) {
+        if let Some(notes) = settings.elements.notes() {
+            notes.take_read_blocks(&mut blocks);
+        }
+    }
     for (index, job) in sheets.iter_mut().enumerate() {
         let Some(notes) = job
             .settings
@@ -441,13 +448,15 @@ fn package_plan(
             .elements
             .with_legacy_drawing(&drawing_rel_id);
         note_parts.push((relationships_part(&job.part), rels_xml.into_bytes()));
-        note_parts.extend(notes.parts_as(&comments_part, &drawing_part)?);
+        let shape_block = blocks.take_free();
+        note_parts.extend(notes.parts_as(&comments_part, &drawing_part, shape_block)?);
         added_types.push((comments_part.clone(), drawing_part.clone()));
         allocated[index] = Some(AllocatedNotes {
             comments: comments_part,
             drawing: drawing_part,
             drawing_rel_id,
             comments_rel_id,
+            shape_block,
             storage: notes.storage(),
         });
     }

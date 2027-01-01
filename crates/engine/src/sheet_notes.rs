@@ -23,8 +23,8 @@ use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts, decoded_xlsx_chars};
 use crate::error::EngineError;
 use crate::kept_beside::Weight;
 use crate::new_notes::{
-    CreatedNote, empty_comments_text, empty_vml_text, normalize_new_note, splice_added_comments,
-    splice_added_shapes, vml_has_relationships, with_shape_ids_of,
+    CreatedNote, ShapeBlocks, empty_comments_text, empty_vml_text, normalize_new_note,
+    splice_added_comments, splice_added_shapes, vml_has_relationships, with_shape_block,
 };
 use crate::note_drawing::{Replaced, is, only_child, shapes};
 use crate::row_moves::RowMoves;
@@ -484,21 +484,30 @@ impl Notes {
     // it, lowercase. Only fails on parts that no longer read as they did when the workbook
     // was opened.
     pub(crate) fn parts(&self) -> Result<Vec<(String, Vec<u8>)>, EngineError> {
-        self.render_parts(&self.comments.name, &self.drawing.name)
+        self.render_parts(&self.comments.name, &self.drawing.name, None)
     }
 
     pub(crate) fn parts_as(
         &self,
         comments_name: &str,
         drawing_name: &str,
+        shape_block: u32,
     ) -> Result<Vec<(String, Vec<u8>)>, EngineError> {
-        self.render_parts(comments_name, drawing_name)
+        self.render_parts(comments_name, drawing_name, Some(shape_block))
+    }
+
+    // Those read keep the blocks of their drawing wherever they are written.
+    pub(crate) fn take_read_blocks(&self, blocks: &mut ShapeBlocks) {
+        if !self.is_new() {
+            blocks.take_those_of(&self.drawing.text);
+        }
     }
 
     fn render_parts(
         &self,
         comments_name: &str,
         drawing_name: &str,
+        new_shape_block: Option<u32>,
     ) -> Result<Vec<(String, Vec<u8>)>, EngineError> {
         let changed = || rejected("a notes part no longer reads as it did");
         let mut read_notes = Vec::new();
@@ -584,8 +593,8 @@ impl Notes {
             .collect::<Option<Vec<_>>>()
             .ok_or_else(changed)?;
         let mut drawing_xml = spliced(&self.drawing.text, edits.concat());
-        if self.is_new() {
-            drawing_xml = with_shape_ids_of(&drawing_xml, drawing_name);
+        if let Some(block) = new_shape_block.filter(|_| self.is_new()) {
+            drawing_xml = with_shape_block(&drawing_xml, block);
         }
         if !created_notes.is_empty() {
             drawing_xml = splice_added_shapes(&drawing_xml, &created_notes).ok_or_else(changed)?;

@@ -170,6 +170,7 @@ pub(crate) struct AllocatedNotes {
     pub(crate) drawing: String,
     pub(crate) drawing_rel_id: String,
     pub(crate) comments_rel_id: String,
+    pub(crate) shape_block: u32,
     // Of the notes they hold: an undo takes away those created, never those read.
     pub(crate) storage: NotesStorage,
 }

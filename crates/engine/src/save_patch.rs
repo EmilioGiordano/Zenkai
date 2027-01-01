@@ -25,7 +25,7 @@ use crate::external_links::NamedLinks;
 use crate::file::Unsupported;
 use crate::fingerprint::{BookPrint, DynamicArrays, SheetPrint, filter_areas, name_formulas};
 use crate::held::Held;
-use crate::new_notes::{empty_comments_bytes, empty_vml_bytes};
+use crate::new_notes::{ShapeBlocks, empty_comments_bytes, empty_vml_bytes};
 use crate::save::{
     Asked, History, ModelData, SHEET_BUFFER_BYTES, SaveTarget, SheetJob, rejected, sheet_job,
     write_sheet,
@@ -667,12 +667,16 @@ pub(crate) fn patch_plan(
                     }
                     match sheet_notes.as_ref().filter(|notes| !notes.is_empty()) {
                         Some(sheet_notes) => {
-                            note_parts
-                                .extend(sheet_notes.parts_as(&alloc.comments, &alloc.drawing)?);
+                            note_parts.extend(sheet_notes.parts_as(
+                                &alloc.comments,
+                                &alloc.drawing,
+                                alloc.shape_block,
+                            )?);
                         }
                         None => {
                             note_parts.push((alloc.comments.clone(), empty_comments_bytes()));
-                            note_parts.push((alloc.drawing.clone(), empty_vml_bytes()));
+                            note_parts
+                                .push((alloc.drawing.clone(), empty_vml_bytes(alloc.shape_block)));
                         }
                     }
                 }
@@ -1656,6 +1660,21 @@ pub(crate) fn write_patch<W: Write + Seek>(
         let mut added_types = Vec::with_capacity(plan.new_notes.len());
         for (sheet_part, sheet_notes) in plan.new_notes {
             let (comments_part, drawing_part) = allocate_note_parts(&mut taken);
+        let mut blocks = ShapeBlocks::default();
+        for (_, sheet_notes) in &plan.new_notes {
+            sheet_notes.take_read_blocks(&mut blocks);
+        }
+        let drawings = names
+            .iter()
+            .filter(|name| name.to_ascii_lowercase().ends_with(".vml"));
+        for name in drawings {
+            match base.text_of(name, &rewritten) {
+                Ok((_, vml)) => blocks.take_those_of(&vml),
+                Err(error) => {
+                    tracing::debug!(%error, %name, "the shape ids of a drawing are not known");
+                }
+            }
+        }
             let rels_name = base
                 .entry_name(&relationships_part(&sheet_part))
                 .map_err(read_failed)?;
@@ -1695,7 +1714,8 @@ pub(crate) fn write_patch<W: Write + Seek>(
                 .get_or_insert_with(SheetSettings::default)
                 .elements
                 .with_legacy_drawing(&drawing_rel_id);
-            new_parts.extend(sheet_notes.parts_as(&comments_part, &drawing_part)?);
+            let shape_block = blocks.take_free();
+            new_parts.extend(sheet_notes.parts_as(&comments_part, &drawing_part, shape_block)?);
             added_types.push((comments_part.clone(), drawing_part.clone()));
             refused.allocated_notes.push((
                 sheet_part,
@@ -1707,6 +1727,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
                     storage: sheet_notes.storage(),
                 },
             ));
+                    shape_block,
         }
         let (types_name, types_xml) = base
             .text_of(CONTENT_TYPES_PART, &rewritten)
