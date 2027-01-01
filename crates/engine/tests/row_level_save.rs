@@ -15,6 +15,8 @@ use zenkai_engine::{
 };
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
 
+mod support;
+
 const ROWS: u32 = 200;
 const COLUMNS: i64 = 5;
 const ROWS_PART: &str = "xl/worksheets/sheet1.xml";
@@ -529,12 +531,11 @@ fn a_formula_in_a_table_header_is_written_whole_and_a_cell_below_the_table_row_b
     assert!(has_part(&document, TABLE_PART));
 
     let second_base = copy_of(&document);
-    book.set_input(SheetId(0), pos(0, 0), "=\"Renamed\"")
-        .unwrap();
+    support::lose_header(&mut book, SheetId(0), pos(0, 0));
     save(&book, &document);
     assert!(copied_rows(&second_base, &document).is_empty());
     let reopened = open_xlsx(&document).unwrap().workbook;
-    assert_eq!(reopened.input(SheetId(0), pos(0, 0)), "=\"Renamed\"");
+    assert_eq!(reopened.input(SheetId(0), pos(0, 0)), "=1/0");
     assert_eq!(reopened.input(SheetId(0), pos(149, 1)), "1000");
     // The stale table part stays in the file but nothing points at it, so Excel never
     // checks its columns against the header, which is a formula now.

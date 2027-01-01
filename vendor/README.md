@@ -567,6 +567,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formula (`src/line_edit/renamed_columns.rs`, `src/line_edit/lost_columns.rs`) (#1075). Needs
   the structured references patch above. Tests: `src/line_edit/renamed_columns.rs` and
   `crates/engine/tests/renamed_table_headers.rs`.
+- In the formulas kept as text, `Sales[@x]` also names the column called `@x`, as Excel writes it in
+  a file, when a column is renamed or deleted (`src/line_edit/renamed_columns.rs`,
+  `src/line_edit/lost_columns.rs`). Needs the patch above. Test:
+  `a_name_with_an_at_sign_is_told_from_the_row_of_the_formula`.
 - Table names, column names and the special items of a structured reference match ignoring
   case, as in Excel, and the reference keeps the table's and column's own case
   (`src/expressions/parser/mod.rs`, `src/expressions/lexer/structured_references.rs`)

@@ -6,8 +6,9 @@
 use std::collections::HashMap;
 
 use ironcalc::base::ColumnRenames;
-use ironcalc::base::types::Cell;
+use ironcalc::base::types::{Cell, FormulaValue};
 use zenkai_types::{CellPos, Language, Range, SheetId};
+use zenkai_xlsx_reader::decode_xlsx_escapes;
 
 use crate::error::EngineError;
 use crate::table_columns::{new_names, with_column_formulas};
@@ -64,6 +65,25 @@ impl Workbook {
             }
             Ok(edited)
         })
+    }
+
+    // As Excel does with a formula typed over the header of a table.
+    pub(crate) fn formula_typed_over_header(
+        &mut self,
+        sheet: SheetId,
+        pos: CellPos,
+    ) -> Result<(), EngineError> {
+        let worksheet = self.model.get_model().workbook.worksheet(sheet.0);
+        let holds_formula = worksheet.is_ok_and(|worksheet| {
+            matches!(
+                worksheet.cell(row_i32(pos.row), col_i32(pos.col)),
+                Some(Cell::CellFormula { .. } | Cell::ArrayFormula(_))
+            )
+        });
+        if !holds_formula || self.headers_in(sheet, &[Range::single(pos)]).is_empty() {
+            return Ok(());
+        }
+        self.enter_in_cell(sheet, pos, "'0")
     }
 
     // The tables with headers in `areas`. One that an area covers whole is left out: Excel drops
@@ -143,7 +163,12 @@ impl Workbook {
         let worksheet = self.model.get_model().workbook.worksheet(sheet.0).ok()?;
         let text = match worksheet.cell(row_i32(pos.row), col_i32(pos.col))? {
             Cell::SharedString { .. } => self.cell_text(sheet, pos),
-            Cell::NumberCell { .. } | Cell::BooleanCell { .. } => self.shown_text(sheet, pos),
+            Cell::NumberCell { .. }
+            | Cell::BooleanCell { .. }
+            | Cell::CellFormula {
+                v: FormulaValue::Number(_) | FormulaValue::Boolean(_) | FormulaValue::Text(_),
+                ..
+            } => self.shown_text(sheet, pos),
             _ => None,
         }?;
         can_be_a_name(&text).then_some(text)
@@ -157,19 +182,12 @@ impl Workbook {
         names: &[String],
         written: &[usize],
     ) -> Result<(), EngineError> {
-        // `[@x]` in a formula is also the cell of column x in the same row, and how Excel writes
-        // a name with that sign is not known yet.
-        if header
-            .columns
-            .iter()
-            .chain(names)
-            .any(|name| name.contains('@'))
-        {
-            return Ok(());
-        }
         let renamed: Vec<usize> = (0..names.len())
             .filter(|&column| names[column] != header.columns[column])
             .collect();
+        if !renamed.is_empty() && may_be_confused(&header.columns) {
+            return Ok(());
+        }
         // Another header that lost its name already keeps the table out of the save.
         let others_hold = renamed.iter().all(|&column| {
             written.contains(&column)
@@ -215,20 +233,12 @@ impl Workbook {
     }
 }
 
-// A table part writes control characters as `_x000a_`, which is not done yet, nor is escaping
-// the text that looks like one.
+// How Excel writes the other control characters in the formulas is not known.
 fn can_be_a_name(text: &str) -> bool {
-    let looks_escaped = || {
-        text.match_indices("_x").any(|(at, _)| {
-            let code = &text.as_bytes()[at + 2..];
-            code.len() > 4 && code[..4].iter().all(u8::is_ascii_hexdigit) && code[4] == b'_'
-        })
-    };
     !text.is_empty()
-        && !text
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{FFFE}' | '\u{FFFF}'))
-        && !looks_escaped()
+        && !text.chars().any(|c| {
+            c.is_control() && !matches!(c, '\n' | '\t') || matches!(c, '\u{FFFE}' | '\u{FFFF}')
+        })
 }
 
 // The names of the columns once `texts` are the headers of theirs, in order, and those at `blank`
@@ -312,8 +322,9 @@ pub(crate) fn with_columns_renamed(
         false => None,
     };
     let xml = named.as_deref().unwrap_or(&table.xml);
+    let in_part = renames.written_as(escaped_in_formula);
     let followed = with_column_formulas(xml, |_, formula| {
-        renames.in_formula(formula, Some(&table.name))
+        in_part.in_formula(formula, Some(&table.name))
     });
     let xml = followed.or(named)?;
     let columns = table.columns.iter().map(|column| {
@@ -324,6 +335,61 @@ pub(crate) fn with_columns_renamed(
         columns: columns.collect(),
         ..table.with_xml(xml)
     })
+}
+
+// Whether a formula kept as text may read one of the columns where it names another: `[@x]` is the
+// row of the formula in the column `x`, or the column `@x`, and a name can spell the escape of one.
+fn may_be_confused(columns: &[String]) -> bool {
+    let mut places: HashMap<String, usize> = HashMap::new();
+    (0..).zip(columns).any(|(at, name)| {
+        [name.clone(), decode_xlsx_escapes(name).into_owned()]
+            .iter()
+            .any(|name| {
+                let plain = name.trim_start_matches('@').to_lowercase();
+                *places.entry(plain).or_insert(at) != at
+            })
+    })
+}
+
+// A name in a formula as a file holds it: a line break stays as it is.
+fn escaped_in_formula(text: &str) -> String {
+    escaped(text, |c| match c {
+        '_' => Some("_x005F_"),
+        '\r' => Some("_x000D_"),
+        _ => None,
+    })
+}
+
+// The name of a column as its table part holds it, where Excel writes the digits in lowercase.
+fn escaped_in_name(name: &str) -> String {
+    escaped(name, |c| match c {
+        '_' => Some("_x005f_"),
+        '\r' => Some("_x000d_"),
+        '\n' => Some("_x000a_"),
+        '\t' => Some("_x0009_"),
+        _ => None,
+    })
+}
+
+// An underscore is escaped only where it starts what reads as an escape.
+fn escaped(text: &str, escape: impl Fn(char) -> Option<&'static str>) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        match escape(c) {
+            Some(written) if c != '_' || starts_escape(&text.as_bytes()[at..]) => {
+                out.push_str(written);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn starts_escape(bytes: &[u8]) -> bool {
+    bytes.len() >= 7
+        && bytes.starts_with(b"_x")
+        && bytes[2..6].iter().all(u8::is_ascii_hexdigit)
+        && bytes[6] == b'_'
 }
 
 // `None` for a table whose columns something else describes too: a query or an XML map.
@@ -339,7 +405,7 @@ fn column_names_edited(xml: &str, renames: &ColumnRenames) -> Option<String> {
     let mut edits = Vec::new();
     for column in list.children().filter(|node| is_main(*node, "tableColumn")) {
         if let Some(new) = renames.new_name(&column_name(column)?) {
-            let name = escape_xml_text(new)
+            let name = escape_xml_text(&escaped_in_name(new))
                 .replace('"', "&quot;")
                 .replace('\'', "&apos;");
             edits.push((find_attribute_value_range(xml, column, "name")?, name));
@@ -352,7 +418,11 @@ fn column_names_edited(xml: &str, renames: &ColumnRenames) -> Option<String> {
 mod tests {
     use zenkai_types::Language;
 
-    use super::{can_be_a_name, cut, names_with};
+    use zenkai_xlsx_reader::decode_xlsx_escapes;
+
+    use super::{
+        can_be_a_name, cut, escaped_in_formula, escaped_in_name, may_be_confused, names_with,
+    };
 
     fn named(columns: &[&str], at: usize, typed: &str) -> Vec<String> {
         pasted(columns, &[(at, typed)])
@@ -412,11 +482,57 @@ mod tests {
 
     #[test]
     fn a_name_the_part_cannot_hold_yet_is_told_apart() {
-        for text in ["", "a\nb", "a\tb", "_x000a_", "a\u{FFFF}"] {
+        for text in ["", "a\rb", "a\u{1}b", "a\u{FFFF}"] {
             assert!(!can_be_a_name(text), "{text:?}");
         }
-        for text in ["_x000_", "_xyzwv_", "ñ_xá", "a b"] {
+        for text in ["a\nb", "a\tb", "_x000a_", "@x", "a b"] {
             assert!(can_be_a_name(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn columns_a_formula_may_take_for_each_other_are_told() {
+        let confused = |columns: &[&str]| {
+            may_be_confused(
+                &columns
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        for columns in [
+            ["x", "@X"],
+            ["@x", "@@x"],
+            ["a\nb", "a_x000a_b"],
+            ["a_x000a_b", "a_x005F_x000a_b"],
+        ] {
+            assert!(confused(&columns), "{columns:?}");
+        }
+        for columns in [["x", "y"], ["@x", "a@b"], ["a@b", "ab"]] {
+            assert!(!confused(&columns), "{columns:?}");
+        }
+    }
+
+    #[test]
+    fn only_what_reads_as_an_escape_gets_one() {
+        for (text, in_name, in_formula) in [
+            ("a\nb\tc", "a_x000a_b_x0009_c", "a\nb\tc"),
+            ("_x000a_", "_x005f_x000a_", "_x005F_x000a_"),
+            (
+                "__x0041_x0042_",
+                "__x005f_x0041_x005f_x0042_",
+                "__x005F_x0041_x005F_x0042_",
+            ),
+            (
+                "_x000_ _xyzwv_ \u{F1}_x\u{E1}",
+                "_x000_ _xyzwv_ \u{F1}_x\u{E1}",
+                "_x000_ _xyzwv_ \u{F1}_x\u{E1}",
+            ),
+        ] {
+            assert_eq!(escaped_in_name(text), in_name);
+            assert_eq!(escaped_in_formula(text), in_formula);
+            assert_eq!(decode_xlsx_escapes(in_name), text);
+            assert_eq!(decode_xlsx_escapes(in_formula), text);
         }
     }
 }
