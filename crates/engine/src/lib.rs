@@ -104,6 +104,9 @@ mod sort_range;
 #[cfg(test)]
 mod spare_room_tests;
 mod stale_temps;
+mod stopped_edit;
+#[cfg(test)]
+mod stopped_edit_tests;
 mod stored_rows;
 mod streamed_write;
 mod style_growth;
@@ -166,6 +169,8 @@ pub use file::{
 pub use fill::{FillDirection, FillMode, FillOutlook, FilledDown};
 pub use goal_seek::{GoalCell, GoalSeek, GoalSeekEnd, MAX_ITERATIONS, TOLERANCE};
 pub use hibernation::{Kept, MAX_DUMP_BYTES};
+#[cfg(any(test, feature = "forced-stops"))]
+pub use ironcalc::base::forced_stops;
 pub use ironcalc::base::implemented_function_names as function_names;
 pub use model::FormatEdits;
 pub use number_text::{ENGLISH, SPANISH, Separators};

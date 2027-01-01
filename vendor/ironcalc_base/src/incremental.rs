@@ -331,6 +331,8 @@ impl Model<'_> {
         for cell in dirty {
             self.evaluate_cell(reference(*cell));
         }
+        #[cfg(any(test, feature = "forced_stops"))]
+        crate::forced_stops::reach(crate::forced_stops::Point::Evaluated);
         self.criteria_ranges.finish();
         self.lookup_indexes.finish();
         self.range_totals.finish();

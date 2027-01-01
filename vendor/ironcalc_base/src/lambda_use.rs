@@ -292,6 +292,8 @@ impl<'a> Model<'a> {
         let outer_refused = std::mem::take(&mut self.is_array_refused);
         let first_lambda = self.last_lambda_id;
         let first_variable = self.last_variable_id;
+        #[cfg(any(test, feature = "forced_stops"))]
+        crate::forced_stops::reach(crate::forced_stops::Point::Formula(cell));
         let mut result = self.evaluate_node_in_context(node, cell);
         if self.is_array_refused {
             result = self.array_too_large(cell);

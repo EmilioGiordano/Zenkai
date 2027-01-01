@@ -46,7 +46,7 @@ pub(super) struct RowLine {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct SheetState {
+pub(crate) struct SheetState {
     // By 1-based row and column, as the model numbers them.
     pub(super) cells: BTreeMap<(i32, i32), StoredCell>,
     pub(super) rows_without_cells: BTreeSet<i32>,
@@ -211,7 +211,7 @@ impl SheetState {
         }
     }
 
-    pub(super) fn of_all(book: &Workbook) -> Vec<SheetState> {
+    pub(crate) fn of_all(book: &Workbook) -> Vec<SheetState> {
         let sheets = book.model.get_model().workbook.worksheets.len();
         (0..u32::try_from(sheets).unwrap())
             .map(|sheet| SheetState::of(book, SheetId(sheet)))
@@ -320,7 +320,7 @@ pub(super) fn without_results(
     cells
 }
 
-pub(super) fn first_difference(one: &[SheetState], two: &[SheetState]) -> Option<String> {
+pub(crate) fn first_difference(one: &[SheetState], two: &[SheetState]) -> Option<String> {
     if one.len() != two.len() {
         return Some(format!("{} sheets and {}", one.len(), two.len()));
     }

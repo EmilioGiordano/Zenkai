@@ -13,7 +13,7 @@ mod reference;
 mod refusals;
 mod saves;
 mod sheets;
-mod state;
+pub(crate) mod state;
 mod undo;
 
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};

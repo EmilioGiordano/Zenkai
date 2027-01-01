@@ -683,6 +683,8 @@ impl<'a> Model<'a> {
         };
         let worksheet = self.workbook.worksheet_mut(edit.sheet)?;
         worksheet.move_cells(edit, has_arrays);
+        #[cfg(any(test, feature = "forced_stops"))]
+        crate::forced_stops::reach(crate::forced_stops::Point::LinesMoved);
         losses.merges = worksheet.move_merges(edit);
         match edit.axis {
             Axis::Row => losses.rows = worksheet.move_row_entries(edit),

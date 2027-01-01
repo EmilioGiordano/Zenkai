@@ -485,6 +485,7 @@ Zenkai-only, not for upstream:
 - The path-only `ironcalc` dev-dependency with the `mock_time` feature, which the published
   crate strips from `Cargo.toml`. Without it the generated tests compare templates holding
   `NOW()` and `TODAY()` against today's clock and fail as the date moves.
+- The `forced_stops` feature, which only passes the one of `ironcalc_base` on.
 - `zip` without default features, only `deflate` and `time`: an xlsx never uses zstd,
   bzip2 or AES entries, and the zstd crates zip 0.6 pulls in carry RUSTSEC-2026-0403 and
   RUSTSEC-2026-0410.
@@ -2829,6 +2830,9 @@ Zenkai-only, not for upstream:
   `src/incremental.rs`, `src/open_budget.rs`). `from_workbook_within` takes the budget
   instead of reading the machine's. Needs the open budget above. Tests in
   `src/open_budget.rs`.
+- `src/forced_stops.rs`, compiled for tests and under the `forced_stops` feature only, lets a test
+  panic at a formula, at the end of an evaluation, at an input or once rows are moved. Only
+  dev-dependencies turn the feature on, so no build that is shipped has it.
 - The `sysinfo` dependency in `Cargo.toml`, used by `open_budget` to read physical RAM.
 - `build.rs` reports the crate version instead of asking `git describe`, which here
   would describe Zenkai's repository.
