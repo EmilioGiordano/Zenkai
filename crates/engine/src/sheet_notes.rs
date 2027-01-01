@@ -15,6 +15,7 @@ use std::sync::{Arc, OnceLock};
 use roxmltree::{Document, Node};
 use zenkai_types::{
     CellNote, CellPos, ColIdx, LineAxis, LineChange, LineOp, NoteKind, NotesDeleted, RowIdx,
+    selected_notes,
 };
 use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts, decoded_xlsx_chars};
 
@@ -129,6 +130,14 @@ impl Notes {
 
     pub(crate) fn shown(&self) -> Arc<[CellNote]> {
         Arc::clone(&self.shown)
+    }
+
+    pub(crate) fn shown_slice(&self) -> &[CellNote] {
+        &self.shown
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.shown.is_empty()
     }
 
     pub(crate) fn rel_ids(&self) -> &[String] {
@@ -260,22 +269,17 @@ impl Notes {
         Some(moved)
     }
 
-    pub(crate) fn delete_matching(&mut self, matches: impl Fn(CellPos) -> bool) -> NotesDeleted {
-        let (outcome, next) = delete_shown(&self.shown, matches);
-        if let Some(shown) = next {
-            for note in &mut self.notes {
-                if let Some(at) = note.at
-                    && outcome
-                        .deleted
-                        .binary_search_by_key(&(at.row, at.col), |pos| (pos.row, pos.col))
-                        .is_ok()
-                {
-                    note.at = None;
-                }
+    pub(crate) fn apply_deleted(&mut self, deleted: &[CellPos], shown: Arc<[CellNote]>) {
+        for note in &mut self.notes {
+            if let Some(at) = note.at
+                && deleted
+                    .binary_search_by_key(&(at.row, at.col), |pos| (pos.row, pos.col))
+                    .is_ok()
+            {
+                note.at = None;
             }
-            self.shown = shown;
         }
-        outcome
+        self.shown = shown;
     }
 
     // Where every note stands now, so a save can tell whether the file holds them there.
@@ -356,35 +360,38 @@ pub(crate) fn reorder_shown(shown: &[CellNote], moves: &RowMoves) -> Option<Arc<
 
 pub(crate) fn delete_shown(
     shown: &[CellNote],
-    matches: impl Fn(CellPos) -> bool,
+    areas: &[zenkai_types::Range],
+    merges: &[zenkai_types::Range],
+    skipped: Option<&HashSet<u32>>,
 ) -> (NotesDeleted, Option<Arc<[CellNote]>>) {
+    let hidden = |row: RowIdx| skipped.is_some_and(|rows| rows.contains(&row.get()));
     let mut deleted = Vec::new();
     let mut threads_kept = 0;
-    let mut remaining = Vec::with_capacity(shown.len());
-    for note in shown {
-        if !matches(note.at) {
-            remaining.push(note.clone());
-        } else if note.kind == NoteKind::Threaded {
-            threads_kept += 1;
-            remaining.push(note.clone());
-        } else {
-            deleted.push(note.at);
+    for (place, row) in selected_notes(shown, areas, merges) {
+        if hidden(row) {
+            continue;
+        }
+        match shown[place].kind {
+            NoteKind::Note => deleted.push(place),
+            NoteKind::Threaded => threads_kept += 1,
         }
     }
     let next = (!deleted.is_empty()).then(|| {
-        if remaining.is_empty() {
-            empty_notes()
-        } else {
-            Arc::from(remaining)
+        if deleted.len() == shown.len() {
+            return empty_notes();
         }
+        shown
+            .iter()
+            .enumerate()
+            .filter(|(place, _)| deleted.binary_search(place).is_err())
+            .map(|(_, note)| note.clone())
+            .collect()
     });
-    (
-        NotesDeleted {
-            deleted,
-            threads_kept,
-        },
-        next,
-    )
+    let outcome = NotesDeleted {
+        deleted: deleted.iter().map(|&place| shown[place].at).collect(),
+        threads_kept,
+    };
+    (outcome, next)
 }
 
 fn moved_shown_if_changed(

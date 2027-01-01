@@ -14,7 +14,7 @@ use ironcalc::base::LostColumns;
 use ironcalc::base::types::{Color, DefaultSizes, Table, Workbook};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
-use zenkai_types::{CellNote, CellPos, Language, LineAxis, LineOp, NotesDeleted, SheetZoom};
+use zenkai_types::{CellNote, CellPos, Language, LineAxis, LineOp, NotesDeleted, Range, SheetZoom};
 use zenkai_xlsx_reader::{DocumentDetails, ReadError, SheetRenames};
 
 use crate::carried_moves::{
@@ -30,8 +30,8 @@ use crate::model::HistoryStep;
 use crate::row_moves::RowMoves;
 use crate::saved::Remains;
 use crate::sheet_elements::{
-    CopiedAround, ElementBudget, Elements, Followed, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML,
-    holder_after_rules,
+    CopiedAround, ElementBudget, Elements, Followed, MAX_WORKBOOK_ELEMENT_BYTES, NotesState, Place,
+    XML, holder_after_rules,
 };
 use crate::sheet_notes::weigh_shown;
 use crate::sheet_zoom::zoom_of;
@@ -1164,15 +1164,23 @@ impl Carried {
         });
     }
 
+    pub(crate) fn notes_state(&self, sheet_id: u32) -> NotesState {
+        self.get(sheet_id)
+            .map_or(NotesState::None, |settings| settings.elements.notes_state())
+    }
+
     pub(crate) fn delete_notes(
         &mut self,
         sheet_id: u32,
-        matches: impl Fn(CellPos) -> bool,
+        areas: &[Range],
+        merges: &[Range],
+        skipped: Option<&HashSet<u32>>,
     ) -> Result<(NotesDeleted, Option<Taken>), EngineError> {
         let Some(settings) = self.sheets.get_mut(&sheet_id) else {
             return Ok((NotesDeleted::default(), None));
         };
-        let (outcome, elements, display_notes) = settings.elements.delete_notes(matches)?;
+        let (outcome, elements, display_notes) =
+            settings.elements.delete_notes(areas, merges, skipped)?;
         let taken = Taken {
             elements,
             display_notes,

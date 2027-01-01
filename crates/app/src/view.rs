@@ -18,8 +18,8 @@ use zenkai_engine::{
 };
 use zenkai_grid::{
     CycleReference, Direction, EditCell, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden,
-    InsertLineBreak, MAX_TYPED_PREVIEW_CELLS, ScrollToActive, SelectAll, SelectColumn, SelectRow,
-    SheetView, spans_all_columns, spans_all_rows,
+    InsertLineBreak, MAX_TYPED_PREVIEW_CELLS, MenuTarget, ScrollToActive, SelectAll, SelectColumn,
+    SelectRow, SheetView, spans_all_columns, spans_all_rows,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
@@ -243,7 +243,7 @@ mod whats_new;
 
 use crate::prompt_gate::{PROMPT_OPEN_CONTEXT, PromptGate};
 use agent_calls::{AgentLink, Decision};
-use areas::{Budget, in_areas_step, in_every_area, total_cells};
+use areas::{Budget, in_areas_step, in_every_area, total_cells, within_budget};
 use chat_dock::ChatDock;
 use region_scan::{Verdict, any_time};
 use typing_kept::Typing;
@@ -4854,15 +4854,16 @@ impl Workspace {
                                         return menu;
                                     }
                                     let grid = grid.read(cx);
+                                    let target = grid.menu_target();
                                     let show_errors = error_convert::error_tag_at(grid).is_some();
-                                    let show_delete_note =
-                                        workspace.upgrade().is_some_and(|workspace| {
+                                    let show_delete_note = target == MenuTarget::Cells
+                                        && workspace.upgrade().is_some_and(|workspace| {
                                             workspace.read(cx).selection_has_deletable_note(cx)
                                         });
                                     selection_menu::build(
                                         menu,
                                         grid_focus.clone(),
-                                        grid.menu_target(),
+                                        target,
                                         show_errors,
                                         show_delete_note,
                                         window,
@@ -5323,9 +5324,8 @@ impl Render for Workspace {
                 if let Some(sheet) = this.active_sheet() {
                     let areas = this.selected_areas(cx);
                     this.edit_on(sheet, window, cx, move |wb, sheet| {
-                        in_every_area(wb, &areas, Budget::Styled, |wb, range| {
-                            wb.clear_all(sheet, range)
-                        })
+                        within_budget(&areas, Budget::Styled)?;
+                        wb.clear_all_areas(sheet, &areas)
                     });
                 }
             }))

@@ -6,15 +6,13 @@
 // root declares only the main and relationship namespaces, so attributes of any other
 // namespace (such as xr:uid) and extension lists, but for validations, are left out.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
 use std::sync::Arc;
 
 use roxmltree::Node;
-use zenkai_types::{
-    CellNote, CellPos, GoToTarget, LineAxis, LineOp, NotesDeleted, Range, parse_go_to,
-};
+use zenkai_types::{CellNote, GoToTarget, LineAxis, LineOp, NotesDeleted, Range, parse_go_to};
 use zenkai_xlsx_reader::{
     BesideNotes, NoteParts, SheetLink, SheetLinks, SheetNotes, with_sheets_renamed_in_xml,
 };
@@ -110,6 +108,13 @@ enum NotesOnMove {
     // Nothing else the relationships point at is left wrong by the move.
     Shift,
     Drop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotesState {
+    None,
+    Unreadable,
+    Readable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1103,28 +1108,45 @@ impl Elements {
         self.notes_unread = true;
     }
 
+    pub(crate) fn notes_state(&self) -> NotesState {
+        if self.notes_unread {
+            NotesState::Unreadable
+        } else if self.notes.as_ref().is_some_and(|notes| !notes.is_empty())
+            || self
+                .display_notes
+                .as_deref()
+                .is_some_and(|shown| !shown.is_empty())
+        {
+            NotesState::Readable
+        } else {
+            NotesState::None
+        }
+    }
+
     // Returns the elements or display notes as they were before the deletion, only when at
     // least one note was deleted.
     pub(crate) fn delete_notes(
         &mut self,
-        matches: impl Fn(CellPos) -> bool,
+        areas: &[Range],
+        merges: &[Range],
+        skipped: Option<&HashSet<u32>>,
     ) -> Result<(NotesDeleted, Option<Elements>, ShownBefore), EngineError> {
         if self.notes_unread {
             return Err(EngineError::NotesUnreadable);
         }
-        if self.notes.is_some() {
+        if let Some(notes) = &self.notes {
+            let (outcome, next) = delete_shown(notes.shown_slice(), areas, merges, skipped);
+            let Some(next) = next else {
+                return Ok((outcome, None, None));
+            };
             let before = self.snapshot_without_display();
-            let outcome = self
-                .notes
-                .as_mut()
-                .map_or_else(NotesDeleted::default, |notes| {
-                    notes.delete_matching(matches)
-                });
-            let taken = (!outcome.deleted.is_empty()).then_some(before);
-            return Ok((outcome, taken, None));
+            if let Some(notes) = &mut self.notes {
+                notes.apply_deleted(&outcome.deleted, next);
+            }
+            return Ok((outcome, Some(before), None));
         }
         if let Some(shown) = self.display_notes.as_deref() {
-            let (outcome, next) = delete_shown(shown, matches);
+            let (outcome, next) = delete_shown(shown, areas, merges, skipped);
             let taken = next.map(|next| {
                 let replacement = (!next.is_empty()).then_some(next);
                 std::mem::replace(&mut self.display_notes, replacement)

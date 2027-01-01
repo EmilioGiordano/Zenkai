@@ -46,7 +46,7 @@ use crate::row_moves::RowMoves;
 use crate::save::{Asked, History, ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::shared_copies::FilledFormat;
-use crate::sheet_elements::{Followed, Relationships};
+use crate::sheet_elements::{Followed, NotesState, Relationships};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
@@ -2606,6 +2606,60 @@ impl Workbook {
         }
     }
 
+    // One undo step for every area, or nothing when one of them is refused.
+    pub fn clear_all_areas(&mut self, sheet: SheetId, areas: &[Range]) -> Result<(), EngineError> {
+        self.as_one_undo_step_or_nothing(|book| {
+            let mut skipped = HashSet::new();
+            for &range in areas {
+                let here = book.skipped_rows(sheet, range)?;
+                book.clear_all_cells(sheet, range, &here)?;
+                skipped.extend(here);
+            }
+            book.clear_notes(sheet, areas, &skipped)
+        })
+    }
+
+    // As `clear`, the rows a filter hides keep what they hold.
+    fn clear_all_cells(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+        skipped: &HashSet<u32>,
+    ) -> Result<(), EngineError> {
+        if whole_lines(range) {
+            self.log_bookkeeping(sheet, range);
+            if !skipped.is_empty() {
+                return self.clear_filtered_lines(sheet, range, skipped);
+            }
+            self.clear(sheet, range)?;
+            return self.clear_formats(sheet, range);
+        }
+        let Some(clipped) = range.clip_to(self.used_end(sheet)) else {
+            return Ok(());
+        };
+        let Some(used) = self.style_target(sheet, clipped)? else {
+            return Ok(());
+        };
+        self.log_bookkeeping(sheet, range);
+        self.forget_shown_ignores(sheet, used, skipped);
+        if skipped.is_empty() {
+            return self
+                .model
+                .range_clear_all(&area(sheet, used))
+                .map_err(rejected);
+        }
+        for (first, last) in crate::auto_filter::rows_around(used, skipped) {
+            let run = Range::new(
+                CellPos::new(first, used.start.col),
+                CellPos::new(last, used.end.col),
+            );
+            self.model
+                .range_clear_all(&area(sheet, run))
+                .map_err(rejected)?;
+        }
+        Ok(())
+    }
+
     fn delete_notes_matching(
         &mut self,
         sheet: SheetId,
@@ -2615,10 +2669,16 @@ impl Workbook {
         let id = self
             .sheet_key(sheet)
             .ok_or(EngineError::UnknownSheet(sheet))?;
+        match self.carried.notes_state(id) {
+            NotesState::None => return Ok(NotesDeleted::default()),
+            NotesState::Unreadable => return Err(EngineError::NotesUnreadable),
+            NotesState::Readable => {}
+        }
+        if areas.is_empty() {
+            return Ok(NotesDeleted::default());
+        }
         let merges = self.merged(sheet);
-        let (outcome, taken) = self
-            .carried
-            .delete_notes(id, |pos| note_selected(pos, areas, &merges, skipped))?;
+        let (outcome, taken) = self.carried.delete_notes(id, areas, &merges, skipped)?;
         if let Some(taken) = taken {
             self.model
                 .edit_keeping_cells(|model| model.push_empty_step());
@@ -2633,10 +2693,11 @@ impl Workbook {
     fn clear_notes(
         &mut self,
         sheet: SheetId,
-        range: Range,
+        areas: &[Range],
         skipped: &HashSet<u32>,
     ) -> Result<(), EngineError> {
-        match self.delete_notes_matching(sheet, &[range], Some(skipped)) {
+        let skipped = (!skipped.is_empty()).then_some(skipped);
+        match self.delete_notes_matching(sheet, areas, skipped) {
             Ok(_) | Err(EngineError::NotesUnreadable) => Ok(()),
             Err(error) => Err(error),
         }
@@ -2656,23 +2717,6 @@ impl Workbook {
                 })
                 .map_err(rejected)
         })
-    }
-}
-
-fn note_selected(
-    pos: CellPos,
-    areas: &[Range],
-    merges: &[Range],
-    skipped: Option<&HashSet<u32>>,
-) -> bool {
-    let merge = merges.iter().find(|merge| merge.contains(pos));
-    let shown_row = merge.map_or(pos.row, |merge| merge.start.row).get();
-    if skipped.is_some_and(|rows| rows.contains(&shown_row)) {
-        return false;
-    }
-    match merge {
-        Some(merge) => areas.iter().any(|area| area.intersects(merge)),
-        None => areas.iter().any(|area| area.contains(pos)),
     }
 }
 
@@ -3271,50 +3315,7 @@ impl Engine for Workbook {
     }
 
     fn clear_all(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        let skipped = self.skipped_rows(sheet, range)?;
-        if whole_lines(range) {
-            self.log_bookkeeping(sheet, range);
-            return self.as_one_undo_step(|book| {
-                if skipped.is_empty() {
-                    book.clear(sheet, range)?;
-                    book.clear_formats(sheet, range)?;
-                } else {
-                    book.clear_filtered_lines(sheet, range, &skipped)?;
-                }
-                book.clear_notes(sheet, range, &skipped)
-            });
-        }
-        let used = match range.clip_to(self.used_end(sheet)) {
-            Some(clipped) => self.style_target(sheet, clipped)?,
-            None => None,
-        };
-        if used.is_some() {
-            self.log_bookkeeping(sheet, range);
-        }
-        // As `clear`, the rows a filter hides keep what they hold. Notes past the used range
-        // are still cleared, in the same undo step as the cells.
-        self.as_one_undo_step(|book| {
-            if let Some(used) = used {
-                book.forget_shown_ignores(sheet, used, &skipped);
-                if skipped.is_empty() {
-                    book.model
-                        .range_clear_all(&area(sheet, used))
-                        .map_err(rejected)?;
-                } else {
-                    let runs = crate::auto_filter::rows_around(used, &skipped);
-                    for (first, last) in runs {
-                        let run = Range::new(
-                            CellPos::new(first, used.start.col),
-                            CellPos::new(last, used.end.col),
-                        );
-                        book.model
-                            .range_clear_all(&area(sheet, run))
-                            .map_err(rejected)?;
-                    }
-                }
-            }
-            book.clear_notes(sheet, range, &skipped)
-        })
+        self.clear_all_areas(sheet, &[range])
     }
 
     // IronCalc visits every cell of an area it clears, so only the cells holding contents

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use gpui_kit::{App, Context, Window};
 use zenkai_engine::Engine;
 use zenkai_i18n::t;
-use zenkai_types::{CellNote, NoteKind, NotesDeleted, Range, WorkbookId};
+use zenkai_types::{NotesDeleted, WorkbookId, selects_deletable_note};
 
 use super::{Severity, Workspace};
 use crate::document::{Document, EditMark};
@@ -20,37 +20,17 @@ pub(super) struct DeleteNotesJob {
     slot: Arc<Mutex<DeleteOutcome>>,
 }
 
-fn has_deletable_note(notes: &[CellNote], areas: &[Range], merges: &[Range]) -> bool {
-    notes.iter().any(|note| {
-        if note.kind != NoteKind::Note {
-            return false;
-        }
-        match merges.iter().find(|merge| merge.contains(note.at)) {
-            Some(merge) => areas.iter().any(|area| area.intersects(merge)),
-            None => areas.iter().any(|area| area.contains(note.at)),
-        }
-    })
-}
-
-fn threads_kept_notice(count: usize) -> String {
-    if count == 1 {
-        t!("note.threads_kept.one").to_string()
-    } else {
-        t!("note.threads_kept.other", count = count)
-    }
-}
-
 fn delete_notice(outcome: &NotesDeleted) -> String {
-    let deleted = match outcome.deleted.as_slice() {
-        [] => None,
-        [cell] => Some(t!("note.deleted.one", cell = cell)),
-        cells => Some(t!("note.deleted.other", count = cells.len())),
-    };
-    match (deleted, outcome.threads_kept) {
-        (Some(deleted), 0) => deleted,
-        (Some(deleted), kept) => format!("{deleted}. {}", threads_kept_notice(kept)),
-        (None, 0) => t!("note.none_here").to_string(),
-        (None, kept) => threads_kept_notice(kept),
+    let deleted = outcome
+        .deleted
+        .first()
+        .map(|cell| t!("note.deleted", count = outcome.deleted.len(), cell = cell));
+    let kept =
+        (outcome.threads_kept > 0).then(|| t!("note.threads_kept", count = outcome.threads_kept));
+    match (deleted, kept) {
+        (Some(deleted), Some(kept)) => format!("{deleted}. {kept}"),
+        (Some(only), None) | (None, Some(only)) => only,
+        (None, None) => t!("note.none_here").to_string(),
     }
 }
 
@@ -58,7 +38,7 @@ impl Workspace {
     pub(super) fn selection_has_deletable_note(&self, cx: &App) -> bool {
         let grid = self.grid.read(cx);
         let areas = grid.selected_areas();
-        has_deletable_note(self.note_card.notes(), &areas, grid.merges())
+        selects_deletable_note(self.note_card.notes(), &areas, grid.merges())
     }
 
     pub(super) fn delete_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -170,11 +150,11 @@ mod tests {
             note("G2", NoteKind::Note),
         ];
         let merges = [range("F1:G2")];
-        assert!(has_deletable_note(&notes, &[range("B2")], &merges));
-        assert!(!has_deletable_note(&notes, &[range("C2")], &merges));
-        assert!(!has_deletable_note(&notes, &[range("A1")], &merges));
-        assert!(has_deletable_note(&notes, &[range("F1")], &merges));
-        assert!(has_deletable_note(
+        assert!(selects_deletable_note(&notes, &[range("B2")], &merges));
+        assert!(!selects_deletable_note(&notes, &[range("C2")], &merges));
+        assert!(!selects_deletable_note(&notes, &[range("A1")], &merges));
+        assert!(selects_deletable_note(&notes, &[range("F1")], &merges));
+        assert!(selects_deletable_note(
             &notes,
             &[range("A1"), range("F1")],
             &merges
@@ -192,14 +172,14 @@ mod tests {
                 deleted: vec![at("B2")],
                 threads_kept: 0,
             }),
-            t!("note.deleted.one", cell = at("B2"))
+            t!("note.deleted", count = 1, cell = at("B2"))
         );
         assert_eq!(
             delete_notice(&NotesDeleted {
                 deleted: vec![at("B2"), at("C3")],
                 threads_kept: 0,
             }),
-            t!("note.deleted.other", count = 2)
+            t!("note.deleted", count = 2)
         );
         assert_eq!(
             delete_notice(&NotesDeleted {
@@ -208,8 +188,8 @@ mod tests {
             }),
             format!(
                 "{}. {}",
-                t!("note.deleted.one", cell = at("B2")),
-                t!("note.threads_kept.one")
+                t!("note.deleted", count = 1, cell = at("B2")),
+                t!("note.threads_kept", count = 1)
             )
         );
         assert_eq!(
@@ -217,7 +197,7 @@ mod tests {
                 deleted: Vec::new(),
                 threads_kept: 2,
             }),
-            t!("note.threads_kept.other", count = 2)
+            t!("note.threads_kept", count = 2)
         );
     }
 }

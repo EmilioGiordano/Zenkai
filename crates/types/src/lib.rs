@@ -4,6 +4,7 @@ pub mod aside;
 mod filter;
 mod font;
 mod go_to;
+mod note_selection;
 mod sheet_zoom;
 
 pub use filter::{
@@ -11,6 +12,7 @@ pub use filter::{
 };
 pub use font::{FontName, FontSize, FontSummary, MAX_FONT_NAME_CHARS, Underline, Uniform};
 pub use go_to::{DefinedName, GoToTarget, parse_go_to};
+pub use note_selection::{selected_notes, selects_deletable_note};
 pub use sheet_zoom::SheetZoom;
 
 use std::fmt;
