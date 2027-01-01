@@ -876,6 +876,28 @@ fn a_formula_entered_in_a_header_and_below_stays_a_formula_below() {
     });
 }
 
+// The name of the last column is what the formula gives.
+#[test]
+fn a_formula_entered_in_a_header_leaves_the_names_of_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened_with_columns(&path, "Qty", "2");
+    book.fill_typed(DATA, at("A1"), "=1+1", range("A1:A2"), TYPED_IN_2026)
+        .unwrap();
+    assert_eq!(book.input(DATA, at("A2")), "=1+1");
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["0", "Qty", "2"]);
+}
+
+#[test]
+fn a_formula_in_a_block_entered_over_the_headers_leaves_its_text() {
+    let rows = [["=1+1", "b"], ["=2+2", "2"]].map(|row| row.map(String::from).to_vec());
+    assert_names(["0", "b", "Twice"], |book| {
+        book.enter_block(DATA, at("A1"), &rows).unwrap();
+        assert_eq!(book.input(DATA, at("A2")), "=2+2");
+    });
+}
+
 #[test]
 fn a_formula_entered_in_headers_formatted_as_text_is_their_name() {
     let dir = tempfile::tempdir().unwrap();
