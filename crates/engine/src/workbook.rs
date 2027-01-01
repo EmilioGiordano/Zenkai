@@ -3044,12 +3044,13 @@ impl Engine for Workbook {
         self.check_sort_range(sheet, range)?;
         let (rows, skipped) = self.shown_and_hidden_rows(sheet, range)?;
         let (data_rows, target) = match rows.split_first() {
-            Some((top, rest @ [first, ..]))
+            Some((top, rest @ [_, ..]))
                 if *top == range.start.row && self.sort_range_has_header(sheet, range)? =>
             {
+                let below = RowIdx::clamped(i64::from(top.get()) + 1);
                 (
                     rest,
-                    Range::new(CellPos::new(*first, range.start.col), range.end),
+                    Range::new(CellPos::new(below, range.start.col), range.end),
                 )
             }
             _ => (&rows[..], range),

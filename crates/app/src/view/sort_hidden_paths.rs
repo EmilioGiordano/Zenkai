@@ -65,6 +65,24 @@ fn an_array_formula_over_hidden_rows_refuses_the_sort(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_array_formula_hidden_right_under_the_titles_refuses_the_sort(cx: &mut TestAppContext) {
+    let book = opened(|sheet| {
+        sheet.write_string(0, 0, "Key").unwrap();
+        sheet
+            .write_array_formula(1, 1, 2, 1, "{=ROW(L1:L2)}")
+            .unwrap();
+        sheet.set_row_hidden(1).unwrap();
+        sheet.write_number(5, 0, 0).unwrap();
+    });
+    let mut app = Harness::open(cx, book);
+    let before = records(&mut app, 6);
+    app.select("A1:B6");
+    app.dispatch(actions::SortAscending);
+    assert_eq!(app.notice_texts(), [t!("notice.array_cells_kept")]);
+    assert_eq!(records(&mut app, 6), before);
+}
+
+#[gpui_kit::test]
 fn a_merge_over_a_hidden_row_refuses_the_sort(cx: &mut TestAppContext) {
     let book = opened(|sheet| {
         sheet
