@@ -7,9 +7,9 @@ use std::ops::Range;
 use roxmltree::{Document, Node};
 use zenkai_types::{CellPos, ColIdx, RowIdx};
 
-const VML: &str = "urn:schemas-microsoft-com:vml";
-const OFFICE: &str = "urn:schemas-microsoft-com:office:office";
-const EXCEL: &str = "urn:schemas-microsoft-com:office:excel";
+pub(crate) const VML: &str = "urn:schemas-microsoft-com:vml";
+pub(crate) const OFFICE: &str = "urn:schemas-microsoft-com:office:office";
+pub(crate) const EXCEL: &str = "urn:schemas-microsoft-com:office:excel";
 
 // The ObjectType of every shape that is not a note, in ECMA-376 part 4, ST_ObjectType.
 const CONTROLS: [&str; 18] = [
