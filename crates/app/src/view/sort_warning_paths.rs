@@ -1,7 +1,7 @@
 use gpui_kit::TestAppContext;
 use zenkai_engine::{Engine, Workbook, open_xlsx};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, Range, SheetId, StyleChange};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
 
 use super::harness::Harness;
 use crate::actions;
@@ -513,4 +513,121 @@ fn a_sort_given_while_an_edit_runs_follows_it_with_nothing_beside(cx: &mut TestA
     app.settle();
     assert_eq!(rows(&mut app), BY_A);
     assert_eq!(app.input("E9"), "written");
+}
+
+#[gpui_kit::test]
+fn a_row_given_while_an_edit_runs_says_that_there_is_nothing_to_sort(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, records());
+    app.select("E5:F5");
+    write_behind(&mut app, "H9");
+    app.dispatch_unsettled(actions::SortAscending);
+    app.settle();
+    let refused = t!("notice.nothing_to_sort").to_string();
+    assert!(app.notice_texts().contains(&refused));
+}
+
+// A diagonal of cells costs the scan a whole edge for each step.
+fn scattered() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    for step in 0..400_u16 {
+        let cell = CellPos::new(
+            RowIdx::clamped(i64::from(step)),
+            ColIdx::clamped(i64::from(step)),
+        );
+        book.set_input(SHEET, cell, &step.to_string()).unwrap();
+    }
+    book.set_input(SHEET, at("A2"), "-1").unwrap();
+    book
+}
+
+#[gpui_kit::test]
+fn data_too_scattered_to_expand_to_still_lets_the_column_be_sorted(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, scattered());
+    app.select("A1:A2");
+    app.dispatch(actions::SortAscending);
+    let question = (
+        t!("sort.warning.title").to_string(),
+        t!("sort.warning.scattered").to_string(),
+    );
+    assert_eq!(app.question(), Some(question));
+    assert_eq!(["A1", "A2"].map(|cell| app.input(cell)), ["0", "-1"]);
+    app.answer_prompt(t!("sort.warning.continue"));
+    assert_eq!(
+        ["A1", "A2", "B2"].map(|cell| app.input(cell)),
+        ["-1", "0", "1"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_read_only_workbook_refuses_without_a_question(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, records());
+    app.update(|workspace, _| workspace.documents.active_mut().unwrap().read_only = true);
+    app.select("B1:B3");
+    app.dispatch(actions::SortAscending);
+    assert!(!asks(&mut app));
+    let refused = t!("notice.read_only_refused").to_string();
+    assert!(app.notice_texts().contains(&refused));
+    assert_eq!(rows(&mut app), AS_TYPED);
+}
+
+#[gpui_kit::test]
+fn expanding_leaves_a_hidden_row_in_its_place(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, records());
+    app.select("A2:XFD2");
+    app.dispatch(actions::HideRows);
+    app.select("A1:A3");
+    app.dispatch(actions::SortAscending);
+    assert!(asks(&mut app));
+    app.answer_prompt(t!("sort.warning.expand"));
+    assert_eq!(rows(&mut app), ["b 20 x1", "a 30 x3", "c 10 x2"]);
+}
+
+#[gpui_kit::test]
+fn a_second_sort_during_the_question_does_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, records());
+    app.select("B1:B3");
+    let depth = undo_depth(&mut app);
+    app.dispatch(actions::SortAscending);
+    app.dispatch(actions::SortDescending);
+    assert!(asks(&mut app));
+    app.answer_prompt(t!("sort.warning.expand"));
+    assert!(!asks(&mut app));
+    assert_eq!(rows(&mut app), BY_B);
+    assert_eq!(undo_depth(&mut app), depth + 1);
+}
+
+// Excel does the same: every row stays whole, and the blank ones go last.
+#[gpui_kit::test]
+fn a_whole_column_over_two_blocks_sorts_them_as_one(cx: &mut TestAppContext) {
+    let mut book = Workbook::new_empty().unwrap();
+    for (cell, text) in [
+        ("A1", "Name"),
+        ("B1", "Total"),
+        ("A2", "c"),
+        ("B2", "3"),
+        ("A3", "a"),
+        ("B3", "1"),
+        ("A5", "City"),
+        ("B5", "Sum"),
+        ("A6", "z"),
+        ("B6", "9"),
+        ("A7", "y"),
+        ("B7", "0"),
+    ] {
+        book.set_input(SHEET, at(cell), text).unwrap();
+    }
+    let mut app = Harness::open(cx, book);
+    app.select("B1:B1048576");
+    app.dispatch(actions::SortAscending);
+    app.answer_prompt(t!("sort.warning.expand"));
+    let sorted = (1..=7)
+        .map(|row| {
+            let [name, total] = ["A", "B"].map(|column| app.input(&format!("{column}{row}")));
+            format!("{name} {total}")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sorted,
+        ["Name Total", "y 0", "a 1", "c 3", "z 9", "City Sum", " "]
+    );
 }

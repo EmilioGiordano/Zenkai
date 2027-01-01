@@ -8,9 +8,6 @@ use super::{Severity, Workspace, sort_verdict};
 use crate::document::Document;
 use crate::region::used_region_of;
 
-const EXPAND: usize = 0;
-const CONTINUE: usize = 1;
-
 #[derive(Clone, Copy)]
 pub(super) struct SelectionSort {
     pub(super) sheet: SheetId,
@@ -19,41 +16,49 @@ pub(super) struct SelectionSort {
     pub(super) descending: bool,
 }
 
-// The first answer is the one Enter gives, and Esc gives the cancel one.
-fn answers() -> [PromptButton; 3] {
-    [
-        PromptButton::new(t!("sort.warning.expand")),
-        PromptButton::new(t!("sort.warning.continue")),
-        PromptButton::cancel(t!("button.cancel")),
-    ]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Around {
+    Nothing,
+    Block(Range),
+    // There is data, too scattered to find where it ends.
+    Scattered,
 }
 
-fn chosen(answer: Option<usize>, selected: Range, expanded: Range) -> Option<Range> {
-    match answer {
-        Some(EXPAND) => Some(expanded),
-        Some(CONTINUE) => Some(selected),
-        _ => None,
-    }
+// Each answer with the range it sorts. The first one is the one Enter gives, and Esc gives the
+// cancel one.
+fn answers(selected: Range, block: Option<Range>) -> Vec<(PromptButton, Option<Range>)> {
+    let expand = block.map(|block| {
+        let button = PromptButton::new(t!("sort.warning.expand"));
+        (button, Some(block))
+    });
+    let others = [
+        (
+            PromptButton::new(t!("sort.warning.continue")),
+            Some(selected),
+        ),
+        (PromptButton::cancel(t!("button.cancel")), None),
+    ];
+    expand.into_iter().chain(others).collect()
 }
 
 // Excel asks only for the cells of one column or one row, and expanding takes the whole block
-// of data around them. `None` when nothing else is in that block.
-fn block_around(
-    workbook: &Workbook,
-    sheet: SheetId,
-    range: Range,
-) -> Result<Option<Range>, EngineError> {
+// of data around them, across the blank rows that a selected column crosses.
+fn block_around(workbook: &Workbook, sheet: SheetId, range: Range) -> Result<Around, EngineError> {
     if range.rows() > 1 && range.cols() > 1 {
-        return Ok(None);
+        return Ok(Around::Nothing);
     }
     let used_end = workbook.used_end(sheet);
     let Some(used) = range.clip_to(used_end) else {
-        return Ok(None);
+        return Ok(Around::Nothing);
     };
     let contents = workbook.contents(sheet)?;
-    let block = used_region_of(used, used_end, |pos| contents(pos).is_filled())
-        .ok_or_else(|| EngineError::Rejected(t!("region.too_scattered").to_string()))?;
-    Ok((block != used).then_some(block))
+    Ok(
+        match used_region_of(used, used_end, |pos| contents(pos).is_filled()) {
+            None => Around::Scattered,
+            Some(block) if block == used => Around::Nothing,
+            Some(block) => Around::Block(block),
+        },
+    )
 }
 
 impl Workspace {
@@ -82,9 +87,10 @@ impl Workspace {
             cx,
             sort_verdict,
             move |workbook, sheet| block_around(workbook, sheet, range),
-            move |this, expanded, window, cx| match expanded {
-                Some(expanded) => this.ask_before_sort(sort, expanded, window, cx),
-                None => this.sort_range(sheet, range, key, descending, window, cx),
+            move |this, around, window, cx| match around {
+                Around::Block(block) => this.ask_before_sort(sort, Some(block), window, cx),
+                Around::Scattered => this.ask_before_sort(sort, None, window, cx),
+                Around::Nothing => this.sort_range(sheet, range, key, descending, window, cx),
             },
         );
     }
@@ -97,8 +103,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.edit_on(sort.sheet, window, cx, move |workbook, sheet| {
-            if block_around(workbook, sheet, sort.range)?.is_some() {
+            if block_around(workbook, sheet, sort.range)? != Around::Nothing {
                 let refused = t!("sort.warning.still_calculating");
+                return Err(EngineError::Rejected(refused.to_string()));
+            }
+            if sort.range.rows() < 2 {
+                let refused = t!("notice.nothing_to_sort");
                 return Err(EngineError::Rejected(refused.to_string()));
             }
             workbook.sort(sheet, sort.range, sort.key, sort.descending)
@@ -108,7 +118,7 @@ impl Workspace {
     fn ask_before_sort(
         &mut self,
         sort: SelectionSort,
-        expanded: Range,
+        block: Option<Range>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -116,16 +126,23 @@ impl Workspace {
             return;
         };
         let asked = Origin::of(document, self.grid.read(cx).selection());
+        let detail = match block {
+            Some(_) => t!("sort.warning.detail"),
+            None => t!("sort.warning.scattered"),
+        };
+        let (buttons, ranges): (Vec<_>, Vec<_>) = answers(sort.range, block).into_iter().unzip();
         let answer = self.ask(
             PromptLevel::Warning,
             t!("sort.warning.title"),
-            Some(t!("sort.warning.detail")),
-            &answers(),
+            Some(detail),
+            &buttons,
             window,
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            let Some(range) = chosen(answer.await, sort.range, expanded) else {
+            // `None` too when the question was closed without an answer.
+            let chosen = answer.await.and_then(|answer| *ranges.get(answer)?);
+            let Some(range) = chosen else {
                 return;
             };
             let update = this.update_in(cx, |this, window, cx| {
@@ -168,7 +185,7 @@ mod tests {
     use zenkai_i18n::t;
     use zenkai_types::{CellPos, Range, SheetId};
 
-    use super::{CONTINUE, EXPAND, answers, block_around, chosen};
+    use super::{Around, answers, block_around};
 
     const SHEET: SheetId = SheetId(0);
 
@@ -180,28 +197,26 @@ mod tests {
         Range::parse_a1(a1).unwrap()
     }
 
-    #[test]
-    fn enter_expands_and_esc_cancels() {
-        let answers = answers();
-        assert_eq!(EXPAND, 0, "the first answer is the one Enter gives");
-        assert_eq!(answers[EXPAND].label().as_ref(), t!("sort.warning.expand"));
-        assert_eq!(
-            answers[CONTINUE].label().as_ref(),
-            t!("sort.warning.continue")
-        );
-        let cancels = answers.each_ref().map(|answer| answer.is_cancel());
-        assert_eq!(cancels, [false, false, true]);
+    fn offered(block: Option<Range>) -> Vec<(String, bool, Option<Range>)> {
+        answers(range("B1:B3"), block)
+            .into_iter()
+            .map(|(button, sorts)| (button.label().to_string(), button.is_cancel(), sorts))
+            .collect()
     }
 
     #[test]
-    fn only_expand_and_continue_sort() {
-        let (selected, expanded) = (range("B1:B3"), range("A1:C3"));
-        let sorted = |answer| chosen(answer, selected, expanded);
-        assert_eq!(sorted(Some(EXPAND)), Some(expanded));
-        assert_eq!(sorted(Some(CONTINUE)), Some(selected));
-        assert_eq!(sorted(Some(2)), None);
-        // The question was closed without an answer.
-        assert_eq!(sorted(None), None);
+    fn enter_expands_and_esc_cancels() {
+        let (selected, block) = (range("B1:B3"), range("A1:C3"));
+        let expand = (t!("sort.warning.expand").to_string(), false, Some(block));
+        let proceed = (
+            t!("sort.warning.continue").to_string(),
+            false,
+            Some(selected),
+        );
+        let cancel = (t!("button.cancel").to_string(), true, None);
+        let without_block = [proceed.clone(), cancel.clone()];
+        assert_eq!(offered(Some(block)), [expand, proceed, cancel]);
+        assert_eq!(offered(None), without_block);
     }
 
     #[test]
@@ -212,12 +227,12 @@ mod tests {
         }
         let around = |cells| block_around(&book, SHEET, range(cells)).unwrap();
         for cells in ["B2:B3", "A2:B2", "A3:A4"] {
-            assert_eq!(around(cells), Some(range("A1:C4")), "{cells}");
+            assert_eq!(around(cells), Around::Block(range("A1:C4")), "{cells}");
         }
         // The rows selected past a blank one are sorted too.
-        assert_eq!(around("B1:B1048576"), Some(range("A1:C9")));
+        assert_eq!(around("B1:B1048576"), Around::Block(range("A1:C9")));
         for cells in ["A1:B2", "B2:C4", "A1:C1048576", "B9:B12", "A7:E7", "G1:G5"] {
-            assert_eq!(around(cells), None, "{cells}");
+            assert_eq!(around(cells), Around::Nothing, "{cells}");
         }
     }
 }
