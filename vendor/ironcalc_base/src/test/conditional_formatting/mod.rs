@@ -8,6 +8,7 @@ mod incremental;
 mod preview;
 mod priority;
 mod range;
+mod result_limit;
 mod stop_if_true;
 mod text;
 mod time_period;

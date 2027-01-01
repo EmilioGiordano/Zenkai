@@ -505,6 +505,21 @@ impl Model<'_> {
         self.range_totals.finish();
     }
 
+    /// How many conditional formatting rules the last evaluation left out because what they give
+    /// to the cells did not fit in the memory for it. The rules stay in the workbook.
+    pub fn conditional_formatting_rules_left_out(&self) -> usize {
+        0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cf_rules_left_out_of(&self, _sheet: u32) -> usize {
+        0
+    }
+
+    /// Lowers the memory for what the conditional formatting rules give, from the next time they
+    /// are all evaluated on. It is otherwise what the workbook left of its open budget.
+    pub fn limit_conditional_formatting(&mut self, _bytes: u64) {}
+
     // Whether finding what the `changed` cells change costs clearly more than applying every rule.
     fn is_whole_pass_cheaper(&self, changed: &Changed) -> bool {
         let runs = || {

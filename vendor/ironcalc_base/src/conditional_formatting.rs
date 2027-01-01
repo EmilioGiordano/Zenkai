@@ -401,6 +401,8 @@ impl<'a> Model<'a> {
     }
 
     fn record_cf_result(&mut self, row: i32, col: i32, result: CfCellResult, stop_if_true: bool) {
+        #[cfg(test)]
+        crate::cf_room::offered::count();
         self.cf_sink.push((row, col, result, stop_if_true));
     }
 
