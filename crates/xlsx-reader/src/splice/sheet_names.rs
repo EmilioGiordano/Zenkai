@@ -185,6 +185,15 @@ impl Moved {
     }
 }
 
+// The references over several sheets to find.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum OverSeveral {
+    #[default]
+    NotAsked,
+    Any,
+    Passed(Moved),
+}
+
 // The sheets that get another name, all at once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SheetRenames {
@@ -195,8 +204,7 @@ pub struct SheetRenames {
     sheets: HashSet<String>,
     links: Links,
     named: Named,
-    // Only to find what `moved` tells.
-    moved: Option<Moved>,
+    over_several: OverSeveral,
 }
 
 impl SheetRenames {
@@ -209,7 +217,7 @@ impl SheetRenames {
             sheets: HashSet::new(),
             links: Links::Follow,
             named: Named::NewName,
-            moved: None,
+            over_several: OverSeveral::NotAsked,
         }
     }
 
@@ -221,7 +229,7 @@ impl SheetRenames {
     ) -> SheetRenames {
         SheetRenames {
             links: Links::Stay,
-            moved: Some(Moved::new(in_file, now)),
+            over_several: OverSeveral::Passed(Moved::new(in_file, now)),
             ..SheetRenames::default()
         }
     }
@@ -251,7 +259,7 @@ impl SheetRenames {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.new_names.is_empty() && self.moved.is_none()
+        self.new_names.is_empty() && self.over_several == OverSeveral::NotAsked
     }
 
     pub(crate) fn new_name(&self, sheet: &str) -> Option<&str> {
@@ -267,8 +275,16 @@ impl SheetRenames {
 
     // `None` when `formula` names none of the sheets.
     fn in_formula(&self, formula: &str) -> io::Result<Option<String>> {
-        if let Some(moved) = &self.moved {
-            return Ok(moved.passed_in(formula).then(|| formula.to_string()));
+        let found = match &self.over_several {
+            OverSeveral::NotAsked => None,
+            OverSeveral::Any => Some(
+                formula.contains(':')
+                    && ends_over_several_sheets(formula).is_none_or(|ends| !ends.is_empty()),
+            ),
+            OverSeveral::Passed(moved) => Some(moved.passed_in(formula)),
+        };
+        if let Some(found) = found {
+            return Ok(found.then(|| formula.to_string()));
         }
         let is_sheet = |name: &str| self.sheets.contains(&name.to_uppercase());
         match with_sheets_renamed_among(formula, |sheet| self.new_name(sheet), is_sheet) {
@@ -868,6 +884,20 @@ impl<R: Read> Read for Renamed<'_, R> {
 
 // Whether the part names a renamed sheet. True as soon as it is known, so what comes after the
 // first name is only checked as it is copied.
+// Whether a worksheet, with its rows or without them, reads several sheets at once outside of
+// them. One that cannot be read for sure counts: a save looks at it again.
+pub fn reads_several_sheets(worksheet: &str) -> bool {
+    if !may_hold_reference(worksheet.as_bytes()) {
+        return false;
+    }
+    let any = SheetRenames {
+        links: Links::Stay,
+        over_several: OverSeveral::Any,
+        ..SheetRenames::default()
+    };
+    names_renamed_sheet(worksheet.as_bytes(), &any, RowFormulas::OfTheModel).unwrap_or(true)
+}
+
 pub(crate) fn names_renamed_sheet(
     part: impl Read,
     renames: &SheetRenames,

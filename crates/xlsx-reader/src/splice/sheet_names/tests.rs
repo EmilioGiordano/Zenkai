@@ -4,7 +4,7 @@ use proptest::prelude::*;
 
 use super::{
     MAX_FORMULA_BYTES, Place, Renamed, RowFormulas, SheetRenames, names_renamed_sheet,
-    percent_encoded, with_sheets_renamed_in_xml,
+    percent_encoded, reads_several_sheets, with_sheets_renamed_in_xml,
 };
 use crate::is_cannot_splice;
 use crate::stream::CHUNK_BYTES;
@@ -78,6 +78,38 @@ fn only_sheets_that_went_past_each_other_keep_a_part_from_a_copy() {
         let part = format!("<c><f>{}</f></c>", super::escaped(formula));
         let named = names_renamed_sheet(part.as_bytes(), &moved, RowFormulas::OfThePart);
         assert_eq!(named.unwrap(), passed, "{formula}");
+    }
+}
+
+#[test]
+fn a_worksheet_tells_whether_it_reads_several_sheets_outside_its_rows() {
+    for (held, several) in [
+        (
+            "<sheetData><row><c><f>SUM(Data:Plots!A1)</f></c></row></sheetData>",
+            false,
+        ),
+        (
+            "<hyperlinks><hyperlink location=\"Data!A1:B2\"/></hyperlinks>",
+            false,
+        ),
+        (
+            "<dataValidations><dataValidation prompt=\"Data:Plots!A1\"/></dataValidations>",
+            false,
+        ),
+        ("<extLst><xm:f>Data!A2:A4</xm:f></extLst>", false),
+        ("<extLst><xm:f>Data:Plots!A2:A4</xm:f></extLst>", true),
+        (
+            "<extLst><xm:f>&apos;Data:My Plots&apos;&#33;A2</xm:f></extLst>",
+            true,
+        ),
+        (
+            "<controls><controlPr linkedCell=\"Data:Plots!A1\"/></controls>",
+            true,
+        ),
+        ("<extLst><xm:f>Data:<!-- -->Plots!A2</xm:f></extLst>", true),
+    ] {
+        let worksheet = format!("<worksheet>{held}</worksheet>");
+        assert_eq!(reads_several_sheets(&worksheet), several, "{held}");
     }
 }
 

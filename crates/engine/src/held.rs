@@ -30,6 +30,8 @@ struct Owned {
     elements: BTreeSet<Unsupported>,
     // Reached through its relationships part.
     linked: BTreeSet<Unsupported>,
+    // What is around its rows in the file reads several sheets at once.
+    several_sheets: bool,
 }
 
 impl Owned {
@@ -69,6 +71,7 @@ impl Owned {
                     .collect(),
                 Relationships::Dropped => BTreeSet::new(),
             },
+            several_sheets: false,
         }
     }
 
@@ -163,6 +166,7 @@ impl Held {
                         .filter(|kind| LINKABLE.contains(kind))
                         .collect(),
                 },
+                several_sheets: false,
             })
             .collect();
         // What a sheet with unknown links shows may be in parts no kind was found in.
@@ -204,6 +208,7 @@ impl Held {
                 .map(|elements| Owned {
                     elements,
                     linked: BTreeSet::new(),
+                    several_sheets: false,
                 })
                 .collect(),
             owners: LinkOwners::Worksheets,
@@ -261,6 +266,18 @@ impl Held {
         if let Some(owned) = self.sheets.get_mut(index) {
             owned.elements.insert(kind);
         }
+    }
+
+    pub(crate) fn several_sheets_found(&mut self, index: usize) {
+        if let Some(owned) = self.sheets.get_mut(index) {
+            owned.several_sheets = true;
+        }
+    }
+
+    pub(crate) fn reads_several_sheets(&self, index: usize) -> bool {
+        self.sheets
+            .get(index)
+            .is_some_and(|owned| owned.several_sheets)
     }
 
     pub(crate) fn linked(&self, index: usize) -> BTreeSet<Unsupported> {

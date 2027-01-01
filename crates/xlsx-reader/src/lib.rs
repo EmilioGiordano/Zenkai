@@ -52,6 +52,7 @@ use ironcalc::import::{AmbiguousPart, PartEntries, relationship_part_name};
 pub use added_parts::shared_strings_part;
 pub use base::{
     BaseFacts, BasePackage, CalcChain, FILTER_DATABASE, NameFormula, NamesPlace, WORKBOOK_PART,
+    may_read_several_sheets,
 };
 pub use diff::workbook_differences;
 pub use document_details::{DocumentDetails, document_details};
@@ -82,7 +83,7 @@ pub use sheet_list::{
 pub use sheet_removal::{Removal, RemovedSheet};
 pub use splice::{
     AnchorKind, ReachingAnchor, RowFormulas, RowSpan, SheetRenames, TabMark, ViewEdit, ViewZoom,
-    cannot_splice, is_cannot_splice, with_sheets_renamed_in_xml,
+    cannot_splice, is_cannot_splice, reads_several_sheets, with_sheets_renamed_in_xml,
 };
 pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
 pub use text::decoded_xlsx_chars;

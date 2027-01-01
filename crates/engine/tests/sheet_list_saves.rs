@@ -701,6 +701,10 @@ fn a_part_that_reads_sheets_whose_ends_pass_leaves_the_move_to_a_whole_save() {
 
         std::fs::write(&path, &before).unwrap();
         let mut book = open(&path);
+        // A save that copies the part leaves it reading them.
+        book.set_input(PLOTS, pos("A1"), "8").unwrap();
+        assert_eq!(save(&book, &path), [], "{part}");
+        let before = std::fs::read(&path).unwrap();
         book.move_sheet(DATA, 1).unwrap();
         let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
         let refused = save_xlsx(snapshot);

@@ -14,8 +14,9 @@ use zenkai_xlsx_reader::{
     MovedLinks, NameFormula, NamesPlace, PackageLists, ReadError, Removal, RemovedSheet,
     RenamedSheet, RowFormulas, SHARED_STRINGS_PART, STYLES_PART, SheetRenames, SheetStates,
     StringChanges, StyleAppendix, TabMark, TakenItems, TextUsers, ViewEdit, WORKBOOK_PART, Written,
-    active_sheets, cannot_splice, is_cannot_splice, normalized_part_name, relationships_part,
-    shared_strings_part, with_first_window_on, with_full_calculation, with_sheets_in_order,
+    active_sheets, cannot_splice, is_cannot_splice, may_read_several_sheets, normalized_part_name,
+    relationships_part, shared_strings_part, with_first_window_on, with_full_calculation,
+    with_sheets_in_order,
 };
 
 use crate::circular_errors::{changed_load, load_calculation};
@@ -1024,6 +1025,48 @@ fn list_failed(base: &SavedFile, refused: &mut Refused, error: &std::io::Error) 
     }
 }
 
+// Of the `copied` parts, the ones that may read several sheets at once. The model tells it of the
+// rows of a worksheet, and the open of what is around them, so most are not read here.
+fn parts_over_several<'a>(
+    worksheets: &[String],
+    held: &Held,
+    copied: impl Iterator<Item = &'a String>,
+) -> Vec<(&'a str, RowFormulas)> {
+    let worksheets = worksheets.iter().map(String::as_str);
+    let places: HashMap<&str, usize> = worksheets.zip(0..).collect();
+    copied
+        .filter_map(|part| match places.get(part.as_str()) {
+            Some(place) => held
+                .reads_several_sheets(*place)
+                .then_some((part.as_str(), RowFormulas::OfTheModel)),
+            None => {
+                may_read_several_sheets(part).then_some((part.as_str(), RowFormulas::OfThePart))
+            }
+        })
+        .collect()
+}
+
+// An error when a part goes on reading several sheets whose first and last went past each other
+// on the way to `order`.
+fn check_ends_in_order<'a>(
+    base: &mut BasePackage,
+    contents: &Contents,
+    order: &[u32],
+    copied: impl Iterator<Item = &'a String>,
+) -> std::io::Result<()> {
+    let sheet_names = contents.sheet_names.iter().map(String::as_str);
+    let in_file = contents.sheet_ids.iter().copied().zip(sheet_names);
+    let moved = SheetRenames::moved(in_file, order);
+    for (part, rows) in parts_over_several(&contents.worksheets, &contents.held, copied) {
+        if base.names_any_sheet_of(&moved, part, rows)? {
+            return Err(cannot_splice(
+                "a part reads several sheets whose ends passed",
+            ));
+        }
+    }
+    Ok(())
+}
+
 // The lists as `rewritten` holds them or as they are, with the names of their parts.
 fn package_lists(
     base: &mut BasePackage,
@@ -1591,30 +1634,14 @@ pub(crate) fn write_patch<W: Write + Seek>(
         notes.extend(sheet_notes.parts()?);
     }
     if let Some(order) = &plan.order {
-        let contents = &saved.contents;
-        let sheet_names = contents.sheet_names.iter().map(String::as_str);
-        let in_file = contents.sheet_ids.iter().copied().zip(sheet_names);
-        let moved = SheetRenames::moved(in_file, order);
-        for name in &names {
-            let is_written = rewritten.contains_key(name)
-                || rels.contains(name)
-                || dropped.iter().any(|gone| gone.eq_ignore_ascii_case(name))
-                || matches!(sheets.get(name), Some(SheetPatch::Whole(_)));
-            if is_written {
-                continue;
-            }
-            let rows = match worksheets.contains(name.as_str()) {
-                true => RowFormulas::OfTheModel,
-                false => RowFormulas::OfThePart,
-            };
-            let reads = base
-                .names_any_sheet_of(&moved, name, rows)
-                .map_err(|error| list_failed(saved, refused, &error))?;
-            if reads {
-                let error = cannot_splice("a part reads several sheets whose ends passed");
-                return Err(list_failed(saved, refused, &error));
-            }
-        }
+        let copied = names.iter().filter(|name| {
+            !rewritten.contains_key(*name)
+                && !rels.contains(*name)
+                && !dropped.iter().any(|gone| gone.eq_ignore_ascii_case(name))
+                && !matches!(sheets.get(*name), Some(SheetPatch::Whole(_)))
+        });
+        check_ends_in_order(&mut base, &saved.contents, order, copied)
+            .map_err(|error| list_failed(saved, refused, &error))?;
     }
     let mut parts = PartWriter::new(writer)?;
     for (index, name) in names.into_iter().enumerate() {
@@ -1768,9 +1795,9 @@ mod tests {
     use std::sync::Arc;
 
     use ironcalc::base::Model;
-    use zenkai_xlsx_reader::{EndSpaces, TextUsers};
+    use zenkai_xlsx_reader::{EndSpaces, RowFormulas, TextUsers};
 
-    use super::patch_plan;
+    use super::{parts_over_several, patch_plan};
     use crate::error::EngineError;
     use crate::fingerprint::{book_print, filter_areas, name_formulas};
     use crate::held::Held;
@@ -1782,6 +1809,28 @@ mod tests {
     use crate::sheet_settings::Carried;
     use crate::style_growth::StylesBase;
     use crate::unused_texts::TextLimits;
+
+    #[test]
+    fn a_moved_sheet_reads_again_only_what_may_read_several_at_once() {
+        let worksheets = [1, 2, 3].map(|n| format!("xl/worksheets/sheet{n}.xml"));
+        let others = [
+            "customXml/item1.xml",
+            "xl/media/image1.png",
+            "xl/pivotCache/pivotCacheRecords1.xml",
+            "xl/charts/chart1.xml",
+        ];
+        let others = others.map(str::to_string);
+        let copied = || worksheets.iter().chain(&others);
+        let mut held = Held::written_whole(vec![BTreeSet::new(); 3]);
+        let chart = ("xl/charts/chart1.xml", RowFormulas::OfThePart);
+        assert_eq!(parts_over_several(&worksheets, &held, copied()), [chart]);
+        held.several_sheets_found(1);
+        let held = held.arranged(&[Some(1), None, Some(0)]);
+        assert_eq!(
+            parts_over_several(&worksheets, &held, copied()),
+            [(worksheets[0].as_str(), RowFormulas::OfTheModel), chart]
+        );
+    }
 
     #[test]
     fn a_changed_sheet_missing_from_the_saved_parts_fails_the_save() {
