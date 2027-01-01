@@ -29,7 +29,9 @@
 //! # bookViews
 //!
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use ironcalc_base::expressions::parser::{
     new_parser_english, stringify::to_excel_string, structured_reference::forget_tables_in_name,
@@ -39,6 +41,7 @@ use ironcalc_base::types::{
     CalculationMode, CalculationSettings, DateSystem, DefinedName, ReferenceStyle, SheetState,
     Table, Workbook,
 };
+use ironcalc_base::{with_sheet_lost, with_sheets_renamed};
 
 use super::auto_filter::{get_filter_database_xml, is_filter_database};
 use super::escape::escape_xml;
@@ -50,13 +53,43 @@ use super::LoadCalculation;
 /// IronCalc's internal English form (`LAMBDA(x,x+1)`); Excel expects future-function and
 /// lambda-parameter prefixes (`_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)`), so they are parsed and
 /// re-stringified. A structured reference to a table `keeps_table` refuses is written as the
-/// range it reads.
+/// range it reads. A sheet the workbook lacks stays, as the file the names go into may have it.
 pub fn get_defined_name_formulas(
     workbook: &Workbook,
     names: &[&DefinedName],
     keeps_table: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
-    defined_name_formulas(workbook, &workbook.tables, names, keeps_table)
+    defined_name_formulas(
+        workbook,
+        &workbook.tables,
+        names,
+        keeps_table,
+        MissingSheets::Kept,
+    )
+}
+
+// What is written of a name that reads a sheet the workbook lacks.
+#[derive(Clone, Copy)]
+enum MissingSheets {
+    // The file the names go into may list it, as a macro sheet.
+    Kept,
+    // `#REF!`, as of a deleted sheet.
+    Lost,
+}
+
+// `present` holds the names of the sheets in upper case. Those of other workbooks are not read.
+fn without_missing_sheets(formula: &str, present: &HashSet<String>) -> String {
+    let missing = RefCell::new(Vec::new());
+    with_sheets_renamed(formula, |sheet| {
+        if !present.contains(&sheet.to_uppercase()) {
+            missing.borrow_mut().push(sheet.to_string());
+        }
+        None
+    });
+    let missing = missing.into_inner();
+    missing.iter().fold(formula.to_string(), |left, sheet| {
+        with_sheet_lost(&left, sheet).unwrap_or(left)
+    })
 }
 
 // `tables` may cover other cells than those of the workbook, once a row or column edit moved them.
@@ -65,6 +98,7 @@ fn defined_name_formulas(
     tables: &HashMap<String, Table>,
     names: &[&DefinedName],
     keeps_table: &dyn Fn(&str) -> bool,
+    missing_sheets: MissingSheets,
 ) -> Vec<String> {
     if names.is_empty() {
         return Vec::new();
@@ -84,12 +118,20 @@ fn defined_name_formulas(
         row: 1,
         column: 1,
     };
+    let present: HashSet<String> = worksheet_names
+        .iter()
+        .map(|name| name.to_uppercase())
+        .collect();
     names
         .iter()
         .map(|name| {
             // A formula that fails to parse stringifies back to itself unchanged.
             let formula_body = name.formula.strip_prefix('=').unwrap_or(&name.formula);
-            let mut node = parser.parse(formula_body, &parse_context);
+            let formula_body = match missing_sheets {
+                MissingSheets::Kept => Cow::Borrowed(formula_body),
+                MissingSheets::Lost => Cow::Owned(without_missing_sheets(formula_body, &present)),
+            };
+            let mut node = parser.parse(&formula_body, &parse_context);
             forget_tables_in_name(&mut node, &worksheet_names, keeps_table);
             escape_xml(&to_excel_string(&node, &parse_context)).to_string()
         })
@@ -215,7 +257,13 @@ pub(crate) fn get_workbook_xml(
         written_names.push(defined_name);
     }
     // This part goes with no table parts, so a name reads the range a table gave it.
-    let formulas = defined_name_formulas(workbook, tables, &written_names, &|_| false);
+    let formulas = defined_name_formulas(
+        workbook,
+        tables,
+        &written_names,
+        &|_| false,
+        MissingSheets::Lost,
+    );
     let mut defined_names_str: Vec<String> = name_attributes
         .iter()
         .zip(formulas)

@@ -352,6 +352,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   chart sheet of the file, instead of panicking (`src/export/workbook.rs`). Stands on its own.
   Test: `a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out` in
   `src/export/test/test_export.rs`.
+- A name that reads a sheet the exported workbook lacks, such as a macro sheet of the file, is
+  written with `#REF!` in its place, as a deleted sheet leaves it, instead of naming a sheet the file
+  does not list (`without_missing_sheets` in `src/export/workbook.rs`). `get_defined_name_formulas`
+  still keeps it, for a caller that writes into a file with other sheets. Needs `with_sheet_lost` and
+  `with_sheets_renamed` of `ironcalc_base`. Test:
+  `a_name_reads_no_sheet_the_exported_workbook_lacks` in `src/export/test/test_export.rs`.
 - The export doubles a quote in the text of every text rule's formula (contains, does not
   contain, begins with, ends with), as it already did for equals, so a text such as
   `say "hi"` writes a formula Excel parses instead of one it repairs
