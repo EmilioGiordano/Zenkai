@@ -858,6 +858,48 @@ fn a_workbook_that_hibernates_gives_back_what_an_end_that_is_gone_changed() {
     }
 }
 
+// Here a cell keeps its value through a name alone, and none does once the name changes.
+#[test]
+fn a_value_undone_after_a_workbook_hibernates_goes_again_with_the_same_change() {
+    let twice = ("A1", "Twice", "22");
+    let changes: [(&str, (&str, &str, &str), Change); 3] = [
+        ("Sheet1 deleted", twice, |book| {
+            book.delete_sheet(SheetId(0))
+        }),
+        ("Sheet1 moved", twice, |book| book.move_sheet(SheetId(0), 1)),
+        (
+            "an area deleted",
+            ("A1", "INDEX(Areas,1,1,2)", "8"),
+            |book| book.delete_columns(TOTAL, ColIdx::clamped(4), 1),
+        ),
+    ];
+    for reader in READERS {
+        for (told, total, change) in changes {
+            let context = format!("{reader:?}, {told}");
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("total.xlsx");
+            let rows = format!(r#"<row r="1">{}</row>{AREAS}"#, stored(total));
+            write_book(&path, "A1:E20", &rows, &NAMES);
+            let shown = |book: &Workbook| book.cell(total_in(book), at("A1")).text;
+            let mut book = open(&path, reader);
+            assert_eq!(shown(&book), total.2, "{context}");
+            change(&mut book).unwrap();
+            let left = shown(&book);
+            assert_ne!(left, total.2, "{context}");
+
+            let dump = folder.path().join("dump");
+            let kept = book.hibernate(&dump).unwrap();
+            let mut woken = Workbook::wake(&dump, &kept).unwrap();
+            woken.undo().unwrap();
+            assert_eq!(shown(&woken), total.2, "{context}, undone");
+            change(&mut woken).unwrap();
+            assert_eq!(shown(&woken), left, "{context}, again");
+            save_xlsx(woken.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+            assert_eq!(shown(&open(&path, reader)), left, "{context}, saved");
+        }
+    }
+}
+
 #[test]
 fn sheets_that_leave_one_after_another_are_followed_and_come_back() {
     for reader in READERS {
