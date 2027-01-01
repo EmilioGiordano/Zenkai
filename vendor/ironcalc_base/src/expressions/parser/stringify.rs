@@ -3,6 +3,7 @@ use super::{super::utils::quote_name, unknown_function_name, ArrayNode, Node, Re
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::static_analysis::remove_redundant_implicit_intersection;
 use crate::expressions::token::{OpSum, OpUnary, TableSpecifier};
+use crate::expressions::utils::is_valid_row;
 use crate::functions::Function;
 use crate::language::{get_language, Language};
 use crate::locale::{get_locale, Locale};
@@ -400,7 +401,7 @@ pub(crate) fn stringify_reference(
                 }
                 DisplaceData::None => {}
             }
-            if row < 1 {
+            if !is_valid_row(row) {
                 return "#REF!".to_string();
             }
             let mut row_abs = if absolute_row {

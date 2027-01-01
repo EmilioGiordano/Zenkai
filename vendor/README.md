@@ -2720,6 +2720,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `@` of a plain formula on the whole call (`static_analysis_of_each_cell` in
   `src/expressions/parser/static_analysis.rs`, `src/functions/one_value.rs`). LEFTB, RIGHTB and
   MIDB are known to spill. Tests: `src/test/test_functions_over_ranges.rs`.
+- A reference written for a cell from which it reads past the last row is `#REF!`, as one before the
+  first row or past the last column was already, and not a row no sheet has, which was read again as
+  a name (`stringify_reference` in `src/expressions/parser/stringify.rs`). Stands on its own. Tests:
+  `src/expressions/parser/tests/test_general.rs`.
 
 Zenkai-only, not for upstream:
 
