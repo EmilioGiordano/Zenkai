@@ -85,6 +85,7 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
             name,
             formula: formula.to_string(),
             sheet_id,
+            attributes: load_name_attributes(&node),
         })
     }
     // A window that names no tab has the first one in front.
@@ -121,6 +122,50 @@ fn load_date_system(doc: &roxmltree::Document) -> Result<DateSystem, XlsxError> 
         Some("1") | Some("true") => Ok(DateSystem::Date1904),
         Some(value) => Err(XlsxError::Xml(format!("Unknown date1904 value: {value}"))),
     }
+}
+
+type IsValid = fn(&str) -> bool;
+
+// Of a `<definedName>` in the schema, besides its name and its sheet.
+const NAME_ATTRIBUTES: [(&str, IsValid); 13] = [
+    ("comment", is_text),
+    ("customMenu", is_text),
+    ("description", is_text),
+    ("help", is_text),
+    ("statusBar", is_text),
+    ("hidden", is_flag),
+    ("function", is_flag),
+    ("vbProcedure", is_flag),
+    ("xlm", is_flag),
+    ("functionGroupId", is_count),
+    ("shortcutKey", is_text),
+    ("publishToServer", is_flag),
+    ("workbookParameter", is_flag),
+];
+
+fn is_text(_: &str) -> bool {
+    true
+}
+
+fn is_flag(value: &str) -> bool {
+    matches!(value.trim(), "0" | "1" | "false" | "true")
+}
+
+fn is_count(value: &str) -> bool {
+    value.trim().parse::<u32>().is_ok()
+}
+
+// Excel refuses a file with one outside the schema, so those are not kept.
+fn load_name_attributes(node: &Node) -> Vec<(String, String)> {
+    node.attributes()
+        .filter(|attribute| attribute.namespace().is_none())
+        .filter(|attribute| {
+            NAME_ATTRIBUTES
+                .iter()
+                .any(|(name, is_valid)| *name == attribute.name() && is_valid(attribute.value()))
+        })
+        .map(|attribute| (attribute.name().to_string(), attribute.value().to_string()))
+        .collect()
 }
 
 // A value outside the schema, or past what Excel takes, reads as the default. `calcId` and
@@ -194,6 +239,18 @@ mod tests {
         assert!(load_workbook(&mut archive_with_workbook(workbook), "xl/workbook.xml").is_err());
         let inside = workbook.replace("localSheetId=\"1\"", "localSheetId=\"0\"");
         assert!(load_workbook(&mut archive_with_workbook(&inside), "xl/workbook.xml").is_ok());
+    }
+
+    #[test]
+    fn an_attribute_of_a_name_outside_the_schema_is_not_kept() {
+        let workbook = "<workbook><definedNames><definedName name=\"N\" xmlns:m=\"urn:m\" m:help=\"h\" hidden=\"yes\" xlm=\"true\" functionGroupId=\"-1\" unknown=\"1\" comment=\"\">1</definedName></definedNames></workbook>";
+        let read = load_workbook(&mut archive_with_workbook(workbook), "xl/workbook.xml").unwrap();
+        let kept: Vec<(&str, &str)> = read.defined_names[0]
+            .attributes
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(kept, [("xlm", "true"), ("comment", "")]);
     }
 
     #[test]

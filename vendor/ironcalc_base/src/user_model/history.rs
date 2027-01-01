@@ -428,6 +428,7 @@ pub(crate) enum Diff {
         name: String,
         scope: Option<u32>,
         old_value: String,
+        old_attributes: Vec<(String, String)>,
     },
     UpdateDefinedName {
         name: String,

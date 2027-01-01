@@ -851,6 +851,7 @@ mod tests {
                 name: name.to_string(),
                 formula: formula.to_string(),
                 sheet_id: None,
+                attributes: Vec::new(),
             });
         }
         let mut model = Model::from_workbook(book, "en").unwrap();

@@ -227,6 +227,7 @@ fn a_filtered_sheet_gets_one_filter_database_name_that_follows_its_filter() {
             name: "_xlnm._FilterDatabase".to_string(),
             formula: formula.to_string(),
             sheet_id: Some(sheet_id),
+            attributes: Vec::new(),
         });
     }
     let filter = AutoFilter {
@@ -270,6 +271,31 @@ fn a_filtered_sheet_gets_one_filter_database_name_that_follows_its_filter() {
 }
 
 #[test]
+fn the_attributes_of_a_name_are_read_as_they_were_written() {
+    use ironcalc_base::types::DefinedName;
+
+    let mut model = new_empty_model();
+    let attributes = [
+        ("comment", "a < \"b\" & 'c'\n_x000a_d"),
+        ("hidden", "1"),
+        ("functionGroupId", "14"),
+    ];
+    model.workbook.defined_names.push(DefinedName {
+        name: "Rate".to_string(),
+        formula: "Sheet1!$A$1".to_string(),
+        sheet_id: None,
+        attributes: attributes
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .to_vec(),
+    });
+    let temp_file_name = "temp_file_test_name_attributes.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let read = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    fs::remove_file(temp_file_name).unwrap();
+    assert_eq!(read.workbook.defined_names, model.workbook.defined_names);
+}
+
+#[test]
 fn a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out() {
     use ironcalc_base::types::DefinedName;
 
@@ -279,6 +305,7 @@ fn a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out() {
             name: name.to_string(),
             formula: "Sheet1!$A$1".to_string(),
             sheet_id,
+            attributes: Vec::new(),
         });
     }
     let temp_file_name = "temp_file_test_orphan_name.xlsx";
