@@ -13,6 +13,10 @@ use rust_xlsxwriter::{Formula, Note, Table, TableColumn, TableFunction, Workbook
 use zenkai_engine::{Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, Range, RowIdx, SheetId};
 
+type Edit<'a> = &'a dyn Fn(&str) -> String;
+// The sheet, the part and the name of a table.
+type Link = (usize, &'static str, &'static str);
+
 const DATA: SheetId = SheetId(0);
 const OTHER: SheetId = SheetId(1);
 const FIRST: &str = "xl/tables/table1.xml";
@@ -392,7 +396,7 @@ fn a_table_that_cannot_be_written_is_told_and_read_as_its_cells() {
     let dir = tempfile::tempdir().unwrap();
     let book = dir.path().join("book.xlsx");
     let id = |xml: &str| attributes(xml, "table", ["id"])[0][0].clone();
-    let cases: [(&str, &dyn Fn(&str) -> String, &[(usize, &str, &str)]); 4] = [
+    let cases: [(&str, Edit<'_>, &[Link]); 4] = [
         (
             "query",
             &|xml| xml.replacen("<table ", r#"<table tableType="queryTable" "#, 1),
