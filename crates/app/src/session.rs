@@ -8,6 +8,7 @@ use zenkai_grid::{Selection, ViewState};
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId, WorkbookId};
 
 use crate::csv_options::CsvBinding;
+use crate::document::CopyLacks;
 use crate::entry::{FileSeen, Link, LinkStatus, Rested};
 use crate::panel_width::PanelWidths;
 use crate::pdf::PdfPosition;
@@ -80,9 +81,18 @@ pub struct FileRecord {
     #[serde(default)]
     pub text_zoom: TextZoom,
     pub unsupported: Vec<String>,
+    // Absent in a session of an older version, which counts all of `unsupported` as lacking.
+    #[serde(default)]
+    pub copy_lacks: Option<CopyLacksRecord>,
     pub active: bool,
     pub sheet: u32,
     pub view: ViewRecord,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyLacksRecord {
+    pub kinds: Vec<String>,
+    pub written: SystemTime,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,6 +260,19 @@ fn unsupported_code(unsupported: Unsupported) -> &'static str {
     }
 }
 
+fn codes_of(kinds: &[Unsupported]) -> Vec<String> {
+    kinds
+        .iter()
+        .map(|kind| unsupported_code(*kind).to_string())
+        .collect()
+}
+
+// serde cannot write a time before 1970, and the epoch itself means unknown.
+fn is_known_time(time: &SystemTime) -> bool {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .is_ok_and(|since| !since.is_zero())
+}
+
 fn parse_unsupported(code: &str) -> Option<Unsupported> {
     ALL_UNSUPPORTED
         .into_iter()
@@ -315,20 +338,19 @@ pub fn record_of(link: &Link, active: bool) -> FileRecord {
                     .stamp
                     .map_or(rested.file.at, |stamp| stamp.modified())
             })
-            // serde cannot write a time before 1970, and the epoch itself means unknown: both
-            // restore unguarded, so Save asks.
-            .filter(|modified| {
-                modified
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .is_ok_and(|since| !since.is_zero())
-            }),
+            // Without it nothing is known of the file, so Save asks.
+            .filter(is_known_time),
         pdf: link.pdf,
         text_zoom: link.text_zoom,
-        unsupported: link
-            .unsupported
-            .iter()
-            .map(|unsupported| unsupported_code(*unsupported).to_string())
-            .collect(),
+        unsupported: codes_of(&link.unsupported),
+        copy_lacks: link
+            .copy_lacks
+            .as_ref()
+            .filter(|lacks| link.recovery.is_some() && is_known_time(&lacks.written))
+            .map(|lacks| CopyLacksRecord {
+                kinds: codes_of(&lacks.kinds),
+                written: lacks.written,
+            }),
         active,
         sheet: link.sheet.0,
         view: ViewRecord::of(link.view),
@@ -362,6 +384,19 @@ pub fn link_of(
         .iter()
         .filter_map(|code| parse_unsupported(code))
         .collect();
+    // `Some(None)` when this version does not know one of its codes.
+    let copy_lacks: Option<Option<CopyLacks>> = record.copy_lacks.as_ref().map(|lacks| {
+        let kinds: Option<Vec<Unsupported>> = lacks
+            .kinds
+            .iter()
+            .map(|code| parse_unsupported(code))
+            .collect();
+        kinds.map(|kinds| CopyLacks {
+            kinds,
+            written: lacks.written,
+        })
+    });
+    let unknown_code = known.len() != record.unsupported.len() || matches!(copy_lacks, Some(None));
     let recovery = record
         .recovery
         .as_deref()
@@ -376,8 +411,9 @@ pub fn link_of(
         recovery_lost: record.recovery.is_some() && recovery.is_none(),
         recovery,
         dirty: record.dirty,
-        read_only: record.read_only || known.len() != record.unsupported.len(),
+        read_only: record.read_only || unknown_code,
         unsupported: known,
+        copy_lacks: copy_lacks.flatten(),
         sheet: SheetId(record.sheet),
         view: record.view.view(),
         size: None,
@@ -530,6 +566,11 @@ mod tests {
             pdf: Default::default(),
             text_zoom: Default::default(),
             unsupported: vec!["charts".to_string(), "macros".to_string()],
+            copy_lacks: Some(CopyLacksRecord {
+                kinds: vec!["charts".to_string()],
+                written: SystemTime::UNIX_EPOCH
+                    + std::time::Duration::from_millis(1_700_000_000_123),
+            }),
             active: true,
             sheet: 2,
             view: ViewRecord {
@@ -812,6 +853,41 @@ mod tests {
         assert!(link.read_only);
         assert_eq!(link.unsupported.len(), 2);
         assert_eq!(link.recovery, None);
+    }
+
+    #[test]
+    fn a_copy_that_lacks_something_unknown_makes_the_workbook_read_only() {
+        let mut unknown = record();
+        let lacks = unknown.copy_lacks.as_mut().unwrap();
+        lacks.kinds.push("holograms".to_string());
+        let link = link_of(&unknown, WorkbookId(0), SpaceId(0), None);
+        assert!(link.read_only);
+        assert_eq!(link.copy_lacks, None);
+    }
+
+    #[test]
+    fn a_session_of_an_older_version_does_not_know_what_the_copy_lacks() {
+        let mut older = serde_json::to_value(record()).unwrap();
+        older.as_object_mut().unwrap().remove("copy_lacks").unwrap();
+        let older: FileRecord = serde_json::from_value(older).unwrap();
+        let link = link_of(&older, WorkbookId(0), SpaceId(0), None);
+        assert!(!link.read_only);
+        assert_eq!(link.copy_lacks, None);
+    }
+
+    #[test]
+    fn a_copy_from_before_1970_does_not_stop_the_session_from_being_written() {
+        let mut link = link_of(
+            &record(),
+            WorkbookId(7),
+            SpaceId(1),
+            Some(Path::new("recovery")),
+        );
+        let lacks = link.copy_lacks.as_mut().unwrap();
+        lacks.written = SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(1);
+        let written = record_of(&link, true);
+        assert_eq!(written.copy_lacks, None);
+        assert!(serde_json::to_string(&written).is_ok());
     }
 
     // Zenkai keeps AutoFilters now, but the recovery copy of an older session may have been

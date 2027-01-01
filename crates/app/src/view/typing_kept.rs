@@ -52,6 +52,7 @@ impl Workspace {
         }
         let view = self.shown_sheet_view(cx);
         self.grid.update(cx, |grid, cx| grid.update_view(view, cx));
+        self.sync_active_note_description(cx);
         self.sync_format_painter_grid(cx);
         self.sync_pending_highlight(cx);
         self.sync_review_marks(cx);

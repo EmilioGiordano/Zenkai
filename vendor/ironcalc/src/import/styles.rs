@@ -14,6 +14,22 @@ use super::util::{
     get_attribute, get_bool, get_bool_false, get_color_indexed, get_number, parse_rgb,
 };
 
+/// The styles of a workbook without a styles part, which the format allows: those of a new one.
+/// A caller that adds the part starts from this text, as the workbook was read from it.
+pub const DEFAULT_STYLES: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+    r#"<fonts count="1"><font><sz val="11"/><name val="Calibri"/><family val="2"/>"#,
+    r#"<scheme val="minor"/></font></fonts>"#,
+    r#"<fills count="2"><fill><patternFill patternType="none"/></fill>"#,
+    r#"<fill><patternFill patternType="gray125"/></fill></fills>"#,
+    r#"<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"#,
+    r#"<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>"#,
+    r#"<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>"#,
+    r#"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>"#,
+    "</styleSheet>",
+);
+
 // Excel allows at most 64,000 cell formats, so no real file references a style format past it.
 const MAX_PADDED_CELL_STYLE_XFS: i32 = 64_000;
 
@@ -124,7 +140,11 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
     let mut file = archive.by_name(path)?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
-    let doc = roxmltree::Document::parse(&text)?;
+    read_styles(&text, theme)
+}
+
+pub(super) fn read_styles(text: &str, theme: &Theme) -> Result<LoadedStyles, XlsxError> {
+    let doc = roxmltree::Document::parse(text)?;
     let style_sheet = doc
         .root()
         .first_child()
@@ -762,6 +782,16 @@ mod indexed_color_tests {
         assert_eq!(styles.fills[2].color, Color::Rgb("#FFD931".to_string()));
         // font 1: color indexed=14 -> the file's #FE634D (default 14 is #FF00FF).
         assert_eq!(styles.fonts[1].color, Color::Rgb("#FE634D".to_string()));
+    }
+
+    #[test]
+    fn the_default_styles_are_those_of_a_part_without_lists() {
+        let theme = Theme::default();
+        let defaults = read_styles(DEFAULT_STYLES, &theme).unwrap().styles;
+        assert_eq!(
+            defaults,
+            read_styles("<styleSheet/>", &theme).unwrap().styles
+        );
     }
 
     // Without an override, `indexed=` resolves against the legacy default palette (unchanged).

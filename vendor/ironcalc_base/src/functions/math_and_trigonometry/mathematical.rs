@@ -19,7 +19,9 @@ const MROUND_TIE_TOLERANCE: f64 = 5e-15;
 impl<'a> Model<'a> {
     pub(crate) fn fn_min(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let mut result = f64::NAN;
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(value) => result = value.min(result),
                 CalcResult::Range { left, right } => {
@@ -88,7 +90,9 @@ impl<'a> Model<'a> {
 
     pub(crate) fn fn_max(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let mut result = f64::NAN;
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(value) => result = value.max(result),
                 CalcResult::Range { left, right } => {
@@ -286,7 +290,9 @@ impl<'a> Model<'a> {
         }
 
         let mut result = 0.0;
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             // Handle reference special case. Behaviour of a reference is equivalent to a range of one cell.
             let arg = match arg.without_parentheses() {
                 Node::ReferenceKind {
@@ -419,7 +425,9 @@ impl<'a> Model<'a> {
         }
 
         let mut result = 0.0;
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(value) => result += value * value,
                 CalcResult::Range { left, right } => {
@@ -529,7 +537,9 @@ impl<'a> Model<'a> {
         let mut result = 1.0;
         let mut seen_value = false;
 
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             // Handle reference special case. Behaviour of a reference is equivalent to a range of one cell.
             let arg = match arg.without_parentheses() {
                 Node::ReferenceKind {

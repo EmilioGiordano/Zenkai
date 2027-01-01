@@ -18,11 +18,21 @@ impl Weight {
         self.seen.extend(texts.map(address));
     }
 
+    pub(crate) fn still_held_shared<T: ?Sized>(&mut self, shared: &Arc<T>) {
+        self.seen.insert(address(shared));
+    }
+
     pub(crate) fn texts<'a>(&mut self, texts: impl Iterator<Item = &'a Arc<str>>) {
         for text in texts {
             if self.seen.insert(address(text)) {
                 self.allocation(text.len());
             }
+        }
+    }
+
+    pub(crate) fn shared<T: ?Sized>(&mut self, shared: &Arc<T>, weigh: impl FnOnce(&mut Weight)) {
+        if self.seen.insert(address(shared)) {
+            weigh(self);
         }
     }
 
@@ -45,8 +55,8 @@ impl Weight {
     }
 }
 
-fn address(text: &Arc<str>) -> *const u8 {
-    Arc::as_ptr(text).cast()
+fn address<T: ?Sized>(shared: &Arc<T>) -> *const u8 {
+    Arc::as_ptr(shared).cast()
 }
 
 #[cfg(test)]

@@ -25,7 +25,7 @@ use crate::{
         types::{Area, CellReferenceIndex},
         utils::{is_valid_column_number, is_valid_row},
     },
-    line_edit::{Axis, EditedLines, LineEdit, LineLosses, RowInsert},
+    line_edit::{Axis, ColumnRenames, EditedLines, LineEdit, LineLosses, RowInsert},
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
@@ -299,6 +299,9 @@ struct EditGroup {
     was_paused: bool,
     // Set by [UserModel::evaluate] while the group is open.
     evaluated: bool,
+    // Set by [UserModel::push_empty_step] so ending the group still records a step when no
+    // cell diff was added.
+    keep_if_empty: bool,
     // What was left to evaluate when the group began; empty unless evaluation was paused.
     pending_at_begin: PendingRecalculation,
 }
@@ -831,10 +834,23 @@ impl<'a> UserModel<'a> {
             diffs: Vec::new(),
             was_paused: self.pause_evaluation,
             evaluated: false,
+            keep_if_empty: false,
             pending_at_begin: self.pending_recalculation.clone(),
         });
         self.pause_evaluation = true;
         Ok(())
+    }
+
+    /// Records an undo step with no cell changes, for state a caller keeps beside the model.
+    /// Inside an edit group, marks the group so ending it still records a step when no cell
+    /// diff was added. Clears the redo list outside a group and evaluates nothing.
+    pub fn push_empty_step(&mut self) {
+        if let Some(group) = &mut self.edit_group {
+            group.keep_if_empty = true;
+            return;
+        }
+        self.queue_diff_list(DiffType::Redo, &Vec::new());
+        self.history.push(Vec::new());
     }
 
     /// Ends the group started by [UserModel::begin_edit_group]. What was edited before an
@@ -845,11 +861,14 @@ impl<'a> UserModel<'a> {
             return Err("No edit group is open".to_string());
         };
         self.pause_evaluation = group.was_paused;
-        if !group.diffs.is_empty() {
+        let has_diffs = !group.diffs.is_empty();
+        if has_diffs || group.keep_if_empty {
             self.queue_diff_list(DiffType::Redo, &group.diffs);
             self.history.push(group.diffs);
         }
-        if !(group.evaluated && self.pending_recalculation.is_nothing()) {
+        if (has_diffs || !self.pending_recalculation.is_nothing())
+            && !(group.evaluated && self.pending_recalculation.is_nothing())
+        {
             self.evaluate_if_not_paused();
         }
         Ok(())
@@ -1255,6 +1274,20 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    /// Gives columns of a table new names, which the formulas and the defined names that read
+    /// them follow. The cells of the header are the caller's, as are the tables of the workbook:
+    /// only those of the parser change (see [UserModel::set_parser_tables]).
+    pub fn rename_table_columns(&mut self, renames: &ColumnRenames) {
+        let mut diff_list = self.release_circles_sheets_reach(None);
+        let losses = self.model.rename_table_columns(renames);
+        diff_list.push(Diff::RenameTableColumns {
+            renames: Box::new(renames.clone()),
+            losses: Box::new(losses),
+        });
+        self.push_diff_list(diff_list);
+        self.evaluate_if_not_paused();
+    }
+
     /// Moves the worksheet at `sheet_index` to `new_index` within the workbook,
     /// shifting the other sheets to accommodate. The moved worksheet ends up at
     /// exactly `new_index`.
@@ -1518,6 +1551,7 @@ impl<'a> UserModel<'a> {
                 | Diff::DuplicateSheet { .. }
                 | Diff::DeleteSheet { .. }
                 | Diff::RenameSheet { .. }
+                | Diff::RenameTableColumns { .. }
                 | Diff::MoveSheet { .. } => {
                     // What it changes was released before, and the index has the old places.
                     self.model.dependencies = None;

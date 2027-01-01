@@ -565,10 +565,15 @@ impl CellStore {
         self.row(row).map_or(0, |cells| cells.columns.len())
     }
 
-    pub fn next_column(&self, row: i32, column: i32) -> Option<i32> {
+    /// The first column with a cell from `column` to `last` in the row, and the last one of those
+    /// that follow it with no gap, up to `last`.
+    pub(crate) fn next_run(&self, row: i32, column: i32, last: i32) -> Option<(i32, i32)> {
         let cells = self.row(row)?;
         let at = cells.columns.partition_point(|existing| *existing < column);
-        cells.columns.get(at).copied()
+        let first = *cells.columns.get(at).filter(|first| **first <= last)?;
+        let run = (first..=last).zip(cells.columns.get(at..)?);
+        let end = run.take_while(|(next, existing)| next == *existing).last();
+        end.map(|(end, _)| (first, end))
     }
 
     /// The lowest row, a row with no cells included.
@@ -1004,21 +1009,29 @@ mod tests {
     }
 
     #[test]
-    fn next_column_and_last_row() {
+    fn a_row_without_cells_is_the_last_one() {
         let mut store = CellStore::new();
         assert_eq!(store.last_row(), None);
         for column in [2, 5, 9] {
             store.insert(3, column, cell(column));
         }
         store.insert_row(7, []);
-        assert_eq!(store.next_column(3, 1), Some(2));
-        assert_eq!(store.next_column(3, 2), Some(2));
-        assert_eq!(store.next_column(3, 3), Some(5));
-        assert_eq!(store.next_column(3, 9), Some(9));
-        assert_eq!(store.next_column(3, 10), None);
-        assert_eq!(store.next_column(4, 1), None);
-        assert_eq!(store.next_column(7, 1), None);
         assert_eq!(store.last_row(), Some(7));
+    }
+
+    #[test]
+    fn next_run_ends_at_a_gap_or_at_the_last_column() {
+        let mut store = CellStore::new();
+        for column in [2, 3, 4, 7, 9] {
+            store.insert(3, column, cell(column));
+        }
+        assert_eq!(store.next_run(3, 1, 9), Some((2, 4)));
+        assert_eq!(store.next_run(3, 3, 9), Some((3, 4)));
+        assert_eq!(store.next_run(3, 1, 3), Some((2, 3)));
+        assert_eq!(store.next_run(3, 5, 9), Some((7, 7)));
+        assert_eq!(store.next_run(3, 5, 6), None);
+        assert_eq!(store.next_run(3, 10, 12), None);
+        assert_eq!(store.next_run(4, 1, 9), None);
     }
 
     #[test]

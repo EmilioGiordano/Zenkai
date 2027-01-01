@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use zenkai_types::{CellPos, ColIdx, Range, SheetId};
+use zenkai_xlsx_reader::limits::FormulaTooBig;
 
 use crate::series::SeriesRefusal;
 
@@ -65,6 +66,26 @@ pub enum EngineError {
     PartOfArray,
     #[error("part of an array cannot be changed")]
     ArrayCellsKept,
+    #[error("the insert would push cells in use off the end of the sheet")]
+    CellsPastEnd,
+    #[error("the lines to insert would copy too many formatted cells; insert fewer at once")]
+    InsertCopiesTooMuch,
+    #[error(
+        "Clear All here would give too many cells a format of their own; clear the filter or select fewer columns first"
+    )]
+    ClearKeepsTooMuch,
+    #[error("a sheet name has 1 to 31 characters and none of \\ / ? * : [ ]")]
+    BadSheetName,
+    #[error("another sheet already has that name")]
+    SheetNameTaken,
+    #[error("a number format is limited to {max} characters", max = crate::workbook::MAX_FORMAT_CODE)]
+    FormatCodeTooLong,
+    #[error("the number format cannot be used: {0}")]
+    BadFormatCode(String),
+    #[error("a rule would have too many separate areas; select fewer")]
+    TooManyRuleAreas,
+    #[error(transparent)]
+    FormulaTooBig(#[from] FormulaTooBig),
     #[error("the range has too many cells to remove duplicates from at once")]
     DuplicateKeysTooLarge,
     #[error("the painted format would extend past the edge of the sheet")]
@@ -81,6 +102,8 @@ pub enum EngineError {
     SortTooManyCells,
     #[error("the notes of the sheet cannot be moved with their cells, so its rows were not moved")]
     NotesCannotMove,
+    #[error("the notes of this sheet could not be read, so nothing was deleted")]
+    NotesUnreadable,
     #[error("the links of the sheet cannot be moved with their cells, so its rows were not moved")]
     LinksCannotMove,
     #[error("the link over {0} cannot be split, so the rows were not moved")]
@@ -102,6 +125,31 @@ impl EngineError {
             EngineError::TooLarge(reason)
         } else {
             EngineError::Unsafe(reason)
+        }
+    }
+
+    // IronCalc tells its refusals in words. Those a user can meet have a variant, which the app
+    // shows in its language; `tests/refusals_of_the_model.rs` meets each one.
+    pub(crate) fn of_model(message: String) -> EngineError {
+        const OF_AN_ARRAY: [&str; 4] = [
+            "is part of an array formula",
+            "contains array formulas",
+            "holds part of an array",
+            "would break an array formula",
+        ];
+        let ends = |end: &str| message.ends_with(end);
+        if OF_AN_ARRAY.into_iter().any(ends) {
+            EngineError::ArrayCellsKept
+        } else if message.starts_with("Cannot shift cells because that would delete cells") {
+            EngineError::CellsPastEnd
+        } else if ends("because of the formatted cells beside them") {
+            EngineError::InsertCopiesTooMuch
+        } else if message.starts_with("Invalid name for a sheet: ") {
+            EngineError::BadSheetName
+        } else if message.starts_with("Sheet already exists: ") {
+            EngineError::SheetNameTaken
+        } else {
+            EngineError::Rejected(message)
         }
     }
 }

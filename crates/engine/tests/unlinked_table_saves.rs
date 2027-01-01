@@ -1,4 +1,4 @@
-// Spec: editing the header of a table unlinks it from the saved file, so everything that names
+// Spec: a formula in the header of a table unlinks it from the saved file, so everything that names
 // it is written with the cells it covered, also on the sheets nobody edited.
 #![allow(
     clippy::unwrap_used,
@@ -125,7 +125,7 @@ fn a_table_unlinked_by_the_unlinking_of_another_leaves_no_name_behind() {
     let dir = tempfile::tempdir().unwrap();
     let stale = (READER_TABLE, r#"name="Name""#, r#"name="Stale""#);
     let source = source(dir.path(), |_| {}, &[stale]);
-    let saved = saved_after_typing(&source, "A1", "Renamed");
+    let saved = saved_after_typing(&source, "A1", "=\"Renamed\"");
     for sheet in [TABLE_SHEET, READER_SHEET] {
         assert!(!saved.part(sheet).contains("tableParts"), "{sheet}");
     }
@@ -159,7 +159,7 @@ fn a_sheet_nobody_edited_with_a_dynamic_array_over_the_table_is_saved_in_full() 
     for copied in [READER_SHEET, PLAIN_SHEET] {
         assert_eq!(body.part(copied), part(&source, copied).unwrap());
     }
-    let saved = saved_after_typing(&source, "A1", "Renamed");
+    let saved = saved_after_typing(&source, "A1", "=\"Renamed\"");
     // Only a full save writes a sheet that did not change and names nothing.
     assert_ne!(saved.part(PLAIN_SHEET), part(&source, PLAIN_SHEET).unwrap());
     let sheet = saved.part(READER_SHEET);
@@ -188,7 +188,7 @@ fn a_sheet_rewritten_for_its_references_tells_what_it_loses() {
         part(&source, READER_SHEET).unwrap()
     );
 
-    let header = saved_after_typing(&source, "A1", "Renamed");
+    let header = saved_after_typing(&source, "A1", "=\"Renamed\"");
     assert_eq!(
         header.dropped,
         [Unsupported::Tables, Unsupported::CellWatches]
@@ -208,7 +208,7 @@ fn a_column_formula_of_another_table_names_the_cells_of_the_unlinked_one() {
         ),
     );
     let source = source(dir.path(), |_| {}, &[calculated]);
-    let saved = saved_after_typing(&source, "A1", "Renamed");
+    let saved = saved_after_typing(&source, "A1", "=\"Renamed\"");
     let table = saved.part(READER_TABLE);
     assert!(
         table.contains("<calculatedColumnFormula>SUM(Sheet1!$B$2:$B$4)</calculatedColumnFormula>"),

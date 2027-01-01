@@ -134,7 +134,7 @@ impl Workspace {
         }
         match value {
             Ok(value) => then(self, value, window, cx),
-            Err(error) => self.notify(Severity::Error, error.to_string(), cx),
+            Err(error) => self.notify_edit_error(&error, cx),
         }
     }
 

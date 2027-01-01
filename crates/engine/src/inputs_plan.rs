@@ -46,7 +46,7 @@ pub(crate) fn plan_inputs<'a>(
                 refused |= splits_array(sheet_data, cell, row, col, Some(covered));
             });
             if refused {
-                return Err(splits_an_array());
+                return Err(EngineError::ArrayCellsKept);
             }
             plan.runs.push(Run {
                 origin: CellPos::new(first, origin.col),
@@ -66,7 +66,7 @@ pub(crate) fn plan_inputs<'a>(
                 }
             });
             if refused {
-                return Err(splits_an_array());
+                return Err(EngineError::ArrayCellsKept);
             }
         }
     }
@@ -121,10 +121,6 @@ pub(crate) fn array_split_by(sheet_data: &CellStore, area: Range) -> Option<Rang
         }
     });
     split
-}
-
-pub(crate) fn splits_an_array() -> EngineError {
-    EngineError::Rejected("the block would change part of an array formula".to_string())
 }
 
 fn kept_whole(array: &ArrayFormulaCell) -> bool {

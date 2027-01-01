@@ -1,5 +1,8 @@
 use std::io::{self, Read, Seek};
 
+use ironcalc::import::DEFAULT_STYLES;
+use zip::result::ZipError;
+
 use crate::ReadError;
 use crate::package::read_entry;
 use crate::stream::{Budgets, CompressedMeter};
@@ -43,18 +46,29 @@ pub struct StyleAppendix {
     pub dxfs: String,
 }
 
-// `name` is the entry holding `STYLES_PART`, under whatever spelling the archive keeps it.
+// The styles part, or what the importer reads when a workbook has none. `name` is the entry
+// holding `STYLES_PART`, under whatever spelling the archive keeps it.
+pub(crate) fn styles_text<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    name: &str,
+    meter: &CompressedMeter,
+    budgets: &Budgets,
+) -> Result<String, ReadError> {
+    let unreadable = |e: &dyn std::fmt::Display| ReadError::Unreadable(e.to_string());
+    let entry = match archive.by_name(name) {
+        Err(ZipError::FileNotFound) => return Ok(DEFAULT_STYLES.to_string()),
+        entry => entry.map_err(|e| unreadable(&e))?,
+    };
+    String::from_utf8(read_entry(entry, meter, budgets)?).map_err(|e| unreadable(&e))
+}
+
 pub(crate) fn style_counts<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     name: &str,
     meter: &CompressedMeter,
     budgets: &Budgets,
 ) -> Result<StyleCounts, ReadError> {
-    let unreadable = |e: &dyn std::fmt::Display| ReadError::Unreadable(e.to_string());
-    let entry = archive.by_name(name).map_err(|e| unreadable(&e))?;
-    let bytes = read_entry(entry, meter, budgets)?;
-    let text = std::str::from_utf8(&bytes).map_err(|e| unreadable(&e))?;
-    counts_of(text)
+    counts_of(&styles_text(archive, name, meter, budgets)?)
 }
 
 const LISTS: [(&str, &str); 8] = [

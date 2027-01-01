@@ -468,6 +468,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `#CALC!` and 2 as `#SPILL!`, which it still does when given none (`src/import/rich_errors.rs`,
   `src/import/mod.rs`, `src/import/worksheets.rs`). Needs the patch above. Test:
   `an_index_stands_for_the_error_of_its_rich_value` in `src/import/rich_errors.rs`.
+- A workbook that neither holds nor names a styles part, which the format allows, opens with the
+  styles of a new one instead of failing. `DEFAULT_STYLES` is exposed so a caller can add the part
+  when it saves (`src/import/styles.rs`, `src/import/mod.rs`). Tests:
+  `the_default_styles_are_those_of_a_part_without_lists` in `src/import/styles.rs` and
+  `crates/engine/tests/no_styles_part.rs`.
+- `LoadedWorkbook` tells when a column has a style past `cellXfs`, which the import reads as the
+  default one, so a caller does not copy the index beside new styles (`src/import/worksheets.rs`,
+  `src/import/mod.rs`). Test: `a_column_style_past_cell_xfs_is_not_copied_beside_new_styles` in
+  `crates/engine/tests/no_styles_part.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -545,6 +554,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the lexer patch above. Tests: `src/test/test_structured_references.rs`,
   `src/expressions/parser/tests/test_tables.rs` and
   `src/expressions/lexer/test/test_tables.rs`.
+- `UserModel::rename_table_columns` gives columns of a table new names, all at once, in the
+  formulas of the cells, in the defined names and in the tables of the parser, as one step of
+  the history (`Diff::RenameTableColumns`). `ColumnRenames::in_formula` does it in the text of a
+  formula (`src/line_edit/renamed_columns.rs`, `src/line_edit/lost_columns.rs`) (#1075). Needs
+  the structured references patch above. Tests: `src/line_edit/renamed_columns.rs` and
+  `crates/engine/tests/renamed_table_headers.rs`.
 - Table names, column names and the special items of a structured reference match ignoring
   case, as in Excel, and the reference keeps the table's and column's own case
   (`src/expressions/parser/mod.rs`, `src/expressions/lexer/structured_references.rs`)
@@ -1296,7 +1311,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `cuts_count_characters_not_bytes` and `broadcast_cuts_walk_only_what_they_need` in
   `src/test/text_functions/fn_left_right_mid_arrays.rs`.
 - CONCAT, and TEXTJOIN when an empty cell adds nothing to its text, read only the cells a
-  range holds (`RangeCells` in `src/range_cells.rs`, `CellStore::next_column` and
+  range holds (`RangeCells` in `src/range_cells.rs`, `CellStore::next_run` and
   `CellStore::last_row`), instead of evaluating every cell of it, 1.7e10 for a whole sheet.
   The worksheet is read as the walk goes, so a spill written while it runs is read as before.
   TEXTJOIN with `ignore_empty` FALSE and a delimiter reads every cell until its text passes
@@ -1305,7 +1320,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   with `ignore_empty` FALSE (`src/functions/text/common.rs`). Needs the text limit patch and
   `LimitedText::is_too_long` from the ARRAYTOTEXT patch. Tests: `src/test/test_range_walk.rs`
   (each function over a range against the same cells listed one by one, on random sheets
-  with spills), `next_column_and_last_row` in `src/cell_store.rs`.
+  with spills), `next_run_ends_at_a_gap_or_at_the_last_column` in `src/cell_store.rs`.
 - TEXTJOIN with `ignore_empty` TRUE skips empty texts, such as a cell holding `=""`, as Excel
   does, not only empty cells (`src/functions/text/common.rs`). Stands on its own. Test:
   `ignore_empty_skips_empty_texts` in `src/test/text_functions/fn_textjoin.rs`.
@@ -1329,6 +1344,45 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   toward the same budget as they are copied, since every cell holding one shared string got
   its own copy: a million cells of one 32,767 character string took 32 GB. A range holding
   more than about 200 MiB of text is now `#VALUE!` where Excel gives a result.
+- An array that a formula builds takes at most 1 GiB, and past it the function is `#VALUE!`
+  before the array is built, a limit Excel does not have (`src/array_room.rs`,
+  `max_array_bytes` in `src/model.rs`). It counts what the array holds: 24 bytes for each
+  element, 40 more for each row, and each text with 16 more, so about 41 whole columns of
+  numbers fit. Asked by the operators over two arrays, IF, IFERROR, IFNA, DATE, MMULT, CHOOSE,
+  EXPAND, WRAPROWS, WRAPCOLS, HSTACK, VSTACK, CHOOSECOLS, CHOOSEROWS, TOCOL, TRANSPOSE,
+  TEXTSPLIT, TEXT, UPPER, LOWER, MAP, SCAN, BYROW, BYCOL and MAKEARRAY, so EXPAND, WRAPROWS
+  and WRAPCOLS, whose sizes come from their arguments, are limited too. The same limit holds
+  for the numbers read from a reference by the functions that pair two of them by position
+  (`values_from_range` in `src/functions/statistical/chisq.rs`: CORREL, SLOPE, COVARIANCE.P,
+  SUMX2MY2, T.TEST and others) and by LINEST, LOGEST, TREND and GROWTH
+  (`collect_matrix_from_node` in `src/functions/statistical/linest.rs`), at 16 and 8 bytes for
+  each cell. LARGE, SMALL, MODE, FREQUENCY, PROB, TRIMMEAN, Z.TEST, F.TEST and those of ranks,
+  percentiles and quartiles keep only the numbers (`numbers_from_range`, tests in
+  `src/test/test_numbers_of_ranges.rs`), so blank cells take no room and there is no limit.
+  It is not a limit of every vector that a function builds. Rows are also reserved
+  at their size (`Model::evaluate_range`, `src/arithmetic.rs`, `src/functions/macros.rs`), as
+  one that grows reserves four elements for a single one. Stands on its own. Tests:
+  `src/test/test_array_room.rs`.
+- The 1 GiB is for the arrays that a formula holds at once, and not for each one: `live_bytes` in
+  `src/model.rs` counts them, the arrays of LET variables, waiting operands and the result being
+  built included. `Model::evaluate_node_in_context` leaves only the value of a node counted once
+  it ends (`leave_only` in `src/array_room.rs`), and so must any other way to read an argument
+  (`src/reference_operand.rs`, `evaluate_noting_cell` in `src/functions/logical/let.rs`,
+  `read_first_cells` in `src/functions/one_value.rs`). `Model::evaluate_formula_node` starts each
+  cell from 0, so a value does not depend on which formula evaluated the cell. What a node takes
+  is counted until it ends, so a function that is done with an argument before the next one (SUM,
+  MAX, AND, CONCAT and the like), with a step (REDUCE, SCAN, MAP, BYROW, BYCOL, MAKEARRAY, CHOOSE)
+  or with an element (`Model::lift_values`) must set `live_bytes` back, or formulas that fit are
+  refused. A refused array makes its formula `#VALUE!` whatever the functions around it do with
+  the error (`is_array_refused` in `src/model.rs`), as COUNT would skip it and ISNUMBER give a
+  value for it. Only IFERROR, ISERROR, ISERR and ERROR.TYPE take it (`Model::take_refusal`), and a
+  refused variable of LET or LAMBDA counts only where it is read. SORT, SORTBY, UNIQUE, FILTER,
+  TAKE, DROP and TRIMRANGE move the rows they keep, and INDEX and XLOOKUP count what they copy.
+  MULTINOMIAL and XIRR count one number for each cell of a range, blank or not. Other limits hold
+  elsewhere. Needs the patch above. Tests: `src/test/test_live_bytes.rs`.
+- MAP, REDUCE, SCAN and MAKEARRAY move their values into the parameters of the LAMBDA instead of
+  copying them (`src/functions/logical/lambda.rs`). Stands on its own. Test: the steps of REDUCE
+  in `src/test/test_live_bytes.rs`.
 - The `errors` test of `src/test/user_model/test_to_from_bytes.rs` checks only IronCalc's
   `Error parsing workbook: ` prefix, since bitcode replaces its reason with `bitcode error`
   without debug assertions, so the test failed under `cargo test --release`. Stands on its own.
@@ -1695,6 +1749,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
   `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
   Tests: `src/test/user_model/test_cached_arrays.rs`.
+- `UserModel::paste_cut_lines` pastes a cut of whole rows or columns: the clipboard holds their
+  used part, but the references to all of them follow, their sizes and formats move, and nothing
+  stays of the lines they land on (`Diff::RemoveCells`). A name of whole rows or columns is
+  written as `$D:$D` after a cut, and `arrays_inside` reads only the cells there are
+  (`src/user_model/clipboard.rs`, `src/user_model/cut_lines.rs`, `src/line_entries.rs`,
+  `src/cut_paste.rs`, `src/model.rs`). Needs the cut patches above. Tests:
+  `crates/engine/tests/cut_formulas.rs`.
 - A paste refuses a formula that would be longer than the 8,192 characters Excel takes, before
   it writes any cell: references grow as a copy moves, and a cut to another sheet adds the name
   of the old one. A cut that makes a formula reading the moved cells, a name or a rule of a
@@ -2724,6 +2785,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   first row or past the last column was already, and not a row no sheet has, which was read again as
   a name (`stringify_reference` in `src/expressions/parser/stringify.rs`). Stands on its own. Tests:
   `src/expressions/parser/tests/test_general.rs`.
+- `UserModel::push_empty_step` records an undo step with no cell changes, or marks an open edit
+  group to record one even when no cell diff was added, without evaluating the model;
+  `end_edit_group` no longer evaluates a group with no diffs and nothing pending
+  (`src/user_model/common.rs`). Stands on its own. Tests:
+  `src/test/user_model/test_empty_step.rs`.
 
 Zenkai-only, not for upstream:
 

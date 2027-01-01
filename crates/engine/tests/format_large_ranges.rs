@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
 
 const SHEET: SheetId = SheetId(0);
@@ -63,7 +63,7 @@ fn a_big_range_wholly_beyond_the_data_is_refused() {
     let error = book
         .apply_style(SHEET, range, StyleChange::Bold(true))
         .unwrap_err();
-    assert!(error.to_string().contains("empty cells"), "{error}");
+    assert!(matches!(error, EngineError::StyleTooManyCells), "{error}");
 }
 
 #[test]
@@ -74,6 +74,6 @@ fn a_used_area_past_the_styling_cap_is_refused() {
     let error = book
         .apply_style(SHEET, range, StyleChange::Bold(true))
         .unwrap_err();
-    assert!(error.to_string().contains("select whole rows"), "{error}");
+    assert!(matches!(error, EngineError::StyleTooManyCells), "{error}");
     assert!(!bold_at(&book, 0, 0));
 }

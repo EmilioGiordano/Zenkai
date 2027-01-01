@@ -63,6 +63,28 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let value = self.evaluate_node_in_context(&args[0], cell);
+        self.is_value_of_kind(value, cell, test)
+    }
+
+    fn is_error_of_kind(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        test: fn(Option<&ArrayNode>) -> bool,
+    ) -> CalcResult {
+        if args.len() != 1 {
+            return CalcResult::new_args_number_error(cell);
+        }
+        let value = self.take_refusal(cell, |model| model.evaluate_node_in_context(&args[0], cell));
+        self.is_value_of_kind(value, cell, test)
+    }
+
+    fn is_value_of_kind(
+        &mut self,
+        value: CalcResult,
+        cell: CellReferenceIndex,
+        test: fn(Option<&ArrayNode>) -> bool,
+    ) -> CalcResult {
         match value {
             // Deliberate: for Excel a missing argument, as in ISBLANK(IF(TRUE,)), is blank.
             CalcResult::EmptyArg => return CalcResult::Boolean(test(Some(&ArrayNode::Empty))),
@@ -135,12 +157,12 @@ impl<'a> Model<'a> {
         self.is_kind(args, cell, |value| matches!(value, Some(ArrayNode::Empty)))
     }
     pub(crate) fn fn_iserror(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        self.is_kind(args, cell, |value| {
+        self.is_error_of_kind(args, cell, |value| {
             matches!(value, Some(ArrayNode::Error(_)))
         })
     }
     pub(crate) fn fn_iserr(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        self.is_kind(
+        self.is_error_of_kind(
             args,
             cell,
             |value| matches!(value, Some(ArrayNode::Error(error)) if *error != Error::NA),
@@ -168,7 +190,7 @@ impl<'a> Model<'a> {
                 CalcResult::Range { .. }
             )),
             Node::ImplicitIntersection { child, .. } => CalcResult::Boolean(matches!(
-                self.intersected_argument(child, cell),
+                self.intersected(child, cell, Self::evaluate_argument),
                 CalcResult::Range { .. }
             )),
             _ => CalcResult::Boolean(false),
@@ -254,7 +276,8 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        self.lift(args, cell, |_, elements| match elements[0] {
+        let value = self.take_refusal(cell, |model| model.evaluate_node_in_context(&args[0], cell));
+        self.lift_values(vec![value], cell, |_, elements| match elements[0] {
             ArrayNode::Error(error) => Ok(ArrayNode::Number(error_type(error))),
             _ => Err(ElementError::new(Error::NA, "Not an error")),
         })

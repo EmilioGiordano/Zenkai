@@ -134,6 +134,7 @@ mod tests {
             dirty: false,
             read_only: false,
             unsupported: Vec::new(),
+            copy_lacks: None,
             sheet: SheetId(0),
             view: ViewState::default(),
             size: None,

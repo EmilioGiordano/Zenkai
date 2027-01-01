@@ -294,7 +294,9 @@ fn search(re: &Regex, text: &str, start: usize) -> Option<i32> {
 impl<'a> Model<'a> {
     pub(crate) fn fn_concat(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let mut result = LimitedText::default();
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::String(value) => result.push(&value),
                 // Once the text is too long only an error argument still matters.
@@ -386,6 +388,11 @@ impl<'a> Model<'a> {
                 };
                 let locale = self.locale;
                 let date_system = self.workbook.settings.date_system;
+                let columns = arr.first().map_or(0, Vec::len);
+                let mut room = match self.room_for_array(arr.len(), columns, cell) {
+                    Ok(room) => room,
+                    Err(error) => return error,
+                };
                 let mut output = Vec::with_capacity(arr.len());
                 for row in arr {
                     let mut data_row = Vec::with_capacity(row.len());
@@ -421,6 +428,9 @@ impl<'a> Model<'a> {
                             ArrayNode::String(s) => ArrayNode::String(s),
                             e @ ArrayNode::Error(_) => e,
                         };
+                        if !room.fits(&out) {
+                            return self.array_too_large(cell);
+                        }
                         data_row.push(out);
                     }
                     output.push(data_row);
@@ -561,18 +571,29 @@ impl<'a> Model<'a> {
         }
         match self.get_string_or_array(&args[0], cell) {
             Ok(crate::cast::StringOrArray::String(s)) => CalcResult::String(f(&s)),
-            Ok(crate::cast::StringOrArray::Array(arr)) => CalcResult::Array(
-                arr.iter()
-                    .map(|row| {
-                        row.iter()
-                            .map(|n| match crate::cast::array_node_to_string(n) {
-                                Ok(s) => crate::expressions::parser::ArrayNode::String(f(&s)),
-                                Err(e) => crate::expressions::parser::ArrayNode::Error(e),
-                            })
-                            .collect()
-                    })
-                    .collect(),
-            ),
+            Ok(crate::cast::StringOrArray::Array(arr)) => {
+                let columns = arr.first().map_or(0, Vec::len);
+                let mut room = match self.room_for_array(arr.len(), columns, cell) {
+                    Ok(room) => room,
+                    Err(error) => return error,
+                };
+                let mut output = Vec::with_capacity(arr.len());
+                for row in &arr {
+                    let mut data_row = Vec::with_capacity(row.len());
+                    for value in row {
+                        let node = match array_node_to_string(value) {
+                            Ok(s) => ArrayNode::String(f(&s)),
+                            Err(e) => ArrayNode::Error(e),
+                        };
+                        if !room.fits(&node) {
+                            return self.array_too_large(cell);
+                        }
+                        data_row.push(node);
+                    }
+                    output.push(data_row);
+                }
+                CalcResult::Array(output)
+            }
             Err(e) => e,
         }
     }
@@ -981,7 +1002,9 @@ impl<'a> Model<'a> {
                 RangeWalk::Every
             }
         };
+        let held = self.live_bytes;
         for arg in &args[2..] {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(_) if joined.is_too_long() => {}
                 CalcResult::Number(value) => join(&mut joined, &number_text(value)),
@@ -1110,7 +1133,9 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let mut result = LimitedText::default();
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             let text = match self.get_string(arg, cell) {
                 Ok(s) => s,
                 Err(error) => return error,

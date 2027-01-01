@@ -28,6 +28,16 @@ pub struct HighContrast(pub bool);
 
 impl Global for HighContrast {}
 
+// Set by the app from its calm palette so the note triangle and hovered-cell outline
+// match every theme without duplicating contrast derivation in the grid crate.
+#[derive(Clone, Copy)]
+pub struct NoteColors {
+    pub mark: Hsla,
+    pub outline: Hsla,
+}
+
+impl Global for NoteColors {}
+
 #[derive(Clone, Copy)]
 pub struct Colors {
     background: Hsla,
@@ -43,6 +53,8 @@ pub struct Colors {
     error: Hsla,
     red_text: Option<Hsla>,
     error_flag: Hsla,
+    note_mark: Hsla,
+    note_outline: Hsla,
     frozen: Hsla,
     frozen_alone: Hsla,
     button: ButtonColors,
@@ -65,7 +77,7 @@ fn own_colour(lift: Option<Hsla>, color: Rgb, fill: Option<Rgb>) -> Hsla {
     lifted_red_text(lift, Some(color), fill).unwrap_or_else(|| rgb_to_hsla(color))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct PixelRect {
     x: f32,
     y: f32,
@@ -291,6 +303,17 @@ impl Colors {
             } else {
                 accent
             },
+            note_mark: cx
+                .try_global::<NoteColors>()
+                .map_or(theme.danger, |colors| colors.mark),
+            note_outline: cx.try_global::<NoteColors>().map_or(
+                if high_contrast {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                },
+                |colors| colors.outline,
+            ),
             frozen: frozen_divider(theme.muted_foreground, true),
             frozen_alone: frozen_divider(theme.muted_foreground, false),
             button: ButtonColors {
@@ -337,6 +360,8 @@ pub struct Frame {
     pub marquee: Arc<[Range]>,
     pub pending: Option<Range>,
     pub review_marks: Rc<HashSet<CellPos>>,
+    pub note_marks: Rc<HashSet<CellPos>>,
+    pub note_outline: Option<CellPos>,
     pub fill_target: Option<Range>,
     pub zoom: f32,
     pub focused: bool,
@@ -359,6 +384,9 @@ const FILL_HANDLE: f32 = 7.0;
 pub const PENDING_COLOR: u32 = 0xD9_A0_3F;
 const REVIEW_STRIPE: f32 = 3.0;
 const ERROR_TRIANGLE: f32 = 7.0;
+const NOTE_TRIANGLE: f32 = 7.0;
+// A 1 px perpendicular halo around the 45-degree hypotenuse adds sqrt(2) px along each leg.
+const NOTE_HALO: f32 = NOTE_TRIANGLE + std::f32::consts::SQRT_2;
 
 fn paint_error_triangle(
     window: &mut Window,
@@ -381,6 +409,123 @@ fn paint_error_triangle(
             }
         }
     }
+}
+
+fn paint_note_triangle(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    right: f32,
+    top: f32,
+    size: f32,
+    color: Hsla,
+) {
+    let mut builder = gpui_kit::PathBuilder::fill();
+    builder.move_to(point(origin.x + px(right - size), origin.y + px(top)));
+    builder.line_to(point(origin.x + px(right), origin.y + px(top)));
+    builder.line_to(point(origin.x + px(right), origin.y + px(top + size)));
+    builder.close();
+    match builder.build() {
+        Ok(path) => window.paint_path(path, color),
+        Err(error) => {
+            if PaintFailure::NoteTriangle.first_occurrence() {
+                tracing::warn!(%error, "failed to build the note triangle path");
+            }
+        }
+    }
+}
+
+pub(crate) fn note_in_merge(merge: Range, marks: &HashSet<CellPos>) -> Option<CellPos> {
+    if marks.contains(&merge.start) {
+        return Some(merge.start);
+    }
+    if merge.cell_count() <= marks.len() as u64 {
+        merge.positions().find(|pos| marks.contains(pos))
+    } else {
+        marks
+            .iter()
+            .copied()
+            .filter(|pos| merge.contains(*pos))
+            .min_by_key(|pos| (pos.row, pos.col))
+    }
+}
+
+fn visible_note_marks(
+    marks: &HashSet<CellPos>,
+    columns: &Columns,
+    rows: &Rows,
+    merges: &[Range],
+    layout: &Layout,
+    frozen_rows: u32,
+    frozen_cols: u16,
+) -> Vec<(CellPos, PixelRect)> {
+    if marks.is_empty() {
+        return Vec::new();
+    }
+    let mut drawn = Vec::new();
+    for &(row, y, h) in &rows.ys {
+        if h <= 0.0 {
+            continue;
+        }
+        for &(col, x, w) in &columns.xs {
+            if w <= 0.0 {
+                continue;
+            }
+            let pos = CellPos::new(row, col);
+            if marks.contains(&pos) && !merges.iter().any(|merge| merge.contains(pos)) {
+                drawn.push((pos, PixelRect { x, y, w, h }));
+            }
+        }
+    }
+    for merge in merges {
+        let Some(note_pos) = note_in_merge(*merge, marks) else {
+            continue;
+        };
+        let top_row = layout.row_from(merge.start.row);
+        if top_row > merge.end.row || layout.row_height(top_row) <= 0.0 {
+            continue;
+        }
+        let col_runs = layout.shown_col_runs(merge.start.col, merge.end.col);
+        let Some(&(_, right_col)) = col_runs.last() else {
+            continue;
+        };
+        let Some((y_top, h_top)) = rows.find(top_row).filter(|&(_, h)| h > 0.0) else {
+            continue;
+        };
+        let Some((x_right, w_right)) = columns.find(right_col).filter(|&(_, w)| w > 0.0) else {
+            continue;
+        };
+        let row_frozen = top_row.get() < frozen_rows;
+        let col_frozen = right_col.get() < frozen_cols;
+        let left_x = columns
+            .xs
+            .iter()
+            .find(|&&(col, _, w)| {
+                w > 0.0
+                    && (merge.start.col..=right_col).contains(&col)
+                    && (col.get() < frozen_cols) == col_frozen
+            })
+            .map_or(x_right, |&(_, x, _)| x);
+        let bottom_y = rows
+            .ys
+            .iter()
+            .rev()
+            .find(|&&(row, _, h)| {
+                h > 0.0
+                    && (top_row..=merge.end.row).contains(&row)
+                    && (row.get() < frozen_rows) == row_frozen
+            })
+            .map_or(y_top + h_top, |&(_, y, h)| y + h);
+        drawn.push((
+            note_pos,
+            PixelRect {
+                x: left_x,
+                y: y_top,
+                w: x_right + w_right - left_x,
+                h: bottom_y - y_top,
+            },
+        ));
+    }
+    drawn
 }
 const MAX_WRAPPED_CHARS: usize = 2_000;
 
@@ -664,8 +809,10 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
         }
 
         let extras = visible_extras(frame, &columns, &rows);
+        paint_note_outline(frame, &columns, &rows, &merges, origin, bounds, window);
         paint_selection(frame, &extras, &columns, &rows, origin, bounds, window);
         paint_filter_buttons(frame, &columns, &rows, origin, bounds, window);
+        paint_note_marks(frame, &columns, &rows, &merges, origin, bounds, window);
         if frame.headings {
             paint_headers(
                 frame,
@@ -758,6 +905,110 @@ fn paint_filter_buttons(
             );
         }
     });
+}
+
+fn paint_note_outline(
+    frame: &Frame,
+    columns: &Columns,
+    rows: &Rows,
+    merges: &[Range],
+    origin: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let Some(pos) = frame.note_outline else {
+        return;
+    };
+    let range = merges
+        .iter()
+        .find(|merge| merge.contains(pos))
+        .copied()
+        .unwrap_or_else(|| Range::single(pos));
+    if range.contains(frame.active) {
+        return;
+    }
+    let Some(area) = range_rect(range, columns, rows, origin) else {
+        return;
+    };
+    let z = frame.zoom;
+    let body = Bounds::new(
+        point(
+            origin.x + px(frame.row_header * z),
+            origin.y + px(frame.header_height * z),
+        ),
+        size(
+            bounds.size.width - px(frame.row_header * z),
+            bounds.size.height - px(frame.header_height * z),
+        ),
+    );
+    window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
+        window.paint_quad(quad(
+            area,
+            px(0.0),
+            transparent_black(),
+            px(1.0),
+            frame.colors.note_outline,
+            BorderStyle::Solid,
+        ));
+    });
+}
+
+fn paint_note_marks(
+    frame: &Frame,
+    columns: &Columns,
+    rows: &Rows,
+    merges: &[Range],
+    origin: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let marks = visible_note_marks(
+        &frame.note_marks,
+        columns,
+        rows,
+        merges,
+        &frame.layout,
+        frame.frozen_rows,
+        frame.frozen_cols,
+    );
+    if marks.is_empty() {
+        return;
+    }
+    let z = frame.zoom;
+    let body_left = frame.row_header * z;
+    let body_top = frame.header_height * z;
+    let body_right = f32::from(bounds.size.width);
+    let body_bottom = f32::from(bounds.size.height);
+    for (_, area) in marks {
+        let x0 = area.x.max(body_left);
+        let y0 = area.y.max(body_top);
+        let x1 = (area.x + area.w).min(body_right);
+        let y1 = (area.y + area.h).min(body_bottom);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let clip = rect(origin, x0, y0, x1 - x0, y1 - y0);
+        let right = area.x + area.w;
+        let top = area.y;
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            paint_note_triangle(
+                window,
+                origin,
+                right,
+                top,
+                NOTE_HALO * z,
+                frame.colors.background,
+            );
+            paint_note_triangle(
+                window,
+                origin,
+                right,
+                top,
+                NOTE_TRIANGLE * z,
+                frame.colors.note_mark,
+            );
+        });
+    }
 }
 
 fn overflows_right(cell: &GridCell) -> bool {
@@ -1902,11 +2153,13 @@ mod tests {
         BorderPalette, BorderedCell, Columns, HeaderSize, PixelRect, Rows, angled_degrees,
         first_visible_line, for_each_border_stroke, is_rotated, is_stacked, lifted_red_text,
         overflows_right, range_rect, red_text_lift, run_span, shrink_scale, stacked_column_offset,
+        visible_note_marks,
     };
     use crate::center_runs::{CenterRun, RunRows, StartedRun};
     use crate::grid::GridCell;
     use crate::layout::Layout;
     use gpui_kit::{Hsla, point, px, rgb};
+    use std::collections::HashSet;
     use zenkai_types::{
         BorderColors, CellPos, CellStyle, ColIdx, HAlign, Range, Rgb, Rotation, RowIdx, ValueKind,
     };
@@ -2229,5 +2482,174 @@ mod tests {
         assert_eq!(first_visible_line(-25.0, 100.0, 10.0), 12);
         assert_eq!(first_visible_line(-20_000.0, 0.0, 13.0), 1538);
         assert_eq!(first_visible_line(0.0, 100.0, 0.0), 0);
+    }
+
+    fn pos(a1: &str) -> CellPos {
+        CellPos::parse_a1(a1).unwrap()
+    }
+
+    #[test]
+    fn note_marks_show_on_visible_cells_and_skip_hidden_rows_and_columns() {
+        let mut layout = Layout::default();
+        layout.set_row_height(row(1), 0.0);
+        layout.set_col_width(col(1), 0.0);
+        let columns = Columns {
+            xs: vec![
+                (col(0), 48.0, 64.0),
+                (col(1), 112.0, 0.0),
+                (col(2), 112.0, 64.0),
+            ],
+        };
+        let rows = Rows {
+            ys: vec![
+                (row(0), 22.0, 20.0),
+                (row(1), 42.0, 0.0),
+                (row(2), 42.0, 20.0),
+            ],
+        };
+        let marks: HashSet<CellPos> = [pos("A1"), pos("A2"), pos("B1"), pos("C3")]
+            .into_iter()
+            .collect();
+        let drawn = visible_note_marks(&marks, &columns, &rows, &[], &layout, 0, 0);
+        let cells: HashSet<CellPos> = drawn.into_iter().map(|(at, _)| at).collect();
+        assert_eq!(cells, [pos("A1"), pos("C3")].into_iter().collect());
+    }
+
+    #[test]
+    fn note_mark_on_a_merged_area_sits_on_the_top_right_of_the_whole_area() {
+        let layout = Layout::default();
+        let columns = Columns {
+            xs: vec![
+                (col(0), 48.0, 64.0),
+                (col(1), 112.0, 64.0),
+                (col(2), 176.0, 64.0),
+            ],
+        };
+        let rows = Rows {
+            ys: vec![(row(0), 22.0, 20.0), (row(1), 42.0, 20.0)],
+        };
+        let merge = Range::parse_a1("A1:C2").unwrap();
+        let marks: HashSet<CellPos> = [pos("A1")].into_iter().collect();
+        let drawn = visible_note_marks(&marks, &columns, &rows, &[merge], &layout, 0, 0);
+        assert_eq!(
+            drawn,
+            vec![(
+                pos("A1"),
+                PixelRect {
+                    x: 48.0,
+                    y: 22.0,
+                    w: 192.0,
+                    h: 40.0,
+                },
+            )]
+        );
+    }
+
+    #[test]
+    fn note_mark_on_a_non_first_cell_of_a_merged_area_shows_on_the_whole_area() {
+        let layout = Layout::default();
+        let columns = Columns {
+            xs: vec![
+                (col(0), 48.0, 64.0),
+                (col(1), 112.0, 64.0),
+                (col(2), 176.0, 64.0),
+            ],
+        };
+        let rows = Rows {
+            ys: vec![(row(0), 22.0, 20.0), (row(1), 42.0, 20.0)],
+        };
+        let merge = Range::parse_a1("A1:C2").unwrap();
+        let area = PixelRect {
+            x: 48.0,
+            y: 22.0,
+            w: 192.0,
+            h: 40.0,
+        };
+        let inner_only: HashSet<CellPos> = [pos("B2")].into_iter().collect();
+        assert_eq!(
+            visible_note_marks(&inner_only, &columns, &rows, &[merge], &layout, 0, 0),
+            vec![(pos("B2"), area)]
+        );
+        let both: HashSet<CellPos> = [pos("A1"), pos("B2")].into_iter().collect();
+        assert_eq!(
+            visible_note_marks(&both, &columns, &rows, &[merge], &layout, 0, 0),
+            vec![(pos("A1"), area)]
+        );
+    }
+
+    #[test]
+    fn note_mark_on_a_merged_area_hides_when_its_corner_is_scrolled_off_or_hidden() {
+        let mut layout = Layout::default();
+        let merge = Range::parse_a1("A1:C2").unwrap();
+        let marks: HashSet<CellPos> = [pos("A1")].into_iter().collect();
+        let scrolled_columns = Columns {
+            xs: vec![(col(0), 48.0, 64.0), (col(1), 112.0, 64.0)],
+        };
+        let rows = Rows {
+            ys: vec![(row(0), 22.0, 20.0), (row(1), 42.0, 20.0)],
+        };
+        assert!(
+            visible_note_marks(&marks, &scrolled_columns, &rows, &[merge], &layout, 0, 0)
+                .is_empty()
+        );
+        layout.set_col_width(col(2), 0.0);
+        let drawn = visible_note_marks(&marks, &scrolled_columns, &rows, &[merge], &layout, 0, 0);
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0].1.x + drawn[0].1.w, 176.0);
+        layout.set_row_height(row(0), 0.0);
+        layout.set_row_height(row(1), 0.0);
+        let hidden_rows = Rows {
+            ys: vec![(row(0), 22.0, 0.0), (row(1), 22.0, 0.0)],
+        };
+        assert!(
+            visible_note_marks(
+                &marks,
+                &scrolled_columns,
+                &hidden_rows,
+                &[merge],
+                &layout,
+                0,
+                0
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn note_marks_skip_cells_scrolled_under_frozen_panes_and_keep_frozen_cells() {
+        let layout = Layout::default();
+        let columns = Columns {
+            xs: vec![
+                (col(0), 48.0, 64.0),
+                (col(3), 112.0, 64.0),
+                (col(4), 176.0, 64.0),
+            ],
+        };
+        let rows = Rows {
+            ys: vec![
+                (row(0), 22.0, 20.0),
+                (row(5), 42.0, 20.0),
+                (row(6), 62.0, 20.0),
+            ],
+        };
+        let marks: HashSet<CellPos> = [
+            pos("A1"),
+            pos("A3"),
+            pos("B1"),
+            pos("C3"),
+            pos("D1"),
+            pos("A6"),
+            pos("D6"),
+        ]
+        .into_iter()
+        .collect();
+        let drawn = visible_note_marks(&marks, &columns, &rows, &[], &layout, 1, 1);
+        let cells: HashSet<CellPos> = drawn.into_iter().map(|(at, _)| at).collect();
+        assert_eq!(
+            cells,
+            [pos("A1"), pos("D1"), pos("A6"), pos("D6")]
+                .into_iter()
+                .collect()
+        );
     }
 }

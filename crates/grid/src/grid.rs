@@ -20,7 +20,7 @@ use crate::filter_button::{self, FilterBar, Rect as ButtonRect};
 use crate::formula_refs;
 use crate::header_select::{Areas, Line, Press, spans_all_columns, spans_all_rows};
 use crate::layout::Layout;
-use crate::paint::{self, Colors, Frame, HighContrast};
+use crate::paint::{self, Colors, Frame, HighContrast, NoteColors};
 use crate::scrollbar::{self, Axis, Bar, BarHit, Scroll, THICKNESS, Track};
 use crate::suggestion_placement::{self as placement, Rect, Request};
 
@@ -265,6 +265,8 @@ pub enum GridEvent {
     FilterButton(ColIdx),
     FormatPainterPaint(Range),
     FormatPainterCancelled,
+    NoteHoverChanged(Option<CellPos>),
+    NoteHoverDismissed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -356,6 +358,9 @@ pub struct Grid {
     header_drag: Option<Line>,
     pending: Option<Range>,
     review_marks: Rc<HashSet<CellPos>>,
+    note_marks: Rc<HashSet<CellPos>>,
+    note_outline: Option<CellPos>,
+    hovered_note: Option<CellPos>,
     tab_start: Option<ColIdx>,
     frozen_rows: u32,
     frozen_cols: u16,
@@ -363,6 +368,8 @@ pub struct Grid {
     merges: Rc<Vec<Range>>,
     last_paint: Rc<Cell<Duration>>,
     active_formula: SharedString,
+    active_note_description: SharedString,
+    active_description: SharedString,
     edge_drag: Option<EdgeDrag>,
     resize_hover: Option<Edge>,
     size_tip: Option<SizeTip>,
@@ -377,7 +384,7 @@ pub struct Grid {
     filter_open: Option<ColIdx>,
     filter_hover: Option<ColIdx>,
     colors: Colors,
-    _theme_watch: [Subscription; 2],
+    _theme_watch: [Subscription; 3],
     menu_target: MenuTarget,
     painter: PainterMode,
     pointer: Option<Point<Pixels>>,
@@ -436,6 +443,9 @@ impl Grid {
             header_drag: None,
             pending: None,
             review_marks: Rc::new(HashSet::new()),
+            note_marks: Rc::new(HashSet::new()),
+            note_outline: None,
+            hovered_note: None,
             tab_start: None,
             frozen_rows: 0,
             frozen_cols: 0,
@@ -443,6 +453,8 @@ impl Grid {
             merges: Rc::new(Vec::new()),
             last_paint: Rc::new(Cell::new(Duration::ZERO)),
             active_formula: SharedString::default(),
+            active_note_description: SharedString::default(),
+            active_description: SharedString::default(),
             edge_drag: None,
             resize_hover: None,
             size_tip: None,
@@ -460,6 +472,7 @@ impl Grid {
             _theme_watch: [
                 cx.observe_global::<Theme>(Grid::refresh_colors),
                 cx.observe_global::<HighContrast>(Grid::refresh_colors),
+                cx.observe_global::<NoteColors>(Grid::refresh_colors),
             ],
             menu_target: MenuTarget::default(),
             painter: PainterMode::Off,
@@ -479,7 +492,28 @@ impl Grid {
     }
 
     pub fn set_active_formula(&mut self, formula: SharedString) {
-        self.active_formula = formula;
+        if self.active_formula != formula {
+            self.active_formula = formula;
+            self.active_description =
+                active_description(&self.active_formula, &self.active_note_description);
+        }
+    }
+
+    pub fn set_active_note_description(
+        &mut self,
+        description: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_note_description != description {
+            self.active_note_description = description;
+            self.active_description =
+                active_description(&self.active_formula, &self.active_note_description);
+            cx.notify();
+        }
+    }
+
+    pub fn active_description(&self) -> &SharedString {
+        &self.active_description
     }
 
     pub fn last_paint(&self) -> Duration {
@@ -606,6 +640,8 @@ impl Grid {
         self.painting_drag = None;
         self.header_drag = None;
         self.edge_drag = None;
+        self.hovered_note = None;
+        self.note_outline = None;
         self.selection = Selection {
             active: CellPos::default(),
             corner: CellPos::default(),
@@ -742,6 +778,130 @@ impl Grid {
             self.review_marks = Rc::new(marks);
             cx.notify();
         }
+    }
+
+    pub fn set_note_marks(&mut self, marks: HashSet<CellPos>, cx: &mut Context<Self>) {
+        if *self.note_marks != marks {
+            self.note_marks = Rc::new(marks);
+            if self
+                .hovered_note
+                .is_some_and(|cell| !self.note_marks.contains(&cell))
+            {
+                self.hovered_note = None;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn set_note_outline(&mut self, pos: Option<CellPos>, cx: &mut Context<Self>) {
+        if self.note_outline != pos {
+            self.note_outline = pos;
+            cx.notify();
+        }
+    }
+
+    pub fn is_pointer_busy(&self) -> bool {
+        self.pointer_busy() || self.header_drag.is_some() || self.painting_drag.is_some()
+    }
+
+    pub fn grid_size(&self) -> (f32, f32) {
+        (
+            f32::from(self.bounds.size.width),
+            f32::from(self.bounds.size.height),
+        )
+    }
+
+    pub fn note_cell_rect(&self, pos: CellPos) -> Option<(f32, f32, f32, f32)> {
+        let range = self.merge_at(pos).unwrap_or_else(|| Range::single(pos));
+        let z = self.zoom;
+        let width = f32::from(self.bounds.size.width);
+        let height = f32::from(self.bounds.size.height);
+        let mut x = self.row_header() * z;
+        let mut left: Option<f32> = None;
+        let mut right: Option<f32> = None;
+        let frozen_cols = (0..self.frozen_cols).map(|c| ColIdx::clamped(i64::from(c)));
+        for col in frozen_cols.chain(self.shown_cols.iter().copied()) {
+            if x >= width {
+                break;
+            }
+            let w = self.layout.col_width(col) * z;
+            if w > 0.0 && (range.start.col..=range.end.col).contains(&col) {
+                left.get_or_insert(x);
+                right = Some(x + w);
+            }
+            x += w;
+        }
+        let mut y = self.header_height() * z;
+        let mut top: Option<f32> = None;
+        let mut bottom: Option<f32> = None;
+        let frozen_rows = (0..self.frozen_rows).map(|r| RowIdx::clamped(i64::from(r)));
+        for row in frozen_rows.chain(self.shown_rows.iter().copied()) {
+            if y >= height {
+                break;
+            }
+            let h = self.layout.row_height(row) * z;
+            if h > 0.0 && (range.start.row..=range.end.row).contains(&row) {
+                top.get_or_insert(y);
+                bottom = Some(y + h);
+            }
+            y += h;
+        }
+        let (x0, x1, y0, y1) = (left?, right?, top?, bottom?);
+        let x0 = x0.max(self.row_header() * z);
+        let y0 = y0.max(self.header_height() * z);
+        let x1 = x1.min(width);
+        let y1 = y1.min(height);
+        (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+    }
+
+    pub fn click_under(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_mouse_down(event, window, cx);
+    }
+
+    pub fn right_click_under(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_right_mouse_down(event, window, cx);
+    }
+
+    fn note_at_pointer(&self, position: Point<Pixels>) -> Option<CellPos> {
+        if self.note_marks.is_empty()
+            || self.editor.is_some()
+            || self.is_pointer_busy()
+            || self.resize_hover.is_some()
+            || self.fill_hover
+            || self.filter_hover.is_some()
+        {
+            return None;
+        }
+        let cell = self.cell_at(position)?;
+        if self.layout.row_height(cell.row) <= 0.0 || self.layout.col_width(cell.col) <= 0.0 {
+            return None;
+        }
+        match self.merge_at(cell) {
+            Some(merge) => paint::note_in_merge(merge, &self.note_marks),
+            None => self.note_marks.contains(&cell).then_some(cell),
+        }
+    }
+
+    fn update_note_hover(&mut self, next: Option<CellPos>, cx: &mut Context<Self>) {
+        if self.hovered_note != next {
+            self.hovered_note = next;
+            cx.emit(GridEvent::NoteHoverChanged(next));
+        }
+    }
+
+    fn dismiss_note_hover(&mut self, cx: &mut Context<Self>) {
+        self.hovered_note = None;
+        cx.emit(GridEvent::NoteHoverDismissed);
     }
 
     // Bottom-left corner of the active cell relative to the grid, or `None` when it is
@@ -890,6 +1050,7 @@ impl Grid {
         mode: EditMode,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_note_hover(cx);
         self.suggestion.reset();
         let (text, caret, stored) = if text.contains("\r\n") {
             let before_caret = text[..caret].replace("\r\n", "\n").len();
@@ -1558,6 +1719,7 @@ impl Grid {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_note_hover(cx);
         window.focus(&self.focus, cx);
         if self.on_scrollbar_down(event.position, cx) {
             return;
@@ -1674,6 +1836,7 @@ impl Grid {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_note_hover(cx);
         window.focus(&self.focus, cx);
         if !self.commit_edit(cx) {
             return;
@@ -1694,6 +1857,7 @@ impl Grid {
             cx.notify();
         }
         if let Some(drag) = self.scroll_drag {
+            self.update_note_hover(None, cx);
             if event.pressed_button == Some(MouseButton::Left) {
                 self.drag_scrollbar(drag, event.position, cx);
             } else {
@@ -1702,6 +1866,7 @@ impl Grid {
             return;
         }
         if let Some(drag) = self.edge_drag {
+            self.update_note_hover(None, cx);
             // Released outside the grid: end the drag where it is.
             if event.pressed_button != Some(MouseButton::Left) {
                 self.finish_edge_drag(cx);
@@ -1715,6 +1880,7 @@ impl Grid {
             return;
         }
         if self.fill_target.is_some() {
+            self.update_note_hover(None, cx);
             let gesture = FillGesture::of(&event.modifiers);
             if event.pressed_button != Some(MouseButton::Left) {
                 self.finish_fill_drag(event.position, gesture, cx);
@@ -1731,6 +1897,7 @@ impl Grid {
             return;
         }
         if let Some(anchor) = self.header_drag {
+            self.update_note_hover(None, cx);
             if event.pressed_button == Some(MouseButton::Left) {
                 self.drag_header(anchor, event.position, cx);
             } else {
@@ -1750,8 +1917,15 @@ impl Grid {
         if event.pressed_button != Some(MouseButton::Left) {
             self.dragging = false;
             self.painting_drag = None;
+            let note = if event.pressed_button.is_none() {
+                self.note_at_pointer(event.position)
+            } else {
+                None
+            };
+            self.update_note_hover(note, cx);
             return;
         }
+        self.update_note_hover(None, cx);
         if !self.dragging {
             return;
         }
@@ -1826,6 +2000,7 @@ impl Grid {
     }
 
     fn on_scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_note_hover(cx);
         let line = px(20.0 * self.zoom);
         let delta = event.delta.pixel_delta(line);
         if event.modifiers.control {
@@ -1859,6 +2034,7 @@ impl Grid {
         if typed.chars().any(char::is_control) {
             return;
         }
+        self.dismiss_note_hover(cx);
         match &mut self.editor {
             Some(editor) => {
                 editor.insert(typed);
@@ -2108,6 +2284,10 @@ impl Grid {
         self.merges.iter().find(|m| m.contains(pos)).copied()
     }
 
+    pub fn merges(&self) -> &[Range] {
+        &self.merges
+    }
+
     fn press_header(&mut self, line: Line, modifiers: &Modifiers, cx: &mut Context<Self>) {
         let (areas, anchor) = self.areas().pressed(line, Press::of(modifiers));
         self.header_drag = Some(anchor);
@@ -2326,6 +2506,15 @@ fn next_boundary(text: &str, caret: usize) -> usize {
         .map_or(caret, |c| caret + c.len_utf8())
 }
 
+fn active_description(formula: &SharedString, note: &SharedString) -> SharedString {
+    match (formula.is_empty(), note.is_empty()) {
+        (true, true) => SharedString::default(),
+        (false, true) => formula.clone(),
+        (true, false) => note.clone(),
+        (false, false) => SharedString::from(format!("{formula}, {note}")),
+    }
+}
+
 impl Render for Grid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = Frame {
@@ -2341,6 +2530,8 @@ impl Render for Grid {
             marquee: Arc::clone(&self.marquee),
             pending: self.pending,
             review_marks: self.review_marks.clone(),
+            note_marks: self.note_marks.clone(),
+            note_outline: self.note_outline,
             fill_target: self.fill_target,
             zoom: self.zoom,
             focused: self.focus.is_focused(window),
@@ -2548,6 +2739,7 @@ impl Render for Grid {
                 if *hovered {
                     return;
                 }
+                g.update_note_hover(None, cx);
                 if g.fill_target.is_none() {
                     g.change_fill(cx, |grid| grid.fill_hover = false);
                 }
@@ -2585,7 +2777,7 @@ impl Render for Grid {
                     ))
                     .role(Role::Cell)
                     .aria_label(active_label)
-                    .aria_description(self.active_formula.clone())
+                    .aria_description(self.active_description.clone())
                     .aria_selected(true)
                     .absolute()
                     .size_0(),
@@ -2772,6 +2964,9 @@ impl Grid {
                         gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                     })
                     .on_hover(cx.listener(move |grid, hovered: &bool, _, cx| {
+                        if *hovered {
+                            grid.update_note_hover(None, cx);
+                        }
                         let next = if *hovered {
                             Some(col)
                         } else {
@@ -2932,6 +3127,8 @@ mod zoom_tests;
 
 #[cfg(test)]
 mod header_tests;
+#[cfg(test)]
+mod note_tests;
 
 #[cfg(test)]
 mod editor_tests;
@@ -2940,10 +3137,10 @@ mod editor_tests;
 mod tests {
     use super::{
         Direction, GridCell, HEADER_HEIGHT, Headers, Hidden, MAX_FROZEN_COLS, MAX_FROZEN_ROWS,
-        PainterMode, Region, Selection, cached_ranges, capped_frozen, cell_of, cycle_within,
-        menu_target_of, moved_selection, next_boundary, painter_badge_origin, pane_extent,
-        prev_boundary, region_at, reveal_axes, right_click_selection, row_header_width,
-        shown_contains, typed_preview,
+        PainterMode, Region, Selection, active_description, cached_ranges, capped_frozen, cell_of,
+        cycle_within, menu_target_of, moved_selection, next_boundary, painter_badge_origin,
+        pane_extent, prev_boundary, region_at, reveal_axes, right_click_selection,
+        row_header_width, shown_contains, typed_preview,
     };
     use super::{Hit, MenuTarget};
     use zenkai_types::{CellPos, CellStyle, ColIdx, Range, RowIdx, ValueKind};
@@ -3379,6 +3576,26 @@ mod tests {
         assert_eq!(
             painter_badge_origin(PainterMode::Locked, (100.0, 264.0), size, false),
             Some((109.0, 233.0))
+        );
+    }
+
+    #[test]
+    fn active_description_combines_formula_and_note() {
+        let empty = gpui_kit::SharedString::default();
+        let formula: gpui_kit::SharedString = "=SUM(A1:A5)+SUM(B1:B5)+1".to_string().into();
+        let note: gpui_kit::SharedString = "Note: Check the total of the month".to_string().into();
+        assert_eq!(active_description(&empty, &empty).as_ref(), "");
+        let formula_only = active_description(&formula, &empty);
+        assert_eq!(formula_only.as_ref(), "=SUM(A1:A5)+SUM(B1:B5)+1");
+        assert_eq!(formula_only.as_ptr(), formula.as_ptr());
+        let note_only = active_description(&empty, &note);
+        assert_eq!(note_only.as_ref(), "Note: Check the total of the month");
+        assert_eq!(note_only.as_ptr(), note.as_ptr());
+        let sum: gpui_kit::SharedString = "=SUM(A1:A5)".into();
+        let authored: gpui_kit::SharedString = "Note by Marta: Check total".into();
+        assert_eq!(
+            active_description(&sum, &authored).as_ref(),
+            "=SUM(A1:A5), Note by Marta: Check total"
         );
     }
 }
