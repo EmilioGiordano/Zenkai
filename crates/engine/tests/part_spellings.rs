@@ -18,6 +18,8 @@ use zenkai_engine::{
 };
 use zenkai_types::{CellPos, CellView, SheetId};
 
+mod support;
+
 const SHEET: &str = "xl/worksheets/sheet1.xml";
 const SHEET_RELS: &str = "xl/worksheets/_rels/sheet1.xml.rels";
 const DATA: SheetId = SheetId(0);
@@ -181,7 +183,7 @@ fn a_sheet_written_whole_leaves_no_relationship_to_its_table_behind() {
             let mut book = open_xlsx(&spelled).unwrap().workbook;
             let notes = usize::from(with_note);
             assert_eq!(book.cell_notes(DATA).unwrap().len(), notes, "{case}");
-            book.set_input(DATA, pos("A1"), "=\"Renamed\"").unwrap();
+            support::lose_header(&mut book, DATA, pos("A1"));
             let target = dir.path().join(format!("renamed{index}.xlsx"));
             let snapshot = book.save_snapshot(&target, SaveTarget::Document).unwrap();
             assert!(
@@ -201,7 +203,7 @@ fn a_sheet_written_whole_leaves_no_relationship_to_its_table_behind() {
                 "{case}: {left:?}"
             );
             let reopened = open_xlsx(&target).unwrap().workbook;
-            assert_eq!(reopened.cell(DATA, pos("A1")).text, "Renamed", "{case}");
+            assert_eq!(reopened.cell(DATA, pos("A1")).text, "#DIV/0!", "{case}");
             assert_eq!(reopened.cell_notes(DATA).unwrap().len(), notes, "{case}");
         }
     }

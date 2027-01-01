@@ -112,6 +112,11 @@ pub(crate) enum Remains {
     NotesAndTables,
     // Its elements, without the relationships part or anything pointing into it.
     Unlinked,
+    // As `Unlinked`, by a save that found a header that did not name its column. The parts of its
+    // tables are still in the file, and it links them again once the headers do.
+    Unmatched,
+    // As `Unmatched`, once a save linked the tables again. Its notes stay in parts of their own.
+    Relinked,
     // Only the few a whole save writes too, which wrote the sheet from the model.
     Nothing,
 }
@@ -123,7 +128,21 @@ impl Remains {
             | Remains::TablesOnly
             | Remains::NotesOnly
             | Remains::NotesAndTables
+            | Remains::Relinked
             | Remains::Unlinked => Remains::Unlinked,
+            Remains::Unmatched | Remains::Nothing => self,
+        }
+    }
+
+    // What is left in the file by a save that cannot tell its tables from their headers.
+    pub(crate) fn unmatched(self) -> Remains {
+        match self {
+            Remains::All
+            | Remains::TablesOnly
+            | Remains::NotesAndTables
+            | Remains::Relinked
+            | Remains::Unmatched => Remains::Unmatched,
+            Remains::NotesOnly | Remains::Unlinked => Remains::Unlinked,
             Remains::Nothing => Remains::Nothing,
         }
     }
@@ -143,14 +162,17 @@ impl Remains {
             Remains::All | Remains::TablesOnly | Remains::NotesOnly | Remains::NotesAndTables => {
                 left
             }
-            Remains::Unlinked | Remains::Nothing => self,
+            Remains::Relinked if !left.links_tables() => Remains::Unlinked,
+            Remains::Unlinked | Remains::Unmatched | Remains::Relinked | Remains::Nothing => self,
         }
     }
 
     pub(crate) fn links_tables(self) -> bool {
         match self {
-            Remains::All | Remains::TablesOnly | Remains::NotesAndTables => true,
-            Remains::NotesOnly | Remains::Unlinked | Remains::Nothing => false,
+            Remains::All | Remains::TablesOnly | Remains::NotesAndTables | Remains::Relinked => {
+                true
+            }
+            Remains::NotesOnly | Remains::Unlinked | Remains::Unmatched | Remains::Nothing => false,
         }
     }
 }
