@@ -505,6 +505,32 @@ mod tests {
     }
 
     #[test]
+    fn a_name_of_several_sheets_or_areas_is_told_from_one_that_is_broken() {
+        for several in [
+            "Sheet1:Sheet3!$A$1",
+            "'Sheet1:My Sheet'!$A$1:$B$2",
+            "Q1:Q4!$A$1",
+            "SUM(Jan:Dec!$A$1)*2",
+            "Sheet1!$A$1,Sheet1!$C$1:$C$2",
+            "Sheet1!$A$1:$B$2 Sheet1!$B$1:$C$2",
+            "INDEX((Sheet1!$A$1,Sheet2!$A$1),1,1,2)",
+        ] {
+            assert!(reads_several_at_once(several), "{several}");
+        }
+        for other in [
+            "SUM(Sheet1!$A$1",
+            "'My Sheet'!$A$1:$B$2",
+            "$A$1*2",
+            "nothing+1",
+            "Sheet1!#REF!,Sheet1!$C$1",
+            "#REF!,Sheet1!$C$1,Sheet1!$D$1",
+            "",
+        ] {
+            assert!(!reads_several_at_once(other), "{other}");
+        }
+    }
+
+    #[test]
     fn a_name_that_may_read_another_is_told_from_one_that_reads_cells() {
         for reads in [
             "Rate",

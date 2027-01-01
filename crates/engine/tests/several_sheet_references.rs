@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use zenkai_engine::{Engine, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx};
-use zenkai_types::{CellPos, SheetId};
+use zenkai_types::{CellPos, SheetId, ValueKind};
 
 const READERS: [XlsxReader; 2] = [XlsxReader::Fast, XlsxReader::IronCalc];
 
@@ -23,12 +23,22 @@ const TOTAL: SheetId = SheetId(3);
 const TOTAL_PART: &str = "xl/worksheets/sheet4.xml";
 
 // The cells of Total with the formulas and the values Excel stored.
-const TOTALS: [(&str, &str, &str); 4] = [
+const TOTALS: [(&str, &str, &str); 8] = [
     ("A1", "SUM(Sheet1:Sheet2!A1)", "11"),
     ("A2", "A1*2", "22"),
     ("A3", "SUM('Sheet1:My Sheet'!A1)", "111"),
     ("A4", "A3*2", "222"),
+    ("A5", "Twice", "22"),
+    ("A6", "SUM(Span)", "111"),
+    ("A7", "INDEX(Areas,1,1,2)", "8"),
+    ("A8", "INDEX((D20,E20:E21),1,1,2)", "8"),
 ];
+const NAMES: [(&str, &str); 3] = [
+    ("Areas", "Total!$D$20,Total!$E$20:$E$21"),
+    ("Span", "'Sheet1:My Sheet'!$A$1"),
+    ("Twice", "SUM(Sheet1:Sheet2!$A$1)*2"),
+];
+const AREAS: &str = r#"<row r="20"><c r="D20"><v>7</v></c><c r="E20"><v>8</v></c></row>"#;
 
 fn stored((cell, formula, value): (&str, &str, &str)) -> String {
     let formula = formula.replace('\'', "&apos;");
@@ -71,6 +81,10 @@ fn write_totals(path: &Path) {
         .zip(TOTALS)
         .map(|(row, total)| format!(r#"<row r="{row}">{}</row>"#, stored(total)))
         .collect();
+    let names: String = NAMES
+        .iter()
+        .map(|(name, formula)| format!(r#"<definedName name="{name}">{formula}</definedName>"#))
+        .collect();
     let mut package = vec![
         (
             "[Content_Types].xml".to_string(),
@@ -85,7 +99,7 @@ fn write_totals(path: &Path) {
         (
             "xl/workbook.xml".to_string(),
             format!(
-                r#"{DECLARATION}<workbook xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}"><sheets>{sheet_list}</sheets><calcPr calcId="191029"/></workbook>"#
+                r#"{DECLARATION}<workbook xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}"><sheets>{sheet_list}</sheets><definedNames>{names}</definedNames><calcPr calcId="191029"/></workbook>"#
             ),
         ),
         (
@@ -103,7 +117,8 @@ fn write_totals(path: &Path) {
         let row = format!(r#"<row r="1"><c r="A1"><v>{number}</v></c></row>"#);
         sheet_xml("A1", &row)
     });
-    let sheets = numbers.into_iter().chain([sheet_xml("A1:A4", &totals)]);
+    let totals = sheet_xml("A1:E20", &format!("{totals}{AREAS}"));
+    let sheets = numbers.into_iter().chain([totals]);
     package.extend(parts.iter().map(|part| format!("xl/{part}")).zip(sheets));
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, body) in package {
@@ -156,9 +171,12 @@ fn assert_values_kept(path: &Path, reader: XlsxReader) {
         let cell = stored(total);
         assert!(part.contains(&cell), "{reader:?}: {cell} in {part}");
     }
-    let reopened = open(path, reader);
+    assert_values_shown(&open(path, reader), reader);
+}
+
+fn assert_values_shown(book: &Workbook, reader: XlsxReader) {
     for (cell, _, value) in TOTALS {
-        let shown = reopened.cell(TOTAL, at(cell)).text;
+        let shown = book.cell(TOTAL, at(cell)).text;
         assert_eq!(shown, value, "{reader:?} {cell}");
     }
 }
@@ -222,5 +240,61 @@ fn a_recovery_copy_keeps_their_values() {
         let target = SaveTarget::Copy;
         let saved = saved_as(folder.path(), "recovery.xlsx", target, reader, |_| {});
         assert_values_kept(&saved, reader);
+    }
+}
+
+// As with a function that is not known: the values of the file stay as they were.
+#[test]
+fn an_edit_of_a_cell_they_read_keeps_their_values() {
+    for reader in READERS {
+        let folder = tempfile::tempdir().unwrap();
+        let target = SaveTarget::Document;
+        let saved = saved_as(folder.path(), "totals.xlsx", target, reader, |book| {
+            book.set_input(SheetId(1), at("A1"), "1000").unwrap();
+            assert_values_shown(book, reader);
+            book.undo().unwrap();
+            assert_values_shown(book, reader);
+            book.redo().unwrap();
+            assert_values_shown(book, reader);
+        });
+        assert_values_kept(&saved, reader);
+    }
+}
+
+#[test]
+fn a_workbook_that_hibernates_keeps_their_values() {
+    for reader in READERS {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("totals.xlsx");
+        write_totals(&path);
+        let mut book = open(&path, reader);
+        book.set_input(TOTAL, at("A1"), "2").unwrap();
+        assert_eq!(book.cell(TOTAL, at("A2")).text, "4");
+        let dump = folder.path().join("dump");
+        let kept = book.hibernate(&dump).unwrap();
+        let mut woken = Workbook::wake(&dump, &kept).unwrap();
+        woken.undo().unwrap();
+        assert_values_shown(&woken, reader);
+    }
+}
+
+#[test]
+fn a_formula_typed_here_has_no_value_to_keep() {
+    for reader in READERS {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("totals.xlsx");
+        write_totals(&path);
+        let mut book = open(&path, reader);
+        for (cell, formula) in [
+            ("A1", "=SUM(Sheet1:Sheet2!A2)"),
+            ("A3", "=SUM('Sheet1:My Sheet'!A1)"),
+            ("B1", "=SUM(Sheet1:Sheet2!A1)"),
+        ] {
+            book.set_input(TOTAL, at(cell), formula).unwrap();
+            let shown = book.cell(TOTAL, at(cell));
+            assert_eq!(shown.kind, ValueKind::Error, "{reader:?} {cell}");
+            book.undo().unwrap();
+        }
+        assert_values_shown(&book, reader);
     }
 }

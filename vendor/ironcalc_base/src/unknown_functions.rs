@@ -734,6 +734,13 @@ mod tests {
         for (name, formula) in names {
             seed.new_defined_name(name, None, formula).unwrap();
         }
+        with_cached(seed, cells)
+    }
+
+    fn with_cached(
+        mut seed: Model,
+        cells: &[(i32, i32, &str, FormulaValue)],
+    ) -> crate::types::Workbook {
         for (row, column, formula, _) in cells {
             seed.set_user_input(0, *row, *column, formula.to_string())
                 .unwrap();
@@ -898,6 +905,138 @@ mod tests {
         assert_eq!(user.get_formatted_cell_value(0, 2, 1).unwrap(), "#REF!");
         user.undo().unwrap();
         assert_eq!(user.get_formatted_cell_value(0, 8, 1).unwrap(), "1890");
+    }
+
+    #[test]
+    fn formulas_that_read_several_sheets_or_areas_at_once_keep_their_cached_values() {
+        let mut seed = Model::new_empty("several", "en", "UTC", "en").unwrap();
+        for name in ["Sheet2", "My Sheet"] {
+            seed.add_sheet(name).unwrap();
+        }
+        let mut book = with_cached(
+            seed,
+            &[
+                (1, 1, "=SUM(Sheet1:Sheet2!B1)", FormulaValue::Number(11.0)),
+                (
+                    2,
+                    1,
+                    "=SUM('Sheet1:My Sheet'!B1:B2)+A10",
+                    FormulaValue::Number(7.0),
+                ),
+                (3, 1, "=Twice", FormulaValue::Number(22.0)),
+                (4, 1, "=SUM(Span)", FormulaValue::Number(111.0)),
+                (5, 1, "=INDEX(Areas,1,1,2)", FormulaValue::Number(8.0)),
+                // Sheets called as cells and as columns, in a text that does not parse.
+                (6, 1, "=SUM(Q1:Q4!B1)", FormulaValue::Number(5.0)),
+                (7, 1, "=SUM(Jan:Dec!B1)", FormulaValue::Number(6.0)),
+                (8, 1, "=A1*2", FormulaValue::Number(0.0)),
+                (
+                    9,
+                    1,
+                    "=LET(x,B1,SUM(x:Sheet1!C1))",
+                    FormulaValue::Number(9.0),
+                ),
+            ],
+        );
+        for (name, formula) in [
+            ("Twice", "SUM(Sheet1:Sheet2!$B$1)*2"),
+            ("Span", "'Sheet1:My Sheet'!$B$1"),
+            ("Areas", "Sheet1!$B$1,Sheet1!$C$1:$C$2"),
+        ] {
+            book.defined_names.push(DefinedName {
+                name: name.to_string(),
+                formula: formula.to_string(),
+                sheet_id: None,
+            });
+        }
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        assert!(model.unknown_functions().is_empty());
+        assert_eq!(model.unparsed_formulas(), 7);
+        model.evaluate_opened().unwrap();
+        for row in 1..=9 {
+            assert_eq!(is_cached(&model, row, 1), row <= 7, "A{row}");
+        }
+
+        // A row that moves up takes the value with it, so the formula names the same cells.
+        for (row, moved) in [
+            (1, "=SUM(Sheet1:Sheet2!B1)"),
+            (2, "=SUM('Sheet1:My Sheet'!B1:B2)+A11"),
+        ] {
+            let formula = model.formula_moved_with_kept_value(0, row, 1, row + 1);
+            assert_eq!(formula.as_deref(), Ok(moved));
+        }
+
+        // As with a function that is not known, an edit of a cell they read changes nothing.
+        let mut user = UserModel::from_model(model);
+        user.set_user_input(1, 1, 2, "1000").unwrap();
+        user.set_user_input(0, 10, 1, "5").unwrap();
+        let shown = ["11", "7", "22", "111", "8", "5", "6", "22"];
+        let assert_shown = |user: &UserModel| {
+            for (row, text) in (1..).zip(shown) {
+                let value = user.get_formatted_cell_value(0, row, 1).unwrap();
+                assert_eq!(value, text, "A{row}");
+            }
+        };
+        assert_shown(&user);
+        user.evaluate();
+        assert_shown(&user);
+
+        // A typed formula has no value of the file to keep, whatever the cell held.
+        user.set_user_input(0, 1, 1, "=SUM(Sheet1:Sheet2!B2)")
+            .unwrap();
+        for row in [1, 8] {
+            let value = user.get_formatted_cell_value(0, row, 1).unwrap();
+            assert_eq!(value, "#NAME?", "A{row}");
+        }
+        user.undo().unwrap();
+        assert_shown(&user);
+        assert!(is_cached(user.get_model(), 1, 1));
+    }
+
+    #[test]
+    fn a_kept_value_goes_when_an_area_of_its_name_is_deleted() {
+        let mut seed = Model::new_empty("areas", "en", "UTC", "en").unwrap();
+        seed.add_sheet("Sheet2").unwrap();
+        let mut book = with_cached(
+            seed,
+            &[
+                (1, 1, "=INDEX(Areas,1,1,2)", FormulaValue::Number(8.0)),
+                (2, 1, "=A1*2", FormulaValue::Number(16.0)),
+            ],
+        );
+        book.defined_names.push(DefinedName {
+            name: "Areas".to_string(),
+            formula: "Sheet2!$B$1,Sheet1!$C$5:$D$6".to_string(),
+            sheet_id: None,
+        });
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        model.evaluate_opened().unwrap();
+        let mut user = UserModel::from_model(model);
+        let assert_shown = |user: &UserModel, shown: [&str; 2]| {
+            for (row, text) in (1..).zip(shown) {
+                let value = user.get_formatted_cell_value(0, row, 1).unwrap();
+                assert_eq!(value, text, "A{row}");
+            }
+        };
+        let deletions: [fn(&mut UserModel) -> Result<(), String>; 3] = [
+            |user| user.delete_rows(0, 5, 2),
+            |user| user.delete_columns(0, 3, 2),
+            |user| user.delete_sheet(1),
+        ];
+        for delete in deletions {
+            delete(&mut user).unwrap();
+            user.evaluate();
+            assert_shown(&user, ["#REF!", "#REF!"]);
+            user.undo().unwrap();
+            assert_shown(&user, ["8", "16"]);
+            assert!(is_cached(user.get_model(), 1, 1));
+            user.redo().unwrap();
+            assert_shown(&user, ["#REF!", "#REF!"]);
+            user.undo().unwrap();
+        }
+        // One that only moves keeps it.
+        user.insert_rows(0, 5, 1).unwrap();
+        assert_shown(&user, ["8", "16"]);
     }
 
     #[test]

@@ -429,3 +429,34 @@ fn a_table_whose_name_alone_reads_otherwise_keeps_its_brackets() {
     assert_eq!(shown("en"), "Verdadero");
     assert_eq!(shown("es"), "Verdadero[]");
 }
+
+// As the sheet of a table is often called like the table.
+#[test]
+fn a_sheet_comes_before_a_name_or_a_table_in_a_reference_over_several_sheets() {
+    let worksheets = ["Sheet One", "Sales", "Rate", "Costs"].map(str::to_string);
+    let tables = create_test_table("Sales", &["Qty"], "A1", 3);
+    let names = ["Rate", "last"]
+        .map(|name| (name.to_string(), None, "Costs!$A$1".to_string()))
+        .to_vec();
+    let mut parser = new_parser(worksheets.to_vec(), names, tables);
+    let cell = CellReferenceRC {
+        sheet: "Sheet One".to_string(),
+        row: 1,
+        column: 5,
+    };
+    for (formula, over_sheets) in [
+        ("Sales:Costs!A1", true),
+        ("Rate:Costs!A1:B2", true),
+        ("last:Costs!B2", false),
+        ("Rate:B2", false),
+        ("Sales[Qty]:Costs!A1", false),
+    ] {
+        let Node::OpRangeKind { left, .. } = parser.parse(formula, &cell) else {
+            panic!("{formula}");
+        };
+        let is_sheet = matches!(*left, Node::NamedVariableKind { id: None, .. });
+        assert_eq!(is_sheet, over_sheets, "{formula}");
+        let text = to_english_localized_string(&parser.parse(formula, &cell), &cell);
+        assert_eq!(text, formula);
+    }
+}
