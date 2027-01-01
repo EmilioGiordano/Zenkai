@@ -357,6 +357,18 @@ mod tests {
     }
 
     #[test]
+    fn braces_count_in_the_nesting_and_an_array_keeps_its_value() {
+        let nested = |depth: usize| {
+            let formula = format!("{}1{}", "{".repeat(depth), "}".repeat(depth));
+            check_part(sheet(&format!("<c r=\"A1\"><f>{formula}</f></c>")).as_bytes())
+        };
+        let deepest = zenkai_xlsx_reader::limits::MAX_FORMULA_DEPTH;
+        assert!(nested(deepest).is_ok());
+        assert!(nested(deepest + 1).is_err());
+        assert_eq!(shown("=SUM((({1,2;3,4})))".to_string()), "10");
+    }
+
+    #[test]
     fn a_formula_split_in_parts_is_checked_whole() {
         // Each half is within the limits, and both together are past them.
         let deep = ["(".repeat(200), format!("{}1", "(".repeat(200))];
