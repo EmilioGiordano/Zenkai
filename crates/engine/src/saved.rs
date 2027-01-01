@@ -422,6 +422,49 @@ impl Contents {
         self.selected = place.unwrap_or(self.selected);
     }
 
+    // Whether each copy made since was made from a sheet of the file. One made from another copy,
+    // or from a sheet an undo brought back, may lack what a deleted sheet held.
+    fn traces_copies(&self, carried: &Carried, in_file: &HashSet<u32>) -> bool {
+        carried
+            .copy_sources()
+            .iter()
+            .filter(|(copy, source)| self.copy_sources.get(copy) != Some(source))
+            .all(|(_, source)| {
+                in_file.contains(&source.sheet_id)
+                    && carried.copied_from_file(source, self.deletion)
+            })
+    }
+
+    // What only sheets that are gone from the book held, which no save can lose. Tables and
+    // validations have rules of their own.
+    fn gone_with_sheets(&self, data: ModelData<'_>, carried: &Carried) -> BTreeSet<Unsupported> {
+        // A deletion is known by the id of its sheet, which a damaged file gives to two.
+        let ids: HashSet<u32> = self.sheet_ids.iter().copied().collect();
+        if ids.len() != self.sheet_ids.len() || !self.traces_copies(carried, &ids) {
+            return BTreeSet::new();
+        }
+        let live: HashSet<u32> = sheet_ids(data.book).into_iter().collect();
+        let is_gone =
+            |id: u32, deletion: u64| !live.contains(&id) || carried.deleted_since(id, deletion);
+        let (gone, left): (Vec<usize>, Vec<usize>) = (0..self.sheet_ids.len())
+            .partition(|&index| is_gone(self.sheet_ids[index], self.deletion));
+        let taken_out = self
+            .taken_out
+            .iter()
+            .filter(|sheet| is_gone(sheet.id, sheet.deletion))
+            .flat_map(|sheet| sheet.held.iter().copied());
+        let mut kinds: BTreeSet<Unsupported> = gone
+            .into_iter()
+            .flat_map(|index| self.held.of_sheet(index))
+            .chain(taken_out)
+            .collect();
+        let mut still_held = self.left_out_of_copies(carried);
+        still_held.extend(left.into_iter().flat_map(|index| self.held.of_sheet(index)));
+        still_held.extend([Unsupported::Tables, Unsupported::DataValidation]);
+        kinds.retain(|kind| !still_held.contains(kind) && self.held.goes_with_sheets(*kind));
+        kinds
+    }
+
     // What the file holds that a save writing every part leaves out. Excel deletes a sheet's
     // tables with it: those only deleted sheets linked are no loss while no sheet left has one.
     // `written` is what that save writes of each sheet.
@@ -431,7 +474,7 @@ impl Contents {
         carried: &Carried,
         written: &[BTreeSet<Unsupported>],
     ) -> BTreeSet<Unsupported> {
-        let mut held = self.held.all();
+        let mut held = &self.held.all() - &self.gone_with_sheets(data, carried);
         let live: HashSet<u32> = sheet_ids(data.book).into_iter().collect();
         let linking_live: Vec<bool> = self
             .sheet_ids

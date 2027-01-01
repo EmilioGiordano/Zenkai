@@ -7,6 +7,7 @@ pub const SHOW_AFTER: Duration = Duration::from_millis(300);
 pub enum LongJob {
     Autosaving,
     Calculating,
+    Copying,
     Filtering,
     FindingData,
     Rotating,
@@ -19,9 +20,10 @@ pub enum LongJob {
     Saving,
 }
 
-const JOBS: [LongJob; 12] = [
+const JOBS: [LongJob; 13] = [
     LongJob::Autosaving,
     LongJob::Calculating,
+    LongJob::Copying,
     LongJob::Filtering,
     LongJob::FindingData,
     LongJob::Rotating,

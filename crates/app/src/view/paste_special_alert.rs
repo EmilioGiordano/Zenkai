@@ -30,7 +30,7 @@ impl Workspace {
             return;
         }
         if let Some(PasteRun { pasting, .. }) = self.paste_run.take() {
-            self.reopen_paste_special(pasting.state, pasting.clip, window, cx);
+            self.reopen_paste_special(pasting, window, cx);
         }
     }
 

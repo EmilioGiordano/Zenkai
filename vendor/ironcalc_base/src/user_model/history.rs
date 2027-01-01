@@ -43,6 +43,8 @@ pub(crate) enum FilledStyle {
     OfEachCell,
     // All of them this one.
     Whole(i32),
+    // Each its own as it is, but for a quote prefix.
+    Kept,
 }
 
 /// What the cells of an area held, row by row.

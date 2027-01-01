@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use crate::grid::Direction;
 
 pub(crate) fn line_start(text: &str, caret: usize) -> usize {
@@ -10,6 +12,14 @@ pub(crate) fn line_end(text: &str, caret: usize) -> usize {
 
 pub(crate) fn line_index(text: &str, caret: usize) -> usize {
     text[..caret].matches('\n').count()
+}
+
+// The lines an editor with room for `room` of them shows: from the first one, until the caret
+// goes past the last that fits.
+pub(crate) fn shown_lines(total: usize, caret_line: usize, room: usize) -> Range<usize> {
+    let room = room.max(1);
+    let first = (caret_line + 1).saturating_sub(room);
+    first..(first + room).min(total)
 }
 
 // Up and Down keep the column counted in characters and stop at a shorter line's end.
@@ -33,7 +43,7 @@ pub(crate) fn move_vertically(text: &str, caret: usize, direction: Direction) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{line_index, line_start, move_vertically};
+    use super::{line_index, line_start, move_vertically, shown_lines};
     use crate::grid::Direction;
 
     #[test]
@@ -42,6 +52,17 @@ mod tests {
         assert_eq!((line_index(text, 2), line_start(text, 2)), (0, 0));
         assert_eq!((line_index(text, 4), line_start(text, 4)), (1, 4));
         assert_eq!((line_index(text, 13), line_start(text, 13)), (2, 8));
+    }
+
+    #[test]
+    fn only_the_lines_that_fit_are_shown_and_the_caret_is_among_them() {
+        assert_eq!(shown_lines(3, 0, 10), 0..3);
+        assert_eq!(shown_lines(3, 2, 10), 0..3);
+        assert_eq!(shown_lines(5_000, 0, 30), 0..30);
+        assert_eq!(shown_lines(5_000, 29, 30), 0..30);
+        assert_eq!(shown_lines(5_000, 30, 30), 1..31);
+        assert_eq!(shown_lines(5_000, 4_999, 30), 4_970..5_000);
+        assert_eq!(shown_lines(3, 1, 0), 1..2);
     }
 
     #[test]

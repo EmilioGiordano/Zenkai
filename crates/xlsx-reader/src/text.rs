@@ -28,11 +28,11 @@ pub fn decoded_xlsx_chars(s: &str) -> impl Iterator<Item = char> + '_ {
     })
 }
 
-pub(crate) fn decode_xlsx_escapes(s: &str) -> String {
+pub(crate) fn decode_xlsx_escapes(s: &str) -> Cow<'_, str> {
     if !s.contains("_x") {
-        return s.to_string();
+        return Cow::Borrowed(s);
     }
-    decoded_xlsx_chars(s).collect()
+    Cow::Owned(decoded_xlsx_chars(s).collect())
 }
 
 // XML reads a CR LF or a lone CR of the file as one LF; quick-xml leaves that to its caller.

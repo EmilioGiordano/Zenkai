@@ -215,6 +215,12 @@ fn a_plain_formula_takes_its_intersections_where_excel_puts_them() {
             "SUM(LEN(@FORMULATEXT(B1:B3)))",
         ),
         ("LEFTB(A1:A3,2)", "LEFTB(@A1:A3,2)"),
+        ("ISFORMULA(A1:A3)", "@ISFORMULA(A1:A3)"),
+        (
+            "ISFORMULA(OFFSET(B1,0,0,3,1))",
+            "@ISFORMULA(OFFSET(B1,0,0,3,1))",
+        ),
+        ("ISFORMULA(B1)", "ISFORMULA(B1)"),
     ] {
         let mut node = model.parser.parse(formula, &context);
         add_implicit_intersection(&mut node, true);

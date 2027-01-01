@@ -3127,6 +3127,9 @@ mod header_tests;
 mod note_tests;
 
 #[cfg(test)]
+mod editor_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         Direction, GridCell, HEADER_HEIGHT, Headers, Hidden, MAX_FROZEN_COLS, MAX_FROZEN_ROWS,
