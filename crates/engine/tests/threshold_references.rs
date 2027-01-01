@@ -105,8 +105,8 @@ fn between(low: f64, high: f64) -> Shades {
     (1..=ROWS)
         .map(|value| {
             let green = ((f64::from(value) - low) / (high - low)).clamp(0.0, 1.0);
-            let part = |share: f64| (255.0 * share).round() as u32;
-            Some(Rgb(part(1.0 - green) << 16 | part(green) << 8))
+            let red = (255.0 - 255.0 * green).round() as u32;
+            Some(Rgb(red << 16 | ((255.0 * green).round() as u32) << 8))
         })
         .collect()
 }
