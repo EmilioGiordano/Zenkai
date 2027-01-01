@@ -3,7 +3,7 @@
 // step of the edit. A header that gets no name here keeps the table out of the next save, which
 // warns (see `table_headers`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ironcalc::base::ColumnRenames;
 use ironcalc::base::types::Cell;
@@ -45,78 +45,94 @@ impl Header {
 
 impl Workbook {
     // Runs `edit`, which writes the sheet only inside `areas` and moves no cell, and names the
-    // columns of the headers it wrote.
+    // columns of the headers whose contents it changed.
     pub fn naming_headers<T>(
         &mut self,
         sheet: SheetId,
         areas: &[Range],
         edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
-        if areas
+        let before: Vec<(CellPos, Option<Cell>)> = self
+            .headers_in(sheet, areas)
             .iter()
-            .all(|&area| self.headers_in(sheet, area).is_empty())
-        {
+            .flat_map(|header| (0..header.columns.len()).map(move |column| header.cell_of(column)))
+            .filter(|cell| areas.iter().any(|area| area.contains(*cell)))
+            .map(|cell| (cell, self.content_of(sheet, cell)))
+            .collect();
+        if before.is_empty() {
             return edit(self);
         }
         self.as_one_undo_step_or_nothing(|book| {
             let edited = edit(book)?;
-            for &area in areas {
-                for header in book.headers_in(sheet, area) {
-                    book.name_written_headers(sheet, &header, area)?;
-                }
+            let changed: HashSet<CellPos> = before
+                .into_iter()
+                .filter(|(cell, content)| book.content_of(sheet, *cell) != *content)
+                .map(|(cell, _)| cell)
+                .collect();
+            for header in book.headers_in(sheet, areas) {
+                book.name_changed_headers(sheet, &header, &changed)?;
             }
             Ok(edited)
         })
     }
 
-    // The tables with headers in `range`. One covered whole is left out: Excel drops it when it is
-    // cleared, and keeping its headers as written keeps the warning of the save.
-    fn headers_in(&self, sheet: SheetId, range: Range) -> Vec<Header> {
-        self.sheet_key(sheet).map_or_else(Vec::new, |id| {
-            let tables = self.carried.tables_with_header_in(id, range);
-            tables
-                .filter(|table| table.range.intersection(&range) != Some(table.range))
-                .map(Header::of)
-                .collect()
-        })
+    // The tables with headers in `areas`. One that an area covers whole is left out: Excel drops
+    // it when it is cleared, and keeping its headers as written keeps the warning of the save.
+    fn headers_in(&self, sheet: SheetId, areas: &[Range]) -> Vec<Header> {
+        let Some(id) = self.sheet_key(sheet) else {
+            return Vec::new();
+        };
+        let mut headers: Vec<Header> = Vec::new();
+        for &area in areas {
+            for table in self.carried.tables_with_header_in(id, area) {
+                let covered = areas
+                    .iter()
+                    .any(|area| table.range.intersection(area) == Some(table.range));
+                if !covered && headers.iter().all(|header| header.table != table.name) {
+                    headers.push(Header::of(table));
+                }
+            }
+        }
+        headers
     }
 
-    fn is_blank(&self, sheet: SheetId, pos: CellPos) -> bool {
-        let worksheet = self.model.get_model().workbook.worksheet(sheet.0);
-        worksheet.is_ok_and(|worksheet| {
-            matches!(
-                worksheet.cell(row_i32(pos.row), col_i32(pos.col)),
-                None | Some(Cell::EmptyCell { .. })
-            )
-        })
+    // What a cell holds, whatever its format. `None` when it is blank.
+    fn content_of(&self, sheet: SheetId, pos: CellPos) -> Option<Cell> {
+        let worksheet = self.model.get_model().workbook.worksheet(sheet.0).ok()?;
+        let mut cell = worksheet.cell(row_i32(pos.row), col_i32(pos.col))?.clone();
+        cell.set_style(0);
+        (!matches!(cell, Cell::EmptyCell { .. })).then_some(cell)
     }
 
-    fn name_written_headers(
+    fn name_changed_headers(
         &mut self,
         sheet: SheetId,
         header: &Header,
-        area: Range,
+        changed: &HashSet<CellPos>,
     ) -> Result<(), EngineError> {
-        let written: Vec<usize> = (0..header.columns.len())
-            .filter(|&column| {
-                let cell = header.cell_of(column);
-                area.contains(cell)
-                    && self.cell_text(sheet, cell).as_ref() != Some(&header.columns[column])
-            })
-            .collect();
-        if written.is_empty() {
+        let mut blank = Vec::new();
+        let mut texts = Vec::new();
+        for (column, name) in header.columns.iter().enumerate() {
+            let cell = header.cell_of(column);
+            if !changed.contains(&cell) || self.cell_text(sheet, cell).as_ref() == Some(name) {
+                continue;
+            }
+            if self.content_of(sheet, cell).is_none() {
+                blank.push(column);
+            } else if let Some(text) = self.header_text(sheet, cell) {
+                texts.push((column, text));
+            } else {
+                return Ok(());
+            }
+        }
+        if blank.is_empty() && texts.is_empty() {
             return Ok(());
         }
-        let (blank, filled): (Vec<usize>, Vec<usize>) = written
-            .iter()
-            .partition(|&&column| self.is_blank(sheet, header.cell_of(column)));
-        let mut names = names_without(&header.columns, &blank, self.display_language);
-        for column in filled {
-            let Some(text) = self.header_text(sheet, header.cell_of(column)) else {
-                return Ok(());
-            };
-            names = names_with(&names, column, &text);
-        }
+        let names = names_with(&header.columns, &blank, &texts, self.display_language);
+        let written: Vec<usize> = blank
+            .into_iter()
+            .chain(texts.into_iter().map(|(column, _)| column))
+            .collect();
         self.name_columns(sheet, header, &names, &written)
     }
 
@@ -213,50 +229,59 @@ fn can_be_a_name(text: &str) -> bool {
         && !looks_escaped()
 }
 
-// The names of the columns once `typed` is the header of the one at `at`. Excel gives a number to
-// a name an earlier column has; of two later ones with the same name, the later gets it.
-fn names_with(columns: &[String], at: usize, typed: &str) -> Vec<String> {
+// The names of the columns once `texts` are the headers of theirs, in order, and those at `blank`
+// get a name of their own. Excel gives a number to a name an earlier column has; of two later ones
+// with the same name, the later gets it.
+fn names_with(
+    columns: &[String],
+    blank: &[usize],
+    texts: &[(usize, String)],
+    language: Language,
+) -> Vec<String> {
     let mut names = columns.to_vec();
-    let typed = cut(typed, MAX_NAME_UNITS);
-    let has = |names: &[String], name: &str| {
-        let name = name.to_lowercase();
-        names.iter().any(|other| other.to_lowercase() == name)
-    };
-    names[at] = if has(&columns[..at], typed) {
-        let others: Vec<String> = [&columns[..at], &columns[at + 1..]].concat();
-        numbered(typed, &others)
-    } else {
-        typed.to_string()
-    };
-    let later = (at + 1..names.len()).find(|&column| has(&names[column..=column], &names[at]));
-    if let Some(column) = later {
-        names[column] = numbered(&columns[column], &names);
+    // The old names of the headers written are free.
+    for &column in blank.iter().chain(texts.iter().map(|(column, _)| column)) {
+        names[column].clear();
     }
-    names
-}
-
-// The names of the columns once those at `blank` get one of their own, in `language`.
-fn names_without(columns: &[String], blank: &[usize], language: Language) -> Vec<String> {
-    let others: Vec<String> = (0..)
-        .zip(columns)
-        .filter(|(column, _)| !blank.contains(column))
-        .map(|(_, name)| name.clone())
+    let kept: Vec<String> = names
+        .iter()
+        .filter(|name| !name.is_empty())
+        .cloned()
         .collect();
     let count = u32::try_from(blank.len()).unwrap_or(u32::MAX);
-    let mut names = columns.to_vec();
-    for (&column, name) in blank.iter().zip(new_names(&others, count, language)) {
+    for (&column, name) in blank.iter().zip(new_names(&kept, count, language)) {
         names[column] = name;
+    }
+    let mut places: HashMap<String, usize> = (0..)
+        .zip(&names)
+        .filter(|(_, name)| !name.is_empty())
+        .map(|(column, name)| (name.to_lowercase(), column))
+        .collect();
+    for (at, text) in texts {
+        let at = *at;
+        let text = cut(text, MAX_NAME_UNITS);
+        let holder = places.get(&text.to_lowercase()).copied();
+        let name = match holder {
+            Some(earlier) if earlier < at => numbered(text, &places),
+            _ => text.to_string(),
+        };
+        places.insert(name.to_lowercase(), at);
+        names[at] = name;
+        if let Some(later) = holder.filter(|&column| column > at) {
+            let name = numbered(&names[later], &places);
+            places.insert(name.to_lowercase(), later);
+            names[later] = name;
+        }
     }
     names
 }
 
-fn numbered(name: &str, taken: &[String]) -> String {
-    let taken: HashSet<String> = taken.iter().map(|name| name.to_lowercase()).collect();
+fn numbered(name: &str, taken: &HashMap<String, usize>) -> String {
     let mut number = 2u32;
     loop {
         let suffix = number.to_string();
         let candidate = format!("{}{suffix}", cut(name, MAX_NAME_UNITS - suffix.len()));
-        if !taken.contains(&candidate.to_lowercase()) {
+        if !taken.contains_key(&candidate.to_lowercase()) {
             return candidate;
         }
         number += 1;
@@ -325,11 +350,30 @@ fn column_names_edited(xml: &str, renames: &ColumnRenames) -> Option<String> {
 mod tests {
     use zenkai_types::Language;
 
-    use super::{can_be_a_name, cut, names_with, names_without};
+    use super::{can_be_a_name, cut, names_with};
 
     fn named(columns: &[&str], at: usize, typed: &str) -> Vec<String> {
+        pasted(columns, &[(at, typed)])
+    }
+
+    fn pasted(columns: &[&str], texts: &[(usize, &str)]) -> Vec<String> {
         let columns: Vec<String> = columns.iter().map(|name| name.to_string()).collect();
-        names_with(&columns, at, typed)
+        let texts: Vec<(usize, String)> = texts
+            .iter()
+            .map(|(column, text)| (*column, text.to_string()))
+            .collect();
+        names_with(&columns, &[], &texts, Language::English)
+    }
+
+    #[test]
+    fn the_names_about_to_be_written_over_are_free() {
+        let columns = ["A", "B", "C"];
+        let named =
+            |texts: [&str; 3]| pasted(&columns, &[(0, texts[0]), (1, texts[1]), (2, texts[2])]);
+        assert_eq!(named(["C", "C", "Z"]), ["C", "C2", "Z"]);
+        assert_eq!(named(["B", "C", "A"]), ["B", "C", "A"]);
+        assert_eq!(named(["x", "X", "x"]), ["x", "X2", "x3"]);
+        assert_eq!(pasted(&columns, &[(0, "C"), (1, "c")]), ["C", "c3", "C2"]);
     }
 
     #[test]
@@ -344,11 +388,11 @@ mod tests {
     #[test]
     fn a_blank_header_gets_the_first_free_name_of_its_language() {
         let columns = ["A", "Column1", "B", "Column3"].map(String::from);
-        let named = |blank: &[usize]| names_without(&columns, blank, Language::English);
+        let named = |blank: &[usize]| names_with(&columns, blank, &[], Language::English);
         assert_eq!(named(&[0]), ["Column2", "Column1", "B", "Column3"]);
         assert_eq!(named(&[0, 2]), ["Column2", "Column1", "Column4", "Column3"]);
         assert_eq!(named(&[1]), columns);
-        let spanish = names_without(&columns, &[2], Language::Spanish);
+        let spanish = names_with(&columns, &[2], &[], Language::Spanish);
         assert_eq!(spanish, ["A", "Column1", "Columna1", "Column3"]);
     }
 

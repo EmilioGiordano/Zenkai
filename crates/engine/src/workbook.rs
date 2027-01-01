@@ -710,19 +710,21 @@ impl Workbook {
         rows: &[Vec<String>],
         skipped: &HashSet<u32>,
     ) -> Result<(), EngineError> {
-        if skipped.is_empty() {
-            return self.set_inputs(sheet, range.start, rows);
-        }
-        let runs = crate::auto_filter::rows_around(range, skipped);
-        self.as_one_undo_step_or_nothing(|book| {
-            runs.iter().try_for_each(|(first, last)| {
-                let offset = (first.get() - range.start.row.get()) as usize;
-                let count = (last.get() - first.get()) as usize + 1;
-                book.set_inputs(
-                    sheet,
-                    CellPos::new(*first, range.start.col),
-                    &rows[offset..offset + count],
-                )
+        self.naming_headers(sheet, &[range], |book| {
+            if skipped.is_empty() {
+                return book.set_inputs(sheet, range.start, rows);
+            }
+            let runs = crate::auto_filter::rows_around(range, skipped);
+            book.as_one_undo_step_or_nothing(|book| {
+                runs.iter().try_for_each(|(first, last)| {
+                    let offset = (first.get() - range.start.row.get()) as usize;
+                    let count = (last.get() - first.get()) as usize + 1;
+                    book.set_inputs(
+                        sheet,
+                        CellPos::new(*first, range.start.col),
+                        &rows[offset..offset + count],
+                    )
+                })
             })
         })
     }
@@ -2458,9 +2460,8 @@ impl Workbook {
         Ok(())
     }
 
-    // `edit` must not call `fill` or `extend`, which open their own undo step; `fill_with`
-    // joins the open one. It may move rows or columns; what those moves took is folded into
-    // the one entry of the step. Inside a step that is open, the edits join it.
+    // `edit` may move rows or columns; what those moves took is folded into the one entry of the
+    // step. Inside a step that is open, the edits join it.
     pub fn as_one_undo_step<T>(
         &mut self,
         edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
@@ -3116,15 +3117,13 @@ impl Engine for Workbook {
         if range.cell_count() > MAX_FILL_CELLS {
             return Err(EngineError::FillTooManyCells);
         }
-        self.naming_headers(sheet, &[range], |book| {
-            if book.share_typed(sheet, from, text, range)? {
-                return Ok(());
-            }
-            let rows = tracing::info_span!("fill_texts")
-                .in_scope(|| book.extended_inputs(sheet, from, text, range))?;
-            let skipped = book.skipped_rows(sheet, range)?;
-            book.fill_rows(sheet, range, &rows, &skipped)
-        })
+        if self.share_typed(sheet, from, text, range)? {
+            return Ok(());
+        }
+        let rows = tracing::info_span!("fill_texts")
+            .in_scope(|| self.extended_inputs(sheet, from, text, range))?;
+        let skipped = self.skipped_rows(sheet, range)?;
+        self.fill_rows(sheet, range, &rows, &skipped)
     }
 
     fn extend(
