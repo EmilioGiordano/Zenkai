@@ -1,10 +1,10 @@
 // Notes written beside others that a save leaves out, takes to other parts or gets back from an
 // undo: each one is in the file afterwards, or the save says that it is not.
-use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read};
+use std::collections::HashSet;
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
-use rust_xlsxwriter::{Image, Note, Workbook as Source};
+use rust_xlsxwriter::{Chart, ChartType, Image, Note, Table, Workbook as Source};
 use zenkai_types::{RowIdx, SheetId};
 
 use crate::add_notes_tests::{THREADED_B3, assert_valid_note_package, plain_xlsx};
@@ -245,19 +245,167 @@ fn a_note_an_undo_takes_away_is_no_loss() {
     }
 }
 
-fn drawings(path: &Path) -> HashMap<String, String> {
+fn parts(path: &Path) -> Vec<(String, Vec<u8>)> {
     let bytes = std::fs::read(path).unwrap();
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-    let mut drawings = HashMap::new();
-    for index in 0..archive.len() {
-        let mut part = archive.by_index(index).unwrap();
-        if part.name().ends_with(".vml") {
-            let mut text = String::new();
-            part.read_to_string(&mut text).unwrap();
-            drawings.insert(part.name().to_string(), text);
+    (0..archive.len())
+        .map(|index| {
+            let mut part = archive.by_index(index).unwrap();
+            let mut body = Vec::new();
+            part.read_to_end(&mut body).unwrap();
+            (part.name().to_string(), body)
+        })
+        .collect()
+}
+
+fn edit_part(path: &Path, name: &str, edit: impl Fn(&str) -> String) {
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut edited = false;
+    for (part, body) in parts(path) {
+        let body = match part == name {
+            true => {
+                let before = String::from_utf8(body).unwrap();
+                let after = edit(&before);
+                edited = after != before;
+                after.into_bytes()
+            }
+            false => body,
+        };
+        out.start_file(part, zip::write::FileOptions::default())
+            .unwrap();
+        out.write_all(&body).unwrap();
+    }
+    assert!(edited, "{name} was not edited");
+    std::fs::write(path, out.finish().unwrap().into_inner()).unwrap();
+}
+
+fn sheet_xml(path: &Path, name: &str) -> String {
+    let (_, body) = parts(path)
+        .into_iter()
+        .find(|(part, _)| part == name)
+        .unwrap();
+    String::from_utf8(body).unwrap()
+}
+
+#[test]
+fn a_picture_or_chart_lost_beside_notes_of_zenkai_is_told() {
+    for way in WAYS {
+        for with_chart in [false, true] {
+            let case = format!("{way:?}, chart {with_chart}");
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("book.xlsx");
+            let mut source = Source::new();
+            let sheet = source.add_worksheet();
+            sheet.write_number(0, 0, 1.0).unwrap();
+            if with_chart {
+                let mut chart = Chart::new(ChartType::Column);
+                chart.add_series().set_values("Sheet2!$A$1:$A$1");
+                sheet.insert_chart(6, 2, &chart).unwrap();
+            } else {
+                let picture = Image::new_from_buffer(&PIXEL_PNG).unwrap();
+                sheet.insert_image(6, 2, &picture).unwrap();
+            }
+            for _ in 0..2 {
+                let sheet = source.add_worksheet();
+                sheet.write_number(0, 0, 2.0).unwrap();
+            }
+            source.save(&path).unwrap();
+
+            let mut book = open(&path);
+            book.add_note(SHEET, at("B2"), None, "new").unwrap();
+            assert_eq!(save(&book, &path), [], "{case}");
+            assert!(sheet_xml(&path, "xl/worksheets/sheet1.xml").contains("<drawing "));
+
+            let moved = if with_chart { SECOND } else { SHEET };
+            book.insert_rows(moved, RowIdx::new(0).unwrap(), 1).unwrap();
+            let path = saved_to(&path, way);
+            let dropped = save(&book, &path);
+            assert!(!sheet_xml(&path, "xl/worksheets/sheet1.xml").contains("<drawing "));
+            assert!(
+                dropped.contains(&Unsupported::Images) || dropped.contains(&Unsupported::Charts),
+                "{case}: {dropped:?}"
+            );
+            assert!(
+                !dropped.contains(&Unsupported::Comments),
+                "{case}: {dropped:?}"
+            );
+            assert_file_holds_the_notes_of(&book, &path, &case);
+            assert_eq!(save(&book, &path), [], "{case} told twice");
         }
     }
-    drawings
+}
+
+#[test]
+fn notes_written_from_a_file_with_an_unknown_layout_are_no_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    sheet.write_string(0, 0, "label").unwrap();
+    let note = Note::new("one").add_author_prefix(false);
+    sheet.insert_note(2, 0, &note).unwrap();
+    for _ in 0..2 {
+        source.add_worksheet().write_number(0, 0, 2.0).unwrap();
+    }
+    source.save(&path).unwrap();
+    edit_part(&path, "xl/sharedStrings.xml", |xml| {
+        xml.replace("<t>label</t>", "<t><![CDATA[label]]></t>")
+    });
+    let book = open(&path);
+    assert_eq!(texts(&book, SHEET), [("A3".to_string(), "one".to_string())]);
+    let dropped = save(&book, &path);
+    assert!(!dropped.contains(&Unsupported::Comments), "{dropped:?}");
+    assert_file_holds_the_notes_of(&book, &path, "unknown layout");
+}
+
+#[test]
+fn notes_taken_to_other_parts_lose_no_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    sheet.add_table(5, 0, 7, 1, &Table::new()).unwrap();
+    let note = Note::new("one").add_author_prefix(false);
+    sheet.insert_note(2, 0, &note).unwrap();
+    for _ in 0..2 {
+        source.add_worksheet().write_number(0, 0, 2.0).unwrap();
+    }
+    source.save(&path).unwrap();
+    let mut book = open(&path);
+    book.set_input(SHEET, at("A6"), "").unwrap();
+    let dropped = save(&book, &path);
+    assert!(!dropped.contains(&Unsupported::Images), "{dropped:?}");
+    assert!(!dropped.contains(&Unsupported::Comments), "{dropped:?}");
+    assert_file_holds_the_notes_of(&book, &path, "header written over");
+}
+
+// Returns how many shapes the drawings hold.
+fn assert_shape_ids_apart(path: &Path, case: &str) -> usize {
+    let mut ids = HashSet::new();
+    for (name, body) in parts(path) {
+        if !name.ends_with(".vml") {
+            continue;
+        }
+        let text = String::from_utf8(body).unwrap();
+        let document = roxmltree::Document::parse(&text).unwrap();
+        let block: u32 = document
+            .descendants()
+            .find(|node| node.tag_name().name() == "idmap")
+            .and_then(|node| node.attribute("data"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        for shape in document
+            .descendants()
+            .filter(|node| node.tag_name().name() == "shape")
+        {
+            let id = shape.attribute("id").unwrap();
+            let number: u32 = id.strip_prefix("_x0000_s").unwrap().parse().unwrap();
+            assert_eq!(number / 1024, block, "{case} {name} {id}");
+            assert!(ids.insert(number), "{case} {name} repeats {id}");
+        }
+    }
+    ids.len()
 }
 
 #[test]
@@ -276,28 +424,38 @@ fn the_shapes_of_each_new_drawing_have_ids_of_their_own() {
         save_over(&book, &path);
         book.add_note(SHEET, at("C3"), None, "later").unwrap();
         save_over(&book, &path);
-        let drawings = drawings(&path);
-        assert_eq!(drawings.len(), 3, "{way:?}");
-        let mut ids = HashSet::new();
-        for (name, text) in &drawings {
-            let document = roxmltree::Document::parse(text).unwrap();
-            let block: u32 = document
-                .descendants()
-                .find(|node| node.tag_name().name() == "idmap")
-                .and_then(|node| node.attribute("data"))
-                .unwrap()
-                .parse()
-                .unwrap();
-            for shape in document
-                .descendants()
-                .filter(|node| node.tag_name().name() == "shape")
-            {
-                let id = shape.attribute("id").unwrap();
-                let number: u32 = id.strip_prefix("_x0000_s").unwrap().parse().unwrap();
-                assert_eq!(number / 1024, block, "{way:?} {name} {id}");
-                assert!(ids.insert(number), "{way:?} {name} repeats {id}");
+        assert_eq!(assert_shape_ids_apart(&path, &format!("{way:?}")), 7);
+    }
+}
+
+#[test]
+fn a_new_drawing_takes_no_shape_ids_of_one_in_the_file() {
+    for way in WAYS {
+        for block in [1, 2] {
+            let case = format!("{way:?}, block {block}");
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("book.xlsx");
+            let mut source = Source::new();
+            source.add_worksheet().write_number(0, 0, 1.0).unwrap();
+            let sheet = source.add_worksheet();
+            let note = Note::new("two").add_author_prefix(false);
+            sheet.insert_note(2, 0, &note).unwrap();
+            source.add_worksheet().write_number(0, 0, 3.0).unwrap();
+            source.save(&path).unwrap();
+            if block == 2 {
+                edit_part(&path, "xl/drawings/vmlDrawing1.vml", |vml| {
+                    vml.replace(r#"data="1""#, r#"data="2""#)
+                        .replace("_x0000_s1025", "_x0000_s2049")
+                });
             }
+            let mut book = open(&path);
+            for sheet in [SHEET, THIRD] {
+                book.add_note(sheet, at("B2"), None, "new").unwrap();
+            }
+            let path = saved_to(&path, way);
+            save_over(&book, &path);
+            assert_eq!(assert_shape_ids_apart(&path, &case), 3, "{case}");
+            assert_file_holds_the_notes_of(&book, &path, &case);
         }
-        assert_eq!(ids.len(), 7, "{way:?}");
     }
 }
