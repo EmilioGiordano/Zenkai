@@ -12,8 +12,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
+use ironcalc::export::escape_xml;
 use roxmltree::{Document, Node};
-use zenkai_types::{CellNote, CellPos, ColIdx, LineAxis, LineChange, LineOp, NoteKind, RowIdx};
+use zenkai_types::{
+    CellNote, CellPos, ColIdx, LineAxis, LineChange, LineOp, NoteEdit, NoteKind, NotesDeleted,
+    RowIdx, selected_notes,
+};
 use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts, decoded_xlsx_chars};
 
 use crate::error::EngineError;
@@ -26,6 +30,8 @@ const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const THREADED: &str = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
 // Excel's limit for the text of one note.
 const MAX_NOTE_CHARS: usize = 32_767;
+// Excel counts its 32,767-unit limit in UTF-16 code units, author line included.
+const MAX_NOTE_UTF16: usize = 32_767;
 const MAX_AUTHOR_CHARS: usize = 255;
 
 pub(crate) fn empty_notes() -> Arc<[CellNote]> {
@@ -56,12 +62,15 @@ pub(crate) fn weigh_shown(shown: &Arc<[CellNote]>, weight: &mut Weight) {
     });
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Note {
     // Where the comments part read with the workbook puts it.
     read_at: CellPos,
     // None once a deleted row or column took its cell.
     at: Option<CellPos>,
+    rewritten: Option<Arc<str>>,
+    // UTF-16 code units of the raw author line (`author:\n`) when present, else 0.
+    author_utf16: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +97,7 @@ pub(crate) struct Notes {
     rel_ids: Vec<String>,
     // In the relationships of the sheet or in the drawing.
     pub(crate) beside: BesideNotes,
+    has_controls: bool,
     // In the order of the comments part.
     notes: Vec<Note>,
     // Live notes sorted by row then column, for display.
@@ -110,6 +120,7 @@ impl Notes {
             .into_iter()
             .chain(&self.threaded)
             .flat_map(|part| [&part.name, &part.text])
+            .chain(self.notes.iter().filter_map(|note| note.rewritten.as_ref()))
     }
 
     // Beside its texts.
@@ -127,6 +138,18 @@ impl Notes {
 
     pub(crate) fn shown(&self) -> Arc<[CellNote]> {
         Arc::clone(&self.shown)
+    }
+
+    pub(crate) fn shown_slice(&self) -> &[CellNote] {
+        &self.shown
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.shown.is_empty()
+    }
+
+    pub(crate) fn drawing_of_notes_alone(&self) -> Option<&str> {
+        (!self.has_controls).then_some(self.drawing.name.as_ref())
     }
 
     pub(crate) fn rel_ids(&self) -> &[String] {
@@ -174,41 +197,48 @@ impl Notes {
             }
         }
         let authors = authors_of(&comments);
-        let mut display: Vec<CellNote> = nodes
-            .into_iter()
-            .zip(&cells)
-            .map(|(node, &at)| {
-                if threaded_cells.contains(&at) {
-                    CellNote {
-                        at,
-                        author: None,
-                        text: empty_text(),
-                        kind: NoteKind::Threaded,
-                    }
-                } else {
-                    let (author, text) = split_author(note_text(node), author_of(node, &authors));
-                    CellNote {
-                        at,
-                        author,
-                        text,
-                        kind: NoteKind::Note,
-                    }
-                }
-            })
-            .collect();
+        let mut display: Vec<CellNote> = Vec::with_capacity(cells.len());
+        let mut notes: Vec<Note> = Vec::with_capacity(cells.len());
+        for (node, &at) in nodes.into_iter().zip(&cells) {
+            if threaded_cells.contains(&at) {
+                display.push(CellNote {
+                    at,
+                    author: None,
+                    text: empty_text(),
+                    kind: NoteKind::Threaded,
+                    styled: false,
+                });
+                notes.push(Note {
+                    read_at: at,
+                    at: Some(at),
+                    rewritten: None,
+                    author_utf16: 0,
+                });
+            } else {
+                let (author, text, prefix_chars, author_utf16) =
+                    split_author(note_text(node), author_of(node, &authors));
+                let styled = note_is_styled(node, prefix_chars);
+                display.push(CellNote {
+                    at,
+                    author,
+                    text,
+                    kind: NoteKind::Note,
+                    styled,
+                });
+                notes.push(Note {
+                    read_at: at,
+                    at: Some(at),
+                    rewritten: None,
+                    author_utf16,
+                });
+            }
+        }
         display.sort_by_key(|note| (note.at.row, note.at.col));
         let shown = if display.is_empty() {
             empty_notes()
         } else {
             Arc::from(display)
         };
-        let notes = cells
-            .into_iter()
-            .map(|cell| Note {
-                read_at: cell,
-                at: Some(cell),
-            })
-            .collect();
         let mut hasher = DefaultHasher::new();
         for part in [&parts.comments, drawing]
             .into_iter()
@@ -225,6 +255,7 @@ impl Notes {
                 true => BesideNotes::Others,
                 false => parts.beside,
             },
+            has_controls: in_drawing.holds_controls,
             notes,
             shown,
             digest: hasher.finish(),
@@ -237,6 +268,9 @@ impl Notes {
             let next = note.at.and_then(|at| moved(at, op));
             if next != note.at {
                 note.at = next;
+                if next.is_none() {
+                    note.rewritten = None;
+                }
                 changed = true;
             }
         }
@@ -250,12 +284,50 @@ impl Notes {
         let mut moved = self.clone();
         for note in &mut moved.notes {
             note.at = note.at.and_then(|at| moves.cell(at));
+            if note.at.is_none() {
+                note.rewritten = None;
+            }
         }
         if moved.notes == self.notes {
             return None;
         }
         moved.shown = moved_shown(&self.shown, |at| moves.cell(at));
         Some(moved)
+    }
+
+    pub(crate) fn apply_deleted(&mut self, deleted: &[CellPos], shown: Arc<[CellNote]>) {
+        for note in &mut self.notes {
+            if let Some(at) = note.at
+                && deleted
+                    .binary_search_by_key(&(at.row, at.col), |pos| (pos.row, pos.col))
+                    .is_ok()
+            {
+                note.at = None;
+                note.rewritten = None;
+            }
+        }
+        self.shown = shown;
+    }
+
+    pub(crate) fn author_utf16_at(&self, at: CellPos) -> Option<usize> {
+        self.notes
+            .iter()
+            .find(|note| note.at == Some(at))
+            .map(|note| usize::from(note.author_utf16))
+    }
+
+    pub(crate) fn apply_edited(&mut self, at: CellPos, shown: Arc<[CellNote]>) {
+        let text = shown
+            .iter()
+            .find(|note| note.at == at)
+            .map(|note| Arc::clone(&note.text));
+        if let Some(note) = self.notes.iter_mut().find(|note| note.at == Some(at)) {
+            if text.is_none() {
+                note.at = None;
+            }
+            note.rewritten = text;
+        }
+        self.shown = shown;
     }
 
     // Where every note stands now, so a save can tell whether the file holds them there.
@@ -276,12 +348,29 @@ impl Notes {
         if nodes.len() != self.notes.len() {
             return Err(changed());
         }
-        let edits = nodes
-            .into_iter()
-            .zip(&self.notes)
-            .map(|(node, note)| moved_ref(&self.comments.text, node, note.at))
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(changed)?;
+        let authors = self
+            .notes
+            .iter()
+            .any(|note| note.at.is_some() && note.rewritten.is_some())
+            .then(|| authors_of(&comments));
+        let mut edits = Vec::with_capacity(nodes.len());
+        for (node, note) in nodes.into_iter().zip(&self.notes) {
+            let Some(at) = note.at else {
+                edits.push((node.range(), String::new()));
+                continue;
+            };
+            edits.push((
+                ref_value(&self.comments.text, node).ok_or_else(changed)?,
+                at.to_string(),
+            ));
+            if let Some(new_text) = &note.rewritten {
+                let authors = authors.as_deref().unwrap_or(&[]);
+                edits.push(
+                    replaced_text(&self.comments.text, node, authors, new_text)
+                        .ok_or_else(changed)?,
+                );
+            }
+        }
         parts.push((
             self.comments.name.to_string(),
             spliced(&self.comments.text, edits).into_bytes(),
@@ -332,6 +421,131 @@ pub(crate) fn shift_shown(shown: &[CellNote], op: LineOp) -> Option<Arc<[CellNot
 
 pub(crate) fn reorder_shown(shown: &[CellNote], moves: &RowMoves) -> Option<Arc<[CellNote]>> {
     moved_shown_if_changed(shown, |at| moves.cell(at))
+}
+
+pub(crate) fn delete_shown(
+    shown: &[CellNote],
+    areas: &[zenkai_types::Range],
+    merges: &[zenkai_types::Range],
+    skipped: Option<&HashSet<u32>>,
+) -> (NotesDeleted, Option<Arc<[CellNote]>>) {
+    let hidden = |row: RowIdx| skipped.is_some_and(|rows| rows.contains(&row.get()));
+    let mut deleted = Vec::new();
+    let mut threads_kept = 0;
+    for (place, row) in selected_notes(shown, areas, merges) {
+        if hidden(row) {
+            continue;
+        }
+        match shown[place].kind {
+            NoteKind::Note => deleted.push(place),
+            NoteKind::Threaded => threads_kept += 1,
+        }
+    }
+    let next = (!deleted.is_empty()).then(|| {
+        if deleted.len() == shown.len() {
+            return empty_notes();
+        }
+        shown
+            .iter()
+            .enumerate()
+            .filter(|(place, _)| deleted.binary_search(place).is_err())
+            .map(|(_, note)| note.clone())
+            .collect()
+    });
+    let outcome = NotesDeleted {
+        deleted: deleted.iter().map(|&place| shown[place].at).collect(),
+        threads_kept,
+    };
+    (outcome, next)
+}
+
+// What the edit did and, when it changed something, the notes after it.
+type EditedNotes = (NoteEdit, Option<Arc<[CellNote]>>);
+
+pub(crate) fn edit_shown(
+    shown: &[CellNote],
+    at: CellPos,
+    text: &str,
+    author_utf16: Option<usize>,
+) -> Result<EditedNotes, EngineError> {
+    let place = shown
+        .binary_search_by_key(&(at.row, at.col), |note| (note.at.row, note.at.col))
+        .map_err(|_| EngineError::NoteGone)?;
+    let current = &shown[place];
+    if current.kind != NoteKind::Note {
+        return Err(EngineError::NoteGone);
+    }
+    // A text longer than the limit that nobody changed must not come back cut.
+    if text == current.text.as_ref() {
+        return Ok((NoteEdit::Unchanged, None));
+    }
+    let prefix_utf16 = author_utf16.unwrap_or_else(|| {
+        current.author.as_deref().map_or(0, |author| {
+            (author.encode_utf16().count() + 2).min(MAX_NOTE_UTF16)
+        })
+    });
+    let max_utf16 = MAX_NOTE_UTF16.saturating_sub(prefix_utf16);
+    let normalized = normalize_and_cut(text, max_utf16);
+    if normalized == current.text.as_ref() {
+        return Ok((NoteEdit::Unchanged, None));
+    }
+    if text.is_empty() {
+        let next = if shown.len() == 1 {
+            empty_notes()
+        } else {
+            shown
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != place)
+                .map(|(_, note)| note.clone())
+                .collect()
+        };
+        return Ok((NoteEdit::Deleted, Some(next)));
+    }
+    let mut updated = shown.to_vec();
+    updated[place].text = Arc::from(normalized);
+    updated[place].styled = false;
+    Ok((NoteEdit::Written, Some(Arc::from(updated))))
+}
+
+fn normalize_and_cut(text: &str, max_utf16: usize) -> String {
+    let mut out = String::with_capacity(text.len().min(max_utf16.saturating_mul(4)));
+    let mut utf16 = 0;
+    let mut pending_cr = false;
+    for c in text.chars() {
+        if pending_cr {
+            pending_cr = false;
+            if c == '\n' {
+                continue;
+            }
+        }
+        let pushed = match c {
+            '\r' => {
+                pending_cr = true;
+                '\n'
+            }
+            other => other,
+        };
+        let units = pushed.len_utf16();
+        if utf16 + units > max_utf16 {
+            break;
+        }
+        out.push(pushed);
+        utf16 += units;
+    }
+    out
+}
+
+fn cut_utf16(text: &str, max_utf16: usize) -> &str {
+    let mut units = 0;
+    for (byte, c) in text.char_indices() {
+        let next = units + c.len_utf16();
+        if next > max_utf16 {
+            return &text[..byte];
+        }
+        units = next;
+    }
+    text
 }
 
 fn moved_shown_if_changed(
@@ -489,17 +703,278 @@ fn note_text(comment: Node) -> String {
     out.finish()
 }
 
-fn split_author(text: String, author: Option<&Author>) -> (Option<Arc<str>>, Arc<str>) {
+fn split_author(text: String, author: Option<&Author>) -> (Option<Arc<str>>, Arc<str>, usize, u16) {
     let Some(author) = author.filter(|author| !author.raw.is_empty()) else {
-        return (None, Arc::from(text));
+        return (None, Arc::from(text), 0, 0);
     };
     let Some(rest) = text
         .strip_prefix(author.raw.as_str())
         .and_then(|rest| rest.strip_prefix(":\n"))
     else {
-        return (None, Arc::from(text));
+        return (None, Arc::from(text), 0, 0);
     };
-    (Some(Arc::clone(&author.shown)), Arc::from(rest))
+    let prefix_chars = author.raw.chars().count() + 2;
+    let author_utf16 = (author.raw.encode_utf16().count() + 2).min(MAX_NOTE_UTF16) as u16;
+    (
+        Some(Arc::clone(&author.shown)),
+        Arc::from(rest),
+        prefix_chars,
+        author_utf16,
+    )
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct UsualLook<'a> {
+    font: Option<&'a str>,
+    family: Option<&'a str>,
+    charset: Option<&'a str>,
+    scheme: Option<&'a str>,
+    size: Option<&'a str>,
+    color: Option<UsualColor<'a>>,
+}
+
+#[derive(PartialEq, Eq)]
+enum UsualColor<'a> {
+    Indexed81,
+    Theme(&'a str, Option<&'a str>),
+    Auto,
+}
+
+fn run_usual_look<'a, 'input>(run: Node<'a, 'input>) -> Option<UsualLook<'a>> {
+    let mut look = UsualLook::default();
+    let Some(rpr) = run.children().find(|node| is(*node, MAIN, "rPr")) else {
+        return Some(look);
+    };
+    for prop in rpr.children().filter(Node::is_element) {
+        if prop.tag_name().namespace() != Some(MAIN) {
+            return None;
+        }
+        match prop.tag_name().name() {
+            "rFont" => look.font = prop.attribute("val"),
+            "family" => look.family = prop.attribute("val"),
+            "charset" => look.charset = prop.attribute("val"),
+            "scheme" => look.scheme = prop.attribute("val"),
+            "sz" => look.size = prop.attribute("val"),
+            "color" => {
+                if prop.attribute("rgb").is_some() {
+                    return None;
+                }
+                look.color = if prop.attribute("indexed") == Some("81") {
+                    Some(UsualColor::Indexed81)
+                } else if prop.attribute("indexed").is_some() {
+                    return None;
+                } else if let Some(theme) = prop.attribute("theme") {
+                    Some(UsualColor::Theme(theme, prop.attribute("tint")))
+                } else if matches!(prop.attribute("auto"), Some("1" | "true")) {
+                    Some(UsualColor::Auto)
+                } else {
+                    return None;
+                };
+            }
+            _ => return None,
+        }
+    }
+    Some(look)
+}
+
+fn advance_body_text(node: Node, skip_chars: &mut usize, pending_cr: &mut bool) -> bool {
+    let mut has_body = false;
+    for piece in node.children().filter(Node::is_text) {
+        let Some(raw) = piece.text() else {
+            continue;
+        };
+        for c in decoded_xlsx_chars(raw) {
+            if *pending_cr {
+                *pending_cr = false;
+                if c == '\n' {
+                    continue;
+                }
+            }
+            if c == '\r' {
+                *pending_cr = true;
+            }
+            if *skip_chars > 0 {
+                *skip_chars -= 1;
+            } else {
+                has_body = true;
+            }
+        }
+    }
+    has_body
+}
+
+fn note_is_styled(comment: Node, mut skip_chars: usize) -> bool {
+    let Some(text) = comment.children().find(|node| is(*node, MAIN, "text")) else {
+        return false;
+    };
+    let mut first_look: Option<UsualLook<'_>> = None;
+    let mut pending_cr = false;
+    for child in text.children().filter(Node::is_element) {
+        if is(child, MAIN, "t") {
+            advance_body_text(child, &mut skip_chars, &mut pending_cr);
+            continue;
+        }
+        if !is(child, MAIN, "r") {
+            continue;
+        }
+        let mut has_body = false;
+        for t in child.children().filter(|node| is(*node, MAIN, "t")) {
+            has_body |= advance_body_text(t, &mut skip_chars, &mut pending_cr);
+        }
+        if !has_body {
+            continue;
+        }
+        let Some(look) = run_usual_look(child) else {
+            return true;
+        };
+        match &first_look {
+            Some(first) if first != &look => return true,
+            None => first_look = Some(look),
+            Some(_) => {}
+        }
+    }
+    false
+}
+
+fn element_prefix<'a>(xml: &'a str, node: Node) -> &'a str {
+    let tag = xml.get(node.range()).unwrap_or_default();
+    let after_lt = tag.strip_prefix('<').unwrap_or_default();
+    let name_end = after_lt
+        .find(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '/'))
+        .unwrap_or(after_lt.len());
+    let name = &after_lt[..name_end];
+    match name.rfind(':') {
+        Some(colon) => &name[..=colon],
+        None => "",
+    }
+}
+
+fn run_has_text(run: Node) -> bool {
+    run.children()
+        .filter(|node| is(*node, MAIN, "t"))
+        .flat_map(|t| t.children().filter(Node::is_text))
+        .any(|piece| piece.text().is_some_and(|s| !s.is_empty()))
+}
+
+fn run_rpr<'a>(xml: &'a str, run: Node) -> Option<&'a str> {
+    let rpr = run.children().find(|node| is(*node, MAIN, "rPr"))?;
+    xml.get(rpr.range())
+}
+
+fn needs_space_preserve(text: &str) -> bool {
+    text.starts_with(char::is_whitespace)
+        || text.ends_with(char::is_whitespace)
+        || text.contains('\n')
+}
+
+fn write_t(out: &mut String, prefix: &str, text: &str) {
+    out.push('<');
+    out.push_str(prefix);
+    out.push('t');
+    if needs_space_preserve(text) {
+        out.push_str(r#" xml:space="preserve""#);
+    }
+    out.push('>');
+    out.push_str(&escape_xml(text));
+    out.push_str("</");
+    out.push_str(prefix);
+    out.push_str("t>");
+}
+
+fn write_run(out: &mut String, prefix: &str, rpr: Option<&str>, bold_default: bool, text: &str) {
+    out.push('<');
+    out.push_str(prefix);
+    out.push_str("r>");
+    if let Some(rpr) = rpr {
+        out.push_str(rpr);
+    } else if bold_default {
+        out.push('<');
+        out.push_str(prefix);
+        out.push_str("rPr><");
+        out.push_str(prefix);
+        out.push_str("b/></");
+        out.push_str(prefix);
+        out.push_str("rPr>");
+    }
+    write_t(out, prefix, text);
+    out.push_str("</");
+    out.push_str(prefix);
+    out.push_str("r>");
+}
+
+fn replaced_text(xml: &str, comment: Node, authors: &[Author], new_text: &str) -> Option<Replaced> {
+    let text_node = comment.children().find(|node| is(*node, MAIN, "text"));
+    let prefix = text_node.map_or_else(
+        || element_prefix(xml, comment),
+        |node| element_prefix(xml, node),
+    );
+    let original_text = note_text(comment);
+    let raw_author = author_of(comment, authors)
+        .filter(|author| !author.raw.is_empty())
+        .filter(|author| {
+            original_text
+                .strip_prefix(author.raw.as_str())
+                .and_then(|rest| rest.strip_prefix(":\n"))
+                .is_some()
+        })
+        .map(|author| author.raw.as_str());
+    let runs: Vec<Node> = text_node
+        .into_iter()
+        .flat_map(|node| node.children())
+        .filter(|node| is(*node, MAIN, "r"))
+        .collect();
+
+    let mut built = String::new();
+    built.push('<');
+    built.push_str(prefix);
+    built.push_str("text>");
+    if let Some(author) = raw_author {
+        let first_rpr = runs.first().and_then(|run| run_rpr(xml, *run));
+        let last_rpr = runs
+            .iter()
+            .rev()
+            .find(|run| run_has_text(**run))
+            .and_then(|run| run_rpr(xml, *run));
+        let author_line = format!("{author}:");
+        let author_cut = cut_utf16(&author_line, MAX_NOTE_UTF16);
+        let used = author_cut.encode_utf16().count();
+        let body = format!("\n{new_text}");
+        let body_cut = cut_utf16(&body, MAX_NOTE_UTF16.saturating_sub(used));
+        write_run(&mut built, prefix, first_rpr, true, author_cut);
+        write_run(&mut built, prefix, last_rpr, false, body_cut);
+    } else if !runs.is_empty() {
+        let first_rpr = runs
+            .iter()
+            .find(|run| run_has_text(**run))
+            .and_then(|run| run_rpr(xml, *run));
+        let body_cut = cut_utf16(new_text, MAX_NOTE_UTF16);
+        write_run(&mut built, prefix, first_rpr, false, body_cut);
+    } else {
+        let body_cut = cut_utf16(new_text, MAX_NOTE_UTF16);
+        write_t(&mut built, prefix, body_cut);
+    }
+    built.push_str("</");
+    built.push_str(prefix);
+    built.push_str("text>");
+
+    if let Some(text_node) = text_node {
+        return Some((text_node.range(), built));
+    }
+    let comment_range = comment.range();
+    let raw_comment = xml.get(comment_range.clone())?;
+    if let Some(close) = raw_comment.rfind("</") {
+        let at = comment_range.start + close;
+        Some((at..at, built))
+    } else if raw_comment.ends_with("/>") {
+        let slash = comment_range.end - 2;
+        let comment_prefix = element_prefix(xml, comment);
+        Some((
+            slash..comment_range.end,
+            format!(">{built}</{comment_prefix}comment>"),
+        ))
+    } else {
+        None
+    }
 }
 
 fn moved(at: CellPos, op: LineOp) -> Option<CellPos> {
@@ -1006,6 +1481,7 @@ mod tests {
             author: author.map(Arc::from),
             text: Arc::from(text),
             kind,
+            styled: false,
         }
     }
 
@@ -1098,7 +1574,10 @@ mod tests {
         assert_eq!(
             &*notes.shown(),
             [
-                note("A1", None, "one two", NoteKind::Note),
+                CellNote {
+                    styled: true,
+                    ..note("A1", None, "one two", NoteKind::Note)
+                },
                 note("A2", None, "東京", NoteKind::Note),
                 note("A3", None, "a\nb\nc\nd\ne\nf\ng", NoteKind::Note),
                 note("A4", None, "&<>\"'ñ A\x01_x0001__xGGGG_", NoteKind::Note),
@@ -1251,5 +1730,40 @@ mod tests {
         let once = deleted.bytes();
         second_snapshot.weigh(&mut deleted);
         assert!(deleted.bytes() < once + long.len());
+    }
+
+    #[test]
+    fn weigh_and_print_track_rewritten_note_text() {
+        let comments = comments_doc(
+            Some("<author>Alice</author>"),
+            r#"<comment ref="B2" authorId="0"><text><t>Alice:&#10;short</t></text></comment>"#,
+        );
+        let original = read(&parts(&comments, &vml_for(&["B2"]), None)).unwrap();
+        let mut rewritten = original.clone();
+        let long = "z".repeat(4_000);
+        let (_, next) = super::edit_shown(
+            rewritten.shown_slice(),
+            at("B2"),
+            &long,
+            rewritten.author_utf16_at(at("B2")),
+        )
+        .unwrap();
+        rewritten.apply_edited(at("B2"), next.unwrap());
+        assert_ne!(rewritten.print(), original.print());
+
+        let mut while_live = Weight::default();
+        while_live.still_held(rewritten.texts());
+        rewritten.still_held(&mut while_live);
+        while_live.texts(rewritten.texts());
+        rewritten.weigh(&mut while_live);
+        assert!(while_live.bytes() < long.len());
+
+        let mut once_superseded = Weight::default();
+        once_superseded.still_held(original.texts());
+        original.still_held(&mut once_superseded);
+        once_superseded.texts(rewritten.texts());
+        rewritten.weigh(&mut once_superseded);
+        assert!(once_superseded.bytes() >= long.len());
+        assert!(once_superseded.bytes() < 2 * long.len());
     }
 }

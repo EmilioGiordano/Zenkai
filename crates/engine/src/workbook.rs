@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::Cursor;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -46,7 +46,7 @@ use crate::row_moves::RowMoves;
 use crate::save::{Asked, History, ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::shared_copies::FilledFormat;
-use crate::sheet_elements::{Followed, Relationships};
+use crate::sheet_elements::{Followed, NotesShown, NotesState, Relationships};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
@@ -60,9 +60,9 @@ use crate::xlsx_read::ReadBeside;
 use zenkai_types::{
     BorderColors, BorderPreset, CellNote, CellPos, CellStyle, CellView, ColIdx, ColumnSpan,
     ContentSpan, Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, Language,
-    LineAxis, LineChange, LineOp, LineSize, MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx,
-    SheetChange, SheetId, SheetInfo, SheetSizes, SheetVisibility, SheetZoom, ShownValues,
-    StyleChange, VAlign, ValueKind,
+    LineAxis, LineChange, LineOp, LineSize, MAX_ROW_POINTS, NoteEdit, NotesDeleted, Range, Rgb,
+    Rotation, RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes, SheetVisibility, SheetZoom,
+    ShownValues, StyleChange, VAlign, ValueKind,
 };
 
 const LOCALE: &str = "en";
@@ -359,6 +359,17 @@ pub trait Engine: Send {
     -> Result<(), EngineError>;
     fn merged(&self, sheet: SheetId) -> Vec<Range>;
     fn cell_notes(&self, sheet: SheetId) -> Result<Arc<[CellNote]>, EngineError>;
+    fn delete_notes(
+        &mut self,
+        sheet: SheetId,
+        areas: &[Range],
+    ) -> Result<NotesDeleted, EngineError>;
+    fn set_note_text(
+        &mut self,
+        sheet: SheetId,
+        at: CellPos,
+        text: &str,
+    ) -> Result<NoteEdit, EngineError>;
     fn used_end(&self, sheet: SheetId) -> CellPos;
     fn defined_names(&self) -> Vec<DefinedName>;
     fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)>;
@@ -988,6 +999,9 @@ impl Workbook {
     fn settle_step(&mut self) {
         if self.model.is_edit_group_open() {
             return;
+        }
+        if !self.model.can_redo() {
+            self.carried.redo_emptied();
         }
         for id in Arc::make_mut(&mut self.ignored).settle(self.model.undo_depth()) {
             self.write_ignored_xml(id);
@@ -1950,6 +1964,45 @@ impl Workbook {
         self.last_sheet_change
     }
 
+    // Notes read from a file whose notes a save drops are only shown.
+    pub fn saves_notes(&self, sheet: SheetId) -> bool {
+        self.sheet_key(sheet)
+            .is_some_and(|id| self.carried.saves_notes(id))
+    }
+
+    // What the opening notice lists: notes that are shown, and their drawing when nothing
+    // else counts as an image, are not among what Zenkai cannot show.
+    pub fn unshown_unsupported(&self, kinds: &[Unsupported]) -> Vec<Unsupported> {
+        let mut hide_comments = false;
+        let mut drawings = BTreeSet::new();
+        for sheet in &self.model.get_model().workbook.worksheets {
+            let Some(settings) = self.carried.get(sheet.sheet_id) else {
+                continue;
+            };
+            match settings.elements.notes_shown() {
+                NotesShown::NoNotes => {}
+                NotesShown::Plain { drawing } => {
+                    hide_comments = true;
+                    drawings.extend(drawing.map(str::to_ascii_lowercase));
+                }
+                NotesShown::NotAll => return kinds.to_vec(),
+            }
+        }
+        let hide_images = hide_comments
+            && self
+                .saved
+                .current()
+                .is_some_and(|file| file.contents.held.images_only_in(&drawings));
+        kinds
+            .iter()
+            .copied()
+            .filter(|kind| {
+                !(hide_comments && *kind == Unsupported::Comments)
+                    && !(hide_images && *kind == Unsupported::Images)
+            })
+            .collect()
+    }
+
     pub(crate) fn sheet_states(&self) -> Vec<SheetSnapshot> {
         self.model
             .get_model()
@@ -2441,11 +2494,13 @@ impl Workbook {
                 .edit_keeping_cells(|model| model.end_edit_group())
         }
         .map_err(rejected);
-        self.carried.close_move_step();
         if taken_back {
             self.carried
                 .sheet_changes_taken_back(self.model.undo_depth());
+            self.carried.abandon_move_step();
             self.sync_parser_tables(DroppedTables::Unresolved);
+        } else {
+            self.carried.close_move_step();
         }
         self.settle_step();
         if taken_back {
@@ -2649,6 +2704,103 @@ impl Workbook {
                 right: self.border_color(&style.border.right),
             },
             num_fmt: style.num_fmt.clone(),
+        }
+    }
+
+    // One undo step for every area, or nothing when one of them is refused.
+    pub fn clear_all_areas(&mut self, sheet: SheetId, areas: &[Range]) -> Result<(), EngineError> {
+        self.as_one_undo_step_or_nothing(|book| {
+            let mut skipped = HashSet::new();
+            for &range in areas {
+                let here = book.skipped_rows(sheet, range)?;
+                book.clear_all_cells(sheet, range, &here)?;
+                skipped.extend(here);
+            }
+            book.clear_notes(sheet, areas, &skipped)
+        })
+    }
+
+    // As `clear`, the rows a filter hides keep what they hold.
+    fn clear_all_cells(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+        skipped: &HashSet<u32>,
+    ) -> Result<(), EngineError> {
+        if whole_lines(range) {
+            self.log_bookkeeping(sheet, range);
+            if !skipped.is_empty() {
+                return self.clear_filtered_lines(sheet, range, skipped);
+            }
+            self.clear_contents(sheet, range)?;
+            return self.clear_formats(sheet, range);
+        }
+        let Some(clipped) = range.clip_to(self.used_end(sheet)) else {
+            return Ok(());
+        };
+        let Some(used) = self.style_target(sheet, clipped)? else {
+            return Ok(());
+        };
+        self.log_bookkeeping(sheet, range);
+        self.forget_shown_ignores(sheet, used, skipped);
+        if skipped.is_empty() {
+            return self
+                .model
+                .range_clear_all(&area(sheet, used))
+                .map_err(rejected);
+        }
+        for (first, last) in crate::auto_filter::rows_around(used, skipped) {
+            let run = Range::new(
+                CellPos::new(first, used.start.col),
+                CellPos::new(last, used.end.col),
+            );
+            self.model
+                .range_clear_all(&area(sheet, run))
+                .map_err(rejected)?;
+        }
+        Ok(())
+    }
+
+    fn delete_notes_matching(
+        &mut self,
+        sheet: SheetId,
+        areas: &[Range],
+        skipped: Option<&HashSet<u32>>,
+    ) -> Result<NotesDeleted, EngineError> {
+        let id = self
+            .sheet_key(sheet)
+            .ok_or(EngineError::UnknownSheet(sheet))?;
+        match self.carried.notes_state(id) {
+            NotesState::None => return Ok(NotesDeleted::default()),
+            NotesState::Unreadable => return Err(EngineError::NotesUnreadable),
+            NotesState::Readable => {}
+        }
+        if areas.is_empty() {
+            return Ok(NotesDeleted::default());
+        }
+        let merges = self.merged(sheet);
+        let (outcome, taken) = self.carried.delete_notes(id, areas, &merges, skipped)?;
+        if let Some(taken) = taken {
+            self.model
+                .edit_keeping_cells(|model| model.push_empty_step());
+            let depth = self.depth_before_last_edit();
+            self.carried.record_notes_change(id, taken, depth);
+            self.settle_step();
+        }
+        Ok(outcome)
+    }
+
+    // Notes that could not be read stay as the file has them, and the cells are cleared.
+    fn clear_notes(
+        &mut self,
+        sheet: SheetId,
+        areas: &[Range],
+        skipped: &HashSet<u32>,
+    ) -> Result<(), EngineError> {
+        let skipped = (!skipped.is_empty()).then_some(skipped);
+        match self.delete_notes_matching(sheet, areas, skipped) {
+            Ok(_) | Err(EngineError::NotesUnreadable) => Ok(()),
+            Err(error) => Err(error),
         }
     }
 
@@ -3260,46 +3412,7 @@ impl Engine for Workbook {
     }
 
     fn clear_all(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.log_bookkeeping(sheet, range);
-        // Whole rows or columns can carry row or column styles, which are not cells, so
-        // they need the formatting pass too (a second undo step). Otherwise one call on
-        // the used part clears everything there is, in one step.
-        if whole_lines(range) {
-            let skipped = self.skipped_rows(sheet, range)?;
-            if skipped.is_empty() {
-                self.clear_formats(sheet, range)?;
-                return self.clear_contents(sheet, range);
-            }
-            return self.clear_filtered_lines(sheet, range, &skipped);
-        }
-        let Some(used) = range.clip_to(self.used_end(sheet)) else {
-            return Ok(());
-        };
-        let Some(used) = self.style_target(sheet, used)? else {
-            return Ok(());
-        };
-        // As `clear`, the rows a filter hides keep what they hold.
-        let skipped = self.skipped_rows(sheet, used)?;
-        self.forget_shown_ignores(sheet, used, &skipped);
-        let cleared = if skipped.is_empty() {
-            self.model
-                .range_clear_all(&area(sheet, used))
-                .map_err(rejected)
-        } else {
-            let runs = crate::auto_filter::rows_around(used, &skipped);
-            self.as_one_undo_step(|book| {
-                runs.iter().try_for_each(|(first, last)| {
-                    let run = Range::new(
-                        CellPos::new(*first, used.start.col),
-                        CellPos::new(*last, used.end.col),
-                    );
-                    book.model
-                        .range_clear_all(&area(sheet, run))
-                        .map_err(rejected)
-                })
-            })
-        };
-        self.settled(cleared)
+        self.clear_all_areas(sheet, &[range])
     }
 
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
@@ -3981,6 +4094,39 @@ impl Engine for Workbook {
             .sheet_key(sheet)
             .ok_or(EngineError::UnknownSheet(sheet))?;
         Ok(self.carried.cell_notes(id))
+    }
+
+    fn delete_notes(
+        &mut self,
+        sheet: SheetId,
+        areas: &[Range],
+    ) -> Result<NotesDeleted, EngineError> {
+        self.delete_notes_matching(sheet, areas, None)
+    }
+
+    fn set_note_text(
+        &mut self,
+        sheet: SheetId,
+        at: CellPos,
+        text: &str,
+    ) -> Result<NoteEdit, EngineError> {
+        let id = self
+            .sheet_key(sheet)
+            .ok_or(EngineError::UnknownSheet(sheet))?;
+        match self.carried.notes_state(id) {
+            NotesState::None => return Err(EngineError::NoteGone),
+            NotesState::Unreadable => return Err(EngineError::NotesUnreadable),
+            NotesState::Readable => {}
+        }
+        let (edit, taken) = self.carried.set_note_text(id, at, text)?;
+        if let Some(taken) = taken {
+            self.model
+                .edit_keeping_cells(|model| model.push_empty_step());
+            let depth = self.depth_before_last_edit();
+            self.carried.record_notes_change(id, taken, depth);
+            self.settle_step();
+        }
+        Ok(edit)
     }
 
     fn number_text_flag(&self, sheet: SheetId, pos: CellPos) -> bool {

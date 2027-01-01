@@ -854,6 +854,81 @@ impl Grid {
         (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
     }
 
+    // Same rect as `note_cell_rect`, clamped to the viewport edge when `pos` scrolled away
+    // so an open note editor stays anchored to the side its cell left through.
+    pub fn note_cell_rect_clamped(&self, pos: CellPos) -> Option<(f32, f32, f32, f32)> {
+        if let Some(rect) = self.note_cell_rect(pos) {
+            return Some(rect);
+        }
+        let width = f32::from(self.bounds.size.width);
+        let height = f32::from(self.bounds.size.height);
+        let z = self.zoom;
+        let header_x = self.row_header() * z;
+        let header_y = self.header_height() * z;
+        if width <= header_x || height <= header_y {
+            return None;
+        }
+        let range = self.merge_at(pos).unwrap_or_else(|| Range::single(pos));
+        let (frozen_w, frozen_h) = self.frozen_size();
+        let pane_x = (header_x + frozen_w * z).min(width);
+        let pane_y = (header_y + frozen_h * z).min(height);
+
+        let mut x = header_x;
+        let mut left: Option<f32> = None;
+        let mut right: Option<f32> = None;
+        let frozen_cols = (0..self.frozen_cols).map(|c| ColIdx::clamped(i64::from(c)));
+        for col in frozen_cols.chain(self.shown_cols.iter().copied()) {
+            if x >= width {
+                break;
+            }
+            let w = self.layout.col_width(col) * z;
+            if w > 0.0 && (range.start.col..=range.end.col).contains(&col) {
+                left.get_or_insert(x);
+                right = Some(x + w);
+            }
+            x += w;
+        }
+        let (x0, x1) = match (left, right) {
+            (Some(l), Some(r)) => (l.max(header_x), r.min(width)),
+            _ => {
+                let first_col = self.shown_cols.first().copied().unwrap_or(self.left);
+                if range.end.col < first_col {
+                    (pane_x, pane_x)
+                } else {
+                    (width, width)
+                }
+            }
+        };
+
+        let mut y = header_y;
+        let mut top: Option<f32> = None;
+        let mut bottom: Option<f32> = None;
+        let frozen_rows = (0..self.frozen_rows).map(|r| RowIdx::clamped(i64::from(r)));
+        for row in frozen_rows.chain(self.shown_rows.iter().copied()) {
+            if y >= height {
+                break;
+            }
+            let h = self.layout.row_height(row) * z;
+            if h > 0.0 && (range.start.row..=range.end.row).contains(&row) {
+                top.get_or_insert(y);
+                bottom = Some(y + h);
+            }
+            y += h;
+        }
+        let (y0, y1) = match (top, bottom) {
+            (Some(t), Some(b)) => (t.max(header_y), b.min(height)),
+            _ => {
+                let first_row = self.shown_rows.first().copied().unwrap_or(self.top);
+                if range.end.row < first_row {
+                    (pane_y, pane_y)
+                } else {
+                    (height, height)
+                }
+            }
+        };
+        Some((x0, y0, x1, y1))
+    }
+
     pub fn click_under(
         &mut self,
         event: &MouseDownEvent,
@@ -2282,6 +2357,10 @@ impl Grid {
 
     pub fn merge_at(&self, pos: CellPos) -> Option<Range> {
         self.merges.iter().find(|m| m.contains(pos)).copied()
+    }
+
+    pub fn merges(&self) -> &[Range] {
+        &self.merges
     }
 
     fn press_header(&mut self, line: Line, modifiers: &Modifiers, cx: &mut Context<Self>) {

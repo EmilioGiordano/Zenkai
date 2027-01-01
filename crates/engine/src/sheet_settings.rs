@@ -14,7 +14,9 @@ use ironcalc::base::types::{Color, DefaultSizes, Table, Workbook};
 use ironcalc::base::{ColumnRenames, LostColumns};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
-use zenkai_types::{CellNote, CellPos, Language, LineAxis, LineOp, Range, SheetZoom};
+use zenkai_types::{
+    CellNote, CellPos, Language, LineAxis, LineOp, NoteEdit, NotesDeleted, Range, SheetZoom,
+};
 use zenkai_xlsx_reader::{DocumentDetails, ReadError, SheetRenames};
 
 use crate::carried_moves::{
@@ -30,8 +32,8 @@ use crate::model::HistoryStep;
 use crate::row_moves::RowMoves;
 use crate::saved::Remains;
 use crate::sheet_elements::{
-    CopiedAround, ElementBudget, Elements, Followed, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML,
-    holder_after_rules,
+    CopiedAround, ElementBudget, Elements, Followed, MAX_WORKBOOK_ELEMENT_BYTES, NotesState, Place,
+    XML, holder_after_rules,
 };
 use crate::sheet_notes::weigh_shown;
 use crate::sheet_zoom::zoom_of;
@@ -1167,6 +1169,62 @@ impl Carried {
         });
     }
 
+    pub(crate) fn saves_notes(&self, sheet_id: u32) -> bool {
+        self.sheets
+            .get(&sheet_id)
+            .is_some_and(|settings| settings.elements.saves_notes())
+    }
+
+    pub(crate) fn notes_state(&self, sheet_id: u32) -> NotesState {
+        self.get(sheet_id)
+            .map_or(NotesState::None, |settings| settings.elements.notes_state())
+    }
+
+    pub(crate) fn delete_notes(
+        &mut self,
+        sheet_id: u32,
+        areas: &[Range],
+        merges: &[Range],
+        skipped: Option<&HashSet<u32>>,
+    ) -> Result<(NotesDeleted, Option<Taken>), EngineError> {
+        let Some(settings) = self.sheets.get_mut(&sheet_id) else {
+            return Ok((NotesDeleted::default(), None));
+        };
+        let (outcome, elements, display_notes) =
+            settings.elements.delete_notes(areas, merges, skipped)?;
+        let taken = Taken {
+            elements,
+            display_notes,
+            ..Taken::default()
+        };
+        Ok((outcome, (!taken.is_empty()).then_some(taken)))
+    }
+
+    pub(crate) fn set_note_text(
+        &mut self,
+        sheet_id: u32,
+        at: CellPos,
+        text: &str,
+    ) -> Result<(NoteEdit, Option<Taken>), EngineError> {
+        let Some(settings) = self.sheets.get_mut(&sheet_id) else {
+            return Err(EngineError::NoteGone);
+        };
+        let (edit, elements) = settings.elements.set_note_text(at, text)?;
+        let taken = Taken {
+            elements,
+            ..Taken::default()
+        };
+        Ok((edit, (!taken.is_empty()).then_some(taken)))
+    }
+
+    pub(crate) fn record_notes_change(&mut self, sheet_id: u32, taken: Taken, model_depth: usize) {
+        self.taken.push(MoveTaken {
+            from: model_depth,
+            sheets: vec![(sheet_id, taken)],
+            ..MoveTaken::default()
+        });
+    }
+
     // Whether the step replayed to the depth `model_depth` moved what follows the rows.
     pub(crate) fn rows_followed_by(&self, step: HistoryStep, model_depth: usize) -> bool {
         let from = match step {
@@ -1556,6 +1614,37 @@ impl Carried {
 
     pub(crate) fn close_move_step(&mut self) {
         self.taken.close_step();
+    }
+
+    pub(crate) fn abandon_move_step(&mut self) {
+        let Some(taken) = self.taken.abandon_step() else {
+            return;
+        };
+        for (id, gone) in taken.sheets {
+            if let Some(settings) = self.sheets.get_mut(&id) {
+                drop(gone.exchange(settings));
+            }
+        }
+        for (id, saved) in taken.tables {
+            match saved {
+                Some(tables) => {
+                    self.tables.insert(id, tables);
+                }
+                None => {
+                    self.tables.remove(&id);
+                }
+            }
+        }
+        for lost in taken.kinds {
+            match lost.before {
+                Some(count) => {
+                    self.dropped.insert(lost.kind, count);
+                }
+                None => {
+                    self.dropped.remove(&lost.kind);
+                }
+            }
+        }
     }
 
     fn record(&mut self, lost: Vec<Unsupported>) {

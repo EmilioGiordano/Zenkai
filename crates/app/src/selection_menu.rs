@@ -5,6 +5,12 @@ use zenkai_i18n::t;
 
 use crate::actions;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoteMenu {
+    pub edit: bool,
+    pub delete: bool,
+}
+
 pub enum Entry {
     Item(&'static str, Box<dyn Action>),
     Separator,
@@ -18,7 +24,7 @@ fn item(label: &'static str, action: impl Action) -> Entry {
 // header shows only the insert and delete of its own line and the size and visibility
 // commands of the lines. The error rows come after the paste group whenever the tag
 // would show: the active cell is flagged or a flagged cell is visible in the selection.
-pub fn entries(target: MenuTarget, show_errors: bool) -> Vec<Entry> {
+pub fn entries(target: MenuTarget, show_errors: bool, notes: NoteMenu) -> Vec<Entry> {
     let rows = target != MenuTarget::ColumnHeader;
     let columns = target != MenuTarget::RowHeader;
     let mut entries = vec![
@@ -80,6 +86,15 @@ pub fn entries(target: MenuTarget, show_errors: bool) -> Vec<Entry> {
         Entry::Separator,
     ]);
     if target == MenuTarget::Cells {
+        if notes.edit || notes.delete {
+            if notes.edit {
+                entries.push(item(t!("menu.edit_note"), actions::EditNote));
+            }
+            if notes.delete {
+                entries.push(item(t!("menu.delete_note"), actions::DeleteNote));
+            }
+            entries.push(Entry::Separator);
+        }
         entries.extend([
             item(t!("menu.format_cells"), actions::FormatCells),
             Entry::Separator,
@@ -104,9 +119,10 @@ pub fn build(
     grid_focus: FocusHandle,
     target: MenuTarget,
     show_errors: bool,
+    notes: NoteMenu,
     window: &Window,
 ) -> PopupMenu {
-    entries(target, show_errors)
+    entries(target, show_errors, notes)
         .into_iter()
         .fold(menu.action_context(grid_focus), |menu, entry| match entry {
             Entry::Item(label, action) => menu.menu(label, action),
@@ -120,14 +136,14 @@ pub fn build(
 mod tests {
     use zenkai_grid::MenuTarget;
 
-    use super::{Entry, entries};
+    use super::{Entry, NoteMenu, entries};
 
     fn labels(target: MenuTarget) -> Vec<&'static str> {
-        labels_with(target, false)
+        labels_with(target, false, NoteMenu::default())
     }
 
-    fn labels_with(target: MenuTarget, show_errors: bool) -> Vec<&'static str> {
-        entries(target, show_errors)
+    fn labels_with(target: MenuTarget, show_errors: bool, notes: NoteMenu) -> Vec<&'static str> {
+        entries(target, show_errors, notes)
             .iter()
             .map(|entry| match entry {
                 Entry::Item(label, _) => *label,
@@ -137,13 +153,20 @@ mod tests {
     }
 
     fn action_of(target: MenuTarget, label: &str) -> String {
-        entries(target, true)
-            .into_iter()
-            .find_map(|entry| match entry {
-                Entry::Item(found, action) if found == label => Some(action.name().to_string()),
-                _ => None,
-            })
-            .unwrap()
+        entries(
+            target,
+            true,
+            NoteMenu {
+                edit: true,
+                delete: true,
+            },
+        )
+        .into_iter()
+        .find_map(|entry| match entry {
+            Entry::Item(found, action) if found == label => Some(action.name().to_string()),
+            _ => None,
+        })
+        .unwrap()
     }
 
     #[test]
@@ -277,10 +300,10 @@ mod tests {
             MenuTarget::RowHeader,
             MenuTarget::ColumnHeader,
         ] {
-            let plain = labels_with(target, false);
+            let plain = labels_with(target, false, NoteMenu::default());
             assert!(!plain.contains(&"Convert to number"));
             assert!(!plain.contains(&"Ignore error"));
-            let shown = labels_with(target, true);
+            let shown = labels_with(target, true, NoteMenu::default());
             let at = shown
                 .iter()
                 .position(|label| *label == "Convert to number")
@@ -334,13 +357,61 @@ mod tests {
             MenuTarget::ColumnHeader,
         ] {
             for error_items in [false, true] {
-                let labels = labels_with(target, error_items);
+                let labels = labels_with(target, error_items, NoteMenu::default());
                 let count = labels
                     .iter()
                     .filter(|label| **label == "Format cells…")
                     .count();
                 assert_eq!(count, 1, "{target:?}");
             }
+        }
+    }
+
+    #[test]
+    fn note_rows_sit_in_their_own_group_between_sort_and_format_cells_only_in_the_cell_menu() {
+        let delete_only = NoteMenu {
+            edit: false,
+            delete: true,
+        };
+        let cell = labels_with(MenuTarget::Cells, false, delete_only);
+        let at = cell
+            .iter()
+            .position(|label| *label == "Delete note")
+            .unwrap();
+        assert_eq!(
+            cell[at - 2..at + 3],
+            ["Sort Z to A", "-", "Delete note", "-", "Format cells…"]
+        );
+        assert_eq!(
+            action_of(MenuTarget::Cells, "Delete note"),
+            "zenkai::DeleteNote"
+        );
+
+        let both = NoteMenu {
+            edit: true,
+            delete: true,
+        };
+        let cell = labels_with(MenuTarget::Cells, false, both);
+        let at = cell.iter().position(|label| *label == "Edit note").unwrap();
+        assert_eq!(
+            cell[at - 2..at + 4],
+            [
+                "Sort Z to A",
+                "-",
+                "Edit note",
+                "Delete note",
+                "-",
+                "Format cells…"
+            ]
+        );
+        assert_eq!(
+            action_of(MenuTarget::Cells, "Edit note"),
+            "zenkai::EditNote"
+        );
+        for target in [MenuTarget::RowHeader, MenuTarget::ColumnHeader] {
+            let labels = labels_with(target, false, both);
+            assert!(!labels.contains(&"Edit note"));
+            assert!(!labels.contains(&"Delete note"));
         }
     }
 

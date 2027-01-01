@@ -71,7 +71,8 @@ impl Workspace {
             FormatCellsAlignment,
             IncreaseDecimal,
             DecreaseDecimal, FormatNumber, FormatCurrency, FormatPercent, FormatDate,
-            FormatGeneral, ClearFormats, ClearAll, NoFill, AutomaticFontColor, GrowFont,
+            FormatGeneral, ClearFormats, ClearAll, EditNote, DeleteNote, NoFill,
+            AutomaticFontColor, GrowFont,
             ShrinkFont,
         )
     }

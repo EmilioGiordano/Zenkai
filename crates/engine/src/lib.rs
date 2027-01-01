@@ -21,8 +21,12 @@ mod date_system;
 mod date_time_text;
 mod day_first_date;
 #[cfg(test)]
+mod delete_notes_tests;
+#[cfg(test)]
 mod deleted_table_columns_tests;
 mod duplicates;
+#[cfg(test)]
+mod edit_notes_tests;
 mod edit_profile;
 mod error;
 mod extended_rules;
@@ -54,6 +58,8 @@ mod name_fill_tests;
 mod name_recalculation_tests;
 mod new_columns;
 mod note_drawing;
+#[cfg(test)]
+mod notes_test_fixture;
 mod number_text;
 #[cfg(test)]
 mod paint_format_tests;

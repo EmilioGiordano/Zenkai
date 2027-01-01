@@ -112,6 +112,12 @@ impl Follower {
             })
     }
 
+    // The place of what goes with a cell and not with its value, such as a note.
+    pub fn cell(&self, sheet: u32, pos: CellPos) -> Result<CellPos, Unfollowed> {
+        self.moves_in(sheet)
+            .try_fold(pos, |pos, moved| moved.carry(pos))
+    }
+
     fn moves_in(&self, sheet: u32) -> impl Iterator<Item = &CellMove> {
         self.moves
             .iter()
