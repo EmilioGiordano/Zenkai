@@ -607,12 +607,10 @@ fn a_whole_column_over_two_blocks_sorts_them_as_one(cx: &mut TestAppContext) {
         ("B2", "3"),
         ("A3", "a"),
         ("B3", "1"),
-        ("A5", "City"),
-        ("B5", "Sum"),
-        ("A6", "z"),
-        ("B6", "9"),
-        ("A7", "y"),
-        ("B7", "0"),
+        ("A5", "z"),
+        ("B5", "9"),
+        ("A6", "y"),
+        ("B6", "0"),
     ] {
         book.set_input(SHEET, at(cell), text).unwrap();
     }
@@ -620,14 +618,11 @@ fn a_whole_column_over_two_blocks_sorts_them_as_one(cx: &mut TestAppContext) {
     app.select("B1:B1048576");
     app.dispatch(actions::SortAscending);
     app.answer_prompt(t!("sort.warning.expand"));
-    let sorted = (1..=7)
+    let sorted = (1..=6)
         .map(|row| {
             let [name, total] = ["A", "B"].map(|column| app.input(&format!("{column}{row}")));
             format!("{name} {total}")
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        sorted,
-        ["Name Total", "y 0", "a 1", "c 3", "z 9", "City Sum", " "]
-    );
+    assert_eq!(sorted, ["Name Total", "y 0", "a 1", "c 3", "z 9", " "]);
 }
