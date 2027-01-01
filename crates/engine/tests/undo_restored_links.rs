@@ -60,6 +60,17 @@ fn workbook_with(dir: &Path, drawn: Drawn) -> PathBuf {
     path
 }
 
+fn tables_of_first_sheet(path: &Path) -> usize {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut sheet = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut sheet)
+        .unwrap();
+    sheet.matches("<tablePart ").count()
+}
+
 // A form control hangs from a relationship of a type the reader does not list, and then what
 // else the sheet points at is not known.
 fn add_a_control(path: &Path) {
@@ -113,10 +124,19 @@ fn save(book: &Workbook, path: &Path) -> Vec<Unsupported> {
     dropped
 }
 
-fn assert_tells(dropped: &[Unsupported], drawn: Drawn, when: &str) {
+// Notes alone can be written again, and then there is nothing to tell of them.
+fn assert_save_tells(book: &Workbook, path: &Path, drawn: Drawn, when: &str) {
+    let dropped = save(book, path);
     for kind in drawn.kinds() {
-        assert!(dropped.contains(kind), "{drawn:?} {when}: {dropped:?}");
+        let told = dropped.contains(kind);
+        let written = *kind == Unsupported::Comments && holds_its_note(path);
+        assert_ne!(told, written, "{drawn:?} {kind:?} {when}: {dropped:?}");
     }
+}
+
+fn holds_its_note(path: &Path) -> bool {
+    let book = open_xlsx(path).unwrap().workbook;
+    !book.cell_notes(DRAWN).unwrap().is_empty()
 }
 
 #[test]
@@ -126,9 +146,9 @@ fn what_an_undo_brings_back_after_a_save_left_it_out_is_told_again() {
         let path = workbook_with(dir.path(), drawn);
         let mut book = open_xlsx(&path).unwrap().workbook;
         book.insert_rows(DRAWN, RowIdx::new(1).unwrap(), 1).unwrap();
-        assert_tells(&save(&book, &path), drawn, "after the move");
+        assert_save_tells(&book, &path, drawn, "after the move");
         book.undo().unwrap();
-        assert_tells(&save(&book, &path), drawn, "after the undo");
+        assert_save_tells(&book, &path, drawn, "after the undo");
     }
 }
 
@@ -138,9 +158,9 @@ fn a_chart_a_move_on_another_sheet_left_out_is_told_again_after_an_undo() {
     let path = workbook_with(dir.path(), Drawn::Chart);
     let mut book = open_xlsx(&path).unwrap().workbook;
     book.insert_rows(OTHER, RowIdx::new(0).unwrap(), 1).unwrap();
-    assert_tells(&save(&book, &path), Drawn::Chart, "after the move");
+    assert_save_tells(&book, &path, Drawn::Chart, "after the move");
     book.undo().unwrap();
-    assert_tells(&save(&book, &path), Drawn::Chart, "after the undo");
+    assert_save_tells(&book, &path, Drawn::Chart, "after the undo");
 }
 
 #[test]
@@ -170,9 +190,9 @@ fn an_undo_beside_a_form_control_tells_everything_the_sheet_points_at() {
         add_a_control(&path);
         let mut book = open_xlsx(&path).unwrap().workbook;
         book.insert_rows(DRAWN, RowIdx::new(1).unwrap(), 1).unwrap();
-        assert_tells(&save(&book, &path), drawn, "after the move");
+        assert_save_tells(&book, &path, drawn, "after the move");
         book.undo().unwrap();
-        assert_tells(&save(&book, &path), drawn, "after the undo");
+        assert_save_tells(&book, &path, drawn, "after the undo");
     }
 }
 
@@ -191,9 +211,9 @@ fn what_an_undo_brings_back_is_told_once_and_not_after_a_redo() {
         assert!(dropped.is_empty(), "{drawn:?} redone: {dropped:?}");
 
         book.undo().unwrap();
-        assert_tells(&save(&book, &path), drawn, "after the undo");
+        assert_save_tells(&book, &path, drawn, "after the undo");
         let sheet = drawn_sheet(&path);
-        assert!(!sheet.contains("rawing "), "{drawn:?} written: {sheet}");
+        assert!(!sheet.contains("<drawing "), "{drawn:?} written: {sheet}");
         let dropped = save(&book, &path);
         assert!(dropped.is_empty(), "{drawn:?} told twice: {dropped:?}");
     }
@@ -210,14 +230,15 @@ fn a_deleted_sheet_an_undo_brings_back_is_told_once() {
         book.delete_sheet(DRAWN).unwrap();
         save(&book, &whole);
         book.undo().unwrap();
-        assert_tells(&save(&book, &whole), drawn, "after the undo");
+        assert_save_tells(&book, &whole, drawn, "after the undo");
         let dropped = save(&book, &whole);
         assert!(dropped.is_empty(), "{drawn:?} told twice: {dropped:?}");
     }
 }
 
+// The save after the undo writes every part, in either kind of file.
 #[test]
-fn a_table_of_a_deleted_sheet_an_undo_brings_back_is_told_once() {
+fn a_table_of_a_deleted_sheet_an_undo_brings_back_is_written_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("table.xlsx");
     let mut source = Source::new();
@@ -236,13 +257,10 @@ fn a_table_of_a_deleted_sheet_an_undo_brings_back_is_told_once() {
         book.delete_sheet(DRAWN).unwrap();
         save(&book, &saved);
         book.undo().unwrap();
-        let dropped = save(&book, &saved);
-        assert!(
-            dropped.contains(&Unsupported::Tables),
-            "{extension}: {dropped:?}"
-        );
-        let dropped = save(&book, &saved);
-        assert!(dropped.is_empty(), "{extension} told twice: {dropped:?}");
+        for _ in 0..2 {
+            assert_eq!(save(&book, &saved), [], "{extension}");
+            assert_eq!(tables_of_first_sheet(&saved), 1, "{extension}");
+        }
     }
 }
 

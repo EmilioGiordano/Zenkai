@@ -3,21 +3,29 @@
 use ironcalc_base::expressions::parser::{
     new_parser_english, static_analysis::add_implicit_intersection,
 };
-use std::{collections::HashMap, io::Read, num::ParseIntError};
+use std::{
+    collections::{hash_map::RandomState, HashMap, HashSet},
+    hash::BuildHasher,
+    io::Read,
+    num::ParseIntError,
+};
 
 use ironcalc_base::{
     cell_store::CellStore,
+    data_table::DataTable,
     expressions::{
-        parser::{stringify::to_rc_format, DefinedNameS},
-        token::{get_error_by_english_name, Error},
+        parser::{stringify::to_rc_format, DefinedNameS, Node as FormulaNode},
+        shifted_text::SharedTexts,
+        token::Error,
         types::CellReferenceRC,
-        utils::{column_to_number, is_valid_row, parse_reference_a1},
+        utils::{column_to_number, decode_formula_escapes, is_valid_row, parse_reference_a1},
     },
+    has_parse_error,
     open_budget::{ArrayCells, ARRAY_CAP_REFUSAL_PREFIX, MAX_ARRAY_CELLS_PER_SHEET},
     types::{
-        ArrayKind, CalculationSettings, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf,
-        FormulaValue, Row, SheetState, SpillValue, StoredKind, Table, Theme, Worksheet,
-        WorksheetView,
+        ArrayKind, CalculationSettings, Cell, Col, Color, Comment, CompatibilityVersion,
+        DateSystem, DefinedName, FormulaValue, Row, SheetState, SpillValue, StoredKind, Table,
+        Theme, Worksheet, WorksheetView,
     },
     LAST_COLUMN, MAX_ROW_HEIGHT,
 };
@@ -30,8 +38,11 @@ use super::conditional_formatting::{LoadedRules, RuleRoom};
 use super::{
     auto_filter::load_auto_filter,
     conditional_formatting::load_conditional_formatting,
+    data_tables::{has_whole_data_table, keeps_data_table_value},
     part_names::{is_external, relationship_part_name, relationships_part, PartEntries},
-    shared_strings::{decode_xlsx_escapes, is_phonetic_run_text, SharedStrings},
+    rich_errors::{stored_error, ErrorOf, RichErrors},
+    rule_formats::RuleFormats,
+    shared_strings::{decode_xlsx_escapes, is_phonetic_run_text, InlineText, SharedStrings},
     tables::load_table,
     util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
 };
@@ -49,9 +60,12 @@ pub(crate) struct Sheet {
 
 pub(crate) struct WorkbookXML {
     pub(crate) worksheets: Vec<Sheet>,
+    /// The place among `worksheets` of the sheet the first window has in front, when there is one.
+    pub(crate) active_tab: Option<usize>,
     pub(crate) defined_names: Vec<DefinedName>,
     pub(crate) date_system: DateSystem,
     pub(crate) calculation: CalculationSettings,
+    pub(crate) compatibility_version: CompatibilityVersion,
 }
 
 pub(crate) struct Relationship {
@@ -180,6 +194,19 @@ fn known_style(attribute: &str, style_count: usize) -> i32 {
     }
 }
 
+// A save that copies the sheet keeps such an index, which the next format added would answer to.
+fn has_column_of_unknown_style(ws: Node, style_count: usize) -> bool {
+    ws.children()
+        .filter(|n| n.has_tag_name("cols"))
+        .flat_map(|cols| cols.children())
+        .filter_map(|col| col.attribute("style"))
+        .any(|style| {
+            !style
+                .parse::<usize>()
+                .is_ok_and(|style| style < style_count)
+        })
+}
+
 fn load_columns(ws: Node, style_count: usize) -> Result<Vec<Col>, XlsxError> {
     // cols
     // <cols>
@@ -287,11 +314,15 @@ fn load_comments<R: Read + std::io::Seek>(
         .filter(|n| n.has_tag_name("commentList"))
         .collect::<Vec<Node>>();
     if comment_list.len() == 1 {
-        for comment in comment_list[0].children() {
+        for comment in comment_list[0]
+            .children()
+            .filter(|n| n.has_tag_name("comment"))
+        {
             let text = comment
                 .descendants()
                 .filter(|n| n.has_tag_name("t"))
                 .filter_map(|n| n.text())
+                .map(decode_xlsx_escapes)
                 .collect::<String>();
             let cell_ref = get_attribute(&comment, "ref")?.to_string();
             // TODO: Read author_name from the list of authors
@@ -342,30 +373,132 @@ fn from_a1_to_rc(
     defined_names: Vec<DefinedNameS>,
     is_array_formula: bool,
 ) -> Result<String, XlsxError> {
+    parse_at_cell(
+        &formula,
+        worksheets,
+        &context,
+        tables,
+        defined_names,
+        is_array_formula,
+    )
+    .map(|node| to_rc_format(&node))
+}
+
+fn parse_at_cell(
+    formula: &str,
+    worksheets: &[String],
+    context: &str,
+    tables: HashMap<String, Table>,
+    defined_names: Vec<DefinedNameS>,
+    is_array_formula: bool,
+) -> Result<FormulaNode, XlsxError> {
     let mut parser = new_parser_english(worksheets.to_owned(), defined_names, tables);
     let cell_reference =
-        parse_reference(&context).map_err(|error| XlsxError::Xml(error.to_string()))?;
-    let mut t = parser.parse(&formula, &cell_reference);
+        parse_reference(context).map_err(|error| XlsxError::Xml(error.to_string()))?;
+    let mut t = parser.parse(formula, &cell_reference);
     if !is_array_formula {
         add_implicit_intersection(&mut t, true);
     }
 
-    Ok(to_rc_format(&t))
+    Ok(t)
 }
 
-fn get_formula_index(formula: &str, shared_formulas: &[String]) -> Option<i32> {
-    for (index, f) in shared_formulas.iter().enumerate() {
-        if f == formula {
-            return Some(index as i32);
+/// The formulas of a sheet, each text once, except for the places kept for formulas read later.
+#[derive(Default)]
+struct StoredFormulas {
+    texts: Vec<String>,
+    // The first place of each text, but for the kept ones.
+    by_hash: HashMap<u64, Vec<i32>>,
+    hasher: RandomState,
+}
+
+impl StoredFormulas {
+    fn add(&mut self, formula: String) -> i32 {
+        let known = self.by_hash.get(&self.hasher.hash_one(&formula));
+        let place = known
+            .into_iter()
+            .flatten()
+            .find(|index| self.texts.get(**index as usize) == Some(&formula));
+        if let Some(index) = place {
+            return *index;
         }
+        let index = self.keep_place();
+        self.fill(index, formula);
+        index
     }
-    None
+
+    fn keep_place(&mut self) -> i32 {
+        self.texts.push(String::new());
+        self.texts.len() as i32 - 1
+    }
+
+    fn fill(&mut self, index: i32, formula: String) {
+        let places = self
+            .by_hash
+            .entry(self.hasher.hash_one(&formula))
+            .or_default();
+        let known = places
+            .iter_mut()
+            .find(|place| self.texts.get(**place as usize) == Some(&formula));
+        match known {
+            Some(place) => *place = index.min(*place),
+            None => places.push(index),
+        }
+        self.texts[index as usize] = formula;
+    }
 }
 
 enum CellArrayKind {
     None,
     DynamicArray(i32, i32),
     ArrayFormula(i32, i32),
+    DataTable(DataTable, (i32, i32)),
+}
+
+// Marks the cells `anchor`, the first one of an array formula, fills down to `last` as part of
+// it. Returns whether another one filled any of them.
+fn claim_array_cells(
+    anchor: (i32, i32),
+    last: (i32, i32),
+    sheet_name: &str,
+    array_cells: &mut ArrayCells,
+    array_cell: &mut HashMap<(i32, i32), (i32, i32)>,
+) -> Result<bool, XlsxError> {
+    let (row1, column1) = anchor;
+    let (row2, column2) = last;
+    let area = (row2 as u64 - row1 as u64 + 1) * (column2 as u64 - column1 as u64 + 1);
+    if area > MAX_FORMULA_AREA {
+        return Err(XlsxError::Workbook(format!(
+            "{ARRAY_CAP_REFUSAL_PREFIX}: an array formula covers {area} cells, more than the {MAX_FORMULA_AREA} supported"
+        )));
+    }
+    if !array_cells.claim(area) {
+        return Err(XlsxError::Workbook(format!(
+            "{ARRAY_CAP_REFUSAL_PREFIX}: the array formulas of sheet {sheet_name} claim more than {MAX_ARRAY_CELLS_PER_SHEET} cells"
+        )));
+    }
+    let mut overlaps = array_cell.contains_key(&anchor);
+    for r in row1..=row2 {
+        for c in column1..=column2 {
+            if (r, c) != anchor {
+                overlaps |= array_cell.insert((r, c), anchor).is_some();
+            }
+        }
+    }
+    Ok(overlaps)
+}
+
+fn unread_data_table() -> XlsxError {
+    XlsxError::NotImplemented("data table formulas".to_string())
+}
+
+fn inline_fonts(inline: Node) -> Option<String> {
+    if !inline.descendants().any(|n| n.has_tag_name("rPr")) {
+        return None;
+    }
+    let start = inline.first_child()?.range().start;
+    let end = inline.last_child()?.range().end;
+    Some(inline.document().input_text().get(start..end)?.to_string())
 }
 
 // FIXME
@@ -379,9 +512,10 @@ fn get_cell_from_excel(
     sheet_name: &str,
     cell_ref: &str,
     shared_strings: &mut SharedStrings,
-    rich_text_inline: Option<String>,
+    rich_text_inline: Option<InlineText>,
     anchor_cell: Option<(i32, i32)>,
     array_kind: CellArrayKind,
+    rich_errors: Option<&RichErrors>,
 ) -> Cell {
     // Possible cell types:
     // 18.18.11 ST_CellType (Cell Type)
@@ -428,27 +562,16 @@ fn get_cell_from_excel(
                 }
             }
             "e" => {
-                // For compatibility reasons Excel does not put the value #SPILL! but adds it as a metadata
-                // Older engines would just import #VALUE!
-                let mut error_name = cell_value.unwrap_or("#ERROR!");
-                if error_name == "#VALUE!" && value_metadata.is_some() {
-                    error_name = match value_metadata {
-                        Some("1") => "#CALC!",
-                        Some("2") => "#SPILL!",
-                        _ => error_name,
-                    }
-                }
+                let stored = |of| stored_error(cell_value, value_metadata, of, rich_errors);
                 if let Some(anchor) = anchor_cell {
                     Cell::new_spill_cell(
                         cell_style,
                         anchor,
-                        SpillValue::Error(
-                            get_error_by_english_name(error_name).unwrap_or(Error::ERROR),
-                        ),
+                        SpillValue::Error(stored(ErrorOf::Formula)),
                     )
                 } else {
                     Cell::ErrorCell {
-                        ei: get_error_by_english_name(error_name).unwrap_or(Error::ERROR),
+                        ei: stored(ErrorOf::Cell),
                         s: cell_style,
                     }
                 }
@@ -475,8 +598,10 @@ fn get_cell_from_excel(
                 }
             }
             "inlineStr" => {
-                let s = rich_text_inline.unwrap_or_default();
-                let si = shared_strings.index_of(&s) as i32;
+                let si = match rich_text_inline {
+                    Some(inline) => shared_strings.index_of_inline(&inline),
+                    None => shared_strings.index_of(""),
+                } as i32;
 
                 Cell::SharedString { si, s: cell_style }
             }
@@ -510,6 +635,13 @@ fn get_cell_from_excel(
                 ArrayKind::Cse,
                 fv,
             ),
+            CellArrayKind::DataTable(table, size) => Cell::new_array_formula(
+                formula_index,
+                cell_style,
+                size,
+                ArrayKind::DataTable(table),
+                fv,
+            ),
         };
         match cell_type {
             "b" => make_cell(FormulaValue::Boolean(cell_value == Some("1"))),
@@ -518,25 +650,13 @@ fn get_cell_from_excel(
             "n" => make_cell(FormulaValue::Number(
                 cell_value.unwrap_or("0").parse::<f64>().unwrap_or(0.0),
             )),
-            "e" => {
-                // For compatibility reasons Excel does not put the value #SPILL! but adds it as a metadata
-                // Older engines would just import #VALUE!
-                let mut error_name = cell_value.unwrap_or("#ERROR!");
-                if error_name == "#VALUE!" && value_metadata.is_some() {
-                    error_name = match value_metadata {
-                        Some("1") => "#CALC!",
-                        Some("2") => "#SPILL!",
-                        _ => error_name,
-                    }
-                }
-                make_cell(FormulaValue::read_as_error(
-                    StoredKind::Error,
-                    get_error_by_english_name(error_name).unwrap_or(Error::ERROR),
-                    format!("{sheet_name}!{cell_ref}"),
-                    cell_value,
-                    value_metadata,
-                ))
-            }
+            "e" => make_cell(FormulaValue::read_as_error(
+                StoredKind::Error,
+                stored_error(cell_value, value_metadata, ErrorOf::Formula, rich_errors),
+                format!("{sheet_name}!{cell_ref}"),
+                cell_value,
+                value_metadata,
+            )),
             "s" => {
                 // Not implemented
                 make_cell(FormulaValue::read_as_error(
@@ -566,7 +686,7 @@ fn get_cell_from_excel(
             "inlineStr" => {
                 // NB: This is untested, I don't know of any engine that uses inline strings in formulas
                 make_cell(FormulaValue::Text(
-                    rich_text_inline.unwrap_or("".to_string()),
+                    rich_text_inline.map_or_else(String::new, |inline| inline.text),
                 ))
             }
             // A formula written without a cached value (openpyxl and other generators)
@@ -797,9 +917,11 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
     shared_strings: &mut SharedStrings,
     defined_names: Vec<DefinedNameS>,
     theme: &Theme,
-    dxfs: &mut Vec<Dxf>,
+    formats: &mut RuleFormats,
     style_count: usize,
     room_for_rules: &mut RuleRoom,
+    shared_texts: &mut SharedTexts,
+    rich_errors: Option<&RichErrors>,
 ) -> Result<LoadedSheet, XlsxError> {
     let sheet_name = &settings.name;
     let sheet_id = settings.id;
@@ -813,7 +935,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         .root()
         .first_child()
         .ok_or_else(|| XlsxError::Xml("Corrupt XML structure".to_string()))?;
-    let mut shared_formulas = Vec::new();
+    let mut shared_formulas = StoredFormulas::default();
 
     let dimension = load_dimension(ws);
 
@@ -844,10 +966,16 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
 
     // Map from the formula index in Excel to the index in IronCalc
     let mut index_map = HashMap::new();
+    // The numbers of those whose anchor cell comes after a daughter cell and was not read yet.
+    let mut waiting = HashSet::new();
+    // By their number, the shared formulas that do not parse, with the cell that holds each.
+    let mut unparsed: HashMap<i32, (String, i32, i32)> = HashMap::new();
 
     // Cells part of an array formula
     let mut array_cell = HashMap::new();
     let mut array_cells = ArrayCells::default();
+    // The size of each data table, by its first cell
+    let mut data_tables = HashMap::new();
 
     for row in sheet_data_nodes.children().filter(|n| n.is_element()) {
         // This is the row number 1-indexed
@@ -960,10 +1088,13 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                     .descendants()
                     .filter(|n| n.has_tag_name("t") && !is_phonetic_run_text(*n))
                     .filter_map(|n| n.text())
-                    .map(|s| s.to_string())
+                    .map(decode_xlsx_escapes)
                     .collect();
 
-                Some(texts.join(""))
+                Some(InlineText {
+                    text: texts.join(""),
+                    fonts: inline_fonts(cell_rich_text_nodes[0]),
+                })
             };
 
             let cell_metadata = cell.attribute("cm");
@@ -1028,6 +1159,9 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
             // Those are hints Excel uses to always calculate volatiles
             // We do not use those in IronCalc
             let fs: Vec<Node> = cell.children().filter(|n| n.has_tag_name("f")).collect();
+            if fs.len() > 1 && fs.iter().any(|f| f.attribute("t") == Some("dataTable")) {
+                return Err(unread_data_table());
+            }
             let mut formula_index = -1;
             let mut array_kind = CellArrayKind::None;
             if fs.len() == 1 {
@@ -1061,61 +1195,100 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                         match formula_ref {
                             Some(_) => {
                                 // It's the anchor cell. We do not use the ref attribute in IronCalc
-                                let formula = formula_node.text().unwrap_or("").to_string();
+                                let formula =
+                                    decode_formula_escapes(formula_node.text().unwrap_or(""));
                                 let context = format!("{sheet_name}!{cell_ref}");
-                                let formula = from_a1_to_rc(
-                                    formula,
+                                let node = parse_at_cell(
+                                    &formula,
                                     worksheets,
-                                    context,
+                                    &context,
                                     tables.clone(),
                                     defined_names.clone(),
                                     false,
                                 )?;
-                                match index_map.get(&si) {
-                                    Some(index) => {
-                                        // The index for that formula already exists meaning we bumped into a daughter cell first
-                                        // TODO: Worth assert the content is a placeholder?
-                                        formula_index = *index;
-                                        shared_formulas.insert(formula_index as usize, formula);
-                                    }
-                                    None => {
-                                        // We haven't met any of the daughter cells
-                                        match get_formula_index(&formula, &shared_formulas) {
-                                            // The formula is already present, use that index
-                                            Some(index) => {
-                                                formula_index = index;
-                                            }
-                                            None => {
-                                                shared_formulas.push(formula);
-                                                formula_index = shared_formulas.len() as i32 - 1;
-                                            }
-                                        };
-                                        index_map.insert(si, formula_index);
-                                    }
+                                if has_parse_error(&node) {
+                                    unparsed.insert(si, (formula, r_index, column_index));
+                                } else {
+                                    unparsed.remove(&si);
                                 }
+                                let formula = to_rc_format(&node);
+                                formula_index = match index_map.get(&si) {
+                                    Some(index) if waiting.remove(&si) => {
+                                        shared_formulas.fill(*index, formula);
+                                        *index
+                                    }
+                                    _ => shared_formulas.add(formula),
+                                };
+                                index_map.insert(si, formula_index);
                             }
                             None => {
                                 // It's a daughter cell
-                                match index_map.get(&si) {
-                                    Some(index) => {
-                                        formula_index = *index;
+                                formula_index = match (index_map.get(&si), unparsed.get(&si)) {
+                                    (Some(_), Some((text, row, column))) => {
+                                        let text = shared_texts
+                                            .shifted(text, r_index - row, column_index - column)
+                                            .map_err(XlsxError::Xml)?;
+                                        shared_formulas.add(from_a1_to_rc(
+                                            text,
+                                            worksheets,
+                                            format!("{sheet_name}!{cell_ref}"),
+                                            tables.clone(),
+                                            defined_names.clone(),
+                                            false,
+                                        )?)
                                     }
-                                    None => {
-                                        // Haven't bumped into the anchor cell yet. We insert a placeholder.
-                                        // Note that it is perfectly possible that the formula of the anchor cell
-                                        // is already in the set of array formulas. This will lead to the above mention duplicity.
-                                        // This is not a problem
-                                        let placeholder = "".to_string();
-                                        shared_formulas.push(placeholder);
-                                        formula_index = shared_formulas.len() as i32 - 1;
-                                        index_map.insert(si, formula_index);
+                                    (Some(index), None) => *index,
+                                    (None, _) => {
+                                        // Haven't bumped into the anchor cell yet: keep its place.
+                                        let index = shared_formulas.keep_place();
+                                        index_map.insert(si, index);
+                                        waiting.insert(si);
+                                        index
                                     }
-                                }
+                                };
                             }
                         }
                     }
                     "dataTable" => {
-                        return Err(XlsxError::NotImplemented("data table formulas".to_string()));
+                        // <c r="S2">
+                        //   <f t="dataTable" ref="S2:T4" dt2D="1" dtr="1" r1="Q1" r2="Q2"/>
+                        //   <v>14</v>
+                        // </c>
+                        // The other cells of the range only have their value.
+                        let has_content = formula_node.has_children()
+                            || formula_node.attributes().any(|a| a.namespace().is_some())
+                            || cell_metadata.is_some();
+                        let attributes = formula_node.attributes().map(|a| (a.name(), a.value()));
+                        let read = DataTable::read(attributes, r_index, column_index)
+                            .filter(|_| !has_content)
+                            .filter(|_| {
+                                keeps_data_table_value(cell_type, cell_value, value_metadata)
+                            })
+                            .ok_or_else(unread_data_table)?;
+                        let (width, height) = read.size;
+                        let overlaps = claim_array_cells(
+                            (r_index, column_index),
+                            (r_index + height - 1, column_index + width - 1),
+                            sheet_name,
+                            &mut array_cells,
+                            &mut array_cell,
+                        )?;
+                        if overlaps {
+                            return Err(unread_data_table());
+                        }
+                        data_tables.insert((r_index, column_index), read.size);
+                        array_kind = CellArrayKind::DataTable(read.table, read.size);
+                        let context = format!("{sheet_name}!{cell_ref}");
+                        let formula = from_a1_to_rc(
+                            read.formula,
+                            worksheets,
+                            context,
+                            tables.clone(),
+                            defined_names.clone(),
+                            true,
+                        )?;
+
+                        formula_index = shared_formulas.add(formula);
                     }
                     "array" => {
                         let range = match formula_ref {
@@ -1140,27 +1313,13 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                                 "an array formula range runs backwards".to_string(),
                             ));
                         }
-                        let area =
-                            (row2 as u64 - row1 as u64 + 1) * (column2 as u64 - column1 as u64 + 1);
-                        if area > MAX_FORMULA_AREA {
-                            return Err(XlsxError::Workbook(format!(
-                                "{ARRAY_CAP_REFUSAL_PREFIX}: an array formula covers {area} cells, more than the {MAX_FORMULA_AREA} supported"
-                            )));
-                        }
-                        if !array_cells.claim(area) {
-                            return Err(XlsxError::Workbook(format!(
-                                "{ARRAY_CAP_REFUSAL_PREFIX}: the array formulas of sheet {sheet_name} claim more than {MAX_ARRAY_CELLS_PER_SHEET} cells"
-                            )));
-                        }
-                        for r in row1..=row2 {
-                            for c in column1..=column2 {
-                                if r == row1 && c == column1 {
-                                    // skip the anchor cell
-                                    continue;
-                                }
-                                array_cell.insert((r, c), (r_index, column_index));
-                            }
-                        }
+                        claim_array_cells(
+                            (row1, column1),
+                            (row2, column2),
+                            sheet_name,
+                            &mut array_cells,
+                            &mut array_cell,
+                        )?;
                         if is_dynamic_array {
                             array_kind =
                                 CellArrayKind::DynamicArray(column2 - column1 + 1, row2 - row1 + 1);
@@ -1168,7 +1327,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                             array_kind =
                                 CellArrayKind::ArrayFormula(column2 - column1 + 1, row2 - row1 + 1);
                         }
-                        let formula = formula_node.text().unwrap_or("").to_string();
+                        let formula = decode_formula_escapes(formula_node.text().unwrap_or(""));
                         let context = format!("{sheet_name}!{cell_ref}");
                         let formula = from_a1_to_rc(
                             formula,
@@ -1179,17 +1338,11 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                             true,
                         )?;
 
-                        match get_formula_index(&formula, &shared_formulas) {
-                            Some(index) => formula_index = index,
-                            None => {
-                                shared_formulas.push(formula);
-                                formula_index = shared_formulas.len() as i32 - 1;
-                            }
-                        }
+                        formula_index = shared_formulas.add(formula);
                     }
                     "normal" => {
                         // Its a cell with a simple formula
-                        let formula = formula_node.text().unwrap_or("").to_string();
+                        let formula = decode_formula_escapes(formula_node.text().unwrap_or(""));
                         let context = format!("{sheet_name}!{cell_ref}");
                         let formula = from_a1_to_rc(
                             formula,
@@ -1200,13 +1353,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                             false,
                         )?;
 
-                        match get_formula_index(&formula, &shared_formulas) {
-                            Some(index) => formula_index = index,
-                            None => {
-                                shared_formulas.push(formula);
-                                formula_index = shared_formulas.len() as i32 - 1;
-                            }
-                        }
+                        formula_index = shared_formulas.add(formula);
                     }
                     "hint-volatile" => {}
                     _ => {
@@ -1217,6 +1364,12 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                 }
             }
             let anchor_cell = array_cell.get(&(r_index, column_index)).cloned();
+            if anchor_cell.is_some_and(|anchor| data_tables.contains_key(&anchor))
+                && (!fs.is_empty()
+                    || !keeps_data_table_value(cell_type, cell_value, value_metadata))
+            {
+                return Err(unread_data_table());
+            }
             let cell = get_cell_from_excel(
                 cell_value,
                 value_metadata,
@@ -1229,6 +1382,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                 cell_rich_text,
                 anchor_cell,
                 array_kind,
+                rich_errors,
             );
             data_row.push((column_index, cell));
         }
@@ -1241,12 +1395,19 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         }
     }
 
+    let are_whole = data_tables
+        .iter()
+        .all(|(&(row, column), &size)| has_whole_data_table(&sheet_data, row, column, size));
+    if !are_whole {
+        return Err(unread_data_table());
+    }
+
     let merge_cells = load_merge_cells(ws)?;
 
     let LoadedRules {
         rules: conditional_formatting,
         cut: rules_cut,
-    } = load_conditional_formatting(ws, theme, dxfs, room_for_rules)?;
+    } = load_conditional_formatting(ws, theme, formats, room_for_rules)?;
     // pageSetup
     // <pageSetup orientation="portrait" r:id="rId1"/>
 
@@ -1266,7 +1427,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         dimension,
         cols,
         rows,
-        shared_formulas,
+        shared_formulas: shared_formulas.texts,
         sheet_data,
         name: sheet_name.to_string(),
         sheet_id,
@@ -1288,6 +1449,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         worksheet,
         is_selected: sheet_view.is_selected,
         rules_cut,
+        unknown_column_style: has_column_of_unknown_style(ws, style_count),
     })
 }
 
@@ -1295,6 +1457,7 @@ pub(super) struct LoadedSheet {
     worksheet: Worksheet,
     is_selected: bool,
     rules_cut: bool,
+    unknown_column_style: bool,
 }
 
 pub(super) struct LoadedSheets {
@@ -1302,6 +1465,7 @@ pub(super) struct LoadedSheets {
     pub(super) selected: u32,
     /// The positions of those read without all their conditional formatting rules.
     pub(super) rules_cut: Vec<usize>,
+    pub(super) unknown_column_style: bool,
 }
 
 pub(super) fn load_sheets<R: Read + std::io::Seek>(
@@ -1312,8 +1476,9 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     tables: &mut HashMap<String, Table>,
     shared_strings: &mut SharedStrings,
     theme: &Theme,
-    dxfs: &mut Vec<Dxf>,
+    formats: &mut RuleFormats,
     style_count: usize,
+    rich_errors: Option<&RichErrors>,
 ) -> Result<LoadedSheets, XlsxError> {
     // load comments and tables
     let mut comments = HashMap::new();
@@ -1332,13 +1497,17 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     let worksheets: &Vec<String> = &workbook.worksheets.iter().map(|s| s.name.clone()).collect();
     let mut sheets: Vec<Worksheet> = Vec::new();
     let mut rules_cut = Vec::new();
+    let mut unknown_column_style = false;
     let mut room_for_rules = RuleRoom::workbook();
-    let mut selected_sheet = 0;
+    let mut shared_texts = SharedTexts::default();
+    let mut in_front = None;
+    let mut first_selected = None;
+    let mut first_visible = None;
     let mut sheet_index = 0;
 
     let defined_names = workbook.get_defined_names_with_scope();
 
-    for sheet in &workbook.worksheets {
+    for (place, sheet) in workbook.worksheets.iter().enumerate() {
         let sheet_name = &sheet.name;
         let rel_id = &sheet.id;
         let state = &sheet.state;
@@ -1363,24 +1532,35 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
                 shared_strings,
                 defined_names.clone(),
                 theme,
-                dxfs,
+                formats,
                 style_count,
                 &mut room_for_rules,
+                &mut shared_texts,
+                rich_errors,
             )?;
-            if loaded.is_selected {
-                selected_sheet = sheet_index;
+            // Grouped sheets all have their tab selected, and only one of them is in front.
+            if *state == SheetState::Visible {
+                first_visible.get_or_insert(sheet_index);
+                if loaded.is_selected {
+                    first_selected.get_or_insert(sheet_index);
+                }
+                if workbook.active_tab == Some(place) {
+                    in_front = Some(sheet_index);
+                }
             }
             if loaded.rules_cut {
                 rules_cut.push(sheets.len());
             }
+            unknown_column_style |= loaded.unknown_column_style;
             sheets.push(loaded.worksheet);
             sheet_index += 1;
         }
     }
     Ok(LoadedSheets {
         worksheets: sheets,
-        selected: selected_sheet,
+        selected: in_front.or(first_selected).or(first_visible).unwrap_or(0),
         rules_cut,
+        unknown_column_style,
     })
 }
 

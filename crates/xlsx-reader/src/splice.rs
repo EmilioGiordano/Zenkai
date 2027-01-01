@@ -16,11 +16,14 @@ mod sheet_names;
 mod views;
 
 pub(crate) use sheet_names::{Renamed, attributes, escaped, is_utf8_after, names_renamed_sheet};
-pub use sheet_names::{RowFormulas, SheetRenames, with_sheets_renamed_in_xml};
+pub use sheet_names::{
+    RowFormulas, SheetRenames, reads_several_sheets, with_sheets_renamed_in_xml,
+};
 pub use views::{TabMark, ViewEdit, ViewZoom};
-pub(crate) use views::{check_views, copy_with_views, tab_is_selected};
+pub(crate) use views::{check_views, copy_other_sheet_with_views, copy_with_views, tab_by_window};
 
 const MAIN_NAMESPACE: &[u8] = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const MACRO_NAMESPACE: &[u8] = b"http://schemas.microsoft.com/office/excel/2006/main";
 // A tag is held whole to read its name and attributes. Excel's longest are a few
 // kilobytes (a <selection> listing many ranges); past this the part is not copied.
 const MAX_TAG_BYTES: usize = 1024 * 1024;
@@ -243,7 +246,7 @@ impl<R: Read> Scanner<R> {
     }
 }
 
-fn tag_name(tag: &[u8]) -> &[u8] {
+pub(crate) fn tag_name(tag: &[u8]) -> &[u8] {
     let inner = tag
         .strip_prefix(b"</")
         .or_else(|| tag.strip_prefix(b"<"))
@@ -263,7 +266,7 @@ fn skip_space(tag: &[u8], mut at: usize) -> usize {
 }
 
 // Where the raw value of attribute `name` lies in `tag`.
-fn attribute_span(tag: &[u8], name: &[u8]) -> Option<(usize, usize)> {
+pub(crate) fn attribute_span(tag: &[u8], name: &[u8]) -> Option<(usize, usize)> {
     let opener = if tag.starts_with(b"</") { 2 } else { 1 };
     let mut at = opener + tag_name(tag).len();
     loop {
@@ -669,15 +672,32 @@ enum SheetData {
 
 // The prefix, colon included, of the root of a sheet that names its elements with one, when the
 // root binds it (or the lack of one) to the main namespace.
-fn root_prefix(root: &[u8]) -> Option<Vec<u8>> {
-    let prefix = tag_name(root).strip_suffix(b"worksheet")?;
+fn root_prefix(root: &[u8], element: &[u8]) -> Option<Vec<u8>> {
+    prefix_bound_to(MAIN_NAMESPACE, root, element)
+}
+
+fn prefix_bound_to(namespace: &[u8], root: &[u8], element: &[u8]) -> Option<Vec<u8>> {
+    let prefix = tag_name(root).strip_suffix(element)?;
     let declaration = match prefix.strip_suffix(b":") {
         Some(name) => [&b"xmlns:"[..], name].concat(),
         None if prefix.is_empty() => b"xmlns".to_vec(),
         None => return None,
     };
     let (start, end) = attribute_span(root, &declaration)?;
-    (&root[start..end] == MAIN_NAMESPACE).then(|| prefix.to_vec())
+    (&root[start..end] == namespace).then(|| prefix.to_vec())
+}
+
+// The prefix of the elements of a sheet the model does not hold, by its root. The root of a macro
+// sheet is not in the namespace of its elements, which Excel writes without a prefix.
+fn other_sheet_prefix(root: &[u8]) -> Option<Vec<u8>> {
+    let of_main = [&b"chartsheet"[..], b"dialogsheet"]
+        .iter()
+        .find_map(|element| root_prefix(root, element));
+    of_main.or_else(|| {
+        prefix_bound_to(MACRO_NAMESPACE, root, b"macrosheet")?;
+        let (start, end) = attribute_span(root, b"xmlns")?;
+        (&root[start..end] == MAIN_NAMESPACE).then(Vec::new)
+    })
 }
 
 // Copies everything before <sheetData>, whose tag is left in `scan`, with the dimension and
@@ -704,7 +724,9 @@ fn head<R: Read>(
         let is_dimension = own == b"dimension";
         let foreign_data = name == b"sheetData" || name.ends_with(b":sheetData");
         let foreign_views = name == b"sheetViews" || name.ends_with(b":sheetViews");
-        let before_views = is_dimension || own == b"sheetPr";
+        // Under any prefix, as a sheet can give its namespace more than one.
+        let local = name.rsplit(|byte| *byte == b':').next().unwrap_or_default();
+        let before_views = matches!(local, b"sheetPr" | b"dimension");
         match kind {
             Markup::Other => {
                 if name == b"?xml" {
@@ -718,7 +740,7 @@ fn head<R: Read>(
                 depth -= 1;
             }
             Markup::Start | Markup::Empty if depth == 0 => {
-                prefix = root_prefix(&scan.tag)
+                prefix = root_prefix(&scan.tag, b"worksheet")
                     .filter(|prefix| prefix.is_empty() || dimension.is_none())
                     .filter(|_| kind == Markup::Start)
                     .ok_or_else(|| cannot_splice("the sheet's root is not a plain worksheet"))?;

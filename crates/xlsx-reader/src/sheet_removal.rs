@@ -5,14 +5,20 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 
+use ironcalc::base::types::SheetState;
+
 use crate::base::{
     BasePackage, CONTENT_TYPES_PART, MAIN_NAMESPACE, WORKBOOK_PART, WORKBOOK_RELS_PART, main_child,
 };
 use crate::external_links::OFFICE_RELATIONSHIPS;
-use crate::links::{MAX_RELATIONSHIPS_BYTES, resolve};
+use crate::links::{
+    MAX_DRAWING_BYTES, MAX_RELATIONSHIPS_BYTES, MAX_WORKBOOK_DRAWING_BYTES, resolve,
+};
+use crate::lost_references::without_lost_references;
 use crate::shared_strings::SHARED_STRINGS_PART;
 use crate::sheet_list::{
-    attribute_edit, by_place, check_names_follow, check_workbook_follows, edited, parsed,
+    SheetStates, attribute_edit, by_place, check_names_follow, check_workbook_follows, edited,
+    parsed,
 };
 use crate::splice::{
     RowFormulas, SheetRenames, cannot_splice, is_cannot_splice, names_renamed_sheet,
@@ -30,7 +36,7 @@ pub struct RemovedSheet {
 #[derive(Debug)]
 pub enum Removal {
     Done {
-        // The lists of the package without the sheets.
+        // The lists of the package without the sheets, and the charts and drawings that read them.
         rewritten: Vec<(String, Vec<u8>)>,
         // The entries that go with them.
         dropped: Vec<String>,
@@ -197,8 +203,13 @@ fn opened_after(place_now: &[Option<usize>], left: &[bool]) -> Vec<usize> {
     opened.into_iter().map(first).collect()
 }
 
-// The workbook part without the sheets of `ids`, and the relationships that led to them.
-fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, HashSet<String>)> {
+// The workbook part without the sheets of `ids`, and the relationships that led to them. `states`
+// are the sheets hidden or shown since, which the part does not tell yet.
+fn without_listed(
+    text: &str,
+    ids: &HashSet<u32>,
+    states: &SheetStates,
+) -> io::Result<(String, HashSet<String>)> {
     let document = parsed(text)?;
     let sheets = main_child(&document, "sheets")
         .map_err(cannot_splice)?
@@ -225,7 +236,15 @@ fn without_listed(text: &str, ids: &HashSet<u32>) -> io::Result<(String, HashSet
         if !ids.contains(&id) {
             kept_by.insert(relationship.to_string());
             place_now.push(Some(left.len()));
-            left.push(matches!(sheet.attribute("state"), None | Some("visible")));
+            // One hidden since still counts: `SheetStates::written_in` then opens the window on the
+            // sheet selected now.
+            let shown = |(changed, state): &(u32, SheetState)| {
+                *changed == id && *state == SheetState::Visible
+            };
+            left.push(
+                matches!(sheet.attribute("state"), None | Some("visible"))
+                    || states.changed.iter().any(shown),
+            );
             continue;
         }
         place_now.push(None);
@@ -309,11 +328,12 @@ impl BasePackage {
     // Takes `removed` out of the lists, as `rewritten` holds them or as they are. A part that
     // reads one of them may be there too, as it is written without it. An error
     // `is_cannot_splice` tells means what the sheets leave behind is not certain, or that a part
-    // that stays reads one of them. The model writes the rows of `worksheets`, and all of
-    // `written_whole`.
+    // that stays reads one of them where `#REF!` cannot take its place. The model writes the rows
+    // of `worksheets`, and all of `written_whole`.
     pub fn without_sheets(
         &mut self,
         removed: &[RemovedSheet],
+        states: &SheetStates,
         worksheets: &HashSet<&str>,
         written_whole: &HashSet<&str>,
         rewritten: &HashMap<String, Vec<u8>>,
@@ -329,7 +349,7 @@ impl BasePackage {
         let (workbook_name, workbook) = self
             .text_of(WORKBOOK_PART, rewritten)
             .map_err(io::Error::other)?;
-        let (workbook, led_by) = without_listed(&workbook, &ids)?;
+        let (workbook, led_by) = without_listed(&workbook, &ids, states)?;
         let (relationships_name, lists) = self
             .text_of(WORKBOOK_RELS_PART, rewritten)
             .map_err(io::Error::other)?;
@@ -408,21 +428,32 @@ impl BasePackage {
         let names = |parts: Vec<(bool, String)>| parts.into_iter().map(|(_, name)| name);
         let (dropped, stay) = (names(dropped).collect(), names(stay));
 
+        let lost = SheetRenames::lost(removed.iter().map(|sheet| &*sheet.name));
+        let mut left_without = Vec::new();
+        let mut bytes_left = MAX_WORKBOOK_DRAWING_BYTES;
         let mut read_by = Vec::new();
         for name in stay {
             if name == workbook_name || written_whole.contains(name.as_str()) {
                 continue;
             }
             if !worksheets.contains(name.as_str()) {
-                let reads = self.names_any_sheet_of(&gone, &name, RowFormulas::OfThePart)?
-                    && match rewritten.get(&name) {
-                        Some(part) => {
-                            names_renamed_sheet(part.as_slice(), &gone, RowFormulas::OfThePart)?
-                        }
-                        None => true,
-                    };
+                let in_file = self.names_any_sheet_of(&gone, &name, RowFormulas::OfThePart);
+                let reads = match (rewritten.get(&name), in_file) {
+                    (None, in_file) => in_file?,
+                    (Some(_), Ok(false)) => false,
+                    (Some(_), Err(error)) if !is_cannot_splice(&error) => return Err(error),
+                    (Some(part), Ok(true) | Err(_)) => {
+                        names_renamed_sheet(part.as_slice(), &gone, RowFormulas::OfThePart)?
+                    }
+                };
                 if reads {
-                    return Err(cannot_splice("a part reads a deleted sheet"));
+                    if rewritten.contains_key(&name) {
+                        return Err(cannot_splice("a part reads a deleted sheet"));
+                    }
+                    let part = self.read_up_to(&name, bytes_left.min(MAX_DRAWING_BYTES))?;
+                    bytes_left -= part.len();
+                    let part = without_lost_references(&part, &lost, &self.renames)?;
+                    left_without.push((name, part));
                 }
                 continue;
             }
@@ -449,12 +480,13 @@ impl BasePackage {
             })
             .map(|node| node.range());
         let types = without(&types, overrides)?;
+        left_without.extend([
+            (workbook_name, workbook.into_bytes()),
+            (relationships_name, lists.into_bytes()),
+            (types_name, types.into_bytes()),
+        ]);
         Ok(Removal::Done {
-            rewritten: vec![
-                (workbook_name, workbook.into_bytes()),
-                (relationships_name, lists.into_bytes()),
-                (types_name, types.into_bytes()),
-            ],
+            rewritten: left_without,
             dropped,
         })
     }
@@ -536,6 +568,10 @@ mod tests {
         r#"<sheet name="Three" sheetId="3" r:id="c"/>"#,
     ];
 
+    fn unchanged() -> SheetStates {
+        SheetStates::default()
+    }
+
     #[test]
     fn what_tells_a_sheet_by_its_place_follows() {
         let names = |of_two: &str, place: usize| {
@@ -549,7 +585,7 @@ mod tests {
             &THREE.concat(),
             &names(of_two, 2),
         );
-        let (after, led_by) = without_listed(&before, &HashSet::from([7])).unwrap();
+        let (after, led_by) = without_listed(&before, &HashSet::from([7]), &unchanged()).unwrap();
         let expected = workbook(
             r#"<workbookView firstSheet="1" activeTab="1"/><workbookView activeTab="1"/><workbookView activeTab="0"/>"#,
             &[THREE[0], THREE[2]].concat(),
@@ -570,7 +606,8 @@ mod tests {
         ] {
             let view = |active: usize| format!(r#"<workbookView activeTab="{active}"/>"#);
             let before = workbook(&view(active), &sheets.concat(), "");
-            let (after, _) = without_listed(&before, &HashSet::from([deleted])).unwrap();
+            let (after, _) =
+                without_listed(&before, &HashSet::from([deleted]), &unchanged()).unwrap();
             assert!(
                 after.contains(&view(expected)),
                 "{active} {deleted}: {after}"
@@ -582,7 +619,7 @@ mod tests {
     fn the_last_name_takes_the_list_with_it() {
         let names = r#"<definedNames><definedName name="M" localSheetId="0">2</definedName></definedNames>"#;
         let before = workbook("", &THREE.concat(), names);
-        let (after, _) = without_listed(&before, &HashSet::from([1])).unwrap();
+        let (after, _) = without_listed(&before, &HashSet::from([1]), &unchanged()).unwrap();
         assert_eq!(after, workbook("", &[THREE[1], THREE[2]].concat(), ""));
     }
 
@@ -603,7 +640,8 @@ mod tests {
             (THREE.concat().replace(r#""b""#, r#""a""#), "", vec![7]),
         ] {
             let text = workbook("", &sheets, more);
-            let error = without_listed(&text, &ids.into_iter().collect()).unwrap_err();
+            let error =
+                without_listed(&text, &ids.into_iter().collect(), &unchanged()).unwrap_err();
             assert!(is_cannot_splice(&error), "{error}");
         }
     }
@@ -737,6 +775,7 @@ mod tests {
         let worksheets = HashSet::from(["xl/worksheets/sheet1.xml"]);
         BasePackage::open(&path).unwrap().without_sheets(
             &[removed],
+            &unchanged(),
             &worksheets,
             &HashSet::new(),
             rewritten,
@@ -758,11 +797,13 @@ mod tests {
         };
         assert!(removal("One!A1", HashMap::new()).is_ok());
         assert!(removal("Two!A1", written("#REF!")).is_ok());
+        assert!(removal("One:Two!A1", written("SUM(One!A1)")).is_ok());
         for refused in [
             removal("Two!A1", HashMap::new()),
             removal("Two!A1", written("Two!A1+1")),
             removal("Two!A1", written("One:Two!A1")),
-            removal("One:Two!A1", written("#REF!")),
+            removal("One:Two!A1", HashMap::new()),
+            removal("One:Two!A1", written("One:Two!A1")),
         ] {
             assert!(is_cannot_splice(&refused.unwrap_err()));
         }

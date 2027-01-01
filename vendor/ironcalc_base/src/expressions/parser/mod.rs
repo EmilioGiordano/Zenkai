@@ -46,11 +46,13 @@ use super::token::OpUnary;
 use super::token::TableReference;
 use super::token::TokenType;
 use super::types::*;
-use super::utils::{self, number_to_column};
+use super::utils::{self, decode_xlsx_escapes, number_to_column};
 
+pub use child::Child;
 use structured_reference::{without_cells, StructuredReference};
 use token::OpCompare;
 
+mod child;
 pub(crate) mod cut_range;
 pub(crate) mod displace;
 mod hidden_names;
@@ -85,19 +87,20 @@ pub(crate) fn parse_range(formula: &str) -> Result<(i32, i32, i32, i32), String>
 }
 
 fn get_table_column_by_name(table_column_name: &str, table: &Table) -> Option<i32> {
-    let exact = table
-        .columns
-        .iter()
-        .position(|column| column.name == table_column_name);
-    // Excel ignores the case of column names in a structured reference.
-    exact
-        .or_else(|| {
-            let lower = table_column_name.to_lowercase();
+    let place_of = |name: &str| {
+        let exact = table.columns.iter().position(|column| column.name == name);
+        // Excel ignores the case of column names in a structured reference.
+        exact.or_else(|| {
+            let lower = name.to_lowercase();
             table
                 .columns
                 .iter()
                 .position(|column| column.name.to_lowercase() == lower)
         })
+    };
+    // The formulas of a file can write a name with its escapes, as the table part does.
+    place_of(table_column_name)
+        .or_else(|| place_of(&decode_xlsx_escapes(table_column_name)))
         .map(|index| index as i32)
 }
 
@@ -203,26 +206,26 @@ pub enum Node {
         structured: Option<Box<StructuredReference>>,
     },
     OpRangeKind {
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Child,
+        right: Child,
     },
     OpConcatenateKind {
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Child,
+        right: Child,
     },
     OpSumKind {
         kind: token::OpSum,
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Child,
+        right: Child,
     },
     OpProductKind {
         kind: token::OpProduct,
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Child,
+        right: Child,
     },
     OpPowerKind {
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Child,
+        right: Child,
     },
     FunctionKind {
         kind: Function,
@@ -231,11 +234,11 @@ pub enum Node {
     // LAMBDA(a,b, SQRT(a*a+b*b))
     LambdaDefKind {
         parameters: Vec<NamedVariable>,
-        body: Box<Node>,
+        body: Child,
     },
     // LAMBDA(a,b, SQRT(a*a+b*b))(3,4)
     LambdaCallKind {
-        lambda: Box<Node>,
+        lambda: Child,
         args: Vec<Node>,
     },
     NamedFunctionKind {
@@ -252,23 +255,23 @@ pub enum Node {
     },
     ImplicitIntersection {
         automatic: bool,
-        child: Box<Node>,
+        child: Child,
     },
     SpillRangeOperator {
-        child: Box<Node>,
+        child: Child,
     },
     // (A1*2): the parentheses a formula was written with, kept so it reads back as written.
     ParenthesesKind {
-        child: Box<Node>,
+        child: Child,
     },
     CompareKind {
         kind: OpCompare,
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Child,
+        right: Child,
     },
     UnaryKind {
         kind: OpUnary,
-        right: Box<Node>,
+        right: Child,
     },
     ErrorKind(token::Error),
     ParseErrorKind {
@@ -574,8 +577,8 @@ impl<'a> Parser<'a> {
             }
             t = Node::CompareKind {
                 kind: op,
-                left: Box::new(t),
-                right: Box::new(p),
+                left: Child::new(t),
+                right: Child::new(p),
             };
             next_token = self.lexer.peek_token();
         }
@@ -595,8 +598,8 @@ impl<'a> Parser<'a> {
                 return p;
             }
             t = Node::OpConcatenateKind {
-                left: Box::new(t),
-                right: Box::new(p),
+                left: Child::new(t),
+                right: Child::new(p),
             };
             next_token = self.lexer.peek_token();
         }
@@ -617,8 +620,8 @@ impl<'a> Parser<'a> {
             }
             t = Node::OpSumKind {
                 kind: op,
-                left: Box::new(t),
-                right: Box::new(p),
+                left: Child::new(t),
+                right: Child::new(p),
             };
 
             next_token = self.lexer.peek_token();
@@ -640,8 +643,8 @@ impl<'a> Parser<'a> {
             }
             t = Node::OpProductKind {
                 kind: op,
-                left: Box::new(t),
-                right: Box::new(p),
+                left: Child::new(t),
+                right: Child::new(p),
             };
             next_token = self.lexer.peek_token();
         }
@@ -661,8 +664,8 @@ impl<'a> Parser<'a> {
                 return p;
             }
             t = Node::OpPowerKind {
-                left: Box::new(t),
-                right: Box::new(p),
+                left: Child::new(t),
+                right: Child::new(p),
             };
             next_token = self.lexer.peek_token();
         }
@@ -695,7 +698,7 @@ impl<'a> Parser<'a> {
         for _ in 0..minuses {
             t = Node::UnaryKind {
                 kind: token::OpUnary::Minus,
-                right: Box::new(t),
+                right: Child::new(t),
             }
         }
         next_token = self.lexer.peek_token();
@@ -703,7 +706,7 @@ impl<'a> Parser<'a> {
             self.lexer.advance_token();
             t = Node::UnaryKind {
                 kind: token::OpUnary::Percentage,
-                right: Box::new(t),
+                right: Child::new(t),
             };
             next_token = self.lexer.peek_token();
         }
@@ -712,7 +715,7 @@ impl<'a> Parser<'a> {
         if has_plus && minuses == 0 && static_analysis::may_be_a_range(&t) {
             t = Node::UnaryKind {
                 kind: token::OpUnary::Plus,
-                right: Box::new(t),
+                right: Child::new(t),
             };
         }
         t
@@ -730,12 +733,82 @@ impl<'a> Parser<'a> {
             if let Node::ParseErrorKind { .. } = p {
                 return p;
             }
+            let left = self.first_sheet_named(&t, &p).unwrap_or(t);
+            let right = self.held_over_several_sheets(&left, p);
             return Node::OpRangeKind {
-                left: Box::new(t),
-                right: Box::new(p),
+                left: Child::new(left),
+                right: Child::new(right),
             };
         }
         t
+    }
+
+    // `Sales:Costs!A1` reads the sheets from Sales to Costs, also when a name or a table is called
+    // Sales too: the sheet as a name that is not known, which is what it is alone.
+    fn first_sheet_named(&self, left: &Node, right: &Node) -> Option<Node> {
+        let name = match left {
+            Node::DefinedNameKind((name, ..)) => name,
+            // A table without rows of data names no cells.
+            Node::RangeKind {
+                structured: Some(table),
+                ..
+            }
+            | Node::WrongRangeKind {
+                structured: Some(table),
+                ..
+            } if table.specifier.is_none() && table.table_reference.is_none() => &table.table_name,
+            _ => return None,
+        };
+        let names_last_sheet = matches!(
+            right,
+            Node::ReferenceKind {
+                sheet_name: Some(_),
+                structured: None,
+                ..
+            } | Node::RangeKind {
+                sheet_name: Some(_),
+                structured: None,
+                ..
+            }
+        );
+        (names_last_sheet && self.get_sheet_index_by_name(name).is_some()).then(|| {
+            Node::NamedVariableKind {
+                name: name.clone(),
+                id: None,
+            }
+        })
+    }
+
+    // The cells of `Sheet1:Sheet3!A1`, as those of a sheet that is missing, which keep their text.
+    // Deliberate: rows, columns or cells that move on one of the sheets leave it as it is.
+    fn held_over_several_sheets(&self, left: &Node, right: Node) -> Node {
+        let follows_a_sheet = matches!(
+            left,
+            Node::NamedVariableKind { name, id: None } if self.get_sheet_index_by_name(name).is_some()
+        );
+        match right {
+            Node::ReferenceKind {
+                sheet_name: Some(last),
+                absolute_row,
+                absolute_column,
+                row,
+                column,
+                structured: None,
+                ..
+            } if follows_a_sheet => Node::WrongReferenceKind {
+                sheet_name: Some(last),
+                absolute_row,
+                absolute_column,
+                row,
+                column,
+            },
+            range @ Node::RangeKind {
+                sheet_name: Some(_),
+                structured: None,
+                ..
+            } if follows_a_sheet => without_cells(range),
+            right => right,
+        }
     }
 
     fn parse_implicit(&mut self) -> Node {
@@ -750,13 +823,13 @@ impl<'a> Parser<'a> {
         if self.lexer.peek_token() == TokenType::Spill {
             self.lexer.advance_token();
             node = Node::SpillRangeOperator {
-                child: Box::new(node),
+                child: Child::new(node),
             };
         }
         if is_intersected {
             node = Node::ImplicitIntersection {
                 automatic: false,
-                child: Box::new(node),
+                child: Child::new(node),
             };
         }
         node
@@ -858,7 +931,9 @@ impl<'a> Parser<'a> {
                         message: err.message,
                     };
                 }
-                Node::ParenthesesKind { child: Box::new(t) }
+                Node::ParenthesesKind {
+                    child: Child::new(t),
+                }
             }
             TokenType::Number(s) => Node::NumberKind(s),
             TokenType::String(s) => Node::StringKind(s),
@@ -1074,7 +1149,7 @@ impl<'a> Parser<'a> {
                         }
                         return Node::ImplicitIntersection {
                             automatic: false,
-                            child: Box::new(args[0].clone()),
+                            child: Child::new(args[0].clone()),
                         };
                     }
                     // We should do this *only* importing functions from xlsx: Spill Range Operator
@@ -1088,7 +1163,7 @@ impl<'a> Parser<'a> {
                             };
                         }
                         return Node::SpillRangeOperator {
-                            child: Box::new(args[0].clone()),
+                            child: Child::new(args[0].clone()),
                         };
                     }
                     // We should do this *only* importing functions from xlsx

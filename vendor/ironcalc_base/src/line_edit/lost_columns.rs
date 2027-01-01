@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 
+use crate::expressions::utils::decode_xlsx_escapes;
+
 use super::name_text::{
     bracketed, error_literal, is_in_word, is_of_another_workbook, quoted, word, LOST,
 };
@@ -46,6 +48,33 @@ impl LostColumns {
     /// column or table, `None` when none does. Brackets without a table name, as the formulas of a
     /// table can hold, read `own_table`.
     pub fn taken_out(&self, formula: &str, own_table: Option<&str>) -> Option<String> {
+        self.replaced(formula, own_table, &mut |_| LOST.to_string())
+    }
+
+    /// As [`LostColumns::taken_out`], with what `write` gives for the text of each reference. One
+    /// that names a sheet before the table is a `#REF!`.
+    pub fn replaced(
+        &self,
+        formula: &str,
+        own_table: Option<&str>,
+        write: &mut dyn FnMut(&str) -> String,
+    ) -> Option<String> {
+        self.rewritten(formula, own_table, &mut |reference, after_sheet| {
+            if after_sheet {
+                LOST.to_string()
+            } else {
+                write(reference)
+            }
+        })
+    }
+
+    // `write` is also told whether the formula names a sheet before the reference.
+    pub(super) fn rewritten(
+        &self,
+        formula: &str,
+        own_table: Option<&str>,
+        write: &mut dyn FnMut(&str, bool) -> String,
+    ) -> Option<String> {
         if self.is_empty() || self.gone.is_empty() && !formula.contains('[') {
             return None;
         }
@@ -91,7 +120,7 @@ impl LostColumns {
             };
             if is_lost {
                 left.push_str(&formula[copied..at]);
-                left.push_str(LOST);
+                left.push_str(&write(&formula[at..end], formula[..at].ends_with('!')));
                 copied = end;
             }
             in_other_book = match c {
@@ -116,7 +145,12 @@ impl LostColumns {
                 .tables
                 .iter()
                 .filter(|(lost_from, _)| *lost_from == table)
-                .any(|(_, lost)| columns_in(inside).iter().any(|name| lost.contains(name)))
+                .any(|(_, lost)| {
+                    columns_in(inside).iter().any(|name| {
+                        lost.contains(name)
+                            || lost.contains(&decode_xlsx_escapes(name).to_lowercase())
+                    })
+                })
     }
 }
 
@@ -149,7 +183,12 @@ fn columns_in(inside: &str) -> Vec<String> {
         }
     }
     if !nested && is_column {
-        columns.push(item.to_lowercase());
+        let column = item.to_lowercase();
+        // Or the column called `@Price`, as a file writes it.
+        if inside.starts_with('@') {
+            columns.push(format!("@{column}"));
+        }
+        columns.push(column);
     }
     columns
 }
@@ -185,6 +224,10 @@ mod tests {
                 "{before}"
             );
         }
+        let mut escaped = LostColumns::default();
+        escaped.insert("Sales", names(&["a\nb"]).iter(), &[]);
+        let taken_out = escaped.taken_out("Sales[a_x000a_b]+Sales[a\nb]+Sales[a b]", None);
+        assert_eq!(taken_out.as_deref(), Some("#REF!+#REF!+Sales[a b]"));
         for kept in [
             "Sales[Item]",
             "Sales[]",
@@ -243,7 +286,8 @@ mod tests {
         }
     }
 
-    // `'` tells a column whose name starts with `#` or `@` from the item or the row marker.
+    // `'` tells a column whose name starts with `#` from the item. One that starts with `@` needs
+    // none, as in a file.
     #[test]
     fn an_escaped_first_character_belongs_to_the_column_name() {
         let mut lost = LostColumns::default();
@@ -253,6 +297,7 @@ mod tests {
             "Sales['#Totals]",
             "Sales[[#All],['#Totals]]",
             "Sales['@x]",
+            "Sales[@x]",
             "Sales[@y]",
         ] {
             assert_eq!(
@@ -261,8 +306,23 @@ mod tests {
                 "{gone}"
             );
         }
-        for kept in ["Sales[#Totals]", "Sales[[#Totals],[Item]]", "Sales[@x]"] {
+        for kept in ["Sales[#Totals]", "Sales[[#Totals],[Item]]", "Sales[@z]"] {
             assert_eq!(lost.taken_out(kept, None), None, "{kept}");
         }
+    }
+
+    #[test]
+    fn each_reference_to_a_lost_table_is_written_apart() {
+        let mut lost = LostColumns::default();
+        lost.insert_table("Tax");
+        let written = |formula: &str| lost.replaced(formula, None, &mut |text| format!("<{text}>"));
+        for (formula, expected) in [
+            ("[@Item]*SUM(Tax[Q])", "[@Item]*SUM(<Tax[Q]>)"),
+            ("ROWS(tax)+Tax[[#All],[Q]]", "ROWS(<tax>)+<Tax[[#All],[Q]]>"),
+            ("Data!Tax[Q]+Tax[Q]", "Data!#REF!+<Tax[Q]>"),
+        ] {
+            assert_eq!(written(formula).as_deref(), Some(expected));
+        }
+        assert_eq!(written("[@Item]&\"Tax[Q]\"&[1]!Tax[Q]"), None);
     }
 }

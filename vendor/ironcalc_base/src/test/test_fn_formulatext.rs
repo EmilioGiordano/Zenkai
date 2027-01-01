@@ -20,28 +20,32 @@ fn multi_sheet_ref() {
     model._set("A1", "=FORMULATEXT(Sheet1!A1:Sheet2!A1)");
     model.evaluate();
 
-    assert_eq!(model._get_text("A1"), *"#ERROR!");
+    assert_eq!(model._get_text("A1"), *"#VALUE!");
 }
 
 #[test]
-fn implicit_intersection() {
+fn a_range_without_formulas() {
     let mut model = new_empty_model();
-    model._set("A1", "=FORMULATEXT(C1:C2)");
-    model._set("A2", "=FORMULATEXT(D1:E1)");
+    model._set("A1", "=FORMULATEXT(D1:E1)");
     model.evaluate();
 
-    assert_eq!(model._get_text("A1"), *"#N/IMPL!");
-    assert_eq!(model._get_text("A2"), *"#N/IMPL!");
+    assert_eq!(model._get_text("A1"), *"#N/A");
+    assert_eq!(model._get_text("B1"), *"#N/A");
 }
 
 #[test]
 fn implicit_intersection_operator() {
     let mut model = new_empty_model();
     model._set("A1", "=1 +  2");
+    model._set("A2", "=3");
     model._set("B1", "=FORMULATEXT(@A:A)");
+    model._set("B2", "=FORMULATEXT(@A:A)");
+    model._set("B9", "=FORMULATEXT(@A1:A2)");
     model.evaluate();
 
-    assert_eq!(model._get_text("B1"), *"#N/IMPL!");
+    assert_eq!(model._get_text("B1"), *"=1+2");
+    assert_eq!(model._get_text("B2"), *"=3");
+    assert_eq!(model._get_text("B9"), *"#VALUE!");
 }
 
 #[test]
@@ -50,7 +54,7 @@ fn non_reference() {
     model._set("A1", "=FORMULATEXT(42)");
     model.evaluate();
 
-    assert_eq!(model._get_text("A1"), *"#ERROR!");
+    assert_eq!(model._get_text("A1"), *"#VALUE!");
 }
 
 #[test]

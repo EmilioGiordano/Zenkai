@@ -254,6 +254,7 @@ impl Model<'_> {
         }
         self.dependencies = Some(dependencies);
         self.last_recalculation = Recalculation::Incremental;
+        self.cf_room.add_written(edited.count());
         Some(affected)
     }
 
@@ -328,12 +329,14 @@ impl Model<'_> {
         );
         self.lookup_indexes.start();
         self.range_totals.start();
+        self.ordered_ranges.start();
         for cell in dirty {
             self.evaluate_cell(reference(*cell));
         }
         self.criteria_ranges.finish();
         self.lookup_indexes.finish();
         self.range_totals.finish();
+        self.ordered_ranges.finish();
         // A formula that now spills writes into cells nothing was watching.
         if self.circular_hits != circular_hits || self.computes_array(dirty, affected.areas()) {
             return false;
@@ -517,7 +520,7 @@ impl Model<'_> {
     fn is_array(&self, sheet: u32, cell: &Cell) -> bool {
         match cell {
             Cell::ArrayFormula(array) => {
-                array.kind == ArrayKind::Cse || self.may_spill(sheet, cell)
+                array.kind != ArrayKind::Dynamic || self.may_spill(sheet, cell)
             }
             Cell::SpillCell(_) => true,
             _ => false,

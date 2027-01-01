@@ -137,7 +137,7 @@ fn palette(choice: ThemeChoice) -> Option<Palette> {
             sidebar: 0xF8_F9_FA,
             header: 0xFA_FA_FA,
             foreground: 0x5C_61_66,
-            muted_foreground: 0x6A_72_80,
+            muted_foreground: 0x64_6B_78,
             border: 0xEB_EE_F0,
             accent: 0xF2_97_18,
             accent_foreground: 0x4C_2A_0A,
@@ -382,7 +382,7 @@ pub(crate) fn apply(choice: ThemeChoice, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{DarkTheme, Swatch, ThemeChoice, lift, palette};
-    use crate::contrast::{quantised, ratio, readable};
+    use crate::contrast::{composite, quantised, ratio, readable};
     use gpui_kit::component::{ActiveTheme, ThemeColor};
     use gpui_kit::{Hsla, TestAppContext, rgb};
 
@@ -404,15 +404,48 @@ mod tests {
         });
     }
 
-    fn text_pairs(choice: ThemeChoice) -> [(Hsla, Hsla); 2] {
+    #[gpui_kit::test]
+    fn muted_text_reads_on_every_surface_it_is_drawn_on_in_every_theme(cx: &mut TestAppContext) {
+        let mut faint = Vec::new();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            for choice in ThemeChoice::ALL {
+                crate::theme::show(choice, cx);
+                let colors = &cx.theme().colors;
+                for (name, surface) in [
+                    ("sheet", colors.background),
+                    ("popover", colors.popover),
+                    ("heading", colors.table_head),
+                    ("status bar", colors.status_bar),
+                    ("side bar", colors.sidebar),
+                    ("highlighted row", colors.accent),
+                    ("row of the side bar", colors.sidebar_accent),
+                    (
+                        "row of the start page",
+                        composite(colors.list_hover, colors.background),
+                    ),
+                ] {
+                    let reading = ratio(quantised(colors.muted_foreground), surface);
+                    if reading < 4.5 {
+                        faint.push(format!("{choice:?} {name} {reading:.2}"));
+                    }
+                }
+            }
+        });
+        assert!(faint.is_empty(), "{faint:#?}");
+    }
+
+    fn text_pairs(choice: ThemeChoice) -> [(Hsla, Hsla); 3] {
         let hex = |value: u32| -> Hsla { rgb(value).into() };
         match palette(choice) {
             Some(p) => [
                 (hex(p.foreground), hex(p.background)),
                 (hex(p.muted_foreground), hex(p.header)),
+                (hex(p.muted_foreground), hex(p.panel)),
             ],
             None if choice == ThemeChoice::Dark(DarkTheme::HighContrast) => {
-                [(hex(0xFFFFFF), hex(0x000000)); 2]
+                [(hex(0xFFFFFF), hex(0x000000)); 3]
             }
             None => {
                 let colors = if choice.is_dark() {
@@ -423,6 +456,7 @@ mod tests {
                 [
                     (colors.foreground, colors.background),
                     (colors.muted_foreground, colors.table_head),
+                    (colors.muted_foreground, colors.popover),
                 ]
             }
         }

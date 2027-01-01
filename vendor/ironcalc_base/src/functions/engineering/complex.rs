@@ -246,7 +246,9 @@ impl<'a> Model<'a> {
             suffix: None,
             combine,
         };
+        let held = self.live_bytes;
         for (index, arg) in args.iter().enumerate() {
+            self.live_bytes = held;
             let taken = match self.evaluate_node_in_context(arg, cell) {
                 // Deliberate Excel quirk: IMSUM(7,) is 7 and IMSUM(,7) is #N/A.
                 CalcResult::EmptyArg if index > 0 => Ok(()),

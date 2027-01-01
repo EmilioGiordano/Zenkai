@@ -1,7 +1,8 @@
-use ironcalc::base::expressions::token::{Error, get_error_by_english_name};
+use ironcalc::base::expressions::token::Error;
 use ironcalc::base::types::{ArrayKind, Cell, FormulaValue, SpillValue, StoredKind};
+use ironcalc::import::{ErrorOf, stored_error};
 
-use super::{CellArray, Scanner, Slot};
+use super::{CellArray, InlineText, Scanner, Slot};
 use crate::text::decode_xlsx_escapes;
 
 // The codes earlier versions of Zenkai saved, which Excel refuses the file for.
@@ -27,7 +28,7 @@ pub(super) struct ValueCell<'a> {
     pub(super) metadata: Option<&'a str>,
     pub(super) style: i32,
     pub(super) anchor: Option<(i32, i32)>,
-    pub(super) inline: Option<String>,
+    pub(super) inline: Option<InlineText>,
     pub(super) place: Slot,
 }
 
@@ -38,7 +39,7 @@ impl Scanner<'_, '_> {
         value: Option<&str>,
         metadata: Option<&str>,
         cell_ref: &str,
-        inline: Option<String>,
+        inline: Option<InlineText>,
     ) -> FormulaValue {
         let origin = || format!("{}!{cell_ref}", self.sheet_name);
         match cell_type {
@@ -48,7 +49,7 @@ impl Scanner<'_, '_> {
             "n" => FormulaValue::Number(value.unwrap_or("0").parse::<f64>().unwrap_or(0.0)),
             "e" => FormulaValue::read_as_error(
                 StoredKind::Error,
-                get_error_by_english_name(error_name(value, metadata)).unwrap_or(Error::ERROR),
+                stored_error(value, metadata, ErrorOf::Formula, self.rich_errors),
                 origin(),
                 value,
                 metadata,
@@ -67,8 +68,10 @@ impl Scanner<'_, '_> {
                 value,
                 metadata,
             ),
-            "str" => FormulaValue::Text(decode_xlsx_escapes(value.unwrap_or(""))),
-            "inlineStr" => FormulaValue::Text(inline.unwrap_or_default()),
+            "str" => FormulaValue::Text(decode_xlsx_escapes(value.unwrap_or("")).into_owned()),
+            "inlineStr" => {
+                FormulaValue::Text(inline.map_or_else(String::new, |inline| inline.text))
+            }
             // A formula written without a cached value (openpyxl and other generators)
             // stays unevaluated until the open evaluates it, as in IronCalc's reader.
             "empty" => FormulaValue::Unevaluated,
@@ -101,11 +104,15 @@ impl Scanner<'_, '_> {
                 s,
             },
             ("e", anchor) => {
-                let ei =
-                    get_error_by_english_name(error_name(value, metadata)).unwrap_or(Error::ERROR);
+                let stored = |of| stored_error(value, metadata, of, self.rich_errors);
                 match anchor {
-                    Some(a) => Cell::new_spill_cell(s, a, SpillValue::Error(ei)),
-                    None => Cell::ErrorCell { ei, s },
+                    Some(a) => {
+                        Cell::new_spill_cell(s, a, SpillValue::Error(stored(ErrorOf::Formula)))
+                    }
+                    None => Cell::ErrorCell {
+                        ei: stored(ErrorOf::Cell),
+                        s,
+                    },
                 }
             }
             ("s", _) => Cell::SharedString {
@@ -114,7 +121,7 @@ impl Scanner<'_, '_> {
             },
             // IronCalc adds the text to the shared strings even when the cell is a spill.
             ("str", anchor) => {
-                let text = decode_xlsx_escapes(value.unwrap_or(""));
+                let text = decode_xlsx_escapes(value.unwrap_or("")).into_owned();
                 match anchor {
                     Some(a) => {
                         self.intern(text.clone());
@@ -127,7 +134,10 @@ impl Scanner<'_, '_> {
                 ei: Error::NIMPL,
                 s,
             },
-            ("inlineStr", _) => self.string_cell(inline.unwrap_or_default(), s, place),
+            ("inlineStr", _) => match inline {
+                Some(inline) => self.inline_cell(inline, s, place),
+                None => self.string_cell(String::new(), s, place),
+            },
             ("empty", _) => Cell::EmptyCell { s },
             _ => Cell::ErrorCell {
                 ei: Error::ERROR,
@@ -146,19 +156,12 @@ pub(super) fn formula_cell(f: i32, s: i32, array: CellArray, v: FormulaValue) ->
         CellArray::Cse(width, height) => {
             Cell::new_array_formula(f, s, (width, height), ArrayKind::Cse, v)
         }
+        CellArray::DataTable(table, size) => {
+            Cell::new_array_formula(f, s, size, ArrayKind::DataTable(table), v)
+        }
     }
 }
 
 pub(super) fn number(value: Option<&str>) -> f64 {
     value.unwrap_or("0").parse::<f64>().unwrap_or(0.0)
-}
-
-// Excel stores #SPILL! and #CALC! as #VALUE! plus value metadata, for older readers.
-pub(super) fn error_name<'v>(value: Option<&'v str>, metadata: Option<&str>) -> &'v str {
-    let name = value.unwrap_or("#ERROR!");
-    match (name, metadata) {
-        ("#VALUE!", Some("1")) => "#CALC!",
-        ("#VALUE!", Some("2")) => "#SPILL!",
-        _ => name,
-    }
 }

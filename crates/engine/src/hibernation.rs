@@ -26,7 +26,7 @@ use crate::workbook::{DroppedTables, LANGUAGE, Workbook, evaluated_user_model};
 // `find/replace.rs`). A dump past this is refused and the workbook stays in memory.
 pub const MAX_DUMP_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
-const MAGIC: [u8; 8] = *b"ZKHIB\0\0\x07";
+const MAGIC: [u8; 8] = *b"ZKHIB\0\0\x0f";
 const LENGTH_BYTES: usize = 8;
 const CHECKSUM_BYTES: usize = 4;
 const HEADER_BYTES: usize = MAGIC.len() + LENGTH_BYTES + CHECKSUM_BYTES;
@@ -309,17 +309,19 @@ mod tests {
     }
 
     #[test]
-    fn a_dump_of_the_layout_before_insertions_kept_their_formats_is_refused() {
+    fn a_dump_of_another_layout_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dump_in(dir.path(), b"some cells");
         let mut bytes = fs::read(&path).unwrap();
-        assert_eq!(bytes[MAGIC.len() - 1], 7);
-        bytes[MAGIC.len() - 1] = 6;
-        fs::write(&path, &bytes).unwrap();
-        assert!(matches!(
-            read_dump(&path, MAX_DUMP_BYTES),
-            Err(EngineError::BadDump(_))
-        ));
+        assert_eq!(bytes[MAGIC.len() - 1], 15);
+        for other in [7, 8, 11, 13, 14] {
+            bytes[MAGIC.len() - 1] = other;
+            fs::write(&path, &bytes).unwrap();
+            assert!(matches!(
+                read_dump(&path, MAX_DUMP_BYTES),
+                Err(EngineError::BadDump(_))
+            ));
+        }
     }
 
     #[test]

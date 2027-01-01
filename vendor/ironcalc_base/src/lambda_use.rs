@@ -1,7 +1,9 @@
 //! What the LAMBDA calls of a formula may use. One that calls itself too many times gives `#NUM!`,
 //! as in Excel, instead of running out of stack, of time or of memory.
 
-use std::{cell::Cell, mem::size_of, panic::resume_unwind, sync::Arc, thread};
+use std::{
+    cell::Cell, collections::HashSet, mem::size_of, panic::resume_unwind, sync::Arc, thread,
+};
 
 use crate::{
     calc_result::CalcResult,
@@ -14,6 +16,8 @@ use crate::{
         types::CellReferenceIndex,
     },
     model::Model,
+    reference_operand::ReadArgument,
+    stack_room::tell_stack_size,
 };
 
 /// What the LAMBDAs running at once in a formula may take, each one more than its parameters: 8,190
@@ -107,6 +111,8 @@ pub(crate) struct LambdaUse {
     // Of the formula being evaluated. A cell it reads has its own, so what a cell gives does not
     // depend on which formula evaluated it.
     formula: FormulaCalls,
+    // Their values are errors, which refuse the formula only where they are read.
+    refused_variables: HashSet<usize>,
     // The one made for LAMBDAs, while the evaluation runs on it.
     stack: Option<Stack>,
     stacks_in_use: usize,
@@ -129,6 +135,7 @@ impl Default for LambdaUse {
             stacks_in_use: 0,
             #[cfg(test)]
             stacks_made: 0,
+            refused_variables: HashSet::new(),
         }
     }
 }
@@ -273,7 +280,7 @@ fn bytes_of_array(rows: &[Vec<ArrayNode>]) -> usize {
         .sum()
 }
 
-impl Model<'_> {
+impl<'a> Model<'a> {
     /// Evaluates the formula of a cell or of a conditional format.
     #[inline]
     pub(crate) fn evaluate_formula_node(
@@ -282,13 +289,20 @@ impl Model<'_> {
         cell: CellReferenceIndex,
     ) -> CalcResult {
         let outer = std::mem::take(&mut self.lambda_use.formula);
+        let outer_bytes = std::mem::take(&mut self.live_bytes);
+        let outer_refused = std::mem::take(&mut self.is_array_refused);
         let first_lambda = self.last_lambda_id;
         let first_variable = self.last_variable_id;
-        let result = self.evaluate_node_in_context(node, cell);
+        let mut result = self.evaluate_node_in_context(node, cell);
+        if self.is_array_refused {
+            result = self.array_too_large(cell);
+        }
         self.forget_lambdas(first_lambda, None);
         // A node keeps an id in 32 bits, which the calls of many cells together could pass.
         self.last_variable_id = first_variable;
         let formula = std::mem::replace(&mut self.lambda_use.formula, outer);
+        self.live_bytes = outer_bytes;
+        self.is_array_refused = outer_refused;
         match formula.refusal {
             Some(reason) if formula.is_definition_refused => {
                 CalcResult::new_error(Error::NUM, cell, reason.to_string())
@@ -367,6 +381,7 @@ impl Model<'_> {
                     .name("lambda".to_string())
                     .stack_size(bytes)
                     .spawn_scoped(scope, move || {
+                        tell_stack_size(bytes);
                         let start = stack_position();
                         model.lambda_use.stack = Some(Stack { start, bytes });
                         run(model)
@@ -432,13 +447,18 @@ impl Model<'_> {
     }
 
     /// A LET copies its arguments, which counts inside a LAMBDA, where it is copied at each call.
-    pub(crate) fn evaluate_let(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+    pub(crate) fn evaluate_let(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
         if self.lambda_use.formula.running == 0 {
-            return self.fn_let(args, cell);
+            return self.let_reading(args, cell, read);
         }
         let copied_bytes = args.iter().map(bytes_of).sum::<usize>();
         self.lambda_use.formula.held_bytes += copied_bytes;
-        let result = self.fn_let(args, cell);
+        let result = self.let_reading(args, cell, read);
         self.lambda_use.formula.held_bytes -= copied_bytes;
         result
     }
@@ -464,7 +484,20 @@ impl Model<'_> {
         self.variable_stack.insert(id, value);
     }
 
+    pub(crate) fn set_refused_variable(&mut self, id: usize, error: CalcResult) {
+        self.lambda_use.refused_variables.insert(id);
+        self.set_variable(id, error);
+    }
+
+    pub(crate) fn variable(&mut self, id: usize) -> Option<CalcResult> {
+        if self.lambda_use.refused_variables.contains(&id) {
+            self.is_array_refused = true;
+        }
+        self.variable_stack.get(&id).cloned()
+    }
+
     pub(crate) fn remove_variable(&mut self, id: usize) {
+        self.lambda_use.refused_variables.remove(&id);
         if let Some(value) = self.variable_stack.remove(&id) {
             self.lambda_use.formula.held_bytes -= held_by(&value);
         }
@@ -472,6 +505,7 @@ impl Model<'_> {
 
     pub(crate) fn remove_every_variable(&mut self) {
         self.variable_stack.clear();
+        self.lambda_use.refused_variables.clear();
         self.lambda_use.formula.held_bytes = 0;
     }
 }

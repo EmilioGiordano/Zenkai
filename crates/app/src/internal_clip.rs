@@ -1,6 +1,7 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use zenkai_engine::{Copied, Engine, EngineError, Workbook};
+use zenkai_engine::{Copied, Engine, EngineError, Workbook, with_large_stack};
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId, WorkbookId};
 
 use crate::clipboard::{self, LeftCopy, TextFields};
@@ -44,6 +45,60 @@ pub struct CopyStamp {
     pub generation: u64,
 }
 
+// The last copy asked for, which may still be running in the background.
+#[derive(Default)]
+pub struct RunningCopy {
+    request: u64,
+    cancel: Arc<AtomicBool>,
+    // Until it ends.
+    reading: Option<Reading>,
+}
+
+struct Reading {
+    document: WorkbookId,
+    cut: bool,
+}
+
+impl RunningCopy {
+    // Its result will not land, so it ends early: an edit waits for the workbook it reads.
+    pub fn supersede(&mut self) {
+        self.request += 1;
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::default();
+        self.reading = None;
+    }
+
+    pub fn start(&mut self, document: WorkbookId, cut: bool) {
+        self.reading = Some(Reading { document, cut });
+    }
+
+    pub fn end(&mut self) {
+        self.reading = None;
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    pub fn reads(&self, document: WorkbookId) -> bool {
+        self.reading
+            .as_ref()
+            .is_some_and(|reading| reading.document == document)
+    }
+
+    pub fn is_cut(&self) -> bool {
+        self.reading.as_ref().is_some_and(|reading| reading.cut)
+    }
+
+    pub fn request(&self) -> u64 {
+        self.request
+    }
+
+    pub fn cancel(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
+    }
+}
+
 pub fn is_whole_line(range: Range) -> bool {
     let whole_rows = range.start.col == ColIdx::default() && range.end.col == ColIdx::LAST;
     let whole_cols = range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST;
@@ -62,30 +117,62 @@ pub enum CopyOutcome {
     CutNeedsOneArea,
 }
 
-fn text_fields(workbook: &Workbook, sheet: SheetId, blocks: &[ClipBlock]) -> TextFields {
-    let fields = blocks.iter().flat_map(|block| {
+fn text_fields(
+    workbook: &Workbook,
+    sheet: SheetId,
+    used: &CopyShape,
+    cancel: &AtomicBool,
+) -> Result<TextFields, EngineError> {
+    let mut fields = Vec::new();
+    for block in used.blocks() {
         let first = block.source.start;
-        block
-            .source
-            .positions()
-            .filter(|pos| workbook.holds_text(sheet, *pos))
-            .map(move |pos| {
-                (
+        for pos in block.source.positions() {
+            if pos.col == first.col && cancel.load(Ordering::Relaxed) {
+                return Err(EngineError::Cancelled);
+            }
+            if workbook.holds_text(sheet, pos) {
+                fields.push((
                     block.row_offset + pos.row.get() - first.row.get(),
                     block.col_offset + pos.col.get() - first.col.get(),
-                )
-            })
-    });
-    TextFields::new(fields.collect())
+                ));
+            }
+        }
+    }
+    Ok(TextFields::new(fields))
+}
+
+// `areas` is the number of rectangles the copy would take inside the used area.
+pub fn refused_for_areas(areas: u64, cut: bool) -> Option<CopyOutcome> {
+    // Moving several areas one after another can overwrite the source of a later one.
+    if cut && areas > 1 {
+        Some(CopyOutcome::CutNeedsOneArea)
+    } else if areas > MAX_COPY_BLOCKS {
+        Some(CopyOutcome::TooManyAreas)
+    } else {
+        None
+    }
 }
 
 impl InternalClip {
+    // Raising `cancel` ends it with `EngineError::Cancelled`.
     pub fn copy(
-        workbook: &mut Workbook,
+        workbook: &Workbook,
         sheet: SheetId,
         range: Range,
         shape: CopyShape,
         cut: bool,
+        cancel: &AtomicBool,
+    ) -> Result<CopyOutcome, EngineError> {
+        with_large_stack(|| Self::read(workbook, sheet, range, shape, cut, cancel))
+    }
+
+    fn read(
+        workbook: &Workbook,
+        sheet: SheetId,
+        range: Range,
+        shape: CopyShape,
+        cut: bool,
+        cancel: &AtomicBool,
     ) -> Result<CopyOutcome, EngineError> {
         // Past the used area there is nothing to read, so the first visible cell stands in:
         // a hidden cell must never be copied in its place.
@@ -101,19 +188,24 @@ impl InternalClip {
         if used.cell_count() > clipboard::MAX_COPY_CELLS {
             return Ok(CopyOutcome::TooLarge);
         }
-        // Moving several areas one after another can overwrite the source of a later one.
-        if cut && used.block_count() > 1 {
-            return Ok(CopyOutcome::CutNeedsOneArea);
+        // The blocks reach past the used area, so that the blank cells there are pasted too. A cut
+        // takes the one that holds cells.
+        let landing = shape.landing(range, &used);
+        let (areas, taken) = if cut {
+            (used.block_count(), 1)
+        } else {
+            (landing.block_count(), usize::MAX)
+        };
+        if let Some(refused) = refused_for_areas(areas, cut) {
+            return Ok(refused);
         }
-        if used.block_count() > MAX_COPY_BLOCKS {
-            return Ok(CopyOutcome::TooManyAreas);
-        }
-        let blocks = used
+        let blocks = landing
             .blocks()
             .into_iter()
+            .take(taken)
             .map(|block| {
                 Ok(ClipBlock {
-                    copied: workbook.copy(sheet, block.source)?,
+                    copied: workbook.copy_unless_cancelled(sheet, block.source, cancel)?,
                     source: block.source,
                     row_offset: block.row_offset,
                     col_offset: block.col_offset,
@@ -122,9 +214,9 @@ impl InternalClip {
             .collect::<Result<Vec<_>, EngineError>>()?;
         let text = match blocks.as_slice() {
             [only] => only.copied.text.clone(),
-            _ => clipboard::shown_text(workbook, sheet, &used),
+            _ => clipboard::shown_text(workbook, sheet, &used, cancel)?,
         };
-        let texts = Arc::new(text_fields(workbook, sheet, &blocks));
+        let texts = Arc::new(text_fields(workbook, sheet, &used, cancel)?);
         let cells = if is_whole_line(range) {
             used
         } else {
@@ -149,14 +241,27 @@ impl InternalClip {
         }
     }
 
+    // The rows and columns a paste takes up. Whole lines that leave hidden cells out are no longer
+    // as long as the sheet: they end where their values do.
+    pub fn pasted_extent(&self) -> (u32, u16) {
+        let (mut rows, mut cols) = (self.shape.row_count(), self.shape.col_count());
+        if self.range.rows() == MAX_ROWS && rows < MAX_ROWS {
+            rows = self.cells.row_count();
+        }
+        if self.range.cols() == MAX_COLS && cols < MAX_COLS {
+            cols = self.cells.col_count();
+        }
+        (rows, cols)
+    }
+
     // Blocks past the sheet edge would clamp onto the same cells. A single block keeps
     // the engine's own handling of the edge. Whole lines are as long as the sheet, as Excel
-    // pastes them only from row 1 or column A.
+    // pastes them only from row 1 or column A; without their hidden cells they paste anywhere.
     pub fn runs_past_the_edge_at(&self, origin: CellPos) -> bool {
+        let (rows, cols) = self.pasted_extent();
         let whole_lines_off_the_edge = is_whole_line(self.range)
-            && (origin.row.get() + self.shape.row_count() > MAX_ROWS
-                || u32::from(origin.col.get()) + u32::from(self.shape.col_count())
-                    > u32::from(MAX_COLS));
+            && (origin.row.get() + rows > MAX_ROWS
+                || u32::from(origin.col.get()) + u32::from(cols) > u32::from(MAX_COLS));
         whole_lines_off_the_edge
             || self.blocks.len() > 1
                 && self.blocks.iter().any(|block| {
@@ -168,7 +273,7 @@ impl InternalClip {
                 })
     }
 
-    // Returns the areas it wrote, which leave out the copied cells past the used area.
+    // Returns the areas it wrote.
     pub fn paste(
         &self,
         workbook: &mut Workbook,
@@ -225,7 +330,7 @@ mod tests {
     }
 
     fn copy_visible(
-        book: &mut Workbook,
+        book: &Workbook,
         selection: &str,
         hidden_rows: &[u32],
         cut: bool,
@@ -233,7 +338,7 @@ mod tests {
         let selection = range(selection);
         let layout = layout_hiding(hidden_rows, &[]);
         let shape = CopyShape::of(selection, CopyScope::VisibleOnly, &layout);
-        InternalClip::copy(book, SHEET, selection, shape, cut).unwrap()
+        InternalClip::copy(book, SHEET, selection, shape, cut, &AtomicBool::new(false)).unwrap()
     }
 
     fn copied(outcome: CopyOutcome) -> InternalClip {
@@ -279,7 +384,7 @@ mod tests {
     #[test]
     fn rows_three_to_five_hidden_paste_as_seven_contiguous_rows_with_shifted_formulas() {
         let mut book = ten_rows_with_formulas();
-        let clip = copied(copy_visible(&mut book, "A1:B10", &[2, 3, 4], false));
+        let clip = copied(copy_visible(&book, "A1:B10", &[2, 3, 4], false));
         assert_eq!(clip.shape.row_count(), 7);
         assert_eq!(clip.text, "1\t2\n2\t4\n6\t12\n7\t14\n8\t16\n9\t18\n10\t20");
         clip.paste(&mut book, SHEET, cell("D1")).unwrap();
@@ -298,13 +403,13 @@ mod tests {
 
     #[test]
     fn a_marked_cut_with_several_areas_is_refused_and_one_area_cuts() {
-        let mut book = ten_rows_with_formulas();
+        let book = ten_rows_with_formulas();
         assert!(matches!(
-            copy_visible(&mut book, "A1:B10", &[2, 3, 4], true),
+            copy_visible(&book, "A1:B10", &[2, 3, 4], true),
             CopyOutcome::CutNeedsOneArea
         ));
         assert!(matches!(
-            copy_visible(&mut book, "A1:B10", &[], true),
+            copy_visible(&book, "A1:B10", &[], true),
             CopyOutcome::Copied(clip) if clip.cut
         ));
     }
@@ -315,7 +420,7 @@ mod tests {
         let rows: Vec<Vec<String>> = (1..=5).map(|_| vec!["secret".to_string()]).collect();
         book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
         let hidden: Vec<u32> = (0..8).collect();
-        let clip = copied(copy_visible(&mut book, "A1:A10", &hidden, false));
+        let clip = copied(copy_visible(&book, "A1:A10", &hidden, false));
         assert!(!clip.text.contains("secret"));
         clip.paste(&mut book, SHEET, cell("C1")).unwrap();
         assert_eq!(book.input(SHEET, cell("C1")), "");
@@ -323,10 +428,10 @@ mod tests {
 
     #[test]
     fn a_selection_with_nothing_visible_has_no_cells() {
-        let mut book = ten_rows_with_formulas();
+        let book = ten_rows_with_formulas();
         let hidden: Vec<u32> = (0..10).collect();
         assert!(matches!(
-            copy_visible(&mut book, "A1:B10", &hidden, false),
+            copy_visible(&book, "A1:B10", &hidden, false),
             CopyOutcome::NoCells
         ));
     }
@@ -342,15 +447,36 @@ mod tests {
         let shape = CopyShape::of(selection, CopyScope::VisibleOnly, &layout);
         assert_eq!(shape.block_count(), 1_500 * 25);
         assert!(matches!(
-            InternalClip::copy(&mut book, SHEET, selection, shape, false).unwrap(),
+            InternalClip::copy(
+                &book,
+                SHEET,
+                selection,
+                shape,
+                false,
+                &AtomicBool::new(false)
+            )
+            .unwrap(),
             CopyOutcome::TooManyAreas
         ));
     }
 
     #[test]
+    fn a_cancelled_copy_of_one_or_several_areas_gives_nothing() {
+        let book = ten_rows_with_formulas();
+        let selection = range("A1:B10");
+        for hidden in [&[][..], &[2, 3, 4]] {
+            let layout = layout_hiding(hidden, &[]);
+            let shape = CopyShape::of(selection, CopyScope::VisibleOnly, &layout);
+            let cancel = AtomicBool::new(true);
+            let outcome = InternalClip::copy(&book, SHEET, selection, shape, false, &cancel);
+            assert!(matches!(outcome, Err(EngineError::Cancelled)));
+        }
+    }
+
+    #[test]
     fn a_paste_of_several_areas_that_reaches_past_the_last_row_is_flagged() {
-        let mut book = ten_rows_with_formulas();
-        let clip = copied(copy_visible(&mut book, "A1:B10", &[2, 3, 4], false));
+        let book = ten_rows_with_formulas();
+        let clip = copied(copy_visible(&book, "A1:B10", &[2, 3, 4], false));
         assert!(!clip.runs_past_the_edge_at(cell("D1")));
         let last_fit = CellPos::new(RowIdx::clamped(i64::from(MAX_ROWS) - 7), cell("D1").col);
         assert!(!clip.runs_past_the_edge_at(last_fit));
@@ -362,5 +488,33 @@ mod tests {
             cell("D1").row,
             ColIdx::clamped(i64::from(MAX_COLS) - 1)
         )));
+    }
+
+    #[test]
+    fn whole_columns_without_their_hidden_rows_reach_as_far_as_their_values() {
+        let book = ten_rows_with_formulas();
+        let columns = "A1:B1048576";
+        let whole = copied(copy_visible(&book, columns, &[], false));
+        assert!(!whole.runs_past_the_edge_at(cell("D1")));
+        assert!(whole.runs_past_the_edge_at(cell("D2")));
+        for hidden in [vec![2, 3, 4], vec![7, 8, 9]] {
+            let clip = copied(copy_visible(&book, columns, &hidden, false));
+            assert!(!clip.runs_past_the_edge_at(cell("D9")), "{hidden:?}");
+            assert!(!clip.runs_past_the_edge_at(cell("D1048570")), "{hidden:?}");
+            assert!(clip.runs_past_the_edge_at(cell("D1048571")), "{hidden:?}");
+            assert!(clip.runs_past_the_edge_at(cell("XFD1")), "{hidden:?}");
+        }
+    }
+
+    #[test]
+    fn whole_rows_without_their_hidden_columns_reach_as_far_as_their_values() {
+        let book = ten_rows_with_formulas();
+        let rows = range("A1:XFD2");
+        let shape = CopyShape::of(rows, CopyScope::VisibleOnly, &layout_hiding(&[], &[0]));
+        let never = AtomicBool::new(false);
+        let clip = copied(InternalClip::copy(&book, SHEET, rows, shape, false, &never).unwrap());
+        assert!(!clip.runs_past_the_edge_at(cell("C20")));
+        assert!(!clip.runs_past_the_edge_at(cell("XFD20")));
+        assert!(clip.runs_past_the_edge_at(cell("C1048576")));
     }
 }

@@ -2,15 +2,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use zenkai_i18n::t;
 
 use zenkai_agent::protected_view::FileOrigin;
 use zenkai_engine::{
     Engine, EngineError, FormatEdits, Kept, SaveSnapshot, SaveTarget, Separators, Stamp,
-    Unsupported, Workbook,
+    Unsupported, Workbook, with_large_stack,
 };
-use zenkai_grid::{GridCell, ViewState};
+use zenkai_grid::{GridCell, Layout, ViewState};
 use zenkai_types::{
     CellPos, CellStyle, Contents, HAlign, LoggedChange, Range, SheetId, SheetInfo, SheetZoom,
     WorkbookId,
@@ -22,6 +22,8 @@ use crate::entry::{FileSeen, display_name};
 use crate::files;
 use crate::find::FindBar;
 use crate::pending_save::{AfterJob, JobEnd, PendingSave};
+use crate::sheet_layouts::SheetLayouts;
+use crate::sheet_place::{SheetPlace, SheetToShow};
 use crate::sheet_tabs::{self, StripTab, UnhideOrigin};
 use crate::sheet_zooms::{SheetZooms, WaitingZooms};
 use crate::spaces::SpaceId;
@@ -45,6 +47,31 @@ pub enum FileJob {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReadOnlyRefusal;
+
+// What a save writes and the workbook may not have yet: the zooms and the sheet on screen.
+pub struct ChosenInWindow {
+    zooms: WaitingZooms,
+    sheet: SheetPlace,
+}
+
+impl ChosenInWindow {
+    // For a job in the background: it waits for whoever is reading the workbook.
+    pub fn settle(&self, shared: &RwLock<Workbook>) {
+        self.zooms.settle(shared);
+        // An edit that ran first may have deleted the sheet, which leaves nothing to select.
+        let missed = |workbook: &Workbook| {
+            let sheet = self.sheet.now(workbook).ok()?;
+            (sheet != workbook.selected_sheet()).then_some(sheet)
+        };
+        if missed(&read_shared(shared)).is_none() {
+            return;
+        }
+        let mut workbook = shared.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(sheet) = missed(&workbook) {
+            workbook.select_sheet(sheet);
+        }
+    }
+}
 
 // What queueing a user edit changes about a document, taken before it so an edit that ends up
 // changing nothing can put it back.
@@ -78,7 +105,14 @@ pub struct Document {
     untitled: u32,
     workbook: SharedWorkbook,
     stale: Arc<StaleSlot>,
+    layouts: SheetLayouts,
+    // Not to be read until they have followed the running batch.
+    layouts_before_batch: SheetLayouts,
     batch_running: bool,
+    // The document before the first user edit still queued, and before those of the last batch
+    // with the edit count they left.
+    before_queued: Option<EditMark>,
+    before_batch: Option<(EditMark, u64)>,
     sheets_stale: bool,
     steps_left: StepsLeft,
     file_job: FileJob,
@@ -106,10 +140,16 @@ pub struct Document {
     // What the document's file holds that this workbook may not, for the open notice and a
     // restored session.
     pub unsupported: Vec<Unsupported>,
-    // Restored from a recovery copy, which may lack content the file holds: no snapshot of
-    // the copy can tell what saving over the file drops.
-    pub restored: bool,
+    // Restored from a recovery copy: what that copy lacks of the file, as no snapshot of the
+    // copy can tell it.
+    pub restored: Option<Vec<Unsupported>>,
+    pub copy_lacks: Option<CopyLacks>,
     pub read_only: bool,
+    // Its warnings about `unsupported` and `read_only` were shown, so they are no news when it
+    // comes back from rest.
+    pub announced: bool,
+    // The user knows that some of its conditional formatting is not shown.
+    pub rules_left_out_told: bool,
     // Set for every document whose path is a delimited text file: Save writes that file as a
     // CSV, never the workbook as xlsx.
     pub csv: Option<CsvBinding>,
@@ -122,10 +162,7 @@ pub struct Document {
     autosaved_at: Option<u64>,
     // A zoom is no edit, so the count above does not tell that the copy misses one.
     recovery_misses_zoom: bool,
-    // The sheet to show when the edit that makes or moves it has run, apart while that edit
-    // waits for a running batch, whose end would find no such sheet yet.
-    sheet_after_queued: Option<SheetId>,
-    sheet_after_batch: Option<SheetId>,
+    sheet_to_show: SheetToShow,
     pub view: ViewState,
     pub find: Option<FindBar>,
     pub review: Review,
@@ -138,6 +175,9 @@ pub struct Document {
     recovery_stale_since: Option<Instant>,
     // Whether a recovery copy of this session exists on disk for the session file to point at.
     recovery_on_disk: bool,
+    // The file that copy was made against, once a save replaced the file and left the copy. Next
+    // to the new file's stamp, its older cells would go over the file without a question.
+    file_before_save: Option<FileSeen>,
     // Set by an edit; the running autosave drops its write and leaves the old copy in place.
     autosave_cancel: Arc<AtomicBool>,
     // The edit count a hibernation failed at, so the same work is not dumped again and again.
@@ -171,6 +211,28 @@ pub fn unknown_functions_notice(names: &[String]) -> Option<String> {
     Some(t!("notice.unknown_functions", names = list))
 }
 
+pub fn unparsed_formulas_notice(count: usize) -> Option<String> {
+    (count > 0).then(|| t!("notice.unparsed_formulas", count = count))
+}
+
+pub fn data_tables_notice(count: usize) -> Option<String> {
+    (count > 0).then(|| t!("notice.data_tables", count = count))
+}
+
+// What a recovery copy lacks of the document's file. It counts only for the copy `written` at
+// that time: a crash can leave a newer one than the session knows of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopyLacks {
+    pub kinds: Vec<Unsupported>,
+    pub written: SystemTime,
+}
+
+fn add_kinds(kinds: &mut Vec<Unsupported>, more: &[Unsupported]) {
+    kinds.extend(more);
+    kinds.sort();
+    kinds.dedup();
+}
+
 fn unsupported_label(unsupported: Unsupported) -> &'static str {
     match unsupported {
         Unsupported::Charts => t!("unsupported.charts"),
@@ -202,6 +264,10 @@ fn unsupported_label(unsupported: Unsupported) -> &'static str {
         Unsupported::ErrorValues => t!("unsupported.error_values"),
         Unsupported::UnknownExtensions => t!("unsupported.unknown_extensions"),
         Unsupported::ExcessConditionalFormats => t!("unsupported.excess_conditional_formats"),
+        Unsupported::FormControls => t!("unsupported.form_controls"),
+        Unsupported::EmbeddedObjects => t!("unsupported.embedded_objects"),
+        Unsupported::OtherSheetContent => t!("unsupported.other_sheet_content"),
+        Unsupported::DialogSheets => t!("unsupported.dialog_sheets"),
     }
 }
 
@@ -247,7 +313,11 @@ impl Document {
             untitled,
             workbook: Arc::new(RwLock::new(workbook)),
             stale: Arc::default(),
+            layouts: SheetLayouts::default(),
+            layouts_before_batch: SheetLayouts::default(),
             batch_running: false,
+            before_queued: None,
+            before_batch: None,
             sheets_stale: false,
             steps_left,
             file_job: FileJob::Idle,
@@ -267,8 +337,11 @@ impl Document {
             left_hidden: None,
             sheets_version: 0,
             unsupported,
-            restored: false,
+            restored: None,
+            copy_lacks: None,
             read_only: false,
+            announced: false,
+            rules_left_out_told: false,
             csv,
             origin: FileOrigin::Local,
             pending: Vec::new(),
@@ -276,8 +349,7 @@ impl Document {
             edit_count: 0,
             autosaved_at: None,
             recovery_misses_zoom: false,
-            sheet_after_queued: None,
-            sheet_after_batch: None,
+            sheet_to_show: SheetToShow::default(),
             view: ViewState::default(),
             find: None,
             review: Review::default(),
@@ -287,6 +359,7 @@ impl Document {
             autosave_attempted: Instant::now(),
             recovery_stale_since: None,
             recovery_on_disk: false,
+            file_before_save: None,
             autosave_cancel: Arc::new(AtomicBool::new(false)),
             hibernation_failed_at: None,
             file_guard: None,
@@ -307,14 +380,27 @@ impl Document {
 
     // The UI thread never waits: `None` means a recalculation holds the write lock.
     pub fn workbook(&self) -> Option<RwLockReadGuard<'_, Workbook>> {
-        match self.workbook.try_read() {
-            Ok(guard) => Some(guard),
-            Err(TryLockError::WouldBlock) => None,
-            Err(TryLockError::Poisoned(poisoned)) => {
-                tracing::error!("workbook lock poisoned by a failed job; reading it anyway");
-                Some(poisoned.into_inner())
-            }
+        read_if_free(&self.workbook)
+    }
+
+    // The layout of the sheet on screen. A running batch may have changed the sizes already,
+    // so what is built during one is not kept.
+    pub fn layout(&mut self) -> Option<Arc<Layout>> {
+        let workbook = read_if_free(&self.workbook)?;
+        if self.batch_running {
+            return Some(Arc::new(Layout::from_sizes(&workbook.sizes(self.sheet))));
         }
+        Some(self.layouts.get_or_build(&workbook, self.sheet))
+    }
+
+    // For the batch just taken: whoever runs it makes them follow it and gives them back once
+    // it has finished. If they never come back, the layouts are built again.
+    pub fn take_layouts_before_batch(&mut self) -> SheetLayouts {
+        std::mem::take(&mut self.layouts_before_batch)
+    }
+
+    pub fn keep_layouts(&mut self, followed: SheetLayouts) {
+        self.layouts = followed;
     }
 
     // Called when a batch of edits ends. `None` when there was nothing to review.
@@ -327,17 +413,8 @@ impl Document {
         Some(self.review.take_followed(followed))
     }
 
-    // For the edit just queued, which may have started already.
-    pub fn show_sheet_after_edit(&mut self, sheet: SheetId) {
-        if self.has_queued_edits() {
-            self.sheet_after_queued = Some(sheet);
-        } else {
-            self.sheet_after_batch = Some(sheet);
-        }
-    }
-
-    pub fn take_sheet_after_batch(&mut self) -> Option<SheetId> {
-        self.sheet_after_batch.take()
+    pub fn sheet_to_show(&self) -> SheetToShow {
+        self.sheet_to_show.clone()
     }
 
     pub fn has_queued_edits(&self) -> bool {
@@ -362,6 +439,8 @@ impl Document {
         if self.read_only {
             return Err(ReadOnlyRefusal);
         }
+        let before = self.edit_mark();
+        self.before_queued.get_or_insert(before);
         self.queue(edit);
         self.dirty = true;
         Ok(())
@@ -397,6 +476,19 @@ impl Document {
         true
     }
 
+    // For a batch that wrote nothing because every edit in it was refused. An edit queued since
+    // keeps the document as it is.
+    pub fn forget_refused_batch(&mut self) -> bool {
+        let Some((before, left)) = self.before_batch.take() else {
+            return false;
+        };
+        if self.edit_count != left {
+            return false;
+        }
+        self.restore(before);
+        true
+    }
+
     // For an edit and the edit that took it back. A recovery copy written in between, or a
     // file job still running, holds the first edit's content, so the document stays marked as
     // edited.
@@ -422,6 +514,12 @@ impl Document {
     #[cfg(test)]
     pub fn queue_in_test(&mut self, edit: Edit) {
         self.queue(edit);
+    }
+
+    // As if the user had paused, which is what an autosave waits for.
+    #[cfg(test)]
+    pub fn pause_editing_in_test(&mut self) {
+        self.last_edited = None;
     }
 
     fn queue(&mut self, edit: Edit) {
@@ -516,8 +614,23 @@ impl Document {
             return None;
         }
         self.batch_running = true;
-        self.sheet_after_batch = self.sheet_after_queued.take();
+        self.layouts_before_batch = std::mem::take(&mut self.layouts);
         let mut edits = std::mem::take(&mut self.pending);
+        self.before_batch = self
+            .before_queued
+            .take()
+            .map(|before| (before, self.edit_count));
+        let waiting = self.zooms.waiting().clone();
+        if !waiting.is_empty() {
+            // Before the edits, as one of them can copy or delete the sheet of a zoom.
+            edits.insert(
+                0,
+                Box::new(move |workbook| {
+                    waiting.give_to(workbook);
+                    Ok(())
+                }),
+            );
+        }
         if let Some(review) = self.review.follow_up() {
             let left = Arc::clone(&self.review_followed);
             edits.push(Box::new(move |workbook| {
@@ -562,6 +675,20 @@ impl Document {
         self.autosaved_at = edits;
         self.recovery_misses_zoom = false;
         self.recovery_on_disk = edits.is_some();
+        self.file_before_save = None;
+    }
+
+    // Before the guard of a file just saved is taken, by a save that leaves the copy in place. A
+    // copy that holds all that was written goes with the new file.
+    pub fn keep_recovery_copy_through_save(&mut self, edits_written: u64) {
+        if self.recovery_on_disk && self.autosaved_at != Some(edits_written) {
+            let replaced = self.file_guard.unwrap_or_else(FileSeen::unknown);
+            self.file_before_save.get_or_insert(replaced);
+        }
+    }
+
+    pub fn file_before_save(&self) -> Option<FileSeen> {
+        self.file_before_save
     }
 
     // A save writes everything the copy held, so the copy is obsolete; edits made during the
@@ -600,6 +727,7 @@ impl Document {
 
     pub fn mark_recovery_adopted(&mut self) {
         self.recovery_on_disk = true;
+        self.file_before_save = None;
     }
 
     pub fn is_pristine(&self) -> bool {
@@ -628,22 +756,21 @@ impl Document {
                 .is_some_and(|left| if redo { !left.redo } else { !left.undo })
     }
 
-    // A copy that lacks some of the file's content keeps it listed, so a restored session
-    // still warns before saving over the file. Returns whether the list grew.
-    pub fn recovery_lacks(&mut self, lacks: &[Unsupported]) -> bool {
-        let before = self.unsupported.len();
-        for kind in lacks {
-            if !self.unsupported.contains(kind) {
-                self.unsupported.push(*kind);
-            }
-        }
-        self.unsupported.sort();
-        self.unsupported.len() != before
+    // A restored session warns about what the copy lacks before saving over the file. Returns
+    // whether the session has to hear of the copy.
+    pub fn recovery_lacks(&mut self, lacks: &[Unsupported], written: Option<SystemTime>) -> bool {
+        add_kinds(&mut self.unsupported, lacks);
+        // The snapshot only knows what was lost since the copy this document came from.
+        let mut kinds = self.restored.clone().unwrap_or_default();
+        add_kinds(&mut kinds, lacks);
+        self.copy_lacks = written.map(|written| CopyLacks { kinds, written });
+        !self.unsupported.is_empty()
     }
 
     pub fn saved_over_file(&mut self, kept: Vec<Unsupported>) {
         self.unsupported = kept;
-        self.restored = false;
+        self.restored = None;
+        self.copy_lacks = None;
         self.file_guard = None;
     }
 
@@ -657,7 +784,11 @@ impl Document {
 
     // Before a save is tried: the engine answers for every other case once it has run.
     pub fn may_lose_unseen_content(&self) -> bool {
-        self.restored && !self.unsupported.is_empty()
+        !self.unseen_losses().is_empty()
+    }
+
+    pub fn unseen_losses(&self) -> &[Unsupported] {
+        self.restored.as_deref().unwrap_or_default()
     }
 
     pub fn is_macro_enabled(&self) -> bool {
@@ -792,8 +923,15 @@ impl Document {
         }
     }
 
-    // What a save writes as the active tab is the sheet the user is on; best effort, as a
-    // busy workbook is written next time.
+    pub fn show_selected_sheet(&mut self) {
+        let selected = self.workbook().map(|workbook| workbook.selected_sheet());
+        if let Some(sheet) = selected.filter(|sheet| self.is_shown(*sheet)) {
+            self.sheet = sheet;
+        }
+    }
+
+    // What a save writes as the active tab is the sheet the user is on. A busy workbook misses
+    // it until the save itself, which settles what `chosen_in_window` gives.
     pub fn select_in_engine(&self) {
         if let Some(mut workbook) = self.workbook_mut() {
             workbook.select_sheet(self.sheet);
@@ -818,8 +956,11 @@ impl Document {
     }
 
     // For a job that writes the workbook, which may start while another one is reading it.
-    pub fn waiting_zooms(&self) -> WaitingZooms {
-        self.zooms.waiting().clone()
+    pub fn chosen_in_window(&self) -> ChosenInWindow {
+        ChosenInWindow {
+            zooms: self.zooms.waiting().clone(),
+            sheet: self.place_of(self.sheet),
+        }
     }
 
     fn settle_zooms(&self) {
@@ -869,7 +1010,21 @@ impl Document {
     }
 
     pub fn shown_sheet_key(&self) -> Option<u32> {
-        *self.sheet_keys.get(self.sheet.0 as usize)?
+        self.sheet_key(self.sheet)
+    }
+
+    fn sheet_key(&self, sheet: SheetId) -> Option<u32> {
+        *self.sheet_keys.get(sheet.0 as usize)?
+    }
+
+    // For an edit of `sheet`, which can run after others that change the places.
+    pub fn place_of(&self, sheet: SheetId) -> SheetPlace {
+        SheetPlace::new(sheet, self.sheet_key(sheet))
+    }
+
+    // None when that sheet is gone.
+    pub fn sheet_at(&self, place: SheetPlace) -> Option<SheetId> {
+        place.among(&self.sheets, |sheet| self.sheet_key(sheet))
     }
 
     // False when the sheet of that key is gone or hidden, and then the sheet shown is as it was.
@@ -901,7 +1056,13 @@ impl Document {
     pub fn cells(&self, ranges: &[Range], formulas: bool) -> Option<HashMap<CellPos, GridCell>> {
         let workbook = self.workbook()?;
         let mut unread = None;
-        let mut cells = read_cells_noting(&workbook, self.sheet, ranges, formulas, &mut unread);
+        let (book, sheet): (&Workbook, _) = (&workbook, self.sheet);
+        let mut cells = if formulas {
+            let noted = &mut unread;
+            with_large_stack(move || read_cells_noting(book, sheet, ranges, formulas, noted))
+        } else {
+            read_cells_noting(book, sheet, ranges, formulas, &mut unread)
+        };
         add_formatted_blanks(&workbook, self.sheet, ranges, &mut cells, &mut unread);
         note_unread_styles(self.sheet, unread);
         Some(cells)
@@ -1077,6 +1238,17 @@ pub fn contents_of(
         .contents(sheet)
         .inspect_err(|error| tracing::error!(%error, "could not read the sheet contents"))
         .ok()
+}
+
+fn read_if_free(shared: &RwLock<Workbook>) -> Option<RwLockReadGuard<'_, Workbook>> {
+    match shared.try_read() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::WouldBlock) => None,
+        Err(TryLockError::Poisoned(poisoned)) => {
+            tracing::error!("workbook lock poisoned by a failed job; reading it anyway");
+            Some(poisoned.into_inner())
+        }
+    }
 }
 
 pub fn read_shared(shared: &RwLock<Workbook>) -> RwLockReadGuard<'_, Workbook> {
@@ -1336,6 +1508,49 @@ pub fn write_document_copy(
     )
 }
 
+// What a save of another kind of file at `target` would drop, and what the workbook has `unseen`
+// of its own file.
+pub fn losses_of_copy(
+    shared: &RwLock<Workbook>,
+    target: &Path,
+    unseen: Vec<Unsupported>,
+) -> Result<Vec<Unsupported>, EngineError> {
+    let snapshot = read_shared(shared).save_snapshot(target, SaveTarget::Document)?;
+    let mut lost = unseen;
+    add_kinds(&mut lost, snapshot.dropped());
+    Ok(lost)
+}
+
+// What every edit that writes something changes: it leaves an undo step or logs a change.
+#[derive(PartialEq, Eq)]
+pub struct EditTrace {
+    undo_depth: usize,
+    changes: FormatEdits,
+}
+
+impl EditTrace {
+    pub fn of(workbook: &Workbook) -> EditTrace {
+        EditTrace {
+            undo_depth: workbook.undo_depth(),
+            changes: workbook.format_edits(),
+        }
+    }
+
+    // `errors` are those of a batch of `count` edits run since.
+    pub fn nothing_written(
+        &self,
+        workbook: &Workbook,
+        count: usize,
+        errors: &[EngineError],
+    ) -> bool {
+        // An engine that stopped halfway answers with this error, and can have written with no trace.
+        let stopped = errors
+            .iter()
+            .any(|error| matches!(error, EngineError::InvalidFile(_)));
+        !stopped && errors.len() == count && *self == EditTrace::of(workbook)
+    }
+}
+
 // The engine recalculates in place and cannot yield, so the write lock is held for the whole
 // batch. The grid's reads meanwhile come from a copy of its surroundings taken just before.
 pub fn run_batch_serving(
@@ -1385,6 +1600,40 @@ pub fn run_batch_serving(
 mod tests {
     use super::*;
     use zenkai_engine::HighlightRule;
+    use zenkai_types::RowIdx;
+
+    #[test]
+    fn a_layout_is_never_kept_across_a_batch_it_did_not_follow() {
+        let workbook = Workbook::new_empty().unwrap();
+        let mut document = Document::new(WorkbookId(0), SpaceId(0), 1, workbook, None, Vec::new());
+        let first_row = |document: &mut Document| {
+            let layout = document.layout().unwrap();
+            layout.row_height(RowIdx::default())
+        };
+        let resize = |document: &mut Document, pixels: f32| {
+            document.queue_in_test(Box::new(move |book| {
+                book.set_row_height(SheetId(0), RowIdx::default(), pixels)
+            }));
+        };
+        first_row(&mut document);
+
+        resize(&mut document, 50.0);
+        let (shared, edits) = document.take_batch().unwrap();
+        first_row(&mut document);
+        assert!(run_batch_serving(&shared, edits, None).is_empty());
+        assert_eq!(first_row(&mut document), 50.0);
+        assert!(document.finish_batch(document.generation()));
+        assert_eq!(first_row(&mut document), 50.0);
+
+        resize(&mut document, 70.0);
+        let (shared, edits) = document.take_batch().unwrap();
+        let mut layouts = document.take_layouts_before_batch();
+        assert!(run_batch_serving(&shared, edits, None).is_empty());
+        layouts.follow(&read_shared(&shared));
+        assert!(document.finish_batch(document.generation()));
+        document.keep_layouts(layouts);
+        assert_eq!(first_row(&mut document), 70.0);
+    }
 
     #[test]
     fn formula_view_shows_formulas_and_keeps_values() {
@@ -1695,6 +1944,49 @@ mod tests {
         drop(guard);
         document.sync_sheets();
         assert!(!document.sheets_stale());
+    }
+
+    // Chooses 70 % for the first of two sheets while a job reads the workbook, then runs `edit`.
+    fn edited_after_a_zoom_that_waits(edit: Edit) -> Document {
+        use zenkai_engine::Engine;
+        let mut book = Workbook::new_empty().unwrap();
+        book.add_sheet().unwrap();
+        let mut document = Document::new(WorkbookId(0), SpaceId(0), 1, book, None, Vec::new());
+        let reader = document.begin_read().unwrap();
+        let reading = read_shared(&reader);
+        document.set_zoom(SheetZoom::new(70).unwrap());
+        document.queue(edit);
+        let (shared, edits) = document.take_batch().unwrap();
+        assert_eq!(reading.zoom(SheetId(0)).percent(), 100);
+        drop(reading);
+        assert!(run_batch_serving(&shared, edits, None).is_empty());
+        assert!(document.finish_batch(document.generation()));
+        document
+    }
+
+    fn percents(document: &Document) -> Vec<u16> {
+        let zooms = document.zooms().all();
+        zooms.iter().map(|zoom| zoom.percent()).collect()
+    }
+
+    #[test]
+    fn a_copy_of_a_sheet_opens_at_the_zoom_that_waited_for_the_workbook() {
+        use zenkai_engine::Engine;
+        let document =
+            edited_after_a_zoom_that_waits(Box::new(|book| book.duplicate_sheet(SheetId(0))));
+        assert_eq!(percents(&document), [70, 70, 100]);
+        assert!(document.zooms.waiting().is_empty());
+    }
+
+    #[test]
+    fn a_deleted_sheet_comes_back_at_the_zoom_that_waited_for_the_workbook() {
+        use zenkai_engine::Engine;
+        let mut document =
+            edited_after_a_zoom_that_waits(Box::new(|book| book.delete_sheet(SheetId(0))));
+        assert_eq!(percents(&document), [100]);
+        document.workbook_mut().unwrap().undo().unwrap();
+        document.sync_sheets();
+        assert_eq!(percents(&document), [70, 100]);
     }
 
     #[test]
@@ -2059,6 +2351,59 @@ mod tests {
         let every = Duration::from_secs(60);
         let due = crate::autosave::due(Some(Duration::ZERO), every, Some(stale), every);
         assert_ne!(due, crate::autosave::Due::Overdue);
+    }
+
+    fn saved_beside_its_copy(mut document: Document) -> Document {
+        let seen = |seconds| FileSeen {
+            stamp: None,
+            at: std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
+        };
+        document.guard_file(seen(1));
+        for saved_at in [2, 3] {
+            document.keep_recovery_copy_through_save(document.edit_count());
+            document.guard_file(seen(saved_at));
+        }
+        document
+    }
+
+    fn recorded_file(document: &Document) -> u64 {
+        let seen = document.to_link().rested.unwrap().file;
+        seen.at
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    #[test]
+    fn a_copy_older_than_a_save_is_recorded_with_the_file_it_was_made_against() {
+        let mut edited = autosaved_document();
+        edited.queue(noop());
+        let mut document = saved_beside_its_copy(edited);
+        assert_eq!(recorded_file(&document), 1);
+
+        document.recovery_written(document.edit_count());
+        assert_eq!(recorded_file(&document), 3);
+    }
+
+    #[test]
+    fn a_copy_written_by_a_close_is_recorded_with_the_file_of_now() {
+        let mut edited = autosaved_document();
+        edited.queue(noop());
+        let mut document = saved_beside_its_copy(edited);
+        document.mark_recovery_adopted();
+        assert_eq!(recorded_file(&document), 3);
+    }
+
+    #[test]
+    fn a_copy_that_holds_what_was_saved_or_none_is_recorded_with_the_new_file() {
+        assert_eq!(
+            recorded_file(&saved_beside_its_copy(autosaved_document())),
+            3
+        );
+        let mut without_copy = document();
+        without_copy.path = Some(PathBuf::from("book.csv"));
+        without_copy.queue(noop());
+        assert_eq!(recorded_file(&saved_beside_its_copy(without_copy)), 3);
     }
 
     #[test]
@@ -2524,18 +2869,40 @@ mod tests {
     #[test]
     fn a_restored_document_warns_until_it_is_saved_over_its_file() {
         let mut document = document();
-        document.restored = true;
+        document.unsupported = vec![Unsupported::Charts, Unsupported::Outline];
+        document.restored = Some(Vec::new());
         assert!(!document.may_lose_unseen_content());
-        assert!(document.recovery_lacks(&[Unsupported::Outline, Unsupported::Charts]));
-        assert!(!document.recovery_lacks(&[Unsupported::Charts]));
-        assert_eq!(
-            document.unsupported,
-            [Unsupported::Charts, Unsupported::Outline]
-        );
+        document.restored = Some(vec![Unsupported::Outline]);
         assert!(document.may_lose_unseen_content());
+        assert_eq!(document.unseen_losses(), [Unsupported::Outline]);
         document.saved_over_file(vec![Unsupported::Charts]);
         assert_eq!(document.unsupported, [Unsupported::Charts]);
         assert!(!document.may_lose_unseen_content());
+    }
+
+    #[test]
+    fn the_last_copy_says_what_is_lost_on_top_of_what_the_restored_one_lacked() {
+        let written = Some(SystemTime::UNIX_EPOCH);
+        let kinds = |document: &Document| document.copy_lacks.clone().unwrap().kinds;
+        let mut document = document();
+        assert!(!document.recovery_lacks(&[], written));
+        assert!(document.recovery_lacks(&[Unsupported::Hyperlinks], written));
+        assert_eq!(kinds(&document), [Unsupported::Hyperlinks]);
+        document.recovery_lacks(&[], written);
+        assert_eq!(kinds(&document), []);
+        assert_eq!(document.unsupported, [Unsupported::Hyperlinks]);
+
+        document.restored = Some(vec![Unsupported::Outline]);
+        document.recovery_lacks(&[Unsupported::Charts], written);
+        assert_eq!(
+            kinds(&document),
+            [Unsupported::Charts, Unsupported::Outline]
+        );
+        assert_eq!(document.unseen_losses(), [Unsupported::Outline]);
+        document.recovery_lacks(&[], written);
+        assert_eq!(kinds(&document), [Unsupported::Outline]);
+        document.recovery_lacks(&[], None);
+        assert_eq!(document.copy_lacks, None);
     }
 
     #[test]

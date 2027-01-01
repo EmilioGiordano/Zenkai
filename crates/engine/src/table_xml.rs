@@ -1,9 +1,11 @@
 use std::ops::Range as ByteRange;
 
+use ironcalc::base::expressions::utils::decode_formula_escapes;
 use roxmltree::Node;
 use zenkai_types::{
     CellPos, ColIdx, LineAxis, LineChange, LineOp, MAX_COLS, MAX_ROWS, Range, RowIdx,
 };
+use zenkai_xlsx_reader::decode_xlsx_escapes;
 use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
 
 use crate::table_formula::{RowAnchor, shift_formula};
@@ -31,6 +33,11 @@ pub(crate) fn parse_table_range(text: &str) -> Option<Range> {
     Range::parse_a1(text.trim())
 }
 
+// As its header cell holds it: the part writes a line break as `_x000a_`.
+pub(crate) fn column_name(column: Node<'_, '_>) -> Option<String> {
+    Some(decode_xlsx_escapes(column.attribute("name")?).into_owned())
+}
+
 pub(crate) fn parse_table(xml: &str) -> Option<ParsedTable> {
     let doc = roxmltree::Document::parse(xml).ok()?;
     let root = doc.root_element();
@@ -56,7 +63,7 @@ pub(crate) fn parse_table(xml: &str) -> Option<ParsedTable> {
     let cols_node = root.children().find(|n| is_main(*n, "tableColumns"))?;
     let mut columns = Vec::new();
     for col in cols_node.children().filter(|n| is_main(*n, "tableColumn")) {
-        columns.push(col.attribute("name")?.to_string());
+        columns.push(column_name(col)?);
     }
     if columns.len() != usize::from(range.cols()) {
         return None;
@@ -111,11 +118,11 @@ pub(crate) fn calculated_column_formulas(xml: &str) -> Vec<(u16, String)> {
                 return None;
             }
             let formula: String = node.children().filter_map(|c| c.text()).collect();
-            let formula = formula.trim();
+            let formula = decode_formula_escapes(formula.trim());
             if formula.is_empty() || formula.chars().count() > MAX_FORMULA_CHARS {
                 return None;
             }
-            Some((u16::try_from(offset).ok()?, formula.to_string()))
+            Some((u16::try_from(offset).ok()?, formula))
         })
         .collect()
 }
@@ -631,6 +638,15 @@ mod tests {
             .is_none()
         );
         assert!(rewrite_table_other_sheet(&xml, op, "Sheet1", "Sheet2", &sheets).is_none());
+    }
+
+    #[test]
+    fn a_calculated_column_formula_is_read_without_the_escapes_of_its_texts() {
+        let xml = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" ref="A1:B3"><tableColumns count="2"><tableColumn id="1" name="A"/><tableColumn id="2" name="B"><calculatedColumnFormula>T[[#This Row],[A]]&amp;"_x005F_x0041_"</calculatedColumnFormula></tableColumn></tableColumns></table>"#;
+        assert_eq!(
+            calculated_column_formulas(xml),
+            [(1, r#"T[[#This Row],[A]]&"_x0041_""#.to_string())]
+        );
     }
 
     #[test]

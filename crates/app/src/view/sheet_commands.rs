@@ -24,7 +24,7 @@ impl Workspace {
             return;
         }
         if self.enter_typed_text(window, cx) {
-            self.edit(window, cx, move |wb| wb.hide_sheet(sheet));
+            self.edit_on(sheet, window, cx, move |wb, sheet| wb.hide_sheet(sheet));
         }
     }
 
@@ -39,9 +39,9 @@ impl Workspace {
     ) {
         let found = self.documents.get(asked).and_then(|document| {
             let at = sheet_named(&document.sheets, &name)?;
-            Some((at, document.sheets.len()))
+            Some((at, document.sheet_to_show()))
         });
-        let Some((at, sheets)) = found else {
+        let Some((at, to_show)) = found else {
             self.notify(
                 Severity::Warning,
                 t!("notice.sheet_not_deleted", name = name),
@@ -52,15 +52,15 @@ impl Workspace {
         if self.documents.shown_id() != Some(asked) {
             self.switch_to(asked, window, cx);
         }
-        let queued = self.edit(window, cx, move |wb| {
+        self.edit(window, cx, move |wb| {
             let now = sheet_named(&wb.sheets(), &name).ok_or(EngineError::UnknownSheet(at))?;
-            wb.delete_sheet(now)
+            wb.delete_sheet(now)?;
+            // Excel shows the sheet that takes the deleted one's place.
+            if let Some(last) = wb.sheets().last() {
+                to_show.note(wb, now.min(last.id));
+            }
+            Ok(())
         });
-        // Excel shows the sheet that takes the deleted one's place.
-        let last_after = u32::try_from(sheets.saturating_sub(2)).unwrap_or(0);
-        if queued && let Some(document) = self.documents.active_mut() {
-            document.show_sheet_after_edit(SheetId(at.0.min(last_after)));
-        }
     }
 
     // Ctrl+PageDown and Ctrl+PageUp step through the tab strip, past the hidden sheets.
@@ -104,8 +104,8 @@ impl Workspace {
         self.active_sheet() == Some(sheet)
     }
 
-    // What the Tab color card and the Unhide dialog chose from a sheet list that has changed
-    // since cannot be applied, as the sheets they name may have moved: they close with no change.
+    // What was opened over a sheet list that has changed since cannot be applied, as the sheets
+    // it names may have moved: it closes with no change.
     pub(super) fn close_sheet_dialogs_gone_stale(&mut self, generation: u64, version: u64) {
         let stale = self
             .tab_color
@@ -126,7 +126,13 @@ impl Workspace {
         if move_copy_stale {
             self.move_copy = None;
         }
-        self.refocus_grid |= stale || unhide_stale || move_copy_stale;
+        let paste_stale = self
+            .paste_special_window_origin()
+            .is_some_and(|origin| origin.sheets_changed(generation, version));
+        if paste_stale {
+            self.drop_paste_special_windows();
+        }
+        self.refocus_grid |= stale || unhide_stale || move_copy_stale || paste_stale;
     }
 
     // A sheet that would be the last visible one is never deleted, as in Excel.

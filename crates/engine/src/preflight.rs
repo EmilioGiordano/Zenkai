@@ -1,7 +1,8 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use zenkai_xlsx_reader::start_tag_names;
+use ironcalc::base::tell_stack_size;
+use zenkai_xlsx_reader::{loses_workbook_settings, start_tag_names};
 
 use crate::data_validations::text_of;
 use crate::error::EngineError;
@@ -21,8 +22,9 @@ fn reject(reason: String) -> EngineError {
 
 // The part is parsed only for these: formulas are checked against the limits, and where an
 // extension rule sits decides what it holds.
-const PARSED_ELEMENTS: [&str; 6] = [
+const PARSED_ELEMENTS: &[&str] = &[
     "f",
+    "cfvo",
     "formula",
     "formula1",
     "formula2",
@@ -31,7 +33,7 @@ const PARSED_ELEMENTS: [&str; 6] = [
 ];
 
 // What a sheet's extension lists can hold that is read, or reported by its own name.
-const KNOWN_EXTENSIONS: [&str; 6] = [
+const KNOWN_EXTENSIONS: &[&str] = &[
     "conditionalFormattings",
     "dataValidations",
     "id",
@@ -57,15 +59,21 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
         Some("worksheet") => kinds_outside_cells(text, &names)?,
         _ => Vec::new(),
     };
+    let holds_settings = root_start_tag(text) == Some("workbook")
+        && (names.contains("ext") || names.contains("fileSharing"));
     // Shared strings with phonetic runs, or a sheet without formulas, are judged by their tag
     // names alone, so a large part is never built into a tree for them.
     if !names.iter().any(|name| PARSED_ELEMENTS.contains(name)) {
         let protected = names.contains("workbookProtection") && is_workbook_locked(text);
+        let loses_settings = holds_settings
+            && roxmltree::Document::parse(text)
+                .is_ok_and(|workbook| loses_workbook_settings(&workbook));
         let kinds: BTreeSet<Unsupported> = names
             .into_iter()
             .filter_map(element_kind)
             .chain(found)
             .chain(protected.then_some(Unsupported::WorkbookProtection))
+            .chain(loses_settings.then_some(Unsupported::UnknownExtensions))
             .collect();
         return Ok(kinds.into_iter().collect());
     }
@@ -78,6 +86,9 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
             return Ok(found);
         }
     };
+    if holds_settings && loses_workbook_settings(&document) {
+        found.push(Unsupported::UnknownExtensions);
+    }
     let data_bar_ids = extended_rules::data_bar_ids(&document);
     for node in document.descendants().filter(roxmltree::Node::is_element) {
         let name = node.tag_name().name();
@@ -86,6 +97,12 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
             "f" | "formula" | "formula1" | "formula2" | "definedName"
         ) {
             check_formula(&node)?;
+        }
+        // Whatever its type, what is no number is read as a formula.
+        if name == "cfvo"
+            && let Some(formula) = node.attribute("val")
+        {
+            zenkai_xlsx_reader::limits::check_formula(formula, None, false).map_err(reject)?;
         }
         let dropped_rule = name == "cfRule" && extended_rules::is_dropped(node, &data_bar_ids);
         let placed = dropped_rule.then_some(Unsupported::ExtendedConditionalFormats);
@@ -135,8 +152,20 @@ fn kinds_outside_cells(
 ) -> Result<Vec<Unsupported>, EngineError> {
     let (head, data, tail) = split_at_cell_data(sheet);
     let filtered = names.contains("autoFilter");
-    let extended =
-        names.contains("ext") || declares_other_namespace(head) || declares_other_namespace(tail);
+    // The tags around the cells stay: the fast reader hands a sheet over with nothing between them.
+    let cells = match data.is_empty() {
+        true => sheet.len()..sheet.len(),
+        false => {
+            let start = sheet[head.len()..]
+                .find('>')
+                .map_or(sheet.len(), |end| head.len() + end + 1);
+            start..start + data.len()
+        }
+    };
+    let (before, after) = (&sheet[..cells.start], &sheet[cells.end..]);
+    let extended = names.contains("ext")
+        || declares_other_namespace(before)
+        || declares_other_namespace(after);
     if !filtered && !extended {
         return Ok(Vec::new());
     }
@@ -144,7 +173,7 @@ fn kinds_outside_cells(
         Cow::Borrowed(sheet)
     } else {
         check_without_cells(head, tail).map_err(engine_error)?;
-        Cow::Owned(format!("{head}{tail}"))
+        Cow::Owned(format!("{before}{after}"))
     };
     let Ok(document) = roxmltree::Document::parse(&outside) else {
         return Ok(Vec::new());
@@ -218,12 +247,14 @@ fn has_unknown_attribute(node: roxmltree::Node<'_, '_>) -> bool {
 // list of prefixes an older reader may skip. Relationships are reported by what they point at.
 fn loses_nothing(namespace: &str) -> bool {
     const EXCEL: &str = "http://schemas.microsoft.com/office/spreadsheetml/";
+    // The start alone is read, as every attribute of a sheet can be of one long namespace.
     let of_excel = namespace.strip_prefix(EXCEL).unwrap_or_default();
+    let after_year = of_excel.get("2014".len()..).unwrap_or_default();
     namespace == XML
         || namespace == "http://schemas.openxmlformats.org/markup-compatibility/2006"
         || namespace.ends_with("/relationships")
         || of_excel == "2009/9/ac"
-        || of_excel.contains("/revision")
+        || after_year.starts_with("/revision")
 }
 
 // Only a workbook part is built into a tree for its protection; any other part naming one,
@@ -264,6 +295,11 @@ pub(crate) fn element_kind(name: &str) -> Option<Unsupported> {
         "customSheetViews" | "customWorkbookViews" => Some(Unsupported::CustomViews),
         "scenarios" => Some(Unsupported::Scenarios),
         "cellWatches" => Some(Unsupported::CellWatches),
+        "controls" => Some(Unsupported::FormControls),
+        "oleObjects" => Some(Unsupported::EmbeddedObjects),
+        "customProperties" | "dataConsolidate" | "smartTags" | "webPublishItems" => {
+            Some(Unsupported::OtherSheetContent)
+        }
         "rPh" => Some(Unsupported::Phonetic),
         _ => None,
     }
@@ -285,7 +321,10 @@ pub fn run_with_engine_stack<T: Send>(
         let handle = std::thread::Builder::new()
             .name("zenkai-engine".to_string())
             .stack_size(ENGINE_STACK_BYTES)
-            .spawn_scoped(scope, job)
+            .spawn_scoped(scope, || {
+                tell_stack_size(ENGINE_STACK_BYTES);
+                job()
+            })
             .map_err(|e| {
                 EngineError::Rejected(format!("could not start the engine thread: {e}"))
             })?;
@@ -330,6 +369,18 @@ mod tests {
             ")".repeat(64)
         ));
         assert!(check_part(fine.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn braces_count_in_the_nesting_and_an_array_keeps_its_value() {
+        let nested = |depth: usize| {
+            let formula = format!("{}1{}", "{".repeat(depth), "}".repeat(depth));
+            check_part(sheet(&format!("<c r=\"A1\"><f>{formula}</f></c>")).as_bytes())
+        };
+        let deepest = zenkai_xlsx_reader::limits::MAX_FORMULA_DEPTH;
+        assert!(nested(deepest).is_ok());
+        assert!(nested(deepest + 1).is_err());
+        assert_eq!(shown("=SUM((({1,2;3,4})))".to_string()), "10");
     }
 
     #[test]
@@ -468,6 +519,7 @@ mod tests {
             b"<definedNames><definedName name=\"a\">1</definedName>"
         ));
         assert!(has_checked_element("<ñ:f>1</ñ:f>".as_bytes()));
+        assert!(has_checked_element(b"<x:cfvo type='formula' val='1'/>"));
         assert!(has_checked_element(b"<f>1</f"));
         assert!(!has_checked_element(
             b"<row r=\"1\"><c r=\"A1\"><v>12</v></c><font/><fill/></row>"
@@ -497,6 +549,23 @@ mod tests {
                 Unsupported::SheetProtection
             ]
         );
+    }
+
+    #[test]
+    fn only_the_namespaces_excel_writes_in_every_sheet_lose_nothing() {
+        let of_excel =
+            |rest: &str| format!("http://schemas.microsoft.com/office/spreadsheetml/{rest}");
+        for known in [
+            "2009/9/ac",
+            "2014/revision",
+            "2015/revision2",
+            "2016/revision10",
+        ] {
+            assert!(loses_nothing(&of_excel(known)), "{known}");
+        }
+        for unknown in ["", "2009/9/main", "2014", "20/revision", "ñññ/revision"] {
+            assert!(!loses_nothing(&of_excel(unknown)), "{unknown}");
+        }
     }
 
     fn kinds(xml: &str) -> Vec<Unsupported> {
@@ -730,6 +799,43 @@ mod tests {
         let nested = format!("{}1{}", "--(".repeat(deepest), ")".repeat(deepest));
         assert_eq!(shown(format!("={nested}")), "1");
         assert_eq!(shown(format!("=0{}", "%".repeat(longest - 2))), "0");
+    }
+
+    // As deep as the characters of a formula let brackets go, past what a file may hold.
+    #[test]
+    #[ignore = "run on its own by the test below"]
+    fn a_formula_of_brackets_alone() {
+        let room = zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS - 2;
+        let closed = format!("={}1{}", "(".repeat(room / 2), ")".repeat(room / 2));
+        let unclosed = format!("={}1", "(".repeat(room));
+        for (formula, shown) in [(closed, Some("1")), (unclosed, None)] {
+            let text = run_with_engine_stack(move || {
+                let mut book = crate::Workbook::new_empty()?;
+                book.model
+                    .set_user_input(0, 1, 1, &formula)
+                    .map_err(EngineError::Rejected)?;
+                let (sheet, cell) = (zenkai_types::SheetId(0), zenkai_types::CellPos::default());
+                Ok(crate::Engine::cell(&book, sheet, cell).text)
+            });
+            if let Some(shown) = shown {
+                assert_eq!(text.unwrap(), shown);
+            }
+        }
+    }
+
+    #[test]
+    fn engine_stack_survives_the_longest_formula_of_brackets() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "preflight::tests::a_formula_of_brackets_alone",
+                "--exact",
+                "--ignored",
+            ])
+            .output()
+            .unwrap();
+        let told = String::from_utf8_lossy(&child.stdout);
+        assert_eq!(child.status.code(), Some(0), "{told}");
+        assert!(told.contains("1 passed"), "{told}");
     }
 
     fn shown(formula: String) -> String {

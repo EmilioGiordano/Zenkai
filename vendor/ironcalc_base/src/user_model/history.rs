@@ -13,7 +13,7 @@ use crate::{
     cf_types::CfRule,
     cut_paste::FormulaChange,
     expressions::{parser::structured_reference::TableMoves, types::Area},
-    line_edit::{LineLosses, LostName},
+    line_edit::{ColumnRenames, LineLosses, LostName},
     name_rename::RenamedTexts,
     sheet_references::SheetLosses,
     types::{
@@ -43,6 +43,8 @@ pub(crate) enum FilledStyle {
     OfEachCell,
     // All of them this one.
     Whole(i32),
+    // Each its own as it is, but for a quote prefix.
+    Kept,
 }
 
 /// What the cells of an area held, row by row.
@@ -183,6 +185,18 @@ pub(crate) enum Diff {
         style: FilledStyle,
         old_cells: HeldCells,
     },
+    // The formulas and styles of `source_height` cells of a column from `source_row` down,
+    // repeated over `height` others of it from `row` down; redo reads them from there again, as
+    // those cells are outside the ones written and unchanged.
+    RepeatFormulas {
+        sheet: u32,
+        column: i32,
+        source_row: i32,
+        source_height: i32,
+        row: i32,
+        height: i32,
+        old_cells: HeldCells,
+    },
     SetArrayValue {
         sheet: u32,
         row: i32,
@@ -208,6 +222,15 @@ pub(crate) enum Diff {
         height: i32,
         old_value: Vec<Vec<Option<Cell>>>,
         old_style: Vec<Vec<Style>>,
+    },
+    // The cells of an area taken away with their formats, as they were.
+    RemoveCells {
+        sheet: u32,
+        row: i32,
+        column: i32,
+        width: i32,
+        height: i32,
+        old_cells: Vec<KeptCell>,
     },
     CellClearFormatting {
         sheet: u32,
@@ -340,11 +363,16 @@ pub(crate) enum Diff {
         new_value: String,
         losses: Box<SheetLosses>,
     },
+    RenameTableColumns {
+        renames: Box<ColumnRenames>,
+        losses: Box<SheetLosses>,
+    },
     MoveSheet {
         /// Index of the worksheet before the move.
         sheet_index: u32,
         /// Index the worksheet was moved to.
         new_index: u32,
+        losses: Box<SheetLosses>,
     },
     SetSheetColor {
         index: u32,
@@ -413,6 +441,7 @@ pub(crate) enum Diff {
         name: String,
         scope: Option<u32>,
         old_value: String,
+        old_attributes: Vec<(String, String)>,
     },
     UpdateDefinedName {
         name: String,
@@ -798,6 +827,14 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
                 height,
                 ..
             }
+            | Diff::RemoveCells {
+                sheet,
+                row,
+                column,
+                width,
+                height,
+                ..
+            }
             | Diff::RemoveDuplicateRows {
                 sheet,
                 row,
@@ -820,6 +857,17 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
                 cells
                     .content
                     .push(cell_area(*sheet, *row, *column, *width, *height));
+            }
+            Diff::RepeatFormulas {
+                sheet,
+                column,
+                row,
+                height,
+                ..
+            } => {
+                let area = || cell_area(*sheet, *row, *column, 1, *height);
+                cells.areas.push(area());
+                cells.content.push(area());
             }
             Diff::FillStyle {
                 sheet,
@@ -889,6 +937,7 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
             | Diff::NewSheet { .. }
             | Diff::DuplicateSheet { .. }
             | Diff::RenameSheet { .. }
+            | Diff::RenameTableColumns { .. }
             | Diff::MoveSheet { .. }
             | Diff::SetTheme { .. }
             | Diff::CreateDefinedName { .. }
@@ -1033,6 +1082,10 @@ impl History {
         self.limit = limit;
         self.drop_oldest();
         self.free_evicted();
+    }
+
+    pub(crate) fn limit_next_edits(&mut self, limit: usize) {
+        self.limit = limit;
     }
 
     pub(crate) fn limit(&self) -> usize {

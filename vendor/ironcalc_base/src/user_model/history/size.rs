@@ -14,15 +14,16 @@ use crate::{
         CfRule, Cfvo, ColorScaleThreshold, ConditionalFormatting, DataBarLook, Icon, IconThreshold,
     },
     cut_paste::FormulaChange,
+    data_table::{DataTable, DataTableAttribute},
     expressions::parser::structured_reference::TableMoves,
-    line_edit::{LineLosses, LostFormula, LostName},
+    line_edit::{ColumnRenames, LineLosses, LostFormula, LostName},
     name_rename::{RenamedFormula, RenamedTexts},
     sheet_references::{FormulaRun, LostRuleFormula, SheetLosses},
     types::{
-        Alignment, ArrayFormulaCell, AutoFilter, Border, BorderItem, CachedValue, Cell, Col, Color,
-        Comment, DefinedName, ErrorValue, Fill, FilterColumn, FilterCriteria, Font, FormulaValue,
-        Row, SortCondition, SortState, SpillCellValue, SpillValue, StoredValue, Style, Theme,
-        Worksheet, WorksheetView,
+        Alignment, ArrayFormulaCell, ArrayKind, AutoFilter, Border, BorderItem, CachedValue, Cell,
+        Col, Color, Comment, DefinedName, ErrorValue, Fill, FilterColumn, FilterCriteria, Font,
+        FormulaValue, Row, SortCondition, SortState, SpillCellValue, SpillValue, StoredValue,
+        Style, Theme, Worksheet, WorksheetView,
     },
 };
 
@@ -62,6 +63,7 @@ holds_nothing!(
     Alignment,
     CellStyleChange,
     Col,
+    DataTableAttribute,
     FilledStyle,
     FormulaChange,
     FormulaRun,
@@ -153,10 +155,21 @@ impl HeapBytes for ArrayFormulaCell {
             f: _,
             s: _,
             r: _,
-            kind: _,
+            kind,
             v,
         } = self;
-        v.heap_bytes()
+        let of_kind = match kind {
+            ArrayKind::Cse | ArrayKind::Dynamic => 0,
+            ArrayKind::DataTable(table) => table.heap_bytes(),
+        };
+        of_kind + v.heap_bytes()
+    }
+}
+
+impl HeapBytes for DataTable {
+    fn heap_bytes(&self) -> usize {
+        let DataTable { attributes } = self;
+        attributes.heap_bytes()
     }
 }
 
@@ -316,8 +329,9 @@ impl HeapBytes for DefinedName {
             name,
             formula,
             sheet_id: _,
+            attributes,
         } = self;
-        name.heap_bytes() + formula.heap_bytes()
+        name.heap_bytes() + formula.heap_bytes() + attributes.heap_bytes()
     }
 }
 
@@ -595,7 +609,7 @@ impl HeapBytes for DataBarLook {
 impl HeapBytes for Cfvo {
     fn heap_bytes(&self) -> usize {
         match self {
-            Cfvo::Formula(formula) => formula.heap_bytes(),
+            Cfvo::Formula(_, formula) => formula.heap_bytes(),
             Cfvo::Min | Cfvo::Max | Cfvo::Number(_) | Cfvo::Percent(_) | Cfvo::Percentile(_) => 0,
         }
     }
@@ -647,6 +661,13 @@ impl HeapBytes for LineLosses {
             + names.heap_bytes()
             + columns.heap_bytes()
             + rows.heap_bytes()
+    }
+}
+
+impl HeapBytes for ColumnRenames {
+    fn heap_bytes(&self) -> usize {
+        let (table, names) = self.parts();
+        table.heap_bytes() + names.heap_bytes()
     }
 }
 
@@ -795,6 +816,15 @@ impl HeapBytes for Diff {
                 style: _,
                 old_cells,
             } => old_cells.heap_bytes(),
+            Diff::RepeatFormulas {
+                sheet: _,
+                column: _,
+                source_row: _,
+                source_height: _,
+                row: _,
+                height: _,
+                old_cells,
+            } => old_cells.heap_bytes(),
             Diff::SetArrayValue {
                 sheet: _,
                 row: _,
@@ -821,6 +851,14 @@ impl HeapBytes for Diff {
                 old_value,
                 old_style,
             } => old_value.heap_bytes() + old_style.heap_bytes(),
+            Diff::RemoveCells {
+                sheet: _,
+                row: _,
+                column: _,
+                width: _,
+                height: _,
+                old_cells,
+            } => old_cells.heap_bytes(),
             Diff::CellClearFormatting {
                 sheet: _,
                 row: _,
@@ -898,6 +936,14 @@ impl HeapBytes for Diff {
                 new_value,
                 losses,
             } => old_value.heap_bytes() + new_value.heap_bytes() + losses.heap_bytes(),
+            Diff::MoveSheet {
+                sheet_index: _,
+                new_index: _,
+                losses,
+            } => losses.heap_bytes(),
+            Diff::RenameTableColumns { renames, losses } => {
+                renames.heap_bytes() + losses.heap_bytes()
+            }
             Diff::SetLocale {
                 old_value,
                 new_value,
@@ -941,7 +987,8 @@ impl HeapBytes for Diff {
                 name,
                 scope: _,
                 old_value,
-            } => name.heap_bytes() + old_value.heap_bytes(),
+                old_attributes,
+            } => name.heap_bytes() + old_value.heap_bytes() + old_attributes.heap_bytes(),
             Diff::UpdateDefinedName {
                 name,
                 scope: _,
@@ -1100,10 +1147,6 @@ impl HeapBytes for Diff {
                 sheet: _,
                 new_value: _,
                 old_value: _,
-            }
-            | Diff::MoveSheet {
-                sheet_index: _,
-                new_index: _,
             }
             | Diff::SetSheetState {
                 index: _,

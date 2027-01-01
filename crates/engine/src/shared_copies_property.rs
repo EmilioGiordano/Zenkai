@@ -1,14 +1,16 @@
 // A formula shared over a range, against the longer way to the same cells: Ctrl+Enter with a
-// text for every cell, and one copied cell pasted on each cell of the target in turn.
+// text for every cell, and one copied cell pasted on each cell of the target in turn, whole or
+// with the options of Paste Special.
 #![allow(clippy::unwrap_used)]
 
 use std::cell::Cell;
 use std::io::{Cursor, Read, Write};
+use std::mem::size_of;
 use std::sync::LazyLock;
 
 use ironcalc::base::UserModel;
 use ironcalc::base::cell_store::CellStore;
-use ironcalc::base::types::Cell as StoredCell;
+use ironcalc::base::types::{Cell as StoredCell, Style};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use zenkai_types::{
@@ -23,12 +25,12 @@ use crate::workbook::{Copied, Engine, Workbook, col_i32, row_i32};
 
 const ROWS: i64 = 12;
 const COLS: i64 = 6;
-const SHEET: SheetId = SheetId(0);
+pub(crate) const SHEET: SheetId = SheetId(0);
 const OTHER: SheetId = SheetId(1);
 const FORMATS: [&str; 6] = ["$#,##0.00", "0.0%", "d/m/yyyy", "@", "0.00", "General"];
 
 #[derive(Clone, Debug)]
-enum Setup {
+pub(crate) enum Setup {
     Set(SheetId, CellPos, String),
     Bold(Range),
     Fill(Range),
@@ -47,13 +49,14 @@ enum Setup {
 enum Written {
     Typed(CellPos, String),
     Pasted(SheetId, CellPos),
+    PastedSpecial(SheetId, CellPos, PasteContent, Blanks),
 }
 
-fn pos(row: i64, col: i64) -> CellPos {
+pub(crate) fn pos(row: i64, col: i64) -> CellPos {
     CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col))
 }
 
-fn cell() -> impl Strategy<Value = CellPos> {
+pub(crate) fn cell() -> impl Strategy<Value = CellPos> {
     (0..ROWS, 0..COLS).prop_map(|(row, col)| pos(row, col))
 }
 
@@ -80,7 +83,7 @@ fn reference() -> impl Strategy<Value = String> {
     })
 }
 
-fn formula() -> impl Strategy<Value = String> {
+pub(crate) fn formula() -> impl Strategy<Value = String> {
     (reference(), reference(), 0..15usize).prop_map(|(a, b, kind)| match kind {
         0..=2 => format!("={a}*2"),
         3 => format!("={a}+{b}"),
@@ -99,7 +102,7 @@ fn formula() -> impl Strategy<Value = String> {
     })
 }
 
-fn value() -> impl Strategy<Value = String> {
+pub(crate) fn value() -> impl Strategy<Value = String> {
     prop_oneof![
         4 => (0..9i32).prop_map(|n| n.to_string()),
         1 => prop::sample::select(vec!["'007", "text", "12%", "2024-01-15", ""])
@@ -110,7 +113,7 @@ fn value() -> impl Strategy<Value = String> {
     ]
 }
 
-fn setup() -> impl Strategy<Value = Setup> {
+pub(crate) fn setup() -> impl Strategy<Value = Setup> {
     let sheet = prop::sample::select(vec![SHEET, SHEET, SHEET, OTHER]);
     prop_oneof![
         24 => (sheet, cell(), value()).prop_map(|(sheet, at, text)| Setup::Set(sheet, at, text)),
@@ -134,6 +137,19 @@ fn written() -> impl Strategy<Value = Written> {
         (prop::sample::select(vec![SHEET, SHEET, OTHER]), cell())
             .prop_map(|(sheet, from)| Written::Pasted(sheet, from)),
     ]
+}
+
+fn written_special() -> impl Strategy<Value = Written> {
+    let options = prop::sample::select(vec![
+        (PasteContent::Formulas, Blanks::Paste),
+        (PasteContent::Formulas, Blanks::Paste),
+        (PasteContent::Formulas, Blanks::Skip),
+        (PasteContent::All, Blanks::Skip),
+    ]);
+    let sheet = prop::sample::select(vec![SHEET, SHEET, OTHER]);
+    (sheet, cell(), options).prop_map(|(sheet, from, (content, blanks))| {
+        Written::PastedSpecial(sheet, from, content, blanks)
+    })
 }
 
 fn whole_column(at: CellPos) -> Range {
@@ -227,7 +243,7 @@ static TWO_SHEETS: LazyLock<Vec<u8>> = LazyLock::new(|| {
     out.finish().unwrap().into_inner()
 });
 
-fn prepared(setups: &[Setup]) -> Workbook {
+pub(crate) fn prepared(setups: &[Setup]) -> Workbook {
     let mut book = Workbook::from_xlsx_bytes(&TWO_SHEETS, "two sheets").unwrap();
     assert_eq!(book.merged(SHEET).len(), 2);
     for setup in setups {
@@ -248,15 +264,19 @@ fn type_each(
     book.fill_rows(SHEET, range, &rows, &skipped)
 }
 
-fn paste_each(book: &mut Workbook, copied: &Copied, range: Range) -> Result<(), EngineError> {
+fn paste_each(
+    book: &mut Workbook,
+    range: Range,
+    paste: impl Fn(&mut Workbook, CellPos) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
     let pasted = book.as_one_undo_step_or_nothing(|book| {
         book.forget_ignores(SHEET, &RangeSet::of([range]));
-        cells_of(range).try_for_each(|at| book.paste(SHEET, at, copied, false))
+        cells_of(range).try_for_each(|at| paste(book, at))
     });
     book.settled(pasted)
 }
 
-fn cells_of(range: Range) -> impl Iterator<Item = CellPos> {
+pub(crate) fn cells_of(range: Range) -> impl Iterator<Item = CellPos> {
     (0..i64::from(range.rows())).flat_map(move |down| {
         (0..i64::from(range.cols())).map(move |across| {
             CellPos::new(range.start.row.offset(down), range.start.col.offset(across))
@@ -281,7 +301,7 @@ fn frame(book: &Workbook, sheet: SheetId) -> String {
 
 // Everything the sheets hold and show but the numbers of their styles, which can differ, as
 // one of the ways goes through styles no cell keeps. The first line is what is selected.
-fn shown(book: &Workbook) -> Vec<String> {
+pub(crate) fn shown(book: &Workbook) -> Vec<String> {
     let views = |sheet: SheetId| {
         let ws = book.model.get_model().workbook.worksheet(sheet.0).unwrap();
         format!("{:?}", ws.views)
@@ -303,11 +323,11 @@ fn shown(book: &Workbook) -> Vec<String> {
     lines
 }
 
-fn used_ends(book: &Workbook) -> [CellPos; 2] {
+pub(crate) fn used_ends(book: &Workbook) -> [CellPos; 2] {
     [SHEET, OTHER].map(|sheet| book.used_end(sheet))
 }
 
-fn sets_a_format(setup: &Setup) -> bool {
+pub(crate) fn sets_a_format(setup: &Setup) -> bool {
     match setup {
         Setup::Bold(_)
         | Setup::Fill(_)
@@ -402,7 +422,7 @@ fn has_two_arrays_after_a_cell(book: &Workbook) -> bool {
 
 // Whether an array takes part in a circular reference. What each cell of one shows depends on
 // the order they are evaluated in, which writing them all at once and undoing or redoing change.
-fn has_cycle_with_an_array(book: &Workbook) -> bool {
+pub(crate) fn has_cycle_with_an_array(book: &Workbook) -> bool {
     (has_spilling_formula(&book.model) && has_cycle(&values(&book.model)))
         || has_array_sized_by_itself(book)
 }
@@ -414,7 +434,7 @@ fn has_one_result(book: &Workbook) -> bool {
 }
 
 // The text, format and flags of every cell, leaving out only what follows from the values.
-fn entered(book: &Workbook) -> Vec<String> {
+pub(crate) fn entered(book: &Workbook) -> Vec<String> {
     let model = book.model.get_model();
     let mut lines = Vec::new();
     for sheet in [SHEET, OTHER] {
@@ -460,22 +480,33 @@ fn has_spilling_formula(model: &UserModel) -> bool {
     })
 }
 
+fn paste_with(
+    book: &mut Workbook,
+    copied: &Copied,
+    target: Range,
+    (content, blanks): (PasteContent, Blanks),
+) -> Result<(), EngineError> {
+    book.paste_special(
+        SHEET,
+        target,
+        copied,
+        content,
+        Orientation::AsCopied,
+        blanks,
+    )
+    .map(|_| ())
+}
+
 fn write(book: &mut Workbook, written: &Written, target: Range) -> Result<(), EngineError> {
-    match written {
-        Written::Typed(from, text) => book.fill_with(SHEET, *from, text, target),
-        Written::Pasted(sheet, from) => {
-            let copied = book.copy(*sheet, Range::single(*from))?;
-            book.paste_special(
-                SHEET,
-                target,
-                &copied,
-                PasteContent::All,
-                Orientation::AsCopied,
-                Blanks::Paste,
-            )
-            .map(|_| ())
+    let (sheet, from, options) = match written {
+        Written::Typed(from, text) => return book.fill_with(SHEET, *from, text, target),
+        Written::Pasted(sheet, from) => (*sheet, *from, (PasteContent::All, Blanks::Paste)),
+        Written::PastedSpecial(sheet, from, content, blanks) => {
+            (*sheet, *from, (*content, *blanks))
         }
-    }
+    };
+    let copied = book.copy(sheet, Range::single(from))?;
+    paste_with(book, &copied, target, options)
 }
 
 fn write_each(book: &mut Workbook, written: &Written, target: Range) -> Result<(), EngineError> {
@@ -483,15 +514,25 @@ fn write_each(book: &mut Workbook, written: &Written, target: Range) -> Result<(
         Written::Typed(from, text) => type_each(book, *from, text, target),
         Written::Pasted(sheet, from) => {
             let copied = book.copy(*sheet, Range::single(*from))?;
-            paste_each(book, &copied, target)
+            paste_each(book, target, |book, at| {
+                book.paste(SHEET, at, &copied, false)
+            })
+        }
+        Written::PastedSpecial(sheet, from, content, blanks) => {
+            let copied = book.copy(*sheet, Range::single(*from))?;
+            paste_each(book, target, |book, at| {
+                paste_with(book, &copied, Range::single(at), (*content, *blanks))
+            })
         }
     }
 }
 
+// A special paste is counted by its undo step instead, in `check`.
 fn shares(book: &mut Workbook, written: &Written, target: Range) -> bool {
     let (from, text) = match written {
         Written::Typed(from, text) => (*from, text.clone()),
         Written::Pasted(sheet, from) => (*from, book.input(*sheet, *from)),
+        Written::PastedSpecial(..) => return false,
     };
     book.can_share_copies(SHEET, &text, from, target).unwrap()
 }
@@ -536,13 +577,13 @@ struct Counts {
 }
 
 #[derive(Default)]
-struct Compared {
-    whole: Cell<u32>,
-    left_out: Cell<u32>,
+pub(crate) struct Compared {
+    pub(crate) whole: Cell<u32>,
+    pub(crate) left_out: Cell<u32>,
 }
 
 impl Compared {
-    fn add(&self, whole: bool) {
+    pub(crate) fn add(&self, whole: bool) {
         add(if whole { &self.whole } else { &self.left_out }, true);
     }
 }
@@ -552,7 +593,7 @@ fn add(count: &Cell<u32>, more: bool) {
 }
 
 // What a workbook holds and shows, to compare with it after undoing or redoing.
-struct State {
+pub(crate) struct State {
     shown: Vec<String>,
     entered: Vec<String>,
     used_ends: [CellPos; 2],
@@ -560,7 +601,7 @@ struct State {
 }
 
 impl State {
-    fn of(book: &Workbook) -> State {
+    pub(crate) fn of(book: &Workbook) -> State {
         State {
             shown: shown(book),
             entered: entered(book),
@@ -570,7 +611,7 @@ impl State {
     }
 
     // Undo and redo do not take back what the copy and the step selected.
-    fn assert_is_back(
+    pub(crate) fn assert_is_back(
         &self,
         book: &Workbook,
         has_formats: bool,
@@ -607,6 +648,23 @@ fn assert_same(once: &Workbook, each: &Workbook, compared: &Compared) -> Result<
     Ok(())
 }
 
+// What was recalculated is what evaluating every formula gives.
+pub(crate) fn assert_evaluated_whole(
+    book: &Workbook,
+    compared: &Compared,
+) -> Result<(), TestCaseError> {
+    let mut whole = UserModel::from_bytes(&book.model.to_bytes(), "en").unwrap();
+    whole.evaluate();
+    let (evaluated, kept) = (values(&whole), values(&book.model));
+    let is_repeatable = !has_cycle_with_an_array(book)
+        && !(has_spilling_formula(&book.model) && has_cycle(&evaluated));
+    compared.add(is_repeatable);
+    if is_repeatable {
+        prop_assert_eq!(evaluated, kept);
+    }
+    Ok(())
+}
+
 fn check(
     setups: &[Setup],
     writes: &[(Written, Range)],
@@ -622,6 +680,7 @@ fn check(
     for writes in writes.chunks(writes_in_a_step) {
         assert_same(&once, &each, &counts.each)?;
         let (before, depth) = (State::of(&once), once.undo_depth());
+        let held = [&once, &each].map(Workbook::undo_history_bytes);
         let result = write_in_step(&mut once, writes, steps, |book, written, target| {
             let is_shared = shares(book, written, target);
             add(&counts.shared, is_shared);
@@ -632,6 +691,18 @@ fn check(
             write(book, written, target)
         });
         let expected = write_in_step(&mut each, writes, steps, write_each);
+        // Not shared, both steps hold the same; shared, at least the style of a cell is saved.
+        // Written so that nothing is subtracted, as a refused step holds nothing.
+        let is_shared = writes
+            .iter()
+            .all(|(written, _)| matches!(written, Written::PastedSpecial(..)))
+            && once.undo_history_bytes() + held[1] + size_of::<Style>()
+                <= each.undo_history_bytes() + held[0];
+        add(&counts.shared, is_shared);
+        add(
+            &counts.shared_in_open_step,
+            is_shared && steps == Steps::OneOpen,
+        );
         prop_assert_eq!(result.is_ok(), expected.is_ok());
         assert_same(&once, &each, &counts.each)?;
         prop_assert_eq!(once.undo_depth(), each.undo_depth());
@@ -639,15 +710,7 @@ fn check(
             continue;
         }
         let after = State::of(&once);
-        let mut whole = UserModel::from_bytes(&once.model.to_bytes(), "en").unwrap();
-        whole.evaluate();
-        let (evaluated, kept) = (values(&whole), values(&once.model));
-        let is_repeatable = !has_cycle_with_an_array(&once)
-            && !(has_spilling_formula(&once.model) && has_cycle(&evaluated));
-        counts.evaluated.add(is_repeatable);
-        if is_repeatable {
-            prop_assert_eq!(evaluated, kept);
-        }
+        assert_evaluated_whole(&once, &counts.evaluated)?;
 
         once.undo().unwrap();
         each.undo().unwrap();
@@ -663,8 +726,28 @@ fn check(
 
 #[test]
 fn a_shared_formula_leaves_what_writing_each_cell_does() {
-    let counts = Counts::default();
     let cases = 768;
+    let counts = compare_with_each_cell(written(), cases);
+    let shared = counts.shared.get();
+    assert!(shared > cases / 2, "only {shared} shared");
+    let shared = counts.shared_in_open_step.get();
+    assert!(shared > cases / 4, "only {shared} shared in an open step");
+}
+
+#[test]
+fn a_formula_pasted_special_leaves_what_pasting_it_on_each_cell_does() {
+    // Fewer, as each takes long and the ones above go over the same sheets.
+    let cases = 256;
+    let counts = compare_with_each_cell(written_special(), cases);
+    // Counted by step and only once written, and a filter refuses many of these pastes.
+    let shared = counts.shared.get();
+    assert!(shared > cases / 8, "only {shared} shared");
+    let shared = counts.shared_in_open_step.get();
+    assert!(shared > cases / 16, "only {shared} shared in an open step");
+}
+
+fn compare_with_each_cell(written: impl Strategy<Value = Written>, cases: u32) -> Counts {
+    let counts = Counts::default();
     let config = Config {
         cases,
         source_file: Some(file!()),
@@ -676,13 +759,15 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
                 prop::collection::vec(setup(), 8..40),
                 // Most pastes should copy a formula, which few of the cells set hold.
                 prop::collection::vec(formula(), 3),
-                prop::collection::vec((written(), cells()), 1..4),
+                prop::collection::vec((written, cells()), 1..4),
                 prop::sample::select(vec![Steps::OfEachWrite, Steps::OneOpen]),
             ),
             |(mut setups, formulas, writes, steps)| {
                 let sources = writes.iter().map(|(written, _)| match written {
                     Written::Typed(..) => None,
-                    Written::Pasted(sheet, from) => Some((*sheet, *from)),
+                    Written::Pasted(sheet, from) | Written::PastedSpecial(sheet, from, ..) => {
+                        Some((*sheet, *from))
+                    }
                 });
                 setups.extend(sources.zip(formulas).filter_map(|(source, text)| {
                     source.map(|(sheet, from)| Setup::Set(sheet, from, text))
@@ -691,10 +776,6 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
             },
         )
         .unwrap();
-    let shared = counts.shared.get();
-    assert!(shared > cases / 2, "only {shared} shared");
-    let shared = counts.shared_in_open_step.get();
-    assert!(shared > cases / 4, "only {shared} shared in an open step");
     for (what, compared) in [
         ("written", &counts.each),
         ("evaluated", &counts.evaluated),
@@ -707,6 +788,112 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
             "{what}: {whole} compared, {left_out} left out"
         );
     }
+    counts
+}
+
+const CROWDED_ROWS: i64 = 6;
+const CROWDED_COLS: i64 = 5;
+
+fn crowded_cell() -> impl Strategy<Value = CellPos> {
+    (0..CROWDED_ROWS, 0..CROWDED_COLS).prop_map(|(row, col)| pos(row, col))
+}
+
+fn crowded_cells() -> impl Strategy<Value = Range> {
+    (crowded_cell(), 0..5i64, 0..3i64).prop_map(|(at, rows, cols)| {
+        Range::new(at, CellPos::new(at.row.offset(rows), at.col.offset(cols)))
+    })
+}
+
+fn crowded_value() -> impl Strategy<Value = String> {
+    (crowded_cell(), crowded_cell(), 0..8usize).prop_map(|(a, b, kind)| match kind {
+        0 | 1 => format!("=SEQUENCE({a})"),
+        2 | 3 => format!("=SEQUENCE(1,MAX(1,MIN(3,{a})))"),
+        4 => format!("={a}+{b}"),
+        5 => format!("=IF({a}>1,{b},2)"),
+        6 => "3".to_string(),
+        _ => "1".to_string(),
+    })
+}
+
+type Inputs = Vec<(CellPos, String)>;
+type Areas = Vec<(Range, String)>;
+
+fn crowded_step() -> impl Strategy<Value = (Inputs, Areas)> {
+    (
+        prop::collection::vec((crowded_cell(), crowded_value()), 3..12),
+        prop::collection::vec((crowded_cells(), crowded_value()), 1..4),
+    )
+}
+
+// An array that covers a second cell while a cell is 1, or once the first cell of the area that
+// the step writes over that second one is a number. The step writes over the 1 too, so whether the
+// array is in the way of the area follows from the evaluation between the two writes.
+fn step_over_a_held_array() -> impl Strategy<Value = (Inputs, Areas)> {
+    let shared = || crowded_cell().prop_map(|at| format!("=0*{at}"));
+    (
+        prop::collection::vec((crowded_cell(), crowded_value()), 0..4),
+        (crowded_cell(), crowded_cells(), any::<bool>()),
+        (1..3i64, 0..3i64, 0..3i64),
+        (shared(), shared(), any::<bool>()),
+    )
+        .prop_map(
+            |(mut inputs, (at, ones, is_row), (before, rows, cols), texts)| {
+                let at = CellPos::new(at.row.offset(2), at.col.offset(2));
+                let (first, second, one_row) = if is_row {
+                    let second = CellPos::new(at.row, at.col.offset(1));
+                    (
+                        CellPos::new(at.row.offset(-before), second.col),
+                        second,
+                        "1,",
+                    )
+                } else {
+                    let second = CellPos::new(at.row.offset(1), at.col);
+                    (CellPos::new(second.row, at.col.offset(-before)), second, "")
+                };
+                let one = ones.start;
+                let array = format!("=SEQUENCE({one_row}IF(OR({one}=1,ISNUMBER({first})),2,1))");
+                inputs.extend([(one, "1".to_string()), (at, array)]);
+                let end = CellPos::new(second.row.offset(rows), second.col.offset(cols));
+                let (over_ones, over_second, is_reversed) = texts;
+                let mut areas = vec![(ones, over_ones), (Range::new(first, end), over_second)];
+                if is_reversed {
+                    areas.reverse();
+                }
+                (inputs, areas)
+            },
+        )
+}
+
+// Few cells, so that arrays take part in circles and want what the step writes, which is several
+// areas evaluated one after the other, as Ctrl+Enter does.
+#[test]
+fn a_step_over_arrays_in_circles_is_undone_and_done_again() {
+    let in_circles = Cell::new(0);
+    let cases = 768;
+    let config = Config {
+        cases,
+        source_file: Some(file!()),
+        ..Config::default()
+    };
+    TestRunner::new(config)
+        .run(
+            &prop_oneof![crowded_step(), step_over_a_held_array()],
+            |(cells, areas)| {
+                let setups: Vec<Setup> = cells
+                    .into_iter()
+                    .map(|(at, text)| Setup::Set(SHEET, at, text))
+                    .collect();
+                let writes: Vec<(Written, Range)> = areas
+                    .into_iter()
+                    .map(|(area, text)| (Written::Typed(area.start, text), area))
+                    .collect();
+                add(&in_circles, has_cycle_with_an_array(&prepared(&setups)));
+                check(&setups, &writes, Steps::OneOpen, &Counts::default())
+            },
+        )
+        .unwrap();
+    let in_circles = in_circles.get();
+    assert!(in_circles > cases / 8, "only {in_circles} in circles");
 }
 
 fn at(a1: &str) -> CellPos {
@@ -922,4 +1109,36 @@ fn undoing_a_spill_over_formatted_cells_may_end_the_used_range_earlier() {
         (Written::Pasted(SHEET, at("A12")), area("A1:A2")),
     ];
     assert_eq!(undone_whole(&setups, &writes), (2, 0));
+}
+
+// D4:E4 is under what C3 spills by the time the step is done again, as undoing it leaves the
+// circle of A1 with another value.
+#[test]
+fn a_step_that_shares_a_formula_where_a_circle_makes_an_array_spill_is_done_again() {
+    let setups = [
+        set("A1", "=IF(D3>3,A1,\"no\")"),
+        set("B1", "0"),
+        set("E1", "=SEQUENCE(C7)"),
+        set("A3", "0"),
+        set("C3", "=SEQUENCE(1,MAX(1,MIN(3,A1)))"),
+        set("A4", "0"),
+        Setup::Bold(area("A1:A2")),
+        Setup::IgnoreNumberText(at("C7")),
+    ];
+    let writes = [typed_at_a1("=A1*2", "D4:E4"), typed_at_a1("=A1*2", "A1")];
+    check(&setups, &writes, Steps::OneOpen, &Counts::default()).unwrap();
+}
+
+// Ctrl+Enter over E1:E5 and K1:K2. D2 gives E2 up when K1 is written, and takes it again when
+// the step is undone.
+#[test]
+fn ctrl_enter_over_two_areas_an_array_moves_between_is_done_again() {
+    let setups = [
+        set("K1", "1"),
+        set("D2", "=SEQUENCE(1,IF(OR(K1=1,ISNUMBER(E1)),2,1))"),
+    ];
+    for areas in [["E1:E5", "K1:K2"], ["K1:K2", "E1:E5"]] {
+        let writes = areas.map(|over| typed_at_a1("=$A1*0", over));
+        check(&setups, &writes, Steps::OneOpen, &Counts::default()).unwrap();
+    }
 }

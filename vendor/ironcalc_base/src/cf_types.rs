@@ -81,7 +81,36 @@ pub enum Cfvo {
     Number(f64),
     Percent(f64),
     Percentile(f64),
-    Formula(String),
+    Formula(CfvoFormulaType, String),
+}
+
+/// What the value of a threshold given by a formula stands for.
+#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Eq, Clone, Copy)]
+pub enum CfvoFormulaType {
+    Formula,
+    Number,
+    Percent,
+    Percentile,
+}
+
+impl Cfvo {
+    pub fn formula(&self) -> Option<&str> {
+        match self {
+            Cfvo::Formula(_, formula) => Some(formula),
+            Cfvo::Min | Cfvo::Max | Cfvo::Number(_) | Cfvo::Percent(_) | Cfvo::Percentile(_) => {
+                None
+            }
+        }
+    }
+
+    pub fn formula_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Cfvo::Formula(_, formula) => Some(formula),
+            Cfvo::Min | Cfvo::Max | Cfvo::Number(_) | Cfvo::Percent(_) | Cfvo::Percentile(_) => {
+                None
+            }
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Clone)]

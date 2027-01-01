@@ -1,4 +1,5 @@
 use crate::expressions::types::CellReferenceIndex;
+use crate::ordered_ranges::RangeNumbers;
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
@@ -9,10 +10,10 @@ impl<'a> Model<'a> {
         &mut self,
         arg: &Node,
         cell: CellReferenceIndex,
-    ) -> Result<Vec<f64>, CalcResult> {
-        let values = match self.evaluate_node_in_context(arg, cell) {
+    ) -> Result<RangeNumbers, CalcResult> {
+        let numbers = match self.evaluate_node_in_context(arg, cell) {
             CalcResult::Array(array) => match self.values_from_array(array) {
-                Ok(v) => v,
+                Ok(v) => RangeNumbers::AsRead(v.into_iter().flatten().collect()),
                 Err(e) => {
                     return Err(CalcResult::Error {
                         error: Error::VALUE,
@@ -21,10 +22,10 @@ impl<'a> Model<'a> {
                     })
                 }
             },
-            CalcResult::Range { left, right } => self.values_from_range(left, right)?,
+            CalcResult::Range { left, right } => self.range_numbers(left, right, cell)?,
             CalcResult::Boolean(value) => {
                 if !matches!(arg.without_parentheses(), Node::ReferenceKind { .. }) {
-                    vec![Some(if value { 1.0 } else { 0.0 })]
+                    RangeNumbers::AsRead(vec![if value { 1.0 } else { 0.0 }])
                 } else {
                     return Err(CalcResult::Error {
                         error: Error::NUM,
@@ -42,8 +43,7 @@ impl<'a> Model<'a> {
             }
         };
 
-        let numeric_values: Vec<f64> = values.into_iter().flatten().collect();
-        Ok(numeric_values)
+        Ok(numbers)
     }
 
     // RANK.EQ(number, ref, [order])
@@ -59,12 +59,12 @@ impl<'a> Model<'a> {
         };
 
         // ref
-        let mut values = match self.collect_rank_values(&args[1], cell) {
+        let values = match self.collect_rank_values(&args[1], cell) {
             Ok(v) => v,
             Err(e) => return e,
         };
 
-        if values.is_empty() {
+        if values.len() == 0 {
             return CalcResult::Error {
                 error: Error::NUM,
                 origin: cell,
@@ -82,31 +82,9 @@ impl<'a> Model<'a> {
             }
         };
 
-        values.retain(|v| !v.is_nan());
-
         // "better" = greater (descending) or smaller (ascending)
-        let mut better = 0;
-        let mut equal = 0;
-
-        if order == 0.0 {
-            // descending
-            for v in &values {
-                if *v > number {
-                    better += 1;
-                } else if *v == number {
-                    equal += 1;
-                }
-            }
-        } else {
-            // ascending
-            for v in &values {
-                if *v < number {
-                    better += 1;
-                } else if *v == number {
-                    equal += 1;
-                }
-            }
-        }
+        let (below, equal, above) = values.around(number);
+        let better = if order == 0.0 { above } else { below };
 
         if equal == 0 {
             return CalcResult::Error {
@@ -133,12 +111,12 @@ impl<'a> Model<'a> {
         };
 
         // ref
-        let mut values = match self.collect_rank_values(&args[1], cell) {
+        let values = match self.collect_rank_values(&args[1], cell) {
             Ok(v) => v,
             Err(e) => return e,
         };
 
-        if values.is_empty() {
+        if values.len() == 0 {
             return CalcResult::Error {
                 error: Error::NUM,
                 origin: cell,
@@ -156,31 +134,9 @@ impl<'a> Model<'a> {
             }
         };
 
-        values.retain(|v| !v.is_nan());
-
-        // > or < depending on order
-        let mut better = 0;
-        let mut equal = 0;
-
-        if order == 0.0 {
-            // descending
-            for v in &values {
-                if *v > number {
-                    better += 1;
-                } else if *v == number {
-                    equal += 1;
-                }
-            }
-        } else {
-            // ascending
-            for v in &values {
-                if *v < number {
-                    better += 1;
-                } else if *v == number {
-                    equal += 1;
-                }
-            }
-        }
+        // "better" = greater (descending) or smaller (ascending)
+        let (below, equal, above) = values.around(number);
+        let better = if order == 0.0 { above } else { below };
 
         if equal == 0 {
             return CalcResult::Error {

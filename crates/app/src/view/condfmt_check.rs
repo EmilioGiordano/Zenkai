@@ -115,6 +115,22 @@ impl Workspace {
         cx: &mut Context<Self>,
         apply: bool,
     ) {
+        if matches!(self.condfmt, CondFmt::Dialog(_))
+            && let Some(readers) = self.stats_jobs.hold()
+        {
+            cx.spawn_in(window, async move |this, cx| {
+                readers.left().await;
+                let update = this.update_in(cx, |this, window, cx| {
+                    this.validate_condfmt(window, cx, apply);
+                    this.release_stats(cx);
+                });
+                if let Err(error) = update {
+                    tracing::debug!(%error, "workspace closed before a rule was checked");
+                }
+            })
+            .detach();
+            return;
+        }
         match verdict(self.check_condfmt(cx), apply) {
             Verdict::Ignore => {}
             Verdict::Stale => self.close_condfmt_with_stale(window, cx),
@@ -129,7 +145,7 @@ impl Workspace {
                     self.focus_condfmt_field(field, window, cx);
                 }
             }
-            Verdict::Failed(error) => self.notify(Severity::Error, error.to_string(), cx),
+            Verdict::Failed(error) => self.notify_edit_error(&error, cx),
         }
     }
 

@@ -13,7 +13,7 @@ use super::remove_duplicates::Duplicates;
 use super::{Severity, Workspace, file_label};
 use crate::agent_settings;
 use crate::csv_io;
-use crate::document;
+use crate::document::{self, Document};
 use crate::documents::{Installed, Intent, Loaded, Provenance, Step};
 use crate::entry::{CsvLoad, Entry, FileSeen, Link, LinkStatus};
 use crate::failure::open_failure;
@@ -194,10 +194,11 @@ fn load_link(link: &Link, reader: XlsxReader, cancel: &Arc<AtomicBool>) -> Optio
     let mut recovery_lost = link.recovery_lost;
     if let Some(copy) = link.recovery.as_ref().filter(|copy| copy.exists()) {
         match open_xlsx_cancellable(copy, XlsxReader::Fast, cancel) {
-            Ok(opened) => {
+            Ok(mut opened) => {
                 if cancelled() {
                     return None;
                 }
+                opened.workbook.read_links_of(link.path.as_deref());
                 return Some(LinkLoad::Loaded {
                     file: Box::new(FileLoad {
                         workbook: opened.workbook,
@@ -300,6 +301,9 @@ impl Workspace {
     ) -> WorkbookId {
         self.park_active(window, cx);
         let id = self.documents.open(workbook, path, unsupported);
+        if let Some(document) = self.documents.get_mut(id) {
+            document.show_selected_sheet();
+        }
         self.refuse_orphaned_agent_change(window, cx);
         self.present_active(window, cx);
         if self
@@ -313,6 +317,9 @@ impl Workspace {
     }
 
     pub(super) fn create_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.close_note_editor(window, cx) {
+            return;
+        }
         match Workbook::new_empty() {
             Ok(workbook) => {
                 self.park_active(window, cx);
@@ -332,6 +339,9 @@ impl Workspace {
         match self.documents.entry(id) {
             None => {}
             Some(Entry::Link(_)) => {
+                if !self.close_note_editor(window, cx) {
+                    return;
+                }
                 self.documents.want(id, Intent::Switch);
                 self.begin_load(id, window, cx);
             }
@@ -341,6 +351,9 @@ impl Workspace {
                 self.documents.activate(id);
             }
             Some(Entry::Loaded(_) | Entry::Text(_) | Entry::Pdf(_) | Entry::Notes(_)) => {
+                if !self.close_note_editor(window, cx) {
+                    return;
+                }
                 self.park_active(window, cx);
                 self.documents.activate(id);
                 self.present_active(window, cx);
@@ -361,6 +374,9 @@ impl Workspace {
             return;
         }
         self.switch_to(id, window, cx);
+        if self.note_editor.is_some() {
+            return;
+        }
         let name = self
             .documents
             .entry(id)
@@ -387,6 +403,12 @@ impl Workspace {
             return;
         }
         self.commit_edit_text(window, cx);
+        // Open again with a text the engine refuses, and its workbook leaves the screen.
+        if let Some((_, text)) = self.grid.update(cx, |grid, cx| grid.take_edit(cx)) {
+            self.show_refused_text(text, cx);
+        }
+        self.drop_note_editor(cx);
+        self.drop_waiting_paste(cx);
         if let Some(clip) = self.clipboard_source.take() {
             self.left_copy = Some(clip.left_copy());
         }
@@ -396,6 +418,7 @@ impl Workspace {
         }
         self.error_menu = None;
         self.error_state = None;
+        self.reset_note_hover(cx);
         self.disarm_format_painter(crate::format_painter::Input::WorkbookClosedOrSwitched, cx);
         self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
         self.format_dialog = None;
@@ -418,6 +441,7 @@ impl Workspace {
         if let Some(version) = self.notices.clear_on_open() {
             crate::updates::mark_announced(cx, version);
         }
+        self.withdraw_rules_off_screen(cx);
         if let Some(id) = self.documents.shown_text().map(|text| text.id) {
             self.present_text(id, window, cx);
             return;
@@ -436,23 +460,31 @@ impl Workspace {
         };
         self.filter_list = None;
         self.forget_find_results();
-        let sheet = self.shown_sheet_view();
+        self.reset_note_hover(cx);
+        let sheet = self.shown_sheet_view(cx);
         self.grid.update(cx, |grid, cx| {
             grid.reset(sheet, cx);
             grid.restore_view(view, cx);
         });
+        self.sync_active_note_description(cx);
         self.sync_pending_highlight(cx);
         self.sync_review_marks(cx);
         self.refresh_cells(cx);
         window.set_window_title(&self.window_title());
         let focus = self.grid.focus_handle(cx);
         self.focus_unless_held_strip_has_it(focus, window, cx);
+        // After whoever shows it gave its own warnings, which would take the card from this one.
+        let since = self.notices.next_id();
+        cx.defer_in(window, move |this, _, cx| {
+            this.tell_rules_left_out(since, cx)
+        });
     }
 
     fn show_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.stats = None;
+        self.clear_stats();
         self.filter_list = None;
         self.filter_bar = None;
+        self.clear_sheet_notes(cx);
         self.forget_find_results();
         window.set_window_title(&self.window_title());
         self.focus_unless_held_strip_has_it(self.focus.clone(), window, cx);
@@ -479,6 +511,9 @@ impl Workspace {
         }
         // Typing in the cell or the formula bar counts as an edit of the document being closed.
         if self.documents.active_id() == Some(id) {
+            if !self.close_note_editor(window, cx) {
+                return;
+            }
             self.park_active(window, cx);
         }
         if !self.documents.holds_unsaved_work(id) {
@@ -658,16 +693,24 @@ impl Workspace {
         true
     }
 
-    fn unknown_functions_text(&self, opened: Opened) -> Option<String> {
+    fn kept_values_text(&self, opened: Opened) -> Option<String> {
         if opened == Opened::Woken {
             return None;
         }
         let workbook = self.documents.active()?.workbook()?;
-        document::unknown_functions_notice(workbook.unknown_functions())
+        let sentences = [
+            document::unknown_functions_notice(workbook.unknown_functions()),
+            document::unparsed_formulas_notice(workbook.unparsed_formulas()),
+            document::data_tables_notice(workbook.data_tables()),
+        ];
+        sentences
+            .into_iter()
+            .flatten()
+            .reduce(|all, next| format!("{all} {next}"))
     }
 
-    fn announce_unknown_functions(&mut self, opened: Opened, cx: &mut Context<Self>) {
-        if let Some(text) = self.unknown_functions_text(opened) {
+    fn announce_kept_values(&mut self, opened: Opened, cx: &mut Context<Self>) {
+        if let Some(text) = self.kept_values_text(opened) {
             self.notify(Severity::Info, text, cx);
         }
     }
@@ -678,27 +721,34 @@ impl Workspace {
         opened: Opened,
         cx: &mut Context<Self>,
     ) {
-        let unknown = self.unknown_functions_text(opened);
-        let Some(document) = self.documents.active() else {
+        let kept = self.kept_values_text(opened);
+        let Some(document) = self.documents.active_mut() else {
             return;
         };
-        if document.read_only {
-            let text = with_time(t!("notice.opened_read_only").to_string(), started);
-            self.notify_until_open(Severity::Warning, text, cx);
-        } else if !document.unsupported.is_empty() {
-            let text = t!(
-                "notice.opened_unsupported",
-                list = document::labels(&document.unsupported)
-            );
-            self.notify_until_open(Severity::Warning, with_time(text.to_string(), started), cx);
+        let announced = std::mem::replace(&mut document.announced, true);
+        let kept = kept.filter(|_| !announced);
+        let unshown = match document.workbook() {
+            _ if document.read_only || announced => Vec::new(),
+            Some(workbook) => workbook.unshown_unsupported(&document.unsupported),
+            None => document.unsupported.clone(),
+        };
+        let warning = if document.read_only && !announced {
+            Some(t!("notice.opened_read_only").to_string())
+        } else if !unshown.is_empty() {
+            let list = document::labels(&unshown);
+            Some(t!("notice.opened_unsupported", list = list))
         } else if document.origin == FileOrigin::Internet && opened == Opened::Requested {
-            let text = with_time(t!("notice.protected_view").to_string(), started);
-            self.notify_until_open(Severity::Warning, text, cx);
-        } else if let Some(started) = started.filter(|_| unknown.is_none()) {
+            Some(t!("notice.protected_view").to_string())
+        } else {
+            None
+        };
+        if let Some(warning) = warning {
+            self.notify_until_open(Severity::Warning, with_time(warning, started), cx);
+        } else if let Some(started) = started.filter(|_| kept.is_none()) {
             let text = t!("notice.opened_in", ms = started.elapsed().as_millis());
             self.notify(Severity::Info, text, cx);
         }
-        if let Some(text) = unknown {
+        if let Some(text) = kept {
             self.notify(Severity::Info, text, cx);
         }
     }
@@ -768,7 +818,7 @@ impl Workspace {
         .detach();
     }
 
-    fn finish_load(
+    pub(super) fn finish_load(
         &mut self,
         id: WorkbookId,
         load: LinkLoad,
@@ -802,6 +852,14 @@ impl Workspace {
                     provenance,
                     csv: file.csv,
                 });
+                // What another program wrote has not been told yet.
+                if file_changed
+                    && provenance == Provenance::File
+                    && let Some(document) = self.documents.get_mut(id)
+                {
+                    document.announced = false;
+                    document.rules_left_out_told = false;
+                }
                 self.refuse_orphaned_agent_change(window, cx);
                 if let Some(copy) = copy {
                     self.adopt_recovery(id, copy, cx);
@@ -863,17 +921,23 @@ impl Workspace {
 
     // The copy moves under this session's own name only once its workbook is in the list, and
     // the session file is rewritten right after, so no crash leaves the two disagreeing for long.
-    fn adopt_recovery(&mut self, id: WorkbookId, copy: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn adopt_recovery(&mut self, id: WorkbookId, copy: PathBuf, cx: &mut Context<Self>) {
         let Some(directory) = self.recovery_dir.clone() else {
             return;
         };
         let target = recovery::document_file(&directory, id);
+        let source = recovery::source_file(&directory, id);
+        let shared = self.documents.get(id).map(Document::shared_workbook);
         cx.spawn(async move |this, cx| {
             let moved = cx
                 .background_executor()
-                .spawn(
-                    async move { recovery::adopt(&copy, &target).map_err(|error| (copy, error)) },
-                )
+                .spawn(async move {
+                    match shared {
+                        Some(shared) => recovery::adopt_workbook(&copy, &target, &source, &shared),
+                        None => recovery::adopt(&copy, &target),
+                    }
+                    .map_err(|error| (copy, error))
+                })
                 .await;
             let adopted = moved.is_ok();
             if let Err((copy, error)) = moved {
@@ -884,7 +948,7 @@ impl Workspace {
                     // A save that ran meanwhile removed the copy and the document no longer
                     // stands on it; a copy moved after that is replaced or removed by the next
                     // autosave.
-                    if document.restored {
+                    if document.restored.is_some() || document.path.is_none() {
                         document.mark_recovery_adopted();
                     }
                 }
@@ -913,13 +977,13 @@ impl Workspace {
         } else if recovery_lost {
             let text = t!("notice.recovery_lost", name = name);
             self.notify(Severity::Warning, text, cx);
-            self.announce_unknown_functions(opened, cx);
+            self.announce_kept_values(opened, cx);
         } else {
             match provenance {
                 Provenance::Recovery => {
                     let text = with_time(t!("notice.recovered", name = name).to_string(), started);
                     self.notify(Severity::Warning, text, cx);
-                    self.announce_unknown_functions(opened, cx);
+                    self.announce_kept_values(opened, cx);
                 }
                 Provenance::File | Provenance::Dump => self.announce_opened(started, opened, cx),
             }
@@ -1027,6 +1091,7 @@ mod tests {
             dirty: true,
             read_only: false,
             unsupported: Vec::new(),
+            copy_lacks: None,
             sheet: zenkai_types::SheetId(0),
             view: ViewState::default(),
             size: None,
@@ -1047,9 +1112,11 @@ mod tests {
                 hibernation: Some(Hibernation {
                     dump: dump.clone(),
                     kept,
-                    restored: false,
+                    restored: None,
                 }),
                 zooms: Vec::new(),
+                announced: false,
+                rules_left_out_told: false,
             })),
         };
         Setup {
@@ -1245,6 +1312,8 @@ mod tests {
             },
             hibernation,
             zooms: Vec::new(),
+            announced: false,
+            rules_left_out_told: false,
         }));
         let Some(LinkLoad::Loaded { file_changed, .. }) = read(&setup.link) else {
             panic!("the link did not load");
@@ -1262,6 +1331,8 @@ mod tests {
             },
             hibernation,
             zooms: Vec::new(),
+            announced: false,
+            rules_left_out_told: false,
         }));
         let Some(LinkLoad::Loaded {
             file_changed,
@@ -1292,6 +1363,37 @@ mod tests {
             assert!(dump_lost);
             assert_eq!(text(&file.workbook), "42");
         }
+    }
+
+    // The copy is in a folder of the app, where its relative links lead nowhere.
+    #[test]
+    fn the_links_of_a_recovery_copy_are_those_of_its_file() {
+        let mut setup = hibernated();
+        let folder = setup._dir.path().join("x");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        let file = folder.join("from.xlsx");
+        let mut book = rust_xlsxwriter::Workbook::new();
+        let url = rust_xlsxwriter::Url::new("file:///Book.xlsx");
+        book.add_worksheet().write_url(0, 0, url).unwrap();
+        book.save(&file).unwrap();
+        let book = zenkai_engine::open_xlsx(&file).unwrap().workbook;
+        recovery::write(book.save_snapshot(&setup.copy, SaveTarget::Copy).unwrap()).unwrap();
+        setup.link.path = Some(file);
+        setup.link.rested = None;
+
+        let (restored, provenance, _) = loaded(read(&setup.link));
+        assert_eq!(provenance, Provenance::Recovery);
+        let moved = folder.join("sub").join("to.xlsx");
+        let snapshot = restored
+            .workbook
+            .save_snapshot(&moved, SaveTarget::Document);
+        zenkai_engine::save_xlsx(snapshot.unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&moved).unwrap()).unwrap();
+        let mut links = archive
+            .by_name("xl/worksheets/_rels/sheet1.xml.rels")
+            .unwrap();
+        let links = std::io::read_to_string(&mut links).unwrap();
+        assert!(links.contains(r#"Target="../Book.xlsx""#), "{links}");
     }
 
     #[test]
@@ -1328,6 +1430,8 @@ mod tests {
             },
             hibernation: None,
             zooms: Vec::new(),
+            announced: false,
+            rules_left_out_told: false,
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::fs::write(&path, b"second, longer").unwrap();
@@ -1335,7 +1439,7 @@ mod tests {
     }
 
     #[test]
-    fn without_an_engine_stamp_a_file_modified_after_the_unload_counts_as_changed() {
+    fn without_an_engine_stamp_a_file_of_another_time_counts_as_changed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         std::fs::write(&path, b"first").unwrap();
@@ -1343,10 +1447,12 @@ mod tests {
         setup.link.rested = Some(Box::new(Rested {
             file: FileSeen {
                 stamp: None,
-                at: SystemTime::now(),
+                at: recovery::written_at(&path).unwrap(),
             },
             hibernation: None,
             zooms: Vec::new(),
+            announced: false,
+            rules_left_out_told: false,
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1386,6 +1492,8 @@ mod tests {
             },
             hibernation,
             zooms: Vec::new(),
+            announced: false,
+            rules_left_out_told: false,
         }));
         setup.link.path = Some(file);
         setup.link.recovery = None;

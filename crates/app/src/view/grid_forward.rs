@@ -23,6 +23,7 @@ impl Workspace {
             && !self.chat_fills_window()
             && !self.prompts.blocks_input()
             && self.formula_bar.is_none()
+            && self.note_editor.is_none()
             && self.paste_special.is_none()
             && !self.another_dialog_is_open()
             && self.close_dialog.is_none()

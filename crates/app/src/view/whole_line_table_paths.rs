@@ -270,6 +270,81 @@ fn deleting_the_middle_and_an_end_of_a_table_span_together_gives_ref(cx: &mut Te
     assert_eq!(shown(&mut app, "D1"), "#REF!");
 }
 
+#[gpui_kit::test]
+fn a_header_deleted_or_typed_over_names_its_column(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sales.xlsx");
+    let mut app = sales_with_a_span(cx, &path, |_| {});
+    let written = |app: &mut Harness<'_>| {
+        let saved = save(app, &dir.path().join("check.xlsx"), SaveTarget::Copy);
+        assert_eq!(saved.dropped, []);
+        let table = part(&saved.bytes, TABLE_PART).expect("the table is written");
+        attributes(&table, "tableColumn", "name")
+    };
+    app.select("A1");
+    app.press("delete");
+    let named = app.input("A1");
+    assert!(
+        ["Column1", "Columna1"].contains(&named.as_str()),
+        "{named:?}"
+    );
+    assert_eq!(app.input("F1"), SPAN.replace("Quantity", &named));
+    assert_eq!(shown(&mut app, "F1"), "8");
+    assert_eq!(written(&mut app), [named.as_str(), "Tax", "Rate", "Price"]);
+    app.undo();
+    assert_eq!(app.input("F1"), SPAN);
+
+    app.select("D1");
+    app.type_text("Cost");
+    app.press("enter");
+    assert_eq!(app.input("F1"), SPAN.replace("Price", "Cost"));
+    assert_eq!(shown(&mut app, "F1"), "8");
+    assert_eq!(written(&mut app), ["Quantity", "Tax", "Rate", "Cost"]);
+    app.undo();
+    assert_eq!(app.input("F1"), SPAN);
+    assert_eq!(written(&mut app), ["Quantity", "Tax", "Rate", "Price"]);
+}
+
+#[gpui_kit::test]
+fn a_header_filled_over_the_next_one_names_its_column(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sales_with_a_span(cx, &dir.path().join("sales.xlsx"), |_| {});
+    app.select("C1:D1");
+    app.press("ctrl-r");
+    assert_eq!(app.input("D1"), "Rate2");
+    assert_eq!(app.input("F1"), SPAN.replace("Price", "Rate2"));
+    assert_eq!(shown(&mut app, "F1"), "8");
+    app.undo();
+    assert_eq!(app.input("F1"), SPAN);
+    assert_eq!(app.input("D1"), "Price");
+}
+
+#[gpui_kit::test]
+fn a_header_pasted_over_or_cleared_with_its_format_names_its_column(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sales_with_a_span(cx, &dir.path().join("sales.xlsx"), |_| {});
+    app.select("C1");
+    app.press("ctrl-c");
+    app.select("D1");
+    app.press("ctrl-v");
+    assert_eq!(app.input("D1"), "Rate2");
+    assert_eq!(app.input("F1"), SPAN.replace("Price", "Rate2"));
+    app.undo();
+    assert_eq!(app.input("F1"), SPAN);
+
+    app.select("D1");
+    app.dispatch(actions::ClearAll);
+    let named = app.input("D1");
+    assert!(
+        ["Column1", "Columna1"].contains(&named.as_str()),
+        "{named:?}"
+    );
+    assert_eq!(app.input("F1"), SPAN.replace("Price", &named));
+    assert_eq!(shown(&mut app, "F1"), "8");
+    app.undo();
+    assert_eq!(app.input("F1"), SPAN);
+}
+
 // Column C is deleted first and the array over A10:B10 then refuses the delete of column A.
 #[gpui_kit::test]
 fn a_refused_run_takes_back_the_table_columns_deleted_before_it(cx: &mut TestAppContext) {
@@ -357,4 +432,111 @@ fn of_several_areas_only_the_one_under_the_header_takes_the_format_below(cx: &mu
         app.with_workbook(|workbook, _| workbook.undo_depth()),
         depth + 1
     );
+}
+
+// A save then writes the table with the new names and has nothing to warn about.
+#[gpui_kit::test]
+fn cells_cut_or_copied_onto_the_headers_name_their_columns(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sales_with_a_span(cx, &dir.path().join("sales.xlsx"), |_| {});
+    let written = |app: &mut Harness<'_>| {
+        let saved = save(app, &dir.path().join("check.xlsx"), SaveTarget::Copy);
+        assert_eq!(saved.dropped, []);
+        let table = part(&saved.bytes, TABLE_PART).expect("the table is written");
+        attributes(&table, "tableColumn", "name")
+    };
+    app.select("H1");
+    app.commit_to_selection("One");
+    app.select("H1");
+    app.dispatch(actions::Cut);
+    app.select("A1");
+    app.dispatch(actions::Paste);
+    assert_eq!(app.input("H1"), "");
+    assert_eq!(app.input("F1"), SPAN.replace("Quantity", "One"));
+    assert_eq!(written(&mut app), ["One", "Tax", "Rate", "Price"]);
+    app.undo();
+    assert_eq!(app.input("H1"), "One");
+    assert_eq!(app.input("F1"), SPAN);
+
+    for (cell, input) in [
+        ("H5", "t"),
+        ("I5", "t"),
+        ("J5", "t"),
+        ("K5", "t"),
+        ("H6", "3"),
+        ("H7", "0"),
+    ] {
+        app.select(cell);
+        app.commit_to_selection(input);
+    }
+    app.select("H5:K7");
+    app.dispatch(actions::Copy);
+    app.select("A1");
+    app.dispatch(actions::Paste);
+    assert_eq!(app.input("F1"), "=SUM(Sales[[t]:[t4]])");
+    assert_eq!(shown(&mut app, "F1"), "3");
+    assert_eq!(written(&mut app), ["t", "t2", "t3", "t4"]);
+    app.undo();
+    assert_eq!(app.input("F1"), SPAN);
+    assert_eq!(shown(&mut app, "F1"), "8");
+    assert_eq!(written(&mut app), ["Quantity", "Tax", "Rate", "Price"]);
+}
+
+#[gpui_kit::test]
+fn what_is_split_or_entered_over_the_headers_names_their_columns(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sales_with_a_span(cx, &dir.path().join("sales.xlsx"), |_| {});
+    let written = |app: &mut Harness<'_>| {
+        let saved = save(app, &dir.path().join("check.xlsx"), SaveTarget::Copy);
+        assert_eq!(saved.dropped, []);
+        let table = part(&saved.bytes, TABLE_PART).expect("the table is written");
+        attributes(&table, "tableColumn", "name")
+    };
+    app.select("C1:D1");
+    app.commit_to_selection("=1+1");
+    assert_eq!(app.input("F1"), SPAN.replace("Price", "02"));
+    assert_eq!(written(&mut app), ["Quantity", "Tax", "0", "02"]);
+    app.undo();
+    assert_eq!(app.input("F1"), SPAN);
+
+    app.select("D1");
+    app.commit_to_selection("Net;Gross");
+    app.select("D1");
+    app.dispatch(actions::TextToColumns);
+    app.dispatch(actions::TextToColumnsSemicolon);
+    app.dispatch(actions::TextToColumnsFinish);
+    assert_eq!(app.input("E1"), "Gross");
+    assert_eq!(app.input("F1"), SPAN.replace("Price", "Net"));
+    assert_eq!(written(&mut app), ["Quantity", "Tax", "Rate", "Net"]);
+}
+
+#[gpui_kit::test]
+fn replace_all_over_a_header_names_its_column_in_one_undo_step(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sales_with_a_span(cx, &dir.path().join("sales.xlsx"), |_| {});
+    let depth = app.with_workbook(|workbook, _| workbook.undo_depth());
+    app.dispatch(actions::Replace);
+    app.type_text("Price");
+    app.update_in_window(|workspace, window, cx| {
+        let replace = workspace.find_bar().unwrap().replace.clone();
+        replace.update(cx, |state, cx| state.set_value("Cost", window, cx));
+    });
+    app.dispatch(actions::ReplaceAllMatches);
+    assert_eq!(app.input("D1"), "Cost");
+    assert_eq!(app.input("F1"), SPAN.replace("Price", "Cost"));
+    assert_eq!(shown(&mut app, "F1"), "8");
+    assert_eq!(
+        app.with_workbook(|workbook, _| workbook.undo_depth()),
+        depth + 1
+    );
+    let saved = save(&mut app, &dir.path().join("check.xlsx"), SaveTarget::Copy);
+    assert_eq!(saved.dropped, []);
+    let table = part(&saved.bytes, TABLE_PART).expect("the table is written");
+    assert_eq!(
+        attributes(&table, "tableColumn", "name"),
+        ["Quantity", "Tax", "Rate", "Cost"]
+    );
+    app.undo();
+    assert_eq!(app.input("D1"), "Price");
+    assert_eq!(app.input("F1"), SPAN);
 }

@@ -46,7 +46,7 @@ pub(crate) fn plan_inputs<'a>(
                 refused |= splits_array(sheet_data, cell, row, col, Some(covered));
             });
             if refused {
-                return Err(splits_an_array());
+                return Err(EngineError::ArrayCellsKept);
             }
             plan.runs.push(Run {
                 origin: CellPos::new(first, origin.col),
@@ -66,23 +66,42 @@ pub(crate) fn plan_inputs<'a>(
                 }
             });
             if refused {
-                return Err(splits_an_array());
+                return Err(EngineError::ArrayCellsKept);
             }
         }
     }
     Ok(plan)
 }
 
-// A cached array of more than one cell with a cell in `area`: its cells cannot be reordered
-// apart, as nothing computes them again.
-pub(crate) fn holds_cached_array(sheet_data: &CellStore, area: Range) -> bool {
+// An array of more than one cell with a cell in `area` that Excel does not let a sort touch: one
+// entered with Ctrl+Shift+Enter, or a cached one, which nothing computes again. Also a data table
+// of any size, which reads the same inputs wherever its rows go.
+pub(crate) fn holds_fixed_array(sheet_data: &CellStore, area: Range) -> bool {
     let mut holds = false;
     for_each_within(sheet_data, area, |_, _, cell| {
         holds |= match cell {
-            Cell::ArrayFormula(array) => array.v.is_cached() && array.r != (1, 1),
-            Cell::SpillCell(spill) => sheet_data
-                .get(spill.a.0, spill.a.1)
-                .is_some_and(Cell::is_cached_value),
+            Cell::ArrayFormula(array) => {
+                kept_whole(array) && (array.r != (1, 1) || cell.data_table().is_some())
+            }
+            Cell::SpillCell(spill) => match sheet_data.get(spill.a.0, spill.a.1) {
+                Some(Cell::ArrayFormula(array)) => kept_whole(array),
+                Some(anchor) => anchor.is_cached_value(),
+                None => false,
+            },
+            _ => false,
+        };
+    });
+    holds
+}
+
+// Whether an array formula of more than one cell, or a data table, fills any cell of `area`, its
+// own included.
+pub(crate) fn holds_array_cells(sheet_data: &CellStore, area: Range) -> bool {
+    let mut holds = false;
+    for_each_within(sheet_data, area, |_, _, cell| {
+        holds |= match cell {
+            Cell::ArrayFormula(array) => array.r != (1, 1) || cell.data_table().is_some(),
+            Cell::SpillCell(_) => true,
             _ => false,
         };
     });
@@ -108,10 +127,6 @@ pub(crate) fn array_split_by(sheet_data: &CellStore, area: Range) -> Option<Rang
         }
     });
     split
-}
-
-pub(crate) fn splits_an_array() -> EngineError {
-    EngineError::Rejected("the block would change part of an array formula".to_string())
 }
 
 fn kept_whole(array: &ArrayFormulaCell) -> bool {

@@ -99,7 +99,7 @@ fn sort_from_one_cell_reaches_the_engine_with_the_whole_table(cx: &mut TestAppCo
     let mut app = Harness::open(cx, long_table());
     app.select("B2");
     app.dispatch(actions::SortAscending);
-    assert_eq!(selected(&mut app), whole());
+    assert_eq!(selected(&mut app), Range::parse_a1("B2").unwrap());
     let refusal = t!("notice.sort_too_many_cells").to_string();
     assert!(notice_texts(&mut app).contains(&refusal));
     assert_eq!(app.input("A2"), "1");
@@ -112,6 +112,38 @@ fn sort_from_one_cell_on_a_small_sheet_sorts_its_table(cx: &mut TestAppContext) 
     app.dispatch(actions::SortDescending);
     assert_eq!(app.input("A2"), "Bruno");
     assert_eq!(app.input("A3"), "Ana");
+}
+
+#[gpui_kit::test]
+fn a_row_hidden_by_hand_stays_in_place_in_a_sort(cx: &mut TestAppContext) {
+    let mut book = small_table();
+    let another = vec![vec!["Carla".to_string(), "9".to_string()]];
+    let origin = CellPos::parse_a1("A4").unwrap();
+    book.set_inputs(SHEET, origin, &another).unwrap();
+    let hidden = Range::parse_a1("A2").unwrap();
+    book.set_rows_hidden(SHEET, hidden, true).unwrap();
+    let mut app = Harness::open(cx, book);
+    app.select("B3");
+    app.dispatch(actions::SortDescending);
+    let names = ["A1", "A2", "A3", "A4"].map(|at| app.input(at));
+    assert_eq!(names, ["Name", "Ana", "Carla", "Bruno"]);
+    app.dispatch(actions::Undo);
+    let names = ["A1", "A2", "A3", "A4"].map(|at| app.input(at));
+    assert_eq!(names, ["Name", "Ana", "Bruno", "Carla"]);
+}
+
+#[gpui_kit::test]
+fn whole_columns_are_sorted_and_undone(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, small_table());
+    app.select("A1:B1048576");
+    app.dispatch(actions::SortDescending);
+    assert_eq!(app.input("A1"), "Name");
+    assert_eq!(app.input("A2"), "Bruno");
+    assert_eq!(app.input("B3"), "5");
+    assert!(notice_texts(&mut app).is_empty());
+    app.dispatch(actions::Undo);
+    assert_eq!(app.input("A2"), "Ana");
+    assert_eq!(app.input("B3"), "7");
 }
 
 #[gpui_kit::test]
@@ -251,10 +283,7 @@ fn dispatching_the_sort_twice_while_it_scans_sorts_once_without_a_notice(cx: &mu
     app.settle();
     assert_eq!(app.input("A1"), "1");
     assert_eq!(app.input("A20000"), SORT_ROWS.to_string());
-    assert_eq!(
-        selected(&mut app),
-        Range::parse_a1(&format!("A1:A{SORT_ROWS}")).unwrap()
-    );
+    assert_eq!(selected(&mut app), Range::parse_a1("A5").unwrap());
     assert!(!said(&mut app, t!("region.stale")));
 }
 

@@ -11,6 +11,8 @@ pub enum CellsRefresh {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Missed {
+    // The sizes, panes, merges and filter of the sheet.
+    pub view: bool,
     pub cells: Option<CellsRefresh>,
     pub stats: bool,
 }
@@ -22,6 +24,17 @@ pub struct MissedRefreshes {
 }
 
 impl MissedRefreshes {
+    pub fn miss_view(&mut self, generation: u64) {
+        self.missed.entry(generation).or_default().view = true;
+    }
+
+    pub fn view_done(&mut self, generation: u64) {
+        if let Some(missed) = self.missed.get_mut(&generation) {
+            missed.view = false;
+        }
+        self.forget_if_empty(generation);
+    }
+
     pub fn miss_cells(&mut self, generation: u64, refresh: CellsRefresh) {
         let missed = self.missed.entry(generation).or_default();
         if missed.cells != Some(CellsRefresh::Replace) {
@@ -85,11 +98,13 @@ mod tests {
     #[test]
     fn a_missed_refresh_is_taken_once_for_the_retry() {
         let mut missed = MissedRefreshes::default();
+        missed.miss_view(1);
         missed.miss_cells(1, CellsRefresh::Merge);
         missed.miss_stats(1);
         assert_eq!(
             missed.take(1),
             Missed {
+                view: true,
                 cells: Some(CellsRefresh::Merge),
                 stats: true
             }
@@ -100,8 +115,10 @@ mod tests {
     #[test]
     fn a_refresh_that_ran_clears_its_miss() {
         let mut missed = MissedRefreshes::default();
+        missed.miss_view(1);
         missed.miss_cells(1, CellsRefresh::Replace);
         missed.miss_stats(1);
+        missed.view_done(1);
         missed.cells_done(1);
         missed.stats_done(1);
         assert_eq!(missed.take(1), Missed::default());

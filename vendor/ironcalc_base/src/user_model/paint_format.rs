@@ -6,7 +6,7 @@ use crate::{
         types::Area,
         utils::{is_valid_column_number, is_valid_row},
     },
-    types::{Cell, Col, Worksheet},
+    types::{Cell, Col, Style, Worksheet},
     user_model::history::{CellStyleChange, Diff, RowChange},
     UserModel,
 };
@@ -612,19 +612,140 @@ impl UserModel<'_> {
         source: &Area,
         target: &Area,
     ) -> Result<Option<Area>, PaintFormatError> {
+        let (painted, plan) = self.plan_paint(source, target)?;
+        self.apply_plan(painted, plan)
+    }
+
+    /// As `paint_format`, but each cell stays a quoted text, or not one, as it was.
+    pub fn paint_format_keeping_quotes(
+        &mut self,
+        source: &Area,
+        target: &Area,
+    ) -> Result<Option<Area>, PaintFormatError> {
+        let (painted, mut plan) = self.plan_paint(source, target)?;
+        self.keep_quotes(&mut plan.cell_changes)?;
+        self.apply_plan(painted, plan)
+    }
+
+    fn plan_paint(
+        &self,
+        source: &Area,
+        target: &Area,
+    ) -> Result<(Area, PaintPlan), PaintFormatError> {
         let painted = painted_area(source, target)?;
-        let plan = {
-            let src_ws = self.model.workbook.worksheet(source.sheet)?;
-            let tgt_ws = self.model.workbook.worksheet(painted.sheet)?;
-            let whole_cols = painted.row == 1 && painted.height == LAST_ROW;
-            let whole_rows = painted.column == 1 && painted.width == LAST_COLUMN;
-            match (whole_cols, whole_rows) {
-                (true, true) => plan_whole_sheet(src_ws, source, tgt_ws)?,
-                (true, false) => plan_whole_columns(src_ws, source, tgt_ws, &painted)?,
-                (false, true) => plan_whole_rows(src_ws, source, tgt_ws, &painted)?,
-                (false, false) => plan_finite(src_ws, source, tgt_ws, &painted)?,
-            }
+        let src_ws = self.model.workbook.worksheet(source.sheet)?;
+        let tgt_ws = self.model.workbook.worksheet(painted.sheet)?;
+        let whole_cols = painted.row == 1 && painted.height == LAST_ROW;
+        let whole_rows = painted.column == 1 && painted.width == LAST_COLUMN;
+        let plan = match (whole_cols, whole_rows) {
+            (true, true) => plan_whole_sheet(src_ws, source, tgt_ws)?,
+            (true, false) => plan_whole_columns(src_ws, source, tgt_ws, &painted)?,
+            (false, true) => plan_whole_rows(src_ws, source, tgt_ws, &painted)?,
+            (false, false) => plan_finite(src_ws, source, tgt_ws, &painted)?,
         };
+        Ok((painted, plan))
+    }
+
+    fn keep_quotes(&mut self, changes: &mut Vec<CellStyleChange>) -> Result<(), String> {
+        let styles = &mut self.model.workbook.styles;
+        let mut turned: HashMap<i32, i32> = HashMap::new();
+        for change in changes.iter_mut() {
+            let Some(new) = change.new else {
+                continue;
+            };
+            let was_quoted = match change.old {
+                Some(old) => styles.get_style(old)?.quote_prefix,
+                None => false,
+            };
+            if styles.get_style(new)?.quote_prefix == was_quoted {
+                continue;
+            }
+            let kept = match turned.get(&new) {
+                Some(kept) => *kept,
+                None if was_quoted => styles.get_style_with_quote_prefix(new)?,
+                None => styles.get_style_without_quote_prefix(new)?,
+            };
+            turned.insert(new, kept);
+            change.new = Some(kept);
+        }
+        changes.retain(|change| change.old != change.new);
+        Ok(())
+    }
+
+    /// Gives the cells of `target` a format each, in one undo step: that of `styles` at the
+    /// position `format_at` says for its row and column counted from the corner of `target`, or
+    /// the one it has if it says none. With `keep_quotes` a cell that holds a quoted text keeps its
+    /// quote. `None` when nothing changed.
+    pub fn paint_styles(
+        &mut self,
+        target: &Area,
+        styles: &[Style],
+        keep_quotes: bool,
+        format_at: impl Fn(i32, i32) -> Option<usize>,
+    ) -> Result<Option<Area>, PaintFormatError> {
+        if !valid_area(target) {
+            return Err(PaintFormatError::Model("Invalid area".to_string()));
+        }
+        self.model.workbook.worksheet(target.sheet)?;
+        let mut plan = PaintPlan::default();
+        plan.visit(i64::from(target.height) * i64::from(target.width))?;
+        let table = &mut self.model.workbook.styles;
+        let indexes: Vec<(i32, i32)> = styles
+            .iter()
+            .map(|style| {
+                let plain = table.get_style_index_or_create(style);
+                if !keep_quotes {
+                    return (plain, plain);
+                }
+                let quoted = Style {
+                    quote_prefix: true,
+                    ..style.clone()
+                };
+                (plain, table.get_style_index_or_create(&quoted))
+            })
+            .collect();
+        let formats = &self.model.workbook.styles.cell_xfs;
+        let ws = self.model.workbook.worksheet(target.sheet)?;
+        let row_styles = ws.row_styles();
+        let col_styles = ws.column_styles(target.column, target.column + target.width - 1)?;
+        for down in 0..target.height {
+            let row = target.row + down;
+            let row_style = row_styles.get(&row).copied();
+            for across in 0..target.width {
+                let column = target.column + across;
+                let Some(position) = format_at(down, across) else {
+                    continue;
+                };
+                let Some(&(plain, quoted)) = indexes.get(position) else {
+                    return Err(PaintFormatError::Model("Unknown format".to_string()));
+                };
+                let is_quoted = keep_quotes
+                    && ws.sheet_data.get(row, column).is_some_and(|cell| {
+                        usize::try_from(cell.get_style())
+                            .ok()
+                            .and_then(|index| formats.get(index))
+                            .is_some_and(|format| format.quote_prefix)
+                    });
+                let desired = if is_quoted { quoted } else { plain };
+                let inherited = row_style.unwrap_or(col_styles[across as usize]);
+                plan.cell(ws, row, column, desired, inherited)?;
+            }
+        }
+        let painted = Area {
+            sheet: target.sheet,
+            row: target.row,
+            column: target.column,
+            width: target.width,
+            height: target.height,
+        };
+        self.apply_plan(painted, plan)
+    }
+
+    fn apply_plan(
+        &mut self,
+        painted: Area,
+        plan: PaintPlan,
+    ) -> Result<Option<Area>, PaintFormatError> {
         if plan.is_empty() {
             return Ok(None);
         }
@@ -690,7 +811,12 @@ impl UserModel<'_> {
             match target {
                 Some(style_index) => ws.set_cell_style(change.row, change.column, style_index)?,
                 None => match ws.cell(change.row, change.column) {
-                    Some(Cell::EmptyCell { .. }) => ws.remove_cell(change.row, change.column)?,
+                    Some(Cell::EmptyCell { .. }) if undo => {
+                        ws.remove_cell(change.row, change.column)?;
+                    }
+                    Some(Cell::EmptyCell { .. }) => {
+                        ws.sheet_data.remove(change.row, change.column);
+                    }
                     Some(_) => ws.set_cell_style(change.row, change.column, 0)?,
                     None => {}
                 },

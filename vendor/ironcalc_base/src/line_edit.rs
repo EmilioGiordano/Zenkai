@@ -30,14 +30,20 @@ mod lost_columns;
 mod merges;
 mod name_text;
 mod names;
+mod renamed_columns;
+mod sheet_taken;
 
 pub use formats::RowInsert;
 pub use lost_columns::LostColumns;
 pub(crate) use name_text::{
-    is_of_another_workbook, may_read_a_name, reads_another_workbook, reads_lost_cells,
+    called_functions, is_of_another_workbook, may_read_a_name, reads_another_workbook,
+    reads_lost_cells, reads_several_at_once, with_sheet_renamed_among,
 };
-pub use name_text::{with_sheet_lost, with_sheet_renamed, with_sheets_renamed};
+pub use name_text::{with_sheet_renamed, with_sheets_renamed, with_sheets_renamed_among};
 pub(crate) use names::LostName;
+pub use renamed_columns::ColumnRenames;
+pub(crate) use sheet_taken::EndsLeft;
+pub use sheet_taken::{ends_over_several_sheets, with_sheet_lost, SheetTaken};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Axis {
@@ -225,7 +231,8 @@ impl LineEdit {
     }
 
     /// Whether the edit would tear the array anchored at (`row`, `column`). A dynamic array
-    /// computes its spill again where its anchor lands, unless its value is kept from the file.
+    /// computes its spill again where its anchor lands, unless its value is kept from the file. A
+    /// data table stays with the line before it, which holds the values of its input, as in Excel.
     pub(crate) fn tears(&self, row: i32, column: i32, array: &ArrayFormulaCell) -> bool {
         if array.kind == ArrayKind::Dynamic && !array.v.is_cached() {
             return false;
@@ -235,7 +242,9 @@ impl LineEdit {
             Axis::Row => (row, height),
             Axis::Column => (column, width),
         };
-        self.splits(first, first + length - 1)
+        let is_data_table = matches!(array.kind, ArrayKind::DataTable(_));
+        let start = if is_data_table { first - 1 } else { first };
+        self.splits(start.max(1), first + length - 1)
     }
 
     /// The first line of each run of lines that the edit, and `span` and `one` in
@@ -433,12 +442,6 @@ fn displace_rule_formula(
 
 /// The formulas of a rule, written in English.
 pub(crate) fn rule_formulas(rule: &mut CfRule) -> Vec<&mut String> {
-    fn of(cfvo: &mut Cfvo) -> Option<&mut String> {
-        match cfvo {
-            Cfvo::Formula(formula) => Some(formula),
-            _ => None,
-        }
-    }
     match rule {
         CfRule::Formula { formula, .. } => vec![formula],
         CfRule::CellIs {
@@ -446,16 +449,20 @@ pub(crate) fn rule_formulas(rule: &mut CfRule) -> Vec<&mut String> {
         } => std::iter::once(formula).chain(formula2).collect(),
         CfRule::ColorScale { thresholds } => thresholds
             .iter_mut()
-            .filter_map(|threshold| of(&mut threshold.cfvo))
+            .filter_map(|threshold| threshold.cfvo.formula_mut())
             .collect(),
-        CfRule::DataBar { min, max, .. } => min.iter_mut().chain(max).filter_map(of).collect(),
+        CfRule::DataBar { min, max, .. } => min
+            .iter_mut()
+            .chain(max)
+            .filter_map(Cfvo::formula_mut)
+            .collect(),
         CfRule::IconSet { thresholds, .. } => thresholds
             .iter_mut()
-            .filter_map(|threshold| of(&mut threshold.cfvo))
+            .filter_map(|threshold| threshold.cfvo.formula_mut())
             .collect(),
         CfRule::IconRating { thresholds, .. } => thresholds
             .iter_mut()
-            .filter_map(|(cfvo, _)| of(cfvo))
+            .filter_map(|(cfvo, _)| cfvo.formula_mut())
             .collect(),
         _ => Vec::new(),
     }

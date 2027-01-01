@@ -13,7 +13,7 @@ use crate::{
 use crate::functions::{
     binary_search::{
         binary_search_descending_or_greater, binary_search_descending_or_smaller,
-        binary_search_or_greater, binary_search_or_smaller,
+        binary_search_or_greater, binary_search_or_smaller, SearchedCells,
     },
     util::{compare_neighbours, exact_matcher, neighbour_in_whole, wildcard_matcher},
 };
@@ -153,7 +153,7 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
 
-        let lookup_value = self.evaluate_lookup_value(&args[0], cell);
+        let lookup_value = self.evaluate_sought_value(&args[0], cell);
         if lookup_value.is_error() {
             return lookup_value;
         }
@@ -309,14 +309,8 @@ impl<'a> Model<'a> {
                 } else {
                     SearchFrom::Last
                 };
-                let found = match match_mode {
-                    MatchMode::ExactMatchSmaller | MatchMode::ExactMatchLarger => {
-                        let is_larger = match_mode == MatchMode::ExactMatchLarger;
-                        neighbour_in_whole(lookup_value, array, found, whole, from, is_larger)
-                    }
-                    MatchMode::Exact | MatchMode::Wildcard | MatchMode::Regex => found,
-                };
-                match found {
+                let is_larger = match_mode == MatchMode::ExactMatchLarger;
+                match neighbour_in_whole(lookup_value, array, found, whole, from, is_larger) {
                     Some(idx) => CalcResult::Number(idx as f64 + 1.0),
                     None => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
                 }
@@ -327,23 +321,28 @@ impl<'a> Model<'a> {
                         "Wildcard/regex match cannot be used with binary search",
                     ));
                 }
+                let cells = SearchedCells {
+                    read: array,
+                    blank: CalcResult::EmptyCell,
+                    whole,
+                };
                 let idx_opt = if match_mode == MatchMode::ExactMatchLarger {
                     if search_mode == SearchMode::BinaryAscending {
-                        binary_search_or_greater(lookup_value, array)
+                        binary_search_or_greater(lookup_value, &cells)
                     } else {
-                        binary_search_descending_or_greater(lookup_value, array)
+                        binary_search_descending_or_greater(lookup_value, &cells)
                     }
                 } else if search_mode == SearchMode::BinaryAscending {
-                    binary_search_or_smaller(lookup_value, array)
+                    binary_search_or_smaller(lookup_value, &cells)
                 } else {
-                    binary_search_descending_or_smaller(lookup_value, array)
+                    binary_search_descending_or_smaller(lookup_value, &cells)
                 };
 
                 match idx_opt {
                     None => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
                     Some(l) => {
                         if match_mode == MatchMode::Exact {
-                            let v = &array[l as usize];
+                            let v = cells.at(l as usize);
                             if !exact_matcher(lookup_value)(v) {
                                 return Ok(CalcResult::new_error(
                                     Error::NA,

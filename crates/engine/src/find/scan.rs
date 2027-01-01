@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ironcalc::base::with_large_stack;
 use zenkai_types::{CellPos, ColIdx, Language, Range, RowIdx, SheetId};
 
 use super::text::{CellText, TextReader};
@@ -149,6 +150,14 @@ fn shown_matches(
 // The matches in the order Find Next visits them: sheet by sheet in tab order, then by rows or
 // by columns. Stops one past `MAX_MATCHES`, so a full list is told from a cut one.
 pub fn search(
+    workbook: &Workbook,
+    search: &Search,
+    cancel: &AtomicBool,
+) -> Result<Matches, Cancelled> {
+    with_large_stack(|| search_sheets(workbook, search, cancel))
+}
+
+fn search_sheets(
     workbook: &Workbook,
     search: &Search,
     cancel: &AtomicBool,

@@ -71,7 +71,8 @@ impl Workspace {
             FormatCellsAlignment,
             IncreaseDecimal,
             DecreaseDecimal, FormatNumber, FormatCurrency, FormatPercent, FormatDate,
-            FormatGeneral, ClearFormats, ClearAll, NoFill, AutomaticFontColor, GrowFont,
+            FormatGeneral, ClearFormats, ClearAll, EditNote, DeleteNote, NoFill,
+            AutomaticFontColor, GrowFont,
             ShrinkFont,
         )
     }
@@ -151,7 +152,10 @@ impl Workspace {
         }
         let workspace = cx.weak_entity();
         let endpoint = self.agent.endpoint();
-        let panel = cx.new(|cx| ChatPanel::new(workspace, endpoint, window, cx));
+        let history = self
+            .user_files()
+            .map(|folder| folder.join("chat-history.json"));
+        let panel = cx.new(|cx| ChatPanel::new(workspace, endpoint, history, window, cx));
         self.chat.events = Some(cx.subscribe_in(
             &panel,
             window,
@@ -167,6 +171,9 @@ impl Workspace {
                     this.chat.open = true;
                     cx.notify();
                 }
+                // The agent writes these from what it read, so the folder of the workbook on
+                // screen says nothing about where a relative one leads.
+                ChatEvent::OpenLink(url) => this.open_untrusted_link(url, None, window, cx),
                 ChatEvent::ResumeSession => {
                     if let Some(panel) = this.chat.panel.clone() {
                         panel.update(cx, |panel, cx| panel.continue_pending_resume(window, cx));

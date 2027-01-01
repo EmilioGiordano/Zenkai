@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, Write};
 use std::ops::Range;
@@ -11,21 +11,26 @@ use crate::end_spaces::EndSpaces;
 use crate::layout::{PartNames, StringScan, names_in_order, part_names_of};
 use crate::limits;
 use crate::links::MAX_RELATIONSHIPS_BYTES;
-use crate::package::{read_entry, read_package};
-use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, StringChanges, copy_changed};
+use crate::moved_links::MovedLinks;
+use crate::package::{OtherSheet, read_entry, read_package};
+use crate::shared_strings::{
+    GuardRead, SHARED_STRINGS_PART, StringChanges, TakenItems, copy_changed,
+};
 use crate::sheet_list::{
     RenamedSheet, check_names_follow, check_workbook_follows, with_sheet_names,
     without_sheet_titles,
 };
 use crate::splice::{
     ReachingAnchor, Renamed, RowFormulas, RowSpan, SheetRenames, ViewEdit, cannot_splice,
-    check_views, copy_with_views, is_cannot_splice, names_renamed_sheet, splice_rows,
-    tab_is_selected,
+    check_views, copy_other_sheet_with_views, copy_with_views, is_cannot_splice,
+    names_renamed_sheet, splice_rows, tab_by_window,
 };
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
-use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts};
+use crate::styles_part::{
+    STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts, styles_text,
+};
 
-pub(crate) const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
+pub const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
 pub(crate) const WORKBOOK_RELS_PART: &str = "xl/_rels/workbook.xml.rels";
 pub const WORKBOOK_PART: &str = "xl/workbook.xml";
 // The hidden, sheet-scoped name in which Excel keeps the range of a sheet's AutoFilter.
@@ -40,7 +45,7 @@ pub struct BasePackage {
     budgets: Budgets,
     entries: PartEntries,
     renamed: Vec<RenamedSheet>,
-    renames: SheetRenames,
+    pub(crate) renames: SheetRenames,
     // What `names_renamed_sheet` and `copy_renamed` may still expand.
     scan_left: u64,
 }
@@ -48,6 +53,10 @@ pub struct BasePackage {
 // Each part is looked at and then copied, and what a file an open takes expands to fits
 // MAX_TOTAL_BYTES.
 const MAX_SCANNED_BYTES: u64 = 2 * limits::MAX_TOTAL_BYTES;
+
+// A chart or dialog sheet holds little more than its views and page setup, and a macro sheet the
+// few formulas written by hand. The tab of a longer one is not changed.
+const MAX_OTHER_SHEET_BYTES: u64 = 4 * 1024 * 1024;
 
 // Past `left` the part is not copied, and the save writes the whole file from the model.
 struct Capped<'l, R> {
@@ -67,6 +76,7 @@ impl<R: Read> Read for Capped<'_, R> {
 
 pub struct BaseFacts {
     pub worksheets: Vec<String>,
+    pub other_sheets: Vec<OtherSheet>,
     // Chart sheets included, which are no worksheets.
     pub listed_sheets: usize,
     pub styles: StyleCounts,
@@ -470,15 +480,26 @@ fn holds_no_references(part: &str) -> bool {
             .any(|extension| part.ends_with(extension))
 }
 
+// Of the parts that are no worksheets. What a pivot table keeps of its source names one sheet and
+// can be long, and pictures hold no text.
+pub fn may_read_several_sheets(part: &str) -> bool {
+    let lower = part.trim_start_matches('/').to_ascii_lowercase();
+    !holds_no_references(part)
+        && !["xl/pivotcache/", "xl/pivottables/", "xl/media/"]
+            .iter()
+            .any(|folder| lower.starts_with(folder))
+}
+
 // Hands `write` the worksheet `part` naming the sheets as `renames` says.
 fn with_renames<T>(
     mut part: impl Read,
     renames: &SheetRenames,
+    rows: RowFormulas,
     write: impl FnOnce(&mut dyn Read) -> io::Result<T>,
 ) -> io::Result<T> {
     match renames.is_empty() {
         true => write(&mut part),
-        false => write(&mut Renamed::new(part, renames, RowFormulas::OfTheModel)),
+        false => write(&mut Renamed::new(part, renames, rows)),
     }
 }
 
@@ -520,7 +541,7 @@ impl BasePackage {
         named
     }
 
-    pub(crate) fn names_any_sheet_of(
+    pub fn names_any_sheet_of(
         &mut self,
         renames: &SheetRenames,
         part: &str,
@@ -538,6 +559,22 @@ impl BasePackage {
         names_renamed_sheet(part, renames, rows)
     }
 
+    // The whole part, an error `is_cannot_splice` tells when it is longer than `limit`.
+    pub(crate) fn read_up_to(&mut self, part: &str, limit: usize) -> io::Result<Vec<u8>> {
+        let entry = self.archive.by_name(part).map_err(io::Error::other)?;
+        let mut guard = self.budgets.scan(entry, &self.meter, part);
+        let part = Capped {
+            inner: GuardRead(&mut guard),
+            left: &mut self.scan_left,
+        };
+        let mut read = Vec::new();
+        part.take(limit as u64 + 1).read_to_end(&mut read)?;
+        match read.len() > limit {
+            true => Err(cannot_splice("a part too long to write again")),
+            false => Ok(read),
+        }
+    }
+
     pub fn copy_renamed(
         &mut self,
         part: &str,
@@ -553,6 +590,12 @@ impl BasePackage {
         let mut renamed = Renamed::new(part, &self.renames, rows);
         io::copy(&mut renamed, out)?;
         Ok(())
+    }
+
+    // As the archive declares it, which nothing may trust as a limit.
+    pub fn declared_bytes(&mut self, part: &str) -> io::Result<u64> {
+        let entry = self.archive.by_name(part).map_err(io::Error::other)?;
+        Ok(entry.size())
     }
 
     // For a part a save writes otherwise: what cannot follow a renamed sheet in the file cannot in
@@ -607,6 +650,37 @@ impl BasePackage {
         let text = self.read_text(&name)?;
         let text = without_sheet_titles(text.strip_prefix('\u{feff}').unwrap_or(&text));
         Ok(text.map_err(unreadable)?.map(|text| (name, text)))
+    }
+
+    // Whether the workbook names a folder of its own to read its relative links from.
+    pub fn has_link_base(&mut self) -> Result<bool, ReadError> {
+        let name = self.entry_name(DOCUMENT_PROPERTIES_PARTS[1])?;
+        if !self.part_names()?.contains(&name) {
+            return Ok(false);
+        }
+        let text = self.read_text(&name)?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let document = roxmltree::Document::parse(text).map_err(unreadable)?;
+        let base = document
+            .root_element()
+            .children()
+            .find(|node| node.tag_name().name() == "HyperlinkBase");
+        Ok(base
+            .and_then(|node| node.text())
+            .is_some_and(|text| !text.trim().is_empty()))
+    }
+
+    // The relationships part `rels_part` of `rewritten`, or the one of the file, with its links
+    // to files moved. None when none changes.
+    pub fn relationships_with_moved_links(
+        &mut self,
+        rels_part: &str,
+        links: &MovedLinks,
+        rewritten: &HashMap<String, Vec<u8>>,
+    ) -> Result<Option<(String, Vec<u8>)>, ReadError> {
+        let (name, text) = self.text_of(rels_part, rewritten)?;
+        let moved = links.relationships(&text).map_err(unreadable)?;
+        Ok(moved.map(|bytes| (name, bytes)))
     }
 
     // The entry holding `part`, under whatever spelling the package keeps it.
@@ -874,7 +948,7 @@ impl BasePackage {
         changes: StringChanges<'_>,
         spaces: EndSpaces,
         out: &mut impl Write,
-    ) -> io::Result<()> {
+    ) -> io::Result<TakenItems> {
         let name = self
             .entry_name(SHARED_STRINGS_PART)
             .map_err(io::Error::other)?;
@@ -883,7 +957,8 @@ impl BasePackage {
         copy_changed(&mut guard, expected, changes, spaces, out)
     }
 
-    // The styles part with the elements of `appendix` added to the lists they belong to.
+    // The styles part with the elements of `appendix` added to the lists they belong to, or the
+    // one to add to a file without it.
     // `expected` is what the part held when it was read; a part that changed since, or
     // cannot take the elements, is refused.
     pub fn copy_styles(
@@ -893,7 +968,8 @@ impl BasePackage {
         out: &mut impl Write,
     ) -> io::Result<()> {
         let name = self.entry_name(STYLES_PART).map_err(io::Error::other)?;
-        let text = self.read_text(&name).map_err(io::Error::other)?;
+        let text = styles_text(&mut self.archive, &name, &self.meter, &self.budgets)
+            .map_err(io::Error::other)?;
         out.write_all(appended(&text, expected, appendix)?.as_bytes())
     }
 
@@ -906,25 +982,51 @@ impl BasePackage {
     ) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
-        with_renames(GuardRead(&mut guard), &self.renames, |part| {
-            copy_with_views(part, views, out)
+        with_renames(
+            GuardRead(&mut guard),
+            &self.renames,
+            RowFormulas::OfTheModel,
+            |part| copy_with_views(part, views, out),
+        )
+    }
+
+    // `part`, a sheet the model does not hold, as it is, with only its views changed.
+    pub fn copy_other_sheet_with_views<W: Write>(
+        &mut self,
+        part: &str,
+        views: &ViewEdit,
+        out: &mut W,
+    ) -> io::Result<()> {
+        let entry = self.archive.by_name(part).map_err(io::Error::other)?;
+        let mut guard = self.budgets.stream(entry, &self.meter, part);
+        let mut left = MAX_OTHER_SHEET_BYTES;
+        let part = Capped {
+            inner: GuardRead(&mut guard),
+            left: &mut left,
+        };
+        with_renames(part, &self.renames, RowFormulas::OfThePart, |part| {
+            copy_other_sheet_with_views(part, views, out)
         })
     }
 
-    // Whether the worksheet `part` has its tab selected.
-    pub fn tab_is_selected(&mut self, part: &str) -> io::Result<bool> {
+    // The windows a sheet of any kind has a view for, by their places, and whether its tab is
+    // selected there.
+    pub fn tab_by_window(&mut self, part: &str) -> io::Result<BTreeMap<usize, bool>> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
-        tab_is_selected(GuardRead(&mut guard))
+        tab_by_window(GuardRead(&mut guard))
     }
 
     // An error means `copy_with_views` cannot write the part.
     pub fn check_views(&mut self, part: &str, views: &ViewEdit) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
-        with_renames(GuardRead(&mut guard), &self.renames, |part| {
-            check_views(part, views)
-        })
+        with_renames(
+            GuardRead(&mut guard),
+            &self.renames,
+            RowFormulas::OfTheModel,
+            |part| check_views(part, views),
+        )
     }
 
     // The worksheet `part` with its views changed, when that is given, and the rows of `spans` replaced
@@ -941,9 +1043,12 @@ impl BasePackage {
     ) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
-        let spliced = with_renames(GuardRead(&mut guard), &self.renames, |part| {
-            splice_rows(part, out, dimension, views, spans, write_span)
-        });
+        let spliced = with_renames(
+            GuardRead(&mut guard),
+            &self.renames,
+            RowFormulas::OfTheModel,
+            |part| splice_rows(part, out, dimension, views, spans, write_span),
+        );
         // The checksum is compared at the end of the part, so what a damaged one holds is no
         // reason to refuse the copy until the rest was read.
         if spliced.as_ref().is_err_and(is_cannot_splice) {
@@ -964,6 +1069,7 @@ impl BasePackage {
                 .into_iter()
                 .map(|part| part.path)
                 .collect(),
+            other_sheets: package.other_sheets,
             styles: style_counts(&mut self.archive, &styles_name, &self.meter, &self.budgets)?,
         })
     }
@@ -982,6 +1088,63 @@ impl BasePackage {
             }
         }
         Ok(scan.appendable_items())
+    }
+
+    pub fn all_known_parts(
+        &mut self,
+        names: &[String],
+        rewritten: &HashMap<String, Vec<u8>>,
+    ) -> Result<HashSet<String>, ReadError> {
+        let mut known: HashSet<String> = names
+            .iter()
+            .chain(rewritten.keys())
+            .filter_map(|name| entry_part(name))
+            .collect();
+        let (_, types_text) = self.text_of(CONTENT_TYPES_PART, rewritten)?;
+        let types = roxmltree::Document::parse(&types_text).map_err(unreadable)?;
+        known.extend(
+            types
+                .descendants()
+                .filter(|node| node.has_tag_name("Override"))
+                .filter_map(|node| node.attribute("PartName").and_then(entry_part)),
+        );
+        let rels_names: Vec<String> = rewritten
+            .keys()
+            .chain(names.iter())
+            .filter(|name| name.to_ascii_lowercase().ends_with(".rels"))
+            .cloned()
+            .collect();
+        let mut seen_rels = HashSet::new();
+        for rels_name in rels_names {
+            if !seen_rels.insert(rels_name.to_ascii_lowercase()) {
+                continue;
+            }
+            let text = match rewritten.get(&rels_name) {
+                Some(bytes) => String::from_utf8(bytes.clone()).map_err(unreadable)?,
+                None => {
+                    let entry = self.archive.by_name(&rels_name).map_err(unreadable)?;
+                    if entry.size() > MAX_RELATIONSHIPS_BYTES as u64 {
+                        return Err(unreadable(format!("{rels_name} is too large to read")));
+                    }
+                    let capped = entry.take(MAX_RELATIONSHIPS_BYTES as u64 + 1);
+                    let bytes = read_part(capped, &self.meter, &rels_name, &self.budgets)?;
+                    if bytes.len() > MAX_RELATIONSHIPS_BYTES {
+                        return Err(unreadable(format!("{rels_name} is too large to read")));
+                    }
+                    String::from_utf8(bytes).map_err(unreadable)?
+                }
+            };
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            let document = roxmltree::Document::parse(text).map_err(unreadable)?;
+            let source = relationships_source(&rels_name);
+            known.extend(
+                document
+                    .descendants()
+                    .filter(|node| node.has_tag_name("Relationship"))
+                    .filter_map(|node| named_part(&source, &node)),
+            );
+        }
+        Ok(known)
     }
 }
 
@@ -1545,6 +1708,75 @@ mod tests {
     }
 
     #[test]
+    fn a_part_counts_once_as_another_sheet_and_never_when_it_is_a_worksheet() {
+        let dir = tempfile::tempdir().unwrap();
+        let kinds = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let sheets: String = (1..=5)
+            .map(|id| format!(r#"<sheet name="S{id}" sheetId="{id}" r:id="rId{id}"/>"#))
+            .collect();
+        let workbook = format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:r="{kinds}"><sheets>{sheets}</sheets></workbook>"#
+        );
+        let targets = [
+            ("chartsheet", "worksheets/sheet1.xml"),
+            ("worksheet", "worksheets/sheet1.xml"),
+            ("chartsheet", "chartsheets/sheet1.xml"),
+            ("dialogsheet", "chartsheets/sheet1.xml"),
+            ("xlMacrosheet", "macrosheets/sheet1.xml"),
+        ];
+        let relationships: String = targets
+            .iter()
+            .zip(1..)
+            .map(|((kind, target), id)| {
+                format!(r#"<Relationship Id="rId{id}" Type="{kinds}/{kind}" Target="{target}"/>"#)
+            })
+            .collect();
+        let relationships = format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{relationships}</Relationships>"#
+        );
+        let styles = format!(r#"<styleSheet xmlns="{MAIN}"/>"#);
+        let mut base = package(
+            dir.path(),
+            &[
+                (WORKBOOK_PART, workbook.as_bytes()),
+                (WORKBOOK_RELS_PART, relationships.as_bytes()),
+                (STYLES_PART, styles.as_bytes()),
+                ("xl/worksheets/sheet1.xml", b"<worksheet/>"),
+                ("xl/chartsheets/sheet1.xml", b"<chartsheet/>"),
+                ("xl/macrosheets/sheet1.xml", b"<macrosheet/>"),
+            ],
+        );
+        let facts = base.facts().unwrap();
+        assert_eq!(facts.worksheets, ["xl/worksheets/sheet1.xml"]);
+        let found = facts.other_sheets.iter();
+        let found: Vec<_> = found
+            .map(|sheet| (sheet.sheet_id, sheet.part.as_str()))
+            .collect();
+        let (chart, macros) = ("xl/chartsheets/sheet1.xml", "xl/macrosheets/sheet1.xml");
+        assert_eq!(found, [(3, chart), (5, macros)]);
+    }
+
+    #[test]
+    fn a_chart_sheet_larger_than_any_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let sheet = |filler: usize| {
+            let filler = " ".repeat(filler);
+            format!(
+                r#"<chartsheet xmlns="{MAIN}"><sheetViews><sheetView workbookViewId="0"/></sheetViews>{filler}</chartsheet>"#
+            )
+        };
+        let room = MAX_OTHER_SHEET_BYTES as usize - sheet(0).len();
+        let part = "xl/chartsheets/sheet1.xml";
+        for (filler, fits) in [(room, true), (room + 1, false)] {
+            let mut base = package(dir.path(), &[(part, sheet(filler).as_bytes())]);
+            let copied =
+                base.copy_other_sheet_with_views(part, &ViewEdit::default(), &mut io::sink());
+            assert_eq!(copied.is_ok(), fits);
+            assert!(copied.is_ok() || is_cannot_splice(&copied.unwrap_err()));
+        }
+    }
+
+    #[test]
     fn what_a_rename_looks_through_is_charged_to_one_total() {
         const _: () = assert!(MAX_SCANNED_BYTES == 16 * 1024 * 1024 * 1024);
         let dir = tempfile::tempdir().unwrap();
@@ -1577,6 +1809,16 @@ mod tests {
                 assert!(is_cannot_splice(&copied.unwrap_err()));
             }
         }
+    }
+
+    #[test]
+    fn a_part_is_read_whole_up_to_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let chart: &[u8] = b"<a>chart</a>";
+        let mut base = package(dir.path(), &[("xl/a.xml", chart)]);
+        assert_eq!(base.read_up_to("xl/a.xml", chart.len()).unwrap(), chart);
+        let refused = base.read_up_to("xl/a.xml", chart.len() - 1);
+        assert!(is_cannot_splice(&refused.unwrap_err()));
     }
 
     #[test]

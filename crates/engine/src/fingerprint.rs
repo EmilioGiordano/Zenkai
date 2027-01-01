@@ -225,7 +225,7 @@ fn cell_hash(row: i32, column: i32, cell: &Cell, formulas: &[u64]) -> Result<u64
         }
         Cell::ArrayFormula(array) => {
             (formula_hash(formulas, array.f)?, array.s, array.r).hash(&mut hasher);
-            std::mem::discriminant(&array.kind).hash(&mut hasher);
+            array.kind.hash(&mut hasher);
             hash_formula_value(&mut hasher, &array.v);
         }
         Cell::SpillCell(spill) => {
@@ -511,7 +511,8 @@ pub(crate) fn name_formulas(book: &Workbook) -> Vec<u64> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BookPrint {
     rest: u64,
-    // Which names the workbook has, in order, with the sheet each belongs to.
+    // Which names the workbook has, in order and with their attributes, with the sheet each
+    // belongs to.
     names: Vec<(Option<u32>, u64)>,
     // By the name of the table, with its sheet. The model keeps the tables of a deleted sheet,
     // which no save writes, so they are left out.
@@ -582,6 +583,7 @@ pub(crate) fn book_print(book: &Workbook) -> Result<BookPrint, EngineError> {
         .map(|defined| {
             let mut hasher = DefaultHasher::new();
             defined.name.hash(&mut hasher);
+            defined.attributes.hash(&mut hasher);
             (defined.sheet_id, hasher.finish())
         })
         .collect();
@@ -621,6 +623,10 @@ mod tests {
 
     fn model() -> Model<'static> {
         let mut model = Model::new_empty("b", "en", "UTC", "en").unwrap();
+        // A new workbook holds the second it was made in, which would tell two of them apart.
+        let metadata = &mut model.workbook.metadata;
+        metadata.created = "2026-01-01T00:00:00Z".to_string();
+        metadata.last_modified = metadata.created.clone();
         model.set_user_input(0, 1, 1, "1".to_string()).unwrap();
         model.set_user_input(0, 2, 1, "=A1*2".to_string()).unwrap();
         model.new_sheet();

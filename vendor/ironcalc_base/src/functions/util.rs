@@ -30,7 +30,7 @@ fn plain_number(text: &str) -> Option<f64> {
 }
 
 // Nothing here allocates, as a criterion reads every text of a column with it.
-fn date_or_time(
+pub(crate) fn date_or_time(
     text: &str,
     locale: &Locale,
     date_system: DateSystem,
@@ -181,8 +181,8 @@ pub(crate) fn compare_neighbours(left: &CalcResult, right: &CalcResult) -> i32 {
     }
 }
 
-/// What a search for the next smaller or larger item finds in `whole` cells when only those up to
-/// the last used one, `read`, were searched and gave `found`: the cells after them are blank.
+/// What a search of XLOOKUP or XMATCH finds in `whole` cells when only those up to the last used
+/// one, `read`, were searched and gave `found`: the cells after them are blank.
 pub(crate) fn neighbour_in_whole(
     lookup_value: &CalcResult,
     read: &[CalcResult],
@@ -419,7 +419,7 @@ pub(crate) fn exact_matcher(lookup_value: &CalcResult) -> Box<dyn Fn(&CalcResult
             Box::new(move |x| matches!(x, CalcResult::Boolean(other) if *other == boolean))
         }
         // Excel's XLOOKUP finds the first blank cell for a blank lookup value, never a 0, ""
-        // or FALSE; MATCH, VLOOKUP and HLOOKUP refuse a blank lookup value before searching.
+        // or FALSE; MATCH, VLOOKUP and HLOOKUP read a blank lookup value as 0 before searching.
         CalcResult::EmptyCell => Box::new(|x| matches!(x, CalcResult::EmptyCell)),
         _ => Box::new(|_| false),
     }

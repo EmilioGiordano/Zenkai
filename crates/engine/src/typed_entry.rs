@@ -1,22 +1,24 @@
 // What typing writes in a cell, by the cell's number format, and the text editing a cell starts
 // from, so that typing it back changes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use ironcalc::base::number_format::to_excel_precision_str;
 use ironcalc::base::types::Cell;
 use zenkai_types::{CellPos, Language, Range, SheetId};
 
-use crate::auto_filter::worksheet;
+use crate::auto_filter::{rows_around, worksheet};
 use crate::date_system::DateSystem;
 use crate::date_time_text::{Moment, date_time_text};
 use crate::day_first_date::{DayFirst, read_day_first};
 use crate::error::EngineError;
+use crate::inputs_plan::array_split_by;
 use crate::rectangles::covering_rectangles;
+use crate::table_header_names::FORMULA_OVER_HEADER;
 use crate::text_convert::TargetFormat;
 use crate::text_write::TargetFormats;
 use crate::typed_time::read_time;
-use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, col_i32, row_i32};
+use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, check_input, col_i32, row_i32};
 use crate::yearless_date::{DAY_MONTH_FORMAT, YearlessDates, read_yearless_date};
 
 // The input the engine is given in place of the typed text, and the number format the cell
@@ -147,7 +149,7 @@ impl Workbook {
             Some(CellWrite {
                 input,
                 format: Some(code),
-            }) => self.as_one_undo_step(|book| {
+            }) => self.as_one_undo_step_or_nothing(|book| {
                 book.without_counting(|book| {
                     book.set_number_format(sheet, Range::single(pos), &code)
                 })?;
@@ -156,9 +158,110 @@ impl Workbook {
         }
     }
 
+    // Why `enter_typed` would refuse the text, without writing it.
+    pub fn typed_refusal(&self, sheet: SheetId, pos: CellPos, text: &str) -> Option<EngineError> {
+        check_input(text).err().or_else(|| {
+            self.is_part_of_array(sheet, pos)
+                .then_some(EngineError::ArrayCellsKept)
+        })
+    }
+
+    // As `typed_refusal`, for `fill_typed` over each of the ranges.
+    pub fn fill_refusal(
+        &self,
+        sheet: SheetId,
+        text: &str,
+        ranges: &[Range],
+    ) -> Option<EngineError> {
+        check_input(text)
+            .and_then(|()| {
+                ranges
+                    .iter()
+                    .try_for_each(|range| self.check_filled(sheet, *range))
+            })
+            .err()
+    }
+
+    fn check_filled(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
+        if range.cell_count() > MAX_FILL_CELLS {
+            return Err(EngineError::FillTooManyCells);
+        }
+        let skipped = self.skipped_rows(sheet, range)?;
+        let cells = &worksheet(self.model.get_model(), sheet)?.sheet_data;
+        let splits = rows_around(range, &skipped).iter().any(|(first, last)| {
+            let written = Range::new(
+                CellPos::new(*first, range.start.col),
+                CellPos::new(*last, range.end.col),
+            );
+            array_split_by(cells, written).is_some()
+        });
+        if splits {
+            return Err(EngineError::ArrayCellsKept);
+        }
+        Ok(())
+    }
+
     // Ctrl+Enter: what typing `text` writes, in every cell of `range` by that cell's format,
     // as one undo step. Rows a filter hides are skipped, as `fill_with` skips them.
     pub fn fill_typed(
+        &mut self,
+        sheet: SheetId,
+        from: CellPos,
+        text: &str,
+        range: Range,
+        dates: YearlessDates,
+    ) -> Result<(), EngineError> {
+        // Before anything parses it: a formula far past the limit would exhaust the stack.
+        check_input(text)?;
+        let headers = match self.is_formula(text) {
+            true => self.header_cells_for_a_formula(sheet, range)?,
+            false => Vec::new(),
+        };
+        if headers.is_empty() {
+            return self.fill_each(sheet, from, text, range, dates);
+        }
+        if range.cell_count() > MAX_FILL_CELLS {
+            return Err(EngineError::FillTooManyCells);
+        }
+        // The formula never reaches a header: what it gives would name the column for a moment,
+        // and move the number of another one.
+        let headers: HashSet<CellPos> = headers.into_iter().collect();
+        let others = range.positions().filter(|pos| !headers.contains(pos));
+        let parts = covering_rectangles(others.collect());
+        self.as_one_undo_step_or_nothing(|book| {
+            for part in &parts {
+                book.fill_each(sheet, from, text, *part, dates)?;
+            }
+            // Last, so that a formula that reads one of these columns follows its new name.
+            range
+                .positions()
+                .filter(|pos| headers.contains(pos))
+                .try_for_each(|pos| book.set_input(sheet, pos, FORMULA_OVER_HEADER))
+        })
+    }
+
+    // The headers in `range` where a formula typed stays one. A cell formatted as text takes it
+    // as a text.
+    pub(crate) fn header_cells_for_a_formula(
+        &self,
+        sheet: SheetId,
+        range: Range,
+    ) -> Result<Vec<CellPos>, EngineError> {
+        let skipped = self.skipped_rows(sheet, range)?;
+        Ok(self
+            .header_rows(sheet)
+            .into_iter()
+            .filter_map(|row| row.intersection(&range))
+            .flat_map(|cells| cells.positions().collect::<Vec<_>>())
+            .filter(|pos| !skipped.contains(&pos.row.get()))
+            .filter(|pos| {
+                let format = self.cell(sheet, *pos).style.num_fmt;
+                TargetFormat::of_code(&format) != TargetFormat::Text
+            })
+            .collect())
+    }
+
+    fn fill_each(
         &mut self,
         sheet: SheetId,
         from: CellPos,
@@ -225,7 +328,7 @@ impl Workbook {
                 })
                 .collect()
         };
-        self.as_one_undo_step(|book| {
+        self.as_one_undo_step_or_nothing(|book| {
             book.without_counting(|book| {
                 formatted.into_iter().try_for_each(|(code, cells)| {
                     covering_rectangles(cells)

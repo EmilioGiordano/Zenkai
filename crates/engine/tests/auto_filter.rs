@@ -8,8 +8,8 @@ use std::cmp::Ordering;
 use proptest::prelude::*;
 use zenkai_engine::{Engine, EngineError, FillMode, Workbook};
 use zenkai_types::{
-    CellPos, ColIdx, ColumnCriteria, FilterList, MAX_FILTER_ITEMS, Range, Rgb, RowIdx, SheetId,
-    ShownValues, StyleChange,
+    CellPos, ColIdx, ColumnCriteria, FilterList, Language, MAX_FILTER_ITEMS, Range, Rgb, RowIdx,
+    SheetId, ShownValues, StyleChange,
 };
 
 #[path = "auto_filter/files.rs"]
@@ -334,6 +334,89 @@ fn a_search_lists_matching_values_ignoring_case_and_no_blanks() {
         ]
     );
     assert!(list.blanks.is_none());
+}
+
+fn dates_shown_as(code: &str, language: Language) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_display_language(language);
+    let column = rows(&[
+        ["Day"],
+        ["2026-01-01"],
+        ["2026-02-01"],
+        ["2026-01-01"],
+        ["=A2+31"],
+        ["Jan"],
+        ["2026-06-01"],
+    ]);
+    book.set_inputs(SHEET, pos("A1"), &column).unwrap();
+    book.set_number_format(SHEET, range("A2:A7"), code).unwrap();
+    book.toggle_auto_filter(SHEET, range("A1:A7")).unwrap();
+    book
+}
+
+fn labels(book: &Workbook, search: &str) -> Vec<(String, Option<String>, u32)> {
+    let list = book.filter_values(SHEET, col('A'), search).unwrap();
+    list.items
+        .into_iter()
+        .map(|item| (item.text, item.label, item.count))
+        .collect()
+}
+
+fn labelled(text: &str, label: Option<&str>, count: u32) -> (String, Option<String>, u32) {
+    (text.to_string(), label.map(str::to_string), count)
+}
+
+// The criteria stay in English, as a file or the other language reads them.
+#[test]
+fn the_list_shows_and_searches_the_month_names_the_cells_show() {
+    let mut book = dates_shown_as("d-mmm", Language::Spanish);
+    let january = labelled("1-Jan", Some("1-ene"), 2);
+    assert_eq!(
+        labels(&book, ""),
+        [
+            january.clone(),
+            labelled("1-Feb", Some("1-feb"), 2),
+            labelled("1-Jun", Some("1-jun"), 1),
+            labelled("Jan", None, 1),
+        ]
+    );
+    assert_eq!(labels(&book, "ENE"), [january]);
+    assert_eq!(labels(&book, "jan"), [labelled("Jan", None, 1)]);
+
+    book.set_column_filter(SHEET, col('A'), shown(&["1-Jan"], false))
+        .unwrap();
+    assert_eq!(hidden_rows(&book), [3, 5, 6, 7]);
+    let list = book.filter_values(SHEET, col('A'), "").unwrap();
+    let checked: Vec<bool> = list.items.iter().map(|item| item.shown).collect();
+    assert_eq!(checked, [true, false, false, false]);
+
+    let english = dates_shown_as("d-mmm", Language::English);
+    assert!(labels(&english, "").iter().all(|item| item.1.is_none()));
+    assert_eq!(labels(&english, "ene"), []);
+}
+
+// The letter J is January and June in English, but E and J in Spanish.
+#[test]
+fn a_value_whose_cells_show_different_names_keeps_its_english_text() {
+    let book = dates_shown_as("mmmmm", Language::Spanish);
+    assert_eq!(
+        labels(&book, ""),
+        [
+            labelled("J", None, 3),
+            labelled("F", Some("f"), 2),
+            labelled("Jan", None, 1),
+        ]
+    );
+    // January matches, but choosing the value shows June too.
+    assert_eq!(labels(&book, "e"), [labelled("J", None, 3)]);
+}
+
+#[test]
+fn a_month_name_and_the_same_word_typed_are_one_value_in_english() {
+    let book = dates_shown_as("mmm", Language::Spanish);
+    let january = labelled("Jan", None, 3);
+    assert!(labels(&book, "").contains(&january));
+    assert_eq!(labels(&book, "ene"), [january]);
 }
 
 #[test]
@@ -815,6 +898,20 @@ fn pasting_several_rows_over_rows_a_filter_hides_is_refused() {
     let one_row = book.copy(SHEET, range("D1:E1")).unwrap();
     book.paste(SHEET, pos("A2"), &one_row, false).unwrap();
     book.paste(SHEET, pos("B9"), &copied, false).unwrap();
+}
+
+#[test]
+fn blank_cells_from_past_the_data_over_a_filtered_row_are_refused() {
+    let mut book = filtered_people();
+    let depth = book.undo_depth();
+    let copied = book.copy(SHEET, range("A6:A9")).unwrap();
+    assert!(matches!(
+        book.paste(SHEET, pos("B1"), &copied, false),
+        Err(EngineError::FilteredPaste)
+    ));
+    assert_eq!(book.input(SHEET, pos("B2")), "1");
+    assert_eq!(book.input(SHEET, pos("B4")), "3");
+    assert_eq!(book.undo_depth(), depth);
 }
 
 #[test]

@@ -2,8 +2,8 @@ use crate::{
     model::Model,
     number_format::{get_default_num_fmt_id, get_new_num_fmt_index, get_num_fmt, get_num_fmt_str},
     types::{
-        Border, CellStyleXfs, CellStyles, CellXfs, Dxf, Fill, Font, FontUnderline, NumFmt, Style,
-        StyleIncludes, Styles,
+        Border, CellStyleXfs, CellStyles, CellXfs, Dxf, DxfBorderSide, Fill, Font, FontUnderline,
+        NumFmt, Style, StyleIncludes, Styles,
     },
 };
 
@@ -731,7 +731,7 @@ impl Dxf {
 
         if let Some(ref dxf_font) = self.font {
             // Override color only when it differs from the default (#000000)
-            if dxf_font.color != Font::default().color {
+            if dxf_font.color != Font::DEFAULT_COLOR {
                 style.font.color = dxf_font.color.clone();
             }
             if let Some(b) = dxf_font.b {
@@ -753,7 +753,19 @@ impl Dxf {
         }
 
         if let Some(ref dxf_border) = self.border {
-            style.border = dxf_border.clone();
+            let border = &mut style.border;
+            for (side, dxf_side) in [
+                (&mut border.left, &dxf_border.left),
+                (&mut border.right, &dxf_border.right),
+                (&mut border.top, &dxf_border.top),
+                (&mut border.bottom, &dxf_border.bottom),
+            ] {
+                match dxf_side {
+                    None => {}
+                    Some(DxfBorderSide::Empty) => *side = None,
+                    Some(DxfBorderSide::Line(item)) => *side = Some(item.clone()),
+                }
+            }
         }
 
         if let Some(ref dxf_num_fmt) = self.num_fmt {

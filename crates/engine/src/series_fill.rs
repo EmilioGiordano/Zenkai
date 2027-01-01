@@ -102,22 +102,25 @@ fn blocker(merge: Option<Range>, sheet_data: &CellStore, run: Range) -> Option<S
     array_split_by(sheet_data, run).map(SeriesRefusal::Array)
 }
 
-// Returns the filled cells the runs would replace. A run weighs its cells on the watch:
-// checking one reads them all.
-fn occupied_by<'a>(
-    merges: Vec<Range>,
+// A run weighs its cells on the watch: checking one reads them all.
+fn occupied_by(
+    mut merges: Vec<Range>,
     sheet_data: &CellStore,
-    runs: impl Iterator<Item = &'a Range>,
+    runs: impl Iterator<Item = Range> + Clone,
     watch: &mut Watch,
 ) -> Result<u64, EngineError> {
+    let Some(filled) = bounding(runs.clone()) else {
+        return Ok(0);
+    };
+    merges.retain(|merge| merge.intersects(&filled));
     let merges = MergeIndex::new(merges);
     let mut occupied = 0;
     for run in runs {
         watch.tick(run.cell_count())?;
-        if let Some(refusal) = blocker(merges.first_intersecting(*run), sheet_data, *run) {
+        if let Some(refusal) = blocker(merges.first_intersecting(run), sheet_data, run) {
             return Err(refused(refusal));
         }
-        occupied += content_cells_within(sheet_data, *run).len() as u64;
+        occupied += content_cells_within(sheet_data, run).len() as u64;
     }
     Ok(occupied)
 }
@@ -212,17 +215,21 @@ impl Workbook {
                 let blocks = blocks::built(lines, *columns, written, plan.cells, &mut watch)?;
                 let formats = blocks::number_formats(lines, written, plan.cells);
                 self.log_bookkeeping(sheet, written);
-                let runs = lines.iter().flat_map(|line| line.runs.iter().copied());
-                self.forget_ignores(sheet, &RangeSet::of(runs));
+                let runs: Vec<Range> = lines
+                    .iter()
+                    .flat_map(|line| line.runs.iter().copied())
+                    .collect();
+                self.forget_ignores(sheet, &RangeSet::of(runs.iter().copied()));
                 // Formats go first: a cell formatted as text would keep a number as text.
-                let filled = self.in_fill_group(sheet, written, |book| {
-                    book.write_number_formats(sheet, &formats)?;
-                    blocks
-                        .iter()
-                        .try_for_each(|(origin, rows)| book.set_inputs(sheet, *origin, rows))
+                let filled = self.naming_headers(sheet, &runs, |book| {
+                    book.in_fill_group(sheet, written, |book| {
+                        book.write_number_formats(sheet, &formats)?;
+                        blocks
+                            .iter()
+                            .try_for_each(|(origin, rows)| book.set_inputs(sheet, *origin, rows))
+                    })
                 });
                 self.settled(filled)?;
-                let runs = lines.iter().flat_map(|line| line.runs.iter().copied());
                 self.log_overwritten(sheet, runs);
             }
         }
@@ -241,7 +248,7 @@ impl Workbook {
 
     // A formula is never replaced by its value, so only AutoFill continues one.
     fn seed(&self, sheet: SheetId, pos: CellPos, kind: SeriesType) -> Result<Seed, EngineError> {
-        let input = self.input(sheet, pos);
+        let input = self.copied_input(sheet, pos);
         let view = self.cell(sheet, pos);
         let auto_fill = kind == SeriesType::AutoFill;
         let refusal = if input.is_empty() && view.kind == ValueKind::Empty {

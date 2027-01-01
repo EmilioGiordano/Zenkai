@@ -2,7 +2,9 @@
 #![allow(clippy::panic)]
 
 use crate::{
-    cf_types::{CfRule, CfRuleInput, Cfvo, ColorScaleThreshold, Icon, ValueOperator},
+    cf_types::{
+        CfRule, CfRuleInput, Cfvo, CfvoFormulaType, ColorScaleThreshold, Icon, ValueOperator,
+    },
     test::user_model::util::new_empty_user_model,
     types::{Color, Dxf, Fill},
 };
@@ -586,7 +588,7 @@ fn cut_paste_cf_range_outside_moved_area_unchanged() {
 }
 
 #[test]
-fn cut_paste_cf_range_partial_overlap_unchanged() {
+fn cut_paste_takes_the_cut_part_of_a_cf_range() {
     let mut model = new_empty_user_model();
     // CF rule covers A1:A5, but we only cut A1:A3 (partial overlap)
     model
@@ -601,10 +603,9 @@ fn cut_paste_cf_range_partial_overlap_unchanged() {
         .paste_from_clipboard(0, (1, 1, 3, 1), &cp.data, true)
         .unwrap();
 
-    // CF range should be unchanged (partial overlap → no update)
     let list = model.get_conditional_formatting_list(0).unwrap();
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0].range, "A1:A5");
+    assert_eq!(list[0].range, "A4:A5 F11:F13");
 }
 
 #[test]
@@ -1120,15 +1121,18 @@ fn insert_column_updates_formula_in_cf_formula_rule() {
 
 #[test]
 fn insert_row_updates_cfvo_formula_in_data_bar() {
-    // DataBar with Cfvo::Formula("=$A$2") should shift to Cfvo::Formula("=$A$4") when 2 rows inserted above row 2.
+    // DataBar with a formula "=$A$2" should shift to "=$A$4" when 2 rows inserted above row 2.
     let mut model = new_empty_user_model();
     model
         .add_conditional_formatting(
             0,
             "B3:B8",
             CfRuleInput::DataBar {
-                min: Some(Cfvo::Formula("=$A$2".to_string())),
-                max: Some(Cfvo::Formula("=$A$10".to_string())),
+                min: Some(Cfvo::Formula(CfvoFormulaType::Formula, "=$A$2".to_string())),
+                max: Some(Cfvo::Formula(
+                    CfvoFormulaType::Formula,
+                    "=$A$10".to_string(),
+                )),
                 positive_color: Color::Rgb("#0000FF".to_string()),
                 negative_color: Color::Rgb("#FF0000".to_string()),
                 is_gradient: true,
@@ -1141,8 +1145,20 @@ fn insert_row_updates_cfvo_formula_in_data_bar() {
     // Range shifts: B3:B8 → B5:B10
     assert_eq!(list[0].range, "B5:B10");
     if let CfRule::DataBar { min, max, .. } = &list[0].cf_rule {
-        assert_eq!(min.as_ref(), Some(&Cfvo::Formula("=$A$4".to_string())));
-        assert_eq!(max.as_ref(), Some(&Cfvo::Formula("=$A$12".to_string())));
+        assert_eq!(
+            min.as_ref(),
+            Some(&Cfvo::Formula(
+                CfvoFormulaType::Formula,
+                "=$A$4".to_string()
+            ))
+        );
+        assert_eq!(
+            max.as_ref(),
+            Some(&Cfvo::Formula(
+                CfvoFormulaType::Formula,
+                "=$A$12".to_string()
+            ))
+        );
     } else {
         panic!("Expected DataBar CF rule");
     }

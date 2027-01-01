@@ -3,13 +3,14 @@ mod isomitted;
 use crate::{
     arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES},
     calc_result::CalcResult,
+    cast::calc_result_to_array_node,
     expressions::{
         parser::{ArrayNode, Node},
         token::Error,
         types::CellReferenceIndex,
         utils::number_to_column,
     },
-    functions::lift::ElementError,
+    functions::{lift::ElementError, lookup_and_reference::array_node_to_calc_result},
     get_all_timezones,
     model::{Model, ParsedDefinedName},
     types::Cell,
@@ -62,6 +63,28 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let value = self.evaluate_node_in_context(&args[0], cell);
+        self.is_value_of_kind(value, cell, test)
+    }
+
+    fn is_error_of_kind(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        test: fn(Option<&ArrayNode>) -> bool,
+    ) -> CalcResult {
+        if args.len() != 1 {
+            return CalcResult::new_args_number_error(cell);
+        }
+        let value = self.take_refusal(cell, |model| model.evaluate_node_in_context(&args[0], cell));
+        self.is_value_of_kind(value, cell, test)
+    }
+
+    fn is_value_of_kind(
+        &mut self,
+        value: CalcResult,
+        cell: CellReferenceIndex,
+        test: fn(Option<&ArrayNode>) -> bool,
+    ) -> CalcResult {
         match value {
             // Deliberate: for Excel a missing argument, as in ISBLANK(IF(TRUE,)), is blank.
             CalcResult::EmptyArg => return CalcResult::Boolean(test(Some(&ArrayNode::Empty))),
@@ -134,12 +157,12 @@ impl<'a> Model<'a> {
         self.is_kind(args, cell, |value| matches!(value, Some(ArrayNode::Empty)))
     }
     pub(crate) fn fn_iserror(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        self.is_kind(args, cell, |value| {
+        self.is_error_of_kind(args, cell, |value| {
             matches!(value, Some(ArrayNode::Error(_)))
         })
     }
     pub(crate) fn fn_iserr(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        self.is_kind(
+        self.is_error_of_kind(
             args,
             cell,
             |value| matches!(value, Some(ArrayNode::Error(error)) if *error != Error::NA),
@@ -166,6 +189,10 @@ impl<'a> Model<'a> {
                 self.evaluate_reference_operand(name, cell),
                 CalcResult::Range { .. }
             )),
+            Node::ImplicitIntersection { child, .. } => CalcResult::Boolean(matches!(
+                self.intersected(child, cell, Self::evaluate_argument),
+                CalcResult::Range { .. }
+            )),
             _ => CalcResult::Boolean(false),
         }
     }
@@ -178,11 +205,17 @@ impl<'a> Model<'a> {
         self.is_parity(args, cell, 0)
     }
 
-    // The reference a function such as IF gives too, which `evaluate_reference_operand` reads as the
+    // The reference a function such as IF or a variable of LET gives too, which `evaluate_reference_operand` reads as the
     // value of its cell.
-    fn reference_or_value(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+    pub(crate) fn reference_or_value(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
         match node.without_parentheses() {
-            node @ Node::FunctionKind { .. } => self.evaluate_argument(node, cell),
+            node @ (Node::FunctionKind { .. } | Node::NamedVariableKind { .. }) => {
+                self.evaluate_argument(node, cell)
+            }
             node => self.evaluate_reference_operand(node, cell),
         }
     }
@@ -243,7 +276,8 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        self.lift(args, cell, |_, elements| match elements[0] {
+        let value = self.take_refusal(cell, |model| model.evaluate_node_in_context(&args[0], cell));
+        self.lift_values(vec![value], cell, |_, elements| match elements[0] {
             ArrayNode::Error(error) => Ok(ArrayNode::Number(error_type(error))),
             _ => Err(ElementError::new(Error::NA, "Not an error")),
         })
@@ -532,7 +566,32 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        let type_text = match self.get_string(&args[0], cell) {
+        let type_text = match self.evaluate_node_in_context(&args[0], cell) {
+            CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+            type_text => type_text,
+        };
+        if type_text.is_range_or_array() {
+            return self.lift_values(vec![type_text], cell, |model, types| {
+                let type_text = array_node_to_calc_result(types[0], cell);
+                Ok(calc_result_to_array_node(model.info(type_text, cell)))
+            });
+        }
+        if matches!(&type_text, CalcResult::String(text) if text.eq_ignore_ascii_case("TIMEZONES"))
+        {
+            let mut tzs = get_all_timezones();
+            tzs.sort();
+            let list: Vec<Vec<ArrayNode>> = tzs
+                .into_iter()
+                .map(|name| vec![ArrayNode::String(name.to_string())])
+                .collect();
+            return CalcResult::Array(list);
+        }
+        self.info(type_text, cell)
+    }
+
+    // The types that give one value, all but the list of timezones.
+    fn info(&mut self, type_text: CalcResult, cell: CellReferenceIndex) -> CalcResult {
+        let type_text = match self.cast_to_string(type_text, cell) {
             Ok(s) => s.to_uppercase(),
             Err(e) => return e,
         };
@@ -554,15 +613,6 @@ impl<'a> Model<'a> {
             "RELEASE" => CalcResult::String(release.to_string()),
             "SYSTEM" => CalcResult::String(get_system()),
             "TIMEZONE" => CalcResult::String(self.get_timezone()),
-            "TIMEZONES" => {
-                let mut tzs = get_all_timezones();
-                tzs.sort();
-                let list: Vec<Vec<ArrayNode>> = tzs
-                    .into_iter()
-                    .map(|name| vec![ArrayNode::String(name.to_string())])
-                    .collect();
-                CalcResult::Array(list)
-            }
             _ => CalcResult::Error {
                 error: Error::VALUE,
                 origin: cell,

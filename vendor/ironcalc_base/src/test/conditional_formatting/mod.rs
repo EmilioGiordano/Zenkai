@@ -5,16 +5,21 @@ mod cell_is;
 mod duplicates;
 mod formula;
 mod incremental;
+mod memory_share;
 mod preview;
 mod priority;
 mod range;
+mod result_limit;
 mod stop_if_true;
 mod text;
+mod threshold_cells;
 mod time_period;
 mod top_bottom;
 
 use crate::{
-    cf_types::{CfRule, CfRuleInput, Cfvo, ColorScaleThreshold, Icon, ValueOperator},
+    cf_types::{
+        CfRule, CfRuleInput, Cfvo, CfvoFormulaType, ColorScaleThreshold, Icon, ValueOperator,
+    },
     test::util::new_empty_model,
     types::{Color, Dxf, Fill},
 };
@@ -894,11 +899,17 @@ fn test_color_scale_formula_cfvo_with_sum() {
             CfRuleInput::ColorScale {
                 thresholds: vec![
                     ColorScaleThreshold {
-                        cfvo: Cfvo::Formula("=SUM($B$1:$B$2)".to_string()),
+                        cfvo: Cfvo::Formula(
+                            CfvoFormulaType::Formula,
+                            "=SUM($B$1:$B$2)".to_string(),
+                        ),
                         color: Color::Rgb("#FF0000".to_string()),
                     },
                     ColorScaleThreshold {
-                        cfvo: Cfvo::Formula("=SUM($B$3:$B$4)".to_string()),
+                        cfvo: Cfvo::Formula(
+                            CfvoFormulaType::Formula,
+                            "=SUM($B$3:$B$4)".to_string(),
+                        ),
                         color: Color::Rgb("#00FF00".to_string()),
                     },
                 ],

@@ -127,11 +127,12 @@ impl Model<'_> {
         let outer = std::mem::replace(&mut self.name_use.is_repeating, is_repeated);
         let value = self.evaluate_name_formula(formula, reading, cell);
         self.name_use.is_repeating = outer;
-        // A LAMBDA lasts until the call that defined it ends, and a refused call is tried again
-        // once there is room for it.
+        // A LAMBDA lasts until the call that defined it ends, and a refused call or array is tried
+        // again once there is room for it.
         let may_be_kept = !formula.is_random()
             && !matches!(value, CalcResult::Lambda(_))
-            && self.refused_lambda_call(cell).is_none();
+            && self.refused_lambda_call(cell).is_none()
+            && !self.is_array_refused;
         if may_be_kept {
             let bytes = value_bytes(&value);
             if self.name_use.kept_bytes.saturating_add(bytes) <= MAX_KEPT_BYTES {
@@ -162,6 +163,13 @@ impl Model<'_> {
         self.name_use.work = self.name_use.work.saturating_add(units);
     }
 
+    /// Whether the name that is being evaluated was evaluated before for the same cell, so that
+    /// each cell it reads counts as work.
+    #[inline]
+    pub(crate) fn is_repeating_a_name(&self) -> bool {
+        self.name_use.is_repeating
+    }
+
     /// For a cell that is read without [`Model::evaluate_cell`].
     #[inline]
     pub(crate) fn count_cell_read(&mut self) {
@@ -181,7 +189,9 @@ impl Model<'_> {
         node: &Node,
         cell: CellReferenceIndex,
     ) -> CalcResult {
-        let value = self.evaluate_node_uncounted(node, cell);
+        let held = self.live_bytes;
+        let mut value = self.evaluate_node_uncounted(node, cell);
+        self.leave_only(held, &mut value, cell);
         self.count_work_of(&value);
         value
     }

@@ -3,26 +3,20 @@
 use std::collections::HashMap;
 
 use ironcalc_base::cf_types::{
-    icon_set_icons, CfRule, Cfvo, ColorScaleThreshold, ConditionalFormatting, DataBarAxisPosition,
-    DataBarDirection, DataBarLook, Icon, IconThreshold, PeriodType, TextOperator, ValueOperator,
+    icon_set_icons, CfRule, Cfvo, CfvoFormulaType, ColorScaleThreshold, ConditionalFormatting,
+    DataBarAxisPosition, DataBarDirection, DataBarLook, Icon, IconThreshold, PeriodType,
+    TextOperator, ValueOperator,
 };
 use roxmltree::Node;
 
 use crate::error::XlsxError;
 
+use ironcalc_base::expressions::utils::decode_formula_escapes;
 use ironcalc_base::types::{Color, Dxf, Theme};
 
+use super::rule_formats::RuleFormats;
 use super::styles::parse_dxf;
 use super::util::{get_attribute, get_color};
-
-/// The index of an empty format, for a rule that has none: 0 would give it the first format
-/// of the file. `found` keeps it, so the rules of a sheet share one.
-fn empty_format(dxfs: &mut Vec<Dxf>, found: &mut Option<u32>) -> u32 {
-    *found.get_or_insert_with(|| {
-        dxfs.push(Dxf::default());
-        dxfs.len() as u32 - 1
-    })
-}
 
 /// The rules read from a workbook, over all its sheets. Each one costs memory and time at
 /// every calculation, and a small part can hold hundreds of thousands.
@@ -62,10 +56,7 @@ impl RuleRoom {
 }
 
 fn rule_text_bytes(rule: &CfRule) -> usize {
-    let cfvo = |cfvo: &Cfvo| match cfvo {
-        Cfvo::Formula(formula) => formula.len(),
-        Cfvo::Min | Cfvo::Max | Cfvo::Number(_) | Cfvo::Percent(_) | Cfvo::Percentile(_) => 0,
-    };
+    let cfvo = |cfvo: &Cfvo| cfvo.formula().map_or(0, str::len);
     let color = |color: &Color| match color {
         Color::Rgb(rgb) => rgb.len(),
         Color::Theme(..) | Color::None => 0,
@@ -123,44 +114,61 @@ pub(super) struct LoadedRules {
     pub(super) cut: bool,
 }
 
+// What is no number may be a formula, and is kept as the file has it with the type it came with.
+fn number_or_formula(value: &str, number: fn(f64) -> Cfvo, formula_type: CfvoFormulaType) -> Cfvo {
+    match value.trim().parse::<f64>() {
+        Ok(parsed) if parsed.is_finite() => number(parsed),
+        _ => Cfvo::Formula(formula_type, decode_formula_escapes(value)),
+    }
+}
+
+fn threshold(name: &str, value: &str) -> Option<Cfvo> {
+    match name {
+        "min" => Some(Cfvo::Min),
+        "max" => Some(Cfvo::Max),
+        "num" => Some(number_or_formula(
+            value,
+            Cfvo::Number,
+            CfvoFormulaType::Number,
+        )),
+        "percent" => Some(number_or_formula(
+            value,
+            Cfvo::Percent,
+            CfvoFormulaType::Percent,
+        )),
+        "percentile" => Some(number_or_formula(
+            value,
+            Cfvo::Percentile,
+            CfvoFormulaType::Percentile,
+        )),
+        "formula" => Some(Cfvo::Formula(
+            CfvoFormulaType::Formula,
+            decode_formula_escapes(value),
+        )),
+        _ => None,
+    }
+}
+
 fn parse_cfvo(node: Node) -> Result<Cfvo, XlsxError> {
-    let val = node.attribute("val").unwrap_or("0");
+    let value = node.attribute("val").unwrap_or("0");
     match node.attribute("type").unwrap_or("num") {
-        "min" => Ok(Cfvo::Min),
-        "max" => Ok(Cfvo::Max),
-        "num" => Ok(Cfvo::Number(val.parse::<f64>().unwrap_or(0.0))),
-        "percent" => Ok(Cfvo::Percent(val.parse::<f64>().unwrap_or(0.0))),
-        "percentile" => Ok(Cfvo::Percentile(val.parse::<f64>().unwrap_or(0.0))),
-        "formula" => Ok(Cfvo::Formula(val.to_string())),
         // autoMin/autoMax are Excel 2010+ extensions; treat as Min/Max
         "autoMin" => Ok(Cfvo::Min),
         "autoMax" => Ok(Cfvo::Max),
-        other => Err(XlsxError::Xml(format!("Unknown cfvo type: {other}"))),
+        name => threshold(name, value)
+            .ok_or_else(|| XlsxError::Xml(format!("Unknown cfvo type: {name}"))),
     }
 }
 
 /// Parses an x14-namespace cfvo node where autoMin/autoMax map to `None`
 /// (automatic axis) and the value lives in a child `<xm:f>` element.
 fn parse_cfvo_x14(node: Node) -> Option<Cfvo> {
-    let cfvo_type = node.attribute("type").unwrap_or("num");
-    // autoMin / autoMax → None signals "use automatic axis"
-    if cfvo_type == "autoMin" || cfvo_type == "autoMax" {
-        return None;
-    }
-    let val = node
+    let value = node
         .children()
         .find(|n| n.has_tag_name("f"))
         .and_then(|n| n.text())
         .unwrap_or("0");
-    match cfvo_type {
-        "min" => Some(Cfvo::Min),
-        "max" => Some(Cfvo::Max),
-        "num" => Some(Cfvo::Number(val.parse::<f64>().unwrap_or(0.0))),
-        "percent" => Some(Cfvo::Percent(val.parse::<f64>().unwrap_or(0.0))),
-        "percentile" => Some(Cfvo::Percentile(val.parse::<f64>().unwrap_or(0.0))),
-        "formula" => Some(Cfvo::Formula(val.to_string())),
-        _ => None,
-    }
+    threshold(node.attribute("type").unwrap_or("num"), value)
 }
 
 /// Extended data bar properties from the x14:dataBar section.
@@ -356,7 +364,7 @@ fn rating_icon_color(icon_set_attr: &str) -> (Icon, Color) {
 /// Parses standalone x14 conditional-formatting rules from the worksheet's
 /// `<extLst>`: extended icon sets and `expression` rules that live only in the
 /// x14 extension (e.g. formulas with cross-sheet references). `expression`
-/// rules carry an inline `<x14:dxf>` format, which is appended to `dxfs` and
+/// rules carry an inline `<x14:dxf>` format, which goes into `formats` and is
 /// referenced back by index.
 ///
 /// Unlike data bars (see [`parse_x14_data_bars`]), these rules are not merged
@@ -364,8 +372,7 @@ fn rating_icon_color(icon_set_attr: &str) -> (Icon, Color) {
 fn parse_x14_standalone_rules(
     ws: Node,
     theme: &Theme,
-    dxfs: &mut Vec<Dxf>,
-    empty: &mut Option<u32>,
+    formats: &mut RuleFormats,
     room: &mut RuleRoom,
 ) -> Result<LoadedRules, XlsxError> {
     let mut result = Vec::new();
@@ -400,9 +407,7 @@ fn parse_x14_standalone_rules(
                                 Some(r) => r,
                                 None => continue,
                             },
-                            Some("expression") => {
-                                parse_x14_expression_rule(rule, theme, dxfs, empty)?
-                            }
+                            Some("expression") => parse_x14_expression_rule(rule, theme, formats)?,
                             _ => continue,
                         };
 
@@ -517,34 +522,27 @@ fn parse_x14_icon_set_rule(rule: Node) -> Option<CfRule> {
 }
 
 /// Builds a [`CfRule::Formula`] from an x14 `expression` cfRule node. The inline
-/// `<x14:dxf>` format is appended to `dxfs` and referenced back by index.
+/// `<x14:dxf>` format goes into `formats` and is referenced back by index.
 fn parse_x14_expression_rule(
     rule: Node,
     theme: &Theme,
-    dxfs: &mut Vec<Dxf>,
-    empty: &mut Option<u32>,
+    formats: &mut RuleFormats,
 ) -> Result<CfRule, XlsxError> {
     // Formula lives in <xm:f> (local name "f").
     let formula = rule
         .children()
         .find(|n| n.has_tag_name("f"))
         .and_then(|n| n.text())
-        .unwrap_or("")
-        .to_string();
+        .map(decode_formula_escapes)
+        .unwrap_or_default();
     let stop_if_true = rule.attribute("stopIfTrue") == Some("1");
-    // Inline <x14:dxf> format; append it to the shared dxfs and reference by index.
-    let dxf_id = match rule.children().find(|n| n.has_tag_name("dxf")) {
-        Some(dxf_node) => {
-            let dxf = parse_dxf(dxf_node, theme, None)?;
-            let id = dxfs.len() as u32;
-            dxfs.push(dxf);
-            id
-        }
-        None => empty_format(dxfs, empty),
+    let dxf = match rule.children().find(|n| n.has_tag_name("dxf")) {
+        Some(dxf_node) => parse_dxf(dxf_node, theme, None)?,
+        None => Dxf::default(),
     };
     Ok(CfRule::Formula {
         formula: format!("={formula}"),
-        dxf_id,
+        dxf_id: formats.id_of(dxf),
         stop_if_true,
     })
 }
@@ -605,11 +603,10 @@ fn rating_count(icon_set_attr: &str) -> Option<u32> {
 pub(super) fn load_conditional_formatting(
     ws: Node,
     theme: &Theme,
-    dxfs: &mut Vec<Dxf>,
+    formats: &mut RuleFormats,
     room: &mut RuleRoom,
 ) -> Result<LoadedRules, XlsxError> {
     let x14_data_bars = parse_x14_data_bars(ws, theme);
-    let mut empty = None;
     let mut result = Vec::new();
     let mut cut = false;
 
@@ -634,13 +631,9 @@ pub(super) fn load_conditional_formatting(
             let listed = cf_rule
                 .attribute("dxfId")
                 .and_then(|s| s.parse::<u32>().ok())
-                .filter(|&id| (id as usize) < dxfs.len());
-            let dxf_id = match (listed, cf_type) {
-                (Some(id), _) => id,
-                // These hold their format in themselves.
-                (None, "colorScale" | "dataBar" | "iconSet") => 0,
-                (None, _) => empty_format(dxfs, &mut empty),
-            };
+                .filter(|&id| formats.is_listed(id));
+            // Called only for a rule that is kept: with no format, it may add an empty one.
+            let mut dxf_id = || listed.unwrap_or_else(|| formats.id_of(Dxf::default()));
 
             let rule = match cf_type {
                 "colorScale" => {
@@ -677,7 +670,7 @@ pub(super) fn load_conditional_formatting(
                     let formulas: Vec<String> = cf_rule
                         .children()
                         .filter(|n| n.has_tag_name("formula"))
-                        .filter_map(|n| n.text().map(|s| s.to_string()))
+                        .filter_map(|n| n.text().map(decode_formula_escapes))
                         .collect();
                     let formula = formulas.first().cloned().unwrap_or_default();
                     let formula2 = formulas.get(1).cloned();
@@ -685,12 +678,12 @@ pub(super) fn load_conditional_formatting(
                         operator,
                         formula,
                         formula2,
-                        dxf_id,
+                        dxf_id: dxf_id(),
                         stop_if_true,
                     }
                 }
                 "duplicateValues" => CfRule::DuplicateValues {
-                    dxf_id,
+                    dxf_id: dxf_id(),
                     stop_if_true,
                 },
                 "expression" => {
@@ -698,23 +691,23 @@ pub(super) fn load_conditional_formatting(
                         .children()
                         .find(|n| n.has_tag_name("formula"))
                         .and_then(|n| n.text())
-                        .unwrap_or("")
-                        .to_string();
+                        .map(decode_formula_escapes)
+                        .unwrap_or_default();
                     CfRule::Formula {
                         formula: format!("={}", formula),
-                        dxf_id,
+                        dxf_id: dxf_id(),
                         stop_if_true,
                     }
                 }
                 "aboveAverage" => {
                     if cf_rule.attribute("aboveAverage") == Some("0") {
                         CfRule::BelowAverage {
-                            dxf_id,
+                            dxf_id: dxf_id(),
                             stop_if_true,
                         }
                     } else {
                         CfRule::AboveAverage {
-                            dxf_id,
+                            dxf_id: dxf_id(),
                             stop_if_true,
                         }
                     }
@@ -730,14 +723,14 @@ pub(super) fn load_conditional_formatting(
                         CfRule::Bottom10 {
                             rank,
                             percent,
-                            dxf_id,
+                            dxf_id: dxf_id(),
                             stop_if_true,
                         }
                     } else {
                         CfRule::Top10 {
                             rank,
                             percent,
-                            dxf_id,
+                            dxf_id: dxf_id(),
                             stop_if_true,
                         }
                     }
@@ -863,19 +856,19 @@ pub(super) fn load_conditional_formatting(
                     }
                 }
                 "containsBlanks" => CfRule::Blanks {
-                    dxf_id,
+                    dxf_id: dxf_id(),
                     stop_if_true,
                 },
                 "notContainsBlanks" => CfRule::NotBlanks {
-                    dxf_id,
+                    dxf_id: dxf_id(),
                     stop_if_true,
                 },
                 "containsErrors" => CfRule::Errors {
-                    dxf_id,
+                    dxf_id: dxf_id(),
                     stop_if_true,
                 },
                 "notContainsErrors" => CfRule::NoErrors {
-                    dxf_id,
+                    dxf_id: dxf_id(),
                     stop_if_true,
                 },
                 "containsText" | "notContainsText" | "beginsWith" | "endsWith" => {
@@ -884,16 +877,28 @@ pub(super) fn load_conditional_formatting(
                         Some(op) => op,
                         None => continue,
                     };
-                    let value = cf_rule.attribute("text").unwrap_or("").to_string();
-                    CfRule::Text {
-                        operator,
-                        value,
-                        dxf_id,
-                        stop_if_true,
+                    let formula = cf_rule
+                        .children()
+                        .find(|n| n.has_tag_name("formula"))
+                        .and_then(|n| n.text())
+                        .map(decode_formula_escapes);
+                    match (cf_rule.attribute("text"), formula) {
+                        // An empty text would match every cell, and the formula says the rule.
+                        (None, Some(formula)) => CfRule::Formula {
+                            formula: format!("={formula}"),
+                            dxf_id: dxf_id(),
+                            stop_if_true,
+                        },
+                        (text, _) => CfRule::Text {
+                            operator,
+                            value: text.unwrap_or_default().to_string(),
+                            dxf_id: dxf_id(),
+                            stop_if_true,
+                        },
                     }
                 }
                 "uniqueValues" => CfRule::UniqueValues {
-                    dxf_id,
+                    dxf_id: dxf_id(),
                     stop_if_true,
                 },
                 "timePeriod" => {
@@ -906,7 +911,7 @@ pub(super) fn load_conditional_formatting(
                         time_period: period,
                         date1: None,
                         date2: None,
-                        dxf_id,
+                        dxf_id: dxf_id(),
                         stop_if_true,
                     }
                 }
@@ -926,7 +931,7 @@ pub(super) fn load_conditional_formatting(
         }
     }
 
-    let extended = parse_x14_standalone_rules(ws, theme, dxfs, &mut empty, room)?;
+    let extended = parse_x14_standalone_rules(ws, theme, formats, room)?;
     cut |= extended.cut;
     result.extend(extended.rules);
 
@@ -980,7 +985,7 @@ mod tests {
         let rules = load_conditional_formatting(
             doc.root_element(),
             &dummy_theme(),
-            &mut dxfs,
+            &mut RuleFormats::new(&mut dxfs, Default::default()),
             &mut RuleRoom::workbook(),
         )
         .unwrap()
@@ -988,6 +993,80 @@ mod tests {
         let ids: Vec<Option<u32>> = rules.iter().map(|cf| cf.cf_rule.dxf_id()).collect();
         assert_eq!(ids, [Some(1), Some(0), Some(1), Some(1)]);
         assert_eq!(dxfs, [first, Dxf::default()]);
+    }
+
+    // A rule past the end of the list, in a sheet read after one that holds its own format.
+    #[test]
+    fn a_rule_past_the_list_of_the_file_does_not_take_the_format_of_another_sheet() {
+        let mut dxfs = vec![Dxf::default()];
+        let mut formats = RuleFormats::new(&mut dxfs, Default::default());
+        let mut ids = Vec::new();
+        for xml in [
+            r#"<worksheet xmlns:x14="urn:x14" xmlns:xm="urn:xm"><extLst><ext>
+            <x14:conditionalFormattings><x14:conditionalFormatting>
+            <x14:cfRule type="expression" priority="1"><xm:f>A1</xm:f>
+            <x14:dxf><font><b/></font></x14:dxf></x14:cfRule><xm:sqref>A1</xm:sqref>
+            </x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>"#,
+            r#"<worksheet><conditionalFormatting sqref="A1">
+            <cfRule type="expression" priority="1" dxfId="1"><formula>A1</formula></cfRule>
+            </conditionalFormatting></worksheet>"#,
+        ] {
+            let doc = parse_ws(xml);
+            let loaded = load_conditional_formatting(
+                doc.root_element(),
+                &dummy_theme(),
+                &mut formats,
+                &mut RuleRoom::workbook(),
+            )
+            .unwrap();
+            ids.extend(loaded.rules.iter().map(|cf| cf.cf_rule.dxf_id()));
+        }
+        assert_eq!(ids, [Some(1), Some(2)]);
+        assert_eq!(dxfs[2], Dxf::default());
+    }
+
+    #[test]
+    fn a_format_with_an_empty_font_is_the_empty_one() {
+        let doc = parse_ws(
+            r#"<worksheet xmlns:x14="urn:x14" xmlns:xm="urn:xm"><extLst><ext>
+            <x14:conditionalFormattings><x14:conditionalFormatting>
+            <x14:cfRule type="expression" priority="1"><xm:f>A1</xm:f>
+            <x14:dxf><font/></x14:dxf></x14:cfRule>
+            <x14:cfRule type="expression" priority="2"><xm:f>A2</xm:f></x14:cfRule>
+            <xm:sqref>A1</xm:sqref>
+            </x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>"#,
+        );
+        let mut dxfs = Vec::new();
+        let rules = load_conditional_formatting(
+            doc.root_element(),
+            &dummy_theme(),
+            &mut RuleFormats::new(&mut dxfs, Default::default()),
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
+        let ids: Vec<Option<u32>> = rules.iter().map(|cf| cf.cf_rule.dxf_id()).collect();
+        assert_eq!(ids, [Some(0), Some(0)]);
+        assert_eq!(dxfs, [Dxf::default()]);
+    }
+
+    #[test]
+    fn a_rule_that_is_not_kept_adds_no_format() {
+        let doc = parse_ws(
+            r#"<worksheet><conditionalFormatting sqref="A1:A3">
+            <cfRule type="unknown" priority="1"/><cfRule type="timePeriod" priority="2" timePeriod="someday"/>
+            </conditionalFormatting></worksheet>"#,
+        );
+        let mut dxfs = Vec::new();
+        let rules = load_conditional_formatting(
+            doc.root_element(),
+            &dummy_theme(),
+            &mut RuleFormats::new(&mut dxfs, Default::default()),
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
+        assert_eq!((rules.len(), dxfs.len()), (0, 0));
     }
 
     #[test]
@@ -1001,7 +1080,7 @@ mod tests {
         let rules = load_conditional_formatting(
             doc.root_element(),
             &dummy_theme(),
-            &mut dxfs,
+            &mut RuleFormats::new(&mut dxfs, Default::default()),
             &mut RuleRoom::workbook(),
         )
         .unwrap()
@@ -1042,10 +1121,14 @@ mod tests {
         let doc = parse_ws(xml);
         let ws = doc.root_element();
         let mut dxfs: Vec<Dxf> = Vec::new();
-        let rules =
-            load_conditional_formatting(ws, &dummy_theme(), &mut dxfs, &mut RuleRoom::workbook())
-                .unwrap()
-                .rules;
+        let rules = load_conditional_formatting(
+            ws,
+            &dummy_theme(),
+            &mut RuleFormats::new(&mut dxfs, Default::default()),
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
 
         // Both expression rules are imported.
         assert_eq!(rules.len(), 2);
@@ -1097,7 +1180,7 @@ mod tests {
         let rules = load_conditional_formatting(
             ws,
             &dummy_theme(),
-            &mut Vec::new(),
+            &mut RuleFormats::new(&mut Vec::new(), Default::default()),
             &mut RuleRoom::workbook(),
         )
         .unwrap()
@@ -1138,7 +1221,7 @@ mod tests {
         let rules = load_conditional_formatting(
             ws,
             &dummy_theme(),
-            &mut Vec::new(),
+            &mut RuleFormats::new(&mut Vec::new(), Default::default()),
             &mut RuleRoom::workbook(),
         )
         .unwrap()
@@ -1162,7 +1245,7 @@ mod tests {
         let rules = load_conditional_formatting(
             ws,
             &dummy_theme(),
-            &mut Vec::new(),
+            &mut RuleFormats::new(&mut Vec::new(), Default::default()),
             &mut RuleRoom::workbook(),
         )
         .unwrap()
@@ -1178,6 +1261,35 @@ mod tests {
             .unwrap();
         // Excel priority=1 should be highest in IronCalc.
         assert!(above.priority > dup.priority);
+    }
+
+    #[test]
+    fn a_text_rule_that_lacks_its_text_is_read_from_its_formula() {
+        let doc = parse_ws(
+            r#"<worksheet><conditionalFormatting sqref="A1">
+            <cfRule type="containsText" priority="3" operator="containsText"><formula>NOT(ISERROR(SEARCH("a",A1)))</formula></cfRule>
+            <cfRule type="beginsWith" priority="2" operator="beginsWith" text="b"><formula>LEFT(A1,1)="b"</formula></cfRule>
+            <cfRule type="endsWith" priority="1" operator="endsWith"/>
+        </conditionalFormatting></worksheet>"#,
+        );
+        let mut rules = load_conditional_formatting(
+            doc.root_element(),
+            &dummy_theme(),
+            &mut RuleFormats::new(&mut Vec::new(), Default::default()),
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
+        rules.sort_by_key(|entry| entry.priority);
+        let read: Vec<&str> = rules
+            .iter()
+            .map(|entry| match &entry.cf_rule {
+                CfRule::Formula { formula, .. } => formula.as_str(),
+                CfRule::Text { value, .. } => value.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(read, [r#"=NOT(ISERROR(SEARCH("a",A1)))"#, "b", ""]);
     }
 
     #[test]
@@ -1210,7 +1322,7 @@ mod tests {
             let loaded = load_conditional_formatting(
                 doc.root_element(),
                 &dummy_theme(),
-                &mut Vec::new(),
+                &mut RuleFormats::new(&mut Vec::new(), Default::default()),
                 &mut RuleRoom { rules, text_bytes },
             )
             .unwrap();
@@ -1237,7 +1349,7 @@ mod tests {
         let loaded = load_conditional_formatting(
             doc.root_element(),
             &dummy_theme(),
-            &mut Vec::new(),
+            &mut RuleFormats::new(&mut Vec::new(), Default::default()),
             &mut room,
         )
         .unwrap();
@@ -1268,7 +1380,7 @@ mod tests {
             load_conditional_formatting(
                 doc.root_element(),
                 &dummy_theme(),
-                &mut Vec::new(),
+                &mut RuleFormats::new(&mut Vec::new(), Default::default()),
                 &mut RuleRoom {
                     rules: 100,
                     text_bytes: 5_000,
@@ -1297,7 +1409,7 @@ mod tests {
             load_conditional_formatting(
                 doc.root_element(),
                 &dummy_theme(),
-                &mut Vec::new(),
+                &mut RuleFormats::new(&mut Vec::new(), Default::default()),
                 &mut room,
             )
             .unwrap()

@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     fmt::Debug,
 };
 
@@ -25,8 +25,9 @@ use crate::{
         types::{Area, CellReferenceIndex},
         utils::{is_valid_column_number, is_valid_row},
     },
-    line_edit::{Axis, EditedLines, LineEdit, LineLosses, RowInsert},
+    line_edit::{Axis, ColumnRenames, EditedLines, LineEdit, LineLosses, RowInsert},
     model::{FmtSettings, Model},
+    sheet_references::SheetLosses,
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
         FontScheme, FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Table,
@@ -40,7 +41,7 @@ use crate::user_model::history::{
 };
 
 use super::border_utils::is_max_border;
-use super::recalculation::{Edits, PendingRecalculation};
+use super::recalculation::{changes_cells, Edits, PendingRecalculation};
 use super::set_inputs::entered_height;
 
 #[derive(Serialize, Deserialize)]
@@ -299,6 +300,9 @@ struct EditGroup {
     was_paused: bool,
     // Set by [UserModel::evaluate] while the group is open.
     evaluated: bool,
+    // Set by [UserModel::push_empty_step] so ending the group still records a step when no
+    // cell diff was added.
+    keep_if_empty: bool,
     // What was left to evaluate when the group began; empty unless evaluation was paused.
     pending_at_begin: PendingRecalculation,
 }
@@ -427,7 +431,7 @@ impl<'a> UserModel<'a> {
     /// sections are each part of the workbook (shared strings, names, styles, the
     /// settings and so on, then the number of worksheets and every worksheet on its own),
     /// the undo history with the number of steps dropped before it and whether it may
-    /// give back values of circular references, and the redo history.
+    /// give back values of circular references or of the file, and the redo history.
     /// Each comes as an 8-byte little-endian length
     /// followed by its bytes.
     pub fn write_with_history(
@@ -468,11 +472,12 @@ impl<'a> UserModel<'a> {
         for worksheet in worksheets {
             put(bitcode::encode(worksheet))?;
         }
-        // The history can hold values of circles that no cell does.
+        // The history can hold values of circles and of the file that no cell does.
         let dropped = self.history.dropped() as u64;
         put(bitcode::encode(&(
             dropped,
             self.model.history_keeps_circles,
+            self.model.keeps_file_values,
         )))?;
         put(bitcode::encode(&self.history.undo_stack))?;
         put(bitcode::encode(&self.history.redo_stack))
@@ -517,7 +522,8 @@ impl<'a> UserModel<'a> {
         for _ in 0..count {
             worksheets.push(read_section(reader, limit)?);
         }
-        let (dropped, keeps_circles): (u64, bool) = read_section(reader, limit)?;
+        let (dropped, keeps_circles, keeps_file_values): (u64, bool, bool) =
+            read_section(reader, limit)?;
         // The depth of the steps is counted from it, so it has to leave room for them.
         let dropped = u32::try_from(dropped)
             .map_err(|_| "Error parsing workbook: too many steps dropped".to_string())?;
@@ -556,6 +562,8 @@ impl<'a> UserModel<'a> {
         let mut model = Model::from_workbook_restored(workbook, language_id)?;
         model.keeps_circles = keeps_circles;
         model.history_keeps_circles = keeps_circles;
+        // Undo may bring back a value of the file that no formula here keeps now.
+        model.keeps_file_values |= keeps_file_values;
         Ok(UserModel {
             model,
             history: History::restored(undo_stack, redo_stack, dropped as usize),
@@ -573,10 +581,35 @@ impl<'a> UserModel<'a> {
         &self.model
     }
 
+    /// See [Model::keep_apart_strings_with_fonts()].
+    pub fn keep_apart_strings_with_fonts(&mut self, with_fonts: &BTreeSet<usize>) {
+        self.model.keep_apart_strings_with_fonts(with_fonts);
+    }
+
     /// Unknown function names whose cached values were kept when the workbook was opened,
     /// deduplicated, uppercase, and sorted.
     pub fn unknown_functions(&self) -> &[String] {
         self.model.unknown_functions()
+    }
+
+    /// See [Model::unparsed_formulas()].
+    pub fn unparsed_formulas(&self) -> usize {
+        self.model.unparsed_formulas()
+    }
+
+    /// See [Model::data_tables()].
+    pub fn data_tables(&self) -> usize {
+        self.model.data_tables()
+    }
+
+    /// See [Model::conditional_formatting_rules_left_out()].
+    pub fn conditional_formatting_rules_left_out(&self) -> usize {
+        self.model.conditional_formatting_rules_left_out()
+    }
+
+    /// See [Model::limit_conditional_formatting()].
+    pub fn limit_conditional_formatting(&mut self, bytes: u64) {
+        self.model.limit_conditional_formatting(bytes);
     }
 
     /// Extends `value`, as typed at `source`, to `target`: a formula is shifted, anything else
@@ -725,6 +758,12 @@ impl<'a> UserModel<'a> {
         self.history.set_limit(bytes);
     }
 
+    /// As [UserModel::limit_history], but drops nothing until the next edit. For a model read
+    /// with its history, which an undo may have left past the limit.
+    pub fn limit_next_edits(&mut self, bytes: usize) {
+        self.history.limit_next_edits(bytes);
+    }
+
     /// Returns the limit of [UserModel::limit_history]
     pub fn history_limit(&self) -> usize {
         self.history.limit()
@@ -764,6 +803,13 @@ impl<'a> UserModel<'a> {
     /// after others are dropped, so changes kept outside the history stay in their place.
     pub fn undo_depth(&self) -> usize {
         self.history.dropped() + self.history.undo_stack.len()
+    }
+
+    /// Whether some step that is not undone may have changed what a cell holds or gives. Those
+    /// that [UserModel::limit_history] dropped count as such.
+    pub fn has_cell_edits(&self) -> bool {
+        let mut steps = self.history.undo_stack.iter();
+        self.history.dropped() > 0 || steps.any(|step| changes_cells(&step.diffs))
     }
 
     /// Returns how many steps [UserModel::limit_history] dropped, the [UserModel::undo_depth]
@@ -815,10 +861,23 @@ impl<'a> UserModel<'a> {
             diffs: Vec::new(),
             was_paused: self.pause_evaluation,
             evaluated: false,
+            keep_if_empty: false,
             pending_at_begin: self.pending_recalculation.clone(),
         });
         self.pause_evaluation = true;
         Ok(())
+    }
+
+    /// Records an undo step with no cell changes, for state a caller keeps beside the model.
+    /// Inside an edit group, marks the group so ending it still records a step when no cell
+    /// diff was added. Clears the redo list outside a group and evaluates nothing.
+    pub fn push_empty_step(&mut self) {
+        if let Some(group) = &mut self.edit_group {
+            group.keep_if_empty = true;
+            return;
+        }
+        self.queue_diff_list(DiffType::Redo, &Vec::new());
+        self.history.push(Vec::new());
     }
 
     /// Ends the group started by [UserModel::begin_edit_group]. What was edited before an
@@ -829,11 +888,14 @@ impl<'a> UserModel<'a> {
             return Err("No edit group is open".to_string());
         };
         self.pause_evaluation = group.was_paused;
-        if !group.diffs.is_empty() {
+        let has_diffs = !group.diffs.is_empty();
+        if has_diffs || group.keep_if_empty {
             self.queue_diff_list(DiffType::Redo, &group.diffs);
             self.history.push(group.diffs);
         }
-        if !(group.evaluated && self.pending_recalculation.is_nothing()) {
+        if (has_diffs || !self.pending_recalculation.is_nothing())
+            && !(group.evaluated && self.pending_recalculation.is_nothing())
+        {
             self.evaluate_if_not_paused();
         }
         Ok(())
@@ -849,8 +911,9 @@ impl<'a> UserModel<'a> {
         let undone = self.apply_undo_diff_list(&group.diffs).map(|_| ());
         self.pause_evaluation = group.was_paused;
         // Nothing was evaluated and no cell changed, so every result, those of the rules
-        // included, is still the one for the restored model.
-        if !group.evaluated && self.pending_recalculation.changes_no_cell() {
+        // included, is still the one for the restored model. An undo that failed restored only
+        // part of it.
+        if undone.is_ok() && !group.evaluated && self.pending_recalculation.changes_no_cell() {
             self.pending_recalculation = group.pending_at_begin;
             if self.pending_recalculation.is_nothing() {
                 self.evaluation_left_out = false;
@@ -908,15 +971,18 @@ impl<'a> UserModel<'a> {
     }
 
     /// Evaluates the model if an edit would have, had evaluation not been paused, so a caller
-    /// can join several changes in one evaluation and none when they need none.
+    /// can join several changes in one evaluation and none when they need none. Returns whether
+    /// it did.
     ///
     /// See also:
     /// * [UserModel::pause_evaluation]
     /// * [UserModel::evaluate]
-    pub fn evaluate_if_left_out(&mut self) {
-        if self.evaluation_left_out {
+    pub fn evaluate_if_left_out(&mut self) -> bool {
+        let left_out = self.evaluation_left_out;
+        if left_out {
             self.evaluate();
         }
+        left_out
     }
 
     fn evaluate_pending(&mut self) {
@@ -924,6 +990,7 @@ impl<'a> UserModel<'a> {
             &mut self.pending_recalculation,
             PendingRecalculation::nothing(),
         );
+        self.model.cf_room.set_history(self.history.bytes() as u64);
         self.model.with_room_for_lambdas(|model| match &pending {
             PendingRecalculation::Workbook => model.evaluate_indexed(),
             PendingRecalculation::Cells(edits) => model.evaluate_incremental(edits),
@@ -1039,8 +1106,14 @@ impl<'a> UserModel<'a> {
 
         let row_height = self.model.get_row_height(sheet, row)?;
         let cell_height = entered_height(value, style.font.sz);
-        if cell_height > row_height {
-            // Entered text is a fit, not a height set by hand: a row with its own height keeps it.
+        // Entered text is a fit, not a height set by hand: a row with its own height keeps it.
+        let keeps_its_height = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .row_entry(row)
+            .is_some_and(|entry| entry.custom_height || entry.hidden);
+        if cell_height > row_height && !keeps_its_height {
             let changes = self
                 .model
                 .workbook
@@ -1195,6 +1268,7 @@ impl<'a> UserModel<'a> {
         let (deleted, losses) = self.or_keep(&diff_list, |book| {
             book.model.delete_sheet_and_references(sheet)
         })?;
+        let released = self.release_values_of_taken_sheet(&losses)?;
         diff_list.extend(restored);
         diff_list.push(Diff::DeleteSheet {
             sheet,
@@ -1202,7 +1276,7 @@ impl<'a> UserModel<'a> {
             names,
             losses: Box::new(losses),
         });
-        self.push_diff_list(diff_list);
+        self.push_with_released(diff_list, released);
         Ok(())
     }
 
@@ -1229,6 +1303,20 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    /// Gives columns of a table new names, which the formulas and the defined names that read
+    /// them follow. The cells of the header are the caller's, as are the tables of the workbook:
+    /// only those of the parser change (see [UserModel::set_parser_tables]).
+    pub fn rename_table_columns(&mut self, renames: &ColumnRenames) {
+        let mut diff_list = self.release_circles_sheets_reach(None);
+        let losses = self.model.rename_table_columns(renames);
+        diff_list.push(Diff::RenameTableColumns {
+            renames: Box::new(renames.clone()),
+            losses: Box::new(losses),
+        });
+        self.push_diff_list(diff_list);
+        self.evaluate_if_not_paused();
+    }
+
     /// Moves the worksheet at `sheet_index` to `new_index` within the workbook,
     /// shifting the other sheets to accommodate. The moved worksheet ends up at
     /// exactly `new_index`.
@@ -1236,7 +1324,8 @@ impl<'a> UserModel<'a> {
     /// The reorder is undoable/redoable, and the new order is preserved when the
     /// workbook is saved. Cross-sheet formula references stay valid across the
     /// move (sheet order is a position, not an identity — references key off the
-    /// sheet name/id). The selection follows the same sheet across the move.
+    /// sheet name/id), but for those over several sheets, which leave out an end that
+    /// goes past the other. The selection follows the same sheet across the move.
     ///
     /// Moving a sheet to its current position is a no-op (no history entry). Fails
     /// if either index is out of range.
@@ -1256,16 +1345,27 @@ impl<'a> UserModel<'a> {
         }
         let selected = self.get_selected_sheet();
         let mut diff_list = self.release_circles_sheets_reach(None);
-        self.or_keep(&diff_list, |book| {
-            book.model.move_sheet(sheet_index, new_index)
+        let losses = self.or_keep(&diff_list, |book| {
+            book.model.move_sheet_and_references(sheet_index, new_index)
         })?;
         self.set_selected_sheet(selected_sheet_after_move(selected, sheet_index, new_index))?;
+        let released = self.release_values_of_taken_sheet(&losses)?;
         diff_list.push(Diff::MoveSheet {
             sheet_index,
             new_index,
+            losses: Box::new(losses),
         });
-        self.push_diff_list(diff_list);
+        self.push_with_released(diff_list, released);
         Ok(())
+    }
+
+    fn push_with_released(&mut self, mut diff_list: DiffList, released: Vec<Diff>) {
+        let needs_evaluation = !released.is_empty();
+        diff_list.extend(released);
+        self.push_diff_list(diff_list);
+        if needs_evaluation {
+            self.evaluate_if_not_paused();
+        }
     }
 
     /// Hides sheet by index
@@ -1492,6 +1592,7 @@ impl<'a> UserModel<'a> {
                 | Diff::DuplicateSheet { .. }
                 | Diff::DeleteSheet { .. }
                 | Diff::RenameSheet { .. }
+                | Diff::RenameTableColumns { .. }
                 | Diff::MoveSheet { .. } => {
                     // What it changes was released before, and the index has the old places.
                     self.model.dependencies = None;
@@ -1619,17 +1720,26 @@ impl<'a> UserModel<'a> {
         sheet: u32,
         cells: Vec<(i32, i32, Option<String>, Cell)>,
     ) -> Result<(), String> {
+        // All of them before the first is written, as one that is refused leaves nothing behind.
+        let cells = cells
+            .into_iter()
+            .map(|(row, column, formula, cell)| {
+                self.model
+                    .cell_with_formula(sheet, row, column, formula.as_deref(), cell)
+                    .map(|cell| (row, column, cell))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let mut diff_list = Vec::with_capacity(cells.len());
-        for (row, column, formula, cell) in cells {
+        for (row, column, cell) in cells {
             let old_value = self
                 .model
                 .workbook
                 .worksheet(sheet)?
                 .cell(row, column)
                 .cloned();
-            let new_value =
-                self.model
-                    .place_cached_cell(sheet, row, column, formula.as_deref(), cell)?;
+            let new_value = self
+                .model
+                .place_cached_cell(sheet, row, column, None, cell)?;
             diff_list.push(Diff::SetCell {
                 sheet,
                 row,
@@ -1920,6 +2030,40 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    // The rows lose their styles as the columns do, so no cell has to be made to hide one.
+    fn clear_sheet_formatting(&mut self, sheet: u32) -> Result<(), String> {
+        let worksheet = self.model.workbook.worksheet(sheet)?;
+        let styles = &self.model.workbook.styles;
+        let styled_cells: Vec<(i32, i32, Style)> = worksheet
+            .sheet_data
+            .iter()
+            .filter(|(_, _, cell)| cell.get_style() != 0)
+            .map(|(row, column, cell)| {
+                let style = styles.get_style(cell.get_style())?;
+                Ok::<_, String>((row, column, style))
+            })
+            .collect::<Result<_, _>>()?;
+        let styled_rows: Vec<i32> = worksheet.row_styles().into_keys().collect();
+        let changes = worksheet.plan_row_styles_cleared(&styled_rows);
+
+        let mut diff_list =
+            vec![self.set_column_styles(sheet, 1, vec![None; LAST_COLUMN as usize])?];
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        worksheet.apply_row_changes(&changes, false);
+        diff_list.push(Diff::SetRowEntries { sheet, changes });
+        for (row, column, old_style) in styled_cells {
+            worksheet.set_cell_style(row, column, 0)?;
+            diff_list.push(Diff::CellClearFormatting {
+                sheet,
+                row,
+                column,
+                old_style: Box::new(Some(old_style)),
+            });
+        }
+        self.push_diff_list(diff_list);
+        Ok(())
+    }
+
     /// Removes cells styles and formatting, but keeps the content
     ///
     /// See also:
@@ -1928,6 +2072,13 @@ impl<'a> UserModel<'a> {
     pub fn range_clear_formatting(&mut self, range: &Area) -> Result<(), String> {
         let sheet = range.sheet;
         let mut diff_list = Vec::new();
+        if range.row == 1
+            && range.height == LAST_ROW
+            && range.column == 1
+            && range.width == LAST_COLUMN
+        {
+            return self.clear_sheet_formatting(sheet);
+        }
         if range.row == 1 && range.height == LAST_ROW {
             let styles = vec![None; range.width.max(0) as usize];
             diff_list.push(self.set_column_styles(sheet, range.column, styles)?);
@@ -2167,6 +2318,7 @@ impl<'a> UserModel<'a> {
             |filter| filter.with_rows_moved(moved),
             |row| moved.index(row),
         )?;
+        self.release_values_of_lost_names(&mut diff_list)?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -2237,6 +2389,7 @@ impl<'a> UserModel<'a> {
             },
             Some,
         )?;
+        self.release_values_of_lost_names(&mut diff_list)?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -2874,7 +3027,8 @@ impl<'a> UserModel<'a> {
 
     /// Returns the full extended style for a cell, including any conditional formatting overlay.
     ///
-    /// Identical border-adjacency logic as [`Self::get_cell_style`] but applied to the CF-overlaid style.
+    /// Identical border-adjacency logic as [`Self::get_cell_style`] but applied to the CF-overlaid style
+    /// of the cell and of those around it.
     /// Use this when you need icon-set or data-bar decorations in addition to the base style.
     pub fn get_extended_cell_style(
         &self,
@@ -2886,7 +3040,8 @@ impl<'a> UserModel<'a> {
 
         let border_top = if row > 1 {
             self.model
-                .get_style_for_cell(sheet, row - 1, column)?
+                .get_extended_style_for_cell(sheet, row - 1, column)?
+                .style
                 .border
                 .bottom
         } else {
@@ -2895,7 +3050,8 @@ impl<'a> UserModel<'a> {
 
         let border_right = if column < LAST_COLUMN {
             self.model
-                .get_style_for_cell(sheet, row, column + 1)?
+                .get_extended_style_for_cell(sheet, row, column + 1)?
+                .style
                 .border
                 .left
         } else {
@@ -2904,7 +3060,8 @@ impl<'a> UserModel<'a> {
 
         let border_bottom = if row < LAST_ROW {
             self.model
-                .get_style_for_cell(sheet, row + 1, column)?
+                .get_extended_style_for_cell(sheet, row + 1, column)?
+                .style
                 .border
                 .top
         } else {
@@ -2913,7 +3070,8 @@ impl<'a> UserModel<'a> {
 
         let border_left = if column > 1 {
             self.model
-                .get_style_for_cell(sheet, row, column - 1)?
+                .get_extended_style_for_cell(sheet, row, column - 1)?
+                .style
                 .border
                 .right
         } else {
@@ -3114,6 +3272,29 @@ impl<'a> UserModel<'a> {
         self.change_column_widths(sheet, runs, false)
     }
 
+    /// As [UserModel::set_column_widths_by_default], in the step of the edit just made instead
+    /// of one of its own, with the widths exactly as a file stores them. No value depends on a
+    /// width, so nothing is evaluated.
+    pub fn set_widths_in_newest_step(
+        &mut self,
+        sheet: u32,
+        runs: &[(i32, i32, f64)],
+    ) -> Result<(), String> {
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        let Some(new) = worksheet.plan_column_widths(runs, false) else {
+            return Ok(());
+        };
+        let old = std::mem::replace(&mut worksheet.cols, new.clone());
+        let diffs = vec![Diff::SetColumnEntries { sheet, old, new }];
+        if let Some(group) = &mut self.edit_group {
+            group.diffs.extend(diffs);
+        } else {
+            self.queue_diff_list(DiffType::Redo, &diffs);
+            self.history.extend_newest(diffs);
+        }
+        Ok(())
+    }
+
     fn change_column_widths(
         &mut self,
         sheet: u32,
@@ -3126,11 +3307,15 @@ impl<'a> UserModel<'a> {
         {
             return Err("Can not set a negative or infinite width".to_string());
         }
+        let stored: Vec<(i32, i32, f64)> = runs
+            .iter()
+            .map(|(first, last, width)| (*first, *last, width / COLUMN_WIDTH_FACTOR))
+            .collect();
         let planned = self
             .model
             .workbook
             .worksheet(sheet)?
-            .plan_column_widths(runs, custom);
+            .plan_column_widths(&stored, custom);
         self.apply_column_entries(sheet, planned)
     }
 
@@ -3470,7 +3655,9 @@ impl<'a> UserModel<'a> {
             }
             Cell::ArrayFormula(array) => Ok(match array.kind {
                 ArrayKind::Dynamic => CellArrayStructure::DynamicAnchor(array.r.0, array.r.1),
-                ArrayKind::Cse => CellArrayStructure::ArrayAnchor(array.r.0, array.r.1),
+                ArrayKind::Cse | ArrayKind::DataTable(_) => {
+                    CellArrayStructure::ArrayAnchor(array.r.0, array.r.1)
+                }
             }),
         }
     }
@@ -3521,7 +3708,12 @@ impl<'a> UserModel<'a> {
     // The steps that leave to the evaluation the values a file stored for formulas that call a
     // function that is not known, where a changed name no longer leads to one.
     fn release_outdated_values(&mut self) -> Result<Vec<Diff>, String> {
-        let outdated = self.model.cells_with_outdated_values();
+        self.release_values_changed_by(&SheetLosses::default())
+    }
+
+    // As `release_outdated_values`, with the values of formulas over several sheets that lost one.
+    fn release_values_changed_by(&mut self, losses: &SheetLosses) -> Result<Vec<Diff>, String> {
+        let outdated = self.model.cells_with_outdated_values(losses);
         let mut steps = Vec::with_capacity(outdated.len());
         for (sheet, row, column) in outdated {
             let worksheet = self.model.workbook.worksheet_mut(sheet)?;
@@ -3544,14 +3736,36 @@ impl<'a> UserModel<'a> {
         Ok(steps)
     }
 
+    // After a deletion, as a name of several areas that lost one gives `#REF!` and no longer what
+    // the file stored. Its steps name the cells by where they are then, so they go last.
+    fn release_values_of_lost_names(&mut self, diff_list: &mut DiffList) -> Result<(), String> {
+        let took_from_names = diff_list.iter().any(|diff| match diff {
+            Diff::RestoreLineLosses { losses, .. } => !losses.names.is_empty(),
+            _ => false,
+        });
+        if took_from_names && self.model.keeps_file_values {
+            diff_list.extend(self.release_outdated_values()?);
+        }
+        Ok(())
+    }
+
+    // The steps for the values of the file that a sheet deleted or moved leaves outdated. They name
+    // the cells by where they are then, so they go last.
+    fn release_values_of_taken_sheet(&mut self, losses: &SheetLosses) -> Result<Vec<Diff>, String> {
+        if losses.is_empty() || !self.model.keeps_file_values {
+            return Ok(Vec::new());
+        }
+        self.release_values_changed_by(losses)
+    }
+
     /// Delete an existing defined name
     pub fn delete_defined_name(&mut self, name: &str, scope: Option<u32>) -> Result<(), String> {
-        let old_value = self.model.get_defined_name_formula(name, scope)?;
-        self.model.delete_defined_name(name, scope)?;
+        let deleted = self.model.take_defined_name(name, scope)?;
         let mut diff_list = vec![Diff::DeleteDefinedName {
             name: name.to_string(),
             scope,
-            old_value,
+            old_value: deleted.formula,
+            old_attributes: deleted.attributes,
         }];
         diff_list.extend(self.release_outdated_values()?);
         self.push_diff_list(diff_list);

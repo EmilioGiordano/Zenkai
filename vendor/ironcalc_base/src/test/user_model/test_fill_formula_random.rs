@@ -246,6 +246,37 @@ fn a_fill_with_its_format_matches_filling_the_formula_and_then_the_format() {
     );
 }
 
+// The formula as typed, then the format each cell had.
+fn fill_and_give_back_formats(model: &mut UserModel, source: (i32, i32), target: &Area) {
+    let formats: Vec<Vec<Style>> = (target.row..target.row + target.height)
+        .map(|row| {
+            (target.column..target.column + target.width)
+                .map(|column| Style {
+                    quote_prefix: false,
+                    ..model.get_cell_style(0, row, column).unwrap()
+                })
+                .collect()
+        })
+        .collect();
+    model.begin_edit_group().unwrap();
+    assert!(model.fill_formula(source, target).unwrap());
+    model.set_selected_sheet(0).unwrap();
+    model.set_selected_cell(target.row, target.column).unwrap();
+    model.on_paste_styles(&formats).unwrap();
+    model.end_edit_group().unwrap();
+}
+
+#[test]
+fn a_fill_that_keeps_the_formats_matches_giving_each_cell_its_own_back() {
+    assert_same_fills(
+        |_, _| true,
+        |model, source, target| {
+            assert!(model.fill_formula_keeping_styles(source, target).unwrap());
+        },
+        fill_and_give_back_formats,
+    );
+}
+
 fn copy_of(model: &mut UserModel, text: &str, source: (i32, i32), target: (i32, i32)) -> String {
     let at = |(row, column)| CellReferenceIndex {
         sheet: 0,
@@ -348,5 +379,126 @@ fn copies_that_are_stored_apart_do_not_share_a_formula() {
             !model.can_share_copies(text, (2, 3), &target).unwrap(),
             "{text} over {target:?}"
         );
+    }
+}
+
+// Each cell filled on its own from the cell of the block it repeats.
+fn repeat_one_by_one(model: &mut UserModel, source: &Area, target: &Area) {
+    model.begin_edit_group().unwrap();
+    for row in target.row..target.row + target.height {
+        let from = source.row + (row - source.row).rem_euclid(source.height);
+        let cell = Area {
+            sheet: target.sheet,
+            row,
+            column: target.column,
+            width: 1,
+            height: 1,
+        };
+        assert!(model
+            .fill_formula_and_style((from, source.column), &cell)
+            .unwrap());
+    }
+    model.end_edit_group().unwrap();
+}
+
+#[test]
+fn formulas_repeated_from_a_block_match_each_cell_filled_on_its_own() {
+    let mut repeated = 0;
+    for seed in 1..=CASES {
+        let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let state = random.0;
+        let mut one = random.model();
+        let mut other = Random(state).model();
+        let source = Area {
+            sheet: 0,
+            row: random.up_to(ROWS - 4),
+            column: random.up_to(COLUMNS),
+            width: 1,
+            height: random.up_to(4),
+        };
+        let height = random.up_to(12);
+        let goes_up = random.up_to(3) == 1 && source.row > height;
+        let row = if goes_up {
+            source.row - height
+        } else {
+            source.row + source.height
+        };
+        let target = Area {
+            sheet: 0,
+            row,
+            column: source.column,
+            width: 1,
+            height,
+        };
+        for row in source.row..source.row + source.height {
+            let formula = random.formula();
+            for model in [&mut one, &mut other] {
+                // Refused over the cells of an array, in both.
+                let _ = model.set_user_input(0, row, source.column, &formula);
+            }
+        }
+        if !one.can_repeat_formulas(&source, &target).unwrap() {
+            continue;
+        }
+        repeated += 1;
+        let before = cells(&one);
+        assert!(one.repeat_formulas(&source, &target).unwrap());
+        repeat_one_by_one(&mut other, &source, &target);
+        let after = shown(&one);
+        assert_eq!(after, shown(&other), "seed {seed}");
+        let mut whole = UserModel::from_bytes(&one.to_bytes(), "en").unwrap();
+        whole.evaluate();
+        assert_eq!(after, shown(&whole), "seed {seed}, evaluated whole");
+
+        one.undo().unwrap();
+        assert_eq!(cells(&one), before, "seed {seed}, undone");
+        one.redo().unwrap();
+        assert_eq!(shown(&one), after, "seed {seed}, redone");
+    }
+    assert!(repeated as u64 > CASES / 4, "only {repeated} repeated");
+}
+
+#[test]
+fn a_block_that_cannot_be_repeated_as_formulas_changes_nothing() {
+    let mut model = new_empty_user_model();
+    for (row, text) in [(5, "=A5*2"), (6, "=A6+1"), (7, "=A1"), (8, "text")] {
+        model.set_user_input(0, row, 3, text).unwrap();
+    }
+    model.set_user_input(0, 20, 2, "=SEQUENCE(1,2)").unwrap();
+    let block = |row, column, height| Area {
+        sheet: 0,
+        row,
+        column,
+        width: 1,
+        height,
+    };
+    for (source, target, repeats) in [
+        (block(5, 3, 2), block(7, 3, 5), true),
+        (block(5, 3, 2), block(1, 3, 4), true),
+        (block(5, 3, 0), block(9, 3, 5), false),
+        // Beside, over the block, with a text in it, past the top and over a spill.
+        (block(5, 3, 2), block(7, 4, 5), false),
+        (block(5, 3, 2), block(6, 3, 5), false),
+        (block(7, 3, 2), block(9, 3, 5), false),
+        (block(7, 3, 1), block(1, 3, 6), false),
+        (block(5, 3, 2), block(7, 3, 20), false),
+    ] {
+        let before = cells(&model);
+        let at = format!("{source:?} over {target:?}");
+        assert_eq!(
+            model.can_repeat_formulas(&source, &target).unwrap(),
+            repeats,
+            "{at}"
+        );
+        assert_eq!(cells(&model), before, "{at}");
+        assert_eq!(
+            model.repeat_formulas(&source, &target).unwrap(),
+            repeats,
+            "{at}"
+        );
+        if repeats {
+            model.undo().unwrap();
+        }
+        assert_eq!(cells(&model), before, "{at}");
     }
 }

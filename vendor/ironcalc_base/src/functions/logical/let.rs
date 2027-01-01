@@ -5,6 +5,7 @@ use crate::{
     expressions::{parser::Node, token::Error, types::CellReferenceIndex},
     functions::Function,
     model::{Model, ParsedDefinedName},
+    reference_operand::ReadArgument,
 };
 
 /// Recursively walks `node`, replacing every `NamedVariableKind { name, id: None }` whose
@@ -94,8 +95,15 @@ pub(super) fn assign_variable_ids(node: &mut Node, target: &str, id: u32) {
 
 impl<'a> Model<'a> {
     pub(super) fn bind_variable(&mut self, id: usize, node: &Node, cell: CellReferenceIndex) {
-        let value = self.evaluate_noting_cell(node, cell);
-        if let Some(reference) = self.noted_cell.take() {
+        // What was refused is only of the parts of the formula that read the variable.
+        let (value, is_refused) =
+            self.evaluate_apart(cell, |model| model.evaluate_noting_cell(node, cell));
+        let noted_cell = self.noted_cell.take();
+        if is_refused {
+            self.set_refused_variable(id, value);
+            return;
+        }
+        if let Some(reference) = noted_cell {
             self.variable_cells.insert(id, reference);
         }
         self.set_variable(id, value);
@@ -110,10 +118,12 @@ impl<'a> Model<'a> {
             self.noted_cell = self.cell_named_by(node, cell);
             return value;
         };
-        let value = match kind {
+        let held = self.live_bytes;
+        let mut value = match kind {
             Function::If => self.if_reading(args, cell, Self::evaluate_noting_cell),
             Function::Ifs => self.ifs_reading(args, cell, Self::evaluate_noting_cell),
             Function::Switch => self.switch_reading(args, cell, Self::evaluate_noting_cell),
+            Function::Choose => self.choose_reading(args, cell, Self::evaluate_chosen),
             Function::Index => {
                 let picked = self.index_reading(args, cell);
                 self.value_noting_cell(picked)
@@ -124,12 +134,28 @@ impl<'a> Model<'a> {
             }
             _ => return self.evaluate_node_in_context(node, cell),
         };
+        self.leave_only(held, &mut value, cell);
         self.count_work_of(&value);
         value
     }
 
+    // CHOOSE gives the reference of a cell or range it is given; this adds the cell that a name, a
+    // variable or a function gives.
+    fn evaluate_chosen(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        match node.without_parentheses() {
+            Node::DefinedNameKind(_)
+            | Node::NamedVariableKind { .. }
+            | Node::FunctionKind { .. } => self.evaluate_to_noted_cell(node, cell),
+            _ => self.evaluate_node_with_reference(node, cell),
+        }
+    }
+
     // The cell instead of its value where there is one, and the same value anywhere else.
-    fn evaluate_to_noted_cell(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+    pub(crate) fn evaluate_to_noted_cell(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
         let value = self.evaluate_noting_cell(node, cell);
         match self.noted_cell.take() {
             Some(reference) => self.reference_range(reference, reference),
@@ -184,7 +210,12 @@ impl<'a> Model<'a> {
         }
     }
 
-    pub(crate) fn fn_let(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+    pub(crate) fn let_reading(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        read: ReadArgument<'a>,
+    ) -> CalcResult {
         // LET requires an odd number of args >= 3: name1, value1, [name2, value2, ...], body
         if args.len() < 3 || args.len().is_multiple_of(2) {
             return CalcResult::new_args_number_error(cell);
@@ -242,7 +273,7 @@ impl<'a> Model<'a> {
         }
 
         // Evaluate the body with all bindings in scope.
-        let result = self.evaluate_node_in_context(&cloned[args.len() - 1], cell);
+        let result = read(self, &cloned[args.len() - 1], cell);
 
         // Remove only the ids introduced by this LET frame.
         for id in bound_ids {

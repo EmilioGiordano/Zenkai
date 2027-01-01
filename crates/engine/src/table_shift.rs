@@ -2,16 +2,18 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use ironcalc::base::LostColumns;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::types::{Workbook, Worksheet};
+use ironcalc::base::{ColumnRenames, LostColumns, SheetTaken};
 use zenkai_types::{Language, LineOp, Range};
 use zenkai_xlsx_reader::{SheetRenames, SheetTablePart, with_sheets_renamed_in_xml};
 
 use crate::kept_beside::Weight;
+use crate::table_cells::TablesAsCells;
 use crate::table_columns::{
-    columns_after, edit_columns, formulas_without, formulas_without_sheet, inserted_inside,
+    columns_after, edit_columns, formulas_with_sheet_taken, formulas_without, inserted_inside,
 };
+use crate::table_header_names::with_columns_renamed;
 use crate::table_headers::header_matches_at;
 use crate::table_range::{mark_range_conflicts, shift_table_range};
 use crate::table_xml::{
@@ -32,6 +34,9 @@ pub(crate) struct CarriedTable {
     // Of `xml`, kept while only the names of sheets change in it: a save gives them to the
     // file's own copy of the part.
     pub(crate) digest: u64,
+    // A formula names a sheet renamed or deleted since in a way that could not be followed, as
+    // in a span of sheets, so `xml` may hold the old name.
+    pub(crate) behind: bool,
 }
 
 impl CarriedTable {
@@ -42,6 +47,14 @@ impl CarriedTable {
             header_rows: self.header_rows,
             totals_rows: self.totals_rows,
             columns: self.columns.clone(),
+        }
+    }
+
+    pub(crate) fn with_xml(&self, xml: String) -> CarriedTable {
+        CarriedTable {
+            digest: xml_digest(&xml),
+            xml: xml.into(),
+            ..self.clone()
         }
     }
 }
@@ -55,7 +68,7 @@ pub(crate) enum SheetTables {
 }
 
 impl SheetTables {
-    fn list(&self) -> &[CarriedTable] {
+    pub(crate) fn list(&self) -> &[CarriedTable] {
         match self {
             SheetTables::Tracked(tables) => tables,
             SheetTables::Unmanaged { .. } => &[],
@@ -65,37 +78,74 @@ impl SheetTables {
     // Gives the formulas of the tables the new names. Returns the tables as they were when one
     // changes.
     pub(crate) fn rename_sheets(&mut self, renames: &SheetRenames) -> Option<SheetTables> {
+        self.replace(
+            |table| match with_sheets_renamed_in_xml(&table.xml, renames) {
+                Ok(renamed) => Some(CarriedTable {
+                    xml: renamed?.into(),
+                    ..table.clone()
+                }),
+                Err(error) => {
+                    // No save writes this text: one into the file that holds the part refuses to.
+                    tracing::debug!(%error, table = table.name, "a renamed sheet is not followed");
+                    Some(CarriedTable {
+                        behind: true,
+                        ..table.clone()
+                    })
+                }
+            },
+        )
+    }
+
+    // Gives the formulas of the tables what is left of them once `sheet` is deleted, with its
+    // tables, which are in `lost`, or moved. Returns the tables as they were when one changes.
+    pub(crate) fn follow_sheet(
+        &mut self,
+        sheet: &SheetTaken<'_>,
+        lost: &LostColumns,
+    ) -> Option<SheetTables> {
+        // A name no sheet can have, to find what still reads a deleted one or cannot be read.
+        let removed = SheetRenames::new([(sheet.sheet_name(), "?")]).among(sheet.sheet_names());
         self.replace(|table| {
-            let renamed = with_sheets_renamed_in_xml(&table.xml, renames).unwrap_or_else(|error| {
-                // A save into the file that holds the part refuses to.
-                tracing::debug!(%error, table = table.name, "a renamed sheet is not followed");
-                None
-            });
+            let left = formulas_with_sheet_taken(&table.xml, sheet, lost);
+            let text = left.as_deref().unwrap_or(&table.xml);
+            let behind = match with_sheets_renamed_in_xml(text, &removed) {
+                Ok(still_read) => sheet.is_deletion() && still_read.is_some(),
+                Err(_) => true,
+            };
+            if left.is_none() && !behind {
+                return None;
+            }
             Some(CarriedTable {
-                xml: renamed?.into(),
-                ..table.clone()
+                behind: table.behind || behind,
+                ..left.map_or_else(|| table.clone(), |xml| table.with_xml(xml))
             })
         })
     }
 
-    // Takes the deleted `sheet` and its tables, which are in `lost`, out of the formulas of the
-    // tables. Returns the tables as they were when one changes.
-    pub(crate) fn lose_sheet(&mut self, sheet: &str, lost: &LostColumns) -> Option<SheetTables> {
-        self.replace(|table| {
-            let xml = formulas_without_sheet(&table.xml, sheet, lost)?;
+    // Gives the columns their new names. Returns the tables as they were when one changes.
+    pub(crate) fn rename_columns(&mut self, renames: &ColumnRenames) -> Option<SheetTables> {
+        self.replace(|table| with_columns_renamed(table, renames))
+    }
+
+    // Writes the tables that are gone as their cells in the formulas of the tables, on `sheet`.
+    // Returns whether one changes.
+    pub(crate) fn read_cells(&mut self, cells: &mut TablesAsCells<'_>, sheet: &str) -> bool {
+        let before = self.replace(|table| {
+            let xml = cells.in_formulas_of(table, sheet)?;
             Some(CarriedTable {
                 digest: xml_digest(&xml),
                 xml: xml.into(),
                 ..table.clone()
             })
-        })
+        });
+        before.is_some()
     }
 
     // Puts what `changed` gives in place of each table, `None` for one that stays. Returns the
     // tables as they were when one changes.
     fn replace(
         &mut self,
-        changed: impl Fn(&CarriedTable) -> Option<CarriedTable>,
+        changed: impl FnMut(&CarriedTable) -> Option<CarriedTable>,
     ) -> Option<SheetTables> {
         let SheetTables::Tracked(tables) = self else {
             return None;
@@ -140,7 +190,7 @@ pub(crate) struct MoveOutcome {
     pub(crate) managed: bool,
 }
 
-fn xml_digest(xml: &str) -> u64 {
+pub(crate) fn xml_digest(xml: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     xml.hash(&mut hasher);
     hasher.finish()
@@ -200,6 +250,7 @@ pub(crate) fn build_sheet_tables(
             columns: parsed.columns,
             digest: xml_digest(&part.xml),
             xml: Arc::from(part.xml.as_str()),
+            behind: false,
         });
     }
     SheetTables::Tracked(ordered)
@@ -317,7 +368,7 @@ pub(crate) fn move_same_sheet(
             *dropped_by_move = true;
             MoveOutcome {
                 changed,
-                dropped_any: false,
+                dropped_any: changed,
                 managed: false,
             }
         }

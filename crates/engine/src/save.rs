@@ -1,46 +1,53 @@
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use ironcalc::base::Model;
 use ironcalc::base::cf_types::ConditionalFormatting;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::{Workbook, Worksheet};
+use ironcalc::base::{LeftToExcel, Model};
 use ironcalc::export::{
-    LoadCalculation, ValueMetadata, get_package_parts, get_rules_for_excel, write_worksheet_xml,
+    ValueMetadata, get_package_parts, get_rules_for_excel, write_worksheet_xml,
 };
 use zenkai_xlsx_reader::{
-    EndSpaces, ExternalLink, NamesPlace, PackageLists, SHARED_STRINGS_PART, TextUsers, Written,
+    CONTENT_TYPES_PART, EndSpaces, ExternalLink, MovedLinks, NamesPlace, PackageLists,
+    SHARED_STRINGS_PART, TextUsers, Written, allocate_note_parts, content_types_with_notes,
+    normalized_part_name, relationships_part, shared_strings_part, sheet_rels_with_notes,
 };
 
 use crate::carried_moves::{Counts, Restored};
 use crate::circular_errors::{CircularErrors, load_calculation};
 use crate::error::EngineError;
+use crate::excel_request::{PivotTables, asked_load};
 use crate::external_links::NamedLinks;
-use crate::file::{Unsupported, create_temp, remove_temp};
+use crate::file::{Unsupported, create_temp, remove_temp, replace_with};
 use crate::fingerprint::{BookPrint, SheetPrint, book_print, filter_areas, name_formulas};
 use crate::held::Held;
+use crate::new_notes::ShapeBlocks;
 use crate::preflight::run_with_engine_stack;
 use crate::replaced_errors::{ReplacedErrors, StoredErrors};
 use crate::save_parts::{Packing, PartWriter};
 use crate::save_patch::{PatchPlan, Patched, Refused, patch_plan, write_patch};
 use crate::save_sheet::{SheetWriter, prepare, sheet_properties};
 use crate::saved::{
-    Contents, FileStrings, KnownFile, Metadata, Remains, SavedFile, SavedSlot, SheetList, Stamp,
-    Strings, same_file, selected_sheet, sheet_ids, sheet_names, sheet_prints, sheet_states,
+    AllocatedNotes, Contents, FileStrings, KnownFile, Metadata, Remains, SavedFile, SavedSlot,
+    SheetList, Stamp, Strings, same_file, selected_sheet, sheet_ids, sheet_names, sheet_prints,
+    sheet_states,
 };
 use crate::sheet_copy::{CopiedSheet, copied_sheet};
-use crate::sheet_elements::Relationships;
+use crate::sheet_elements::{NotesShown, Relationships};
+use crate::sheet_notes::{Notes, NotesStorage};
 use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
 use crate::style_growth::StylesBase;
 use crate::table_references::{forget_dropped_tables, kept_tables};
 use crate::unused_texts::{TextLimits, packing, without_unused};
+use crate::whole_tables::WholeTables;
 
 // IronCalc's rows are written in many small pieces; the settings writer and the deflate
 // stream take them in chunks this large.
@@ -161,6 +168,17 @@ impl Fate {
 
     fn keep(&mut self, kind: Unsupported) {
         self.dropped.retain(|dropped| *dropped != kind);
+        self.also_hold(kind);
+    }
+
+    // Their drawing counts as an image.
+    fn also_hold_notes(&mut self) {
+        self.also_hold(Unsupported::Comments);
+        self.also_hold(Unsupported::Images);
+    }
+
+    // The file holds some of the kind, whatever else of it was lost.
+    fn also_hold(&mut self, kind: Unsupported) {
         self.kept.push(kind);
         self.kept.sort();
         self.kept.dedup();
@@ -258,11 +276,16 @@ pub(crate) fn sheet_job(
 }
 
 // The kinds an undo or redo put back that a whole save does not write.
-fn unwritable_restored(data: ModelData<'_>, carried: &Carried) -> BTreeSet<Unsupported> {
+fn unwritable_restored(
+    data: ModelData<'_>,
+    carried: &Carried,
+    tables: &WholeTables,
+) -> BTreeSet<Unsupported> {
     data.book
         .worksheets
         .iter()
-        .flat_map(|sheet| carried.unwritable_restored(sheet, Remains::Nothing))
+        .enumerate()
+        .flat_map(|(index, sheet)| carried.unwritable_restored(sheet, tables.remains(index)))
         .collect()
 }
 
@@ -278,7 +301,11 @@ fn full_part(index: usize) -> String {
     format!("xl/worksheets/sheet{}.xml", index + 1)
 }
 
-fn full_sheets(data: ModelData<'_>, carried: &Carried) -> Result<Vec<SheetJob>, EngineError> {
+fn full_sheets(
+    data: ModelData<'_>,
+    carried: &Carried,
+    tables: &WholeTables,
+) -> Result<Vec<SheetJob>, EngineError> {
     let _span = tracing::info_span!("save_full_sheets").entered();
     let selected = selected_sheet(data.book);
     (0..data.book.worksheets.len())
@@ -290,10 +317,13 @@ fn full_sheets(data: ModelData<'_>, carried: &Carried) -> Result<Vec<SheetJob>, 
                 index,
                 part,
                 index == selected,
-                Remains::Nothing,
+                tables.remains(index),
             )?;
-            // A save that writes every part writes no table part.
-            forget_dropped_tables(&mut job.formulas, data.book, &BTreeSet::new());
+            if let Some(settings) = &mut job.settings {
+                let rel_ids = tables.rel_ids(index);
+                settings.elements = settings.elements.with_allowed_table_rels(&rel_ids).0;
+            }
+            forget_dropped_tables(&mut job.formulas, data.book, tables.names());
             Ok(job)
         })
         .collect()
@@ -313,40 +343,44 @@ fn loses_error_values(sheets: &[SheetJob], source: Option<&SavedFile>) -> bool {
 // for recovery, so one is written even if Excel would refuse it.
 fn full_links(
     sheets: &[SheetJob],
+    tables: &WholeTables,
     book: &Workbook,
     carried: &Carried,
     target: SaveTarget,
+    links_of: Option<&Path>,
 ) -> Result<Vec<ExternalLink>, EngineError> {
     let mut named = NamedLinks::default();
     named.add_names(book);
     for job in sheets {
         named.add_formulas(&job.formulas);
     }
-    let links = carried.links().with_missing(&named);
+    tables.name_links(&mut named);
+    let links = carried.links().with_missing(&named, links_of);
     if target == SaveTarget::Document {
-        named.check_listed(links.len(), || {
+        let checked = named.check_listed(links.len(), || {
             let mut written = NamedLinks::default();
             written.add_names(book);
             for job in sheets {
                 job.add_links_in_cells(&mut written);
             }
+            tables.name_links(&mut written);
             written
-        })?;
+        });
+        checked.map_err(|error| carried.links().tell_too_many(error))?;
     }
     Ok(links)
 }
 
-fn load_of(sheets: &[SheetJob]) -> LoadCalculation {
-    load_calculation(sheets.iter().map(|job| job.circular_errors))
-}
-
-// With what the file will hold of the model's strings.
+// With what the file will hold of the model's strings and newly allocated note parts.
 fn package_plan(
     model: &Model<'_>,
-    sheets: Vec<SheetJob>,
+    left: LeftToExcel,
+    mut sheets: Vec<SheetJob>,
     links: Vec<ExternalLink>,
+    carried: &Carried,
     limits: TextLimits,
-) -> Result<(FullPlan, Strings), EngineError> {
+    tables: WholeTables,
+) -> Result<(FullPlan, Strings, Vec<Option<AllocatedNotes>>), EngineError> {
     let listed: HashSet<u32> = sheet_ids(&model.workbook).into_iter().collect();
     let left_out = model
         .workbook
@@ -360,8 +394,14 @@ fn package_plan(
             "names of sheets that are not in the workbook are not saved"
         );
     }
-    let load = load_of(&sheets);
-    let mut parts = get_package_parts(model, load).map_err(|e| rejected(format!("{e:?}")))?;
+    let load = load_calculation(
+        asked_load(left, PivotTables::Missing),
+        sheets.iter().map(|job| job.circular_errors),
+    );
+    let keeps_table = |table: &str| tables.names().contains(table);
+    let mut parts =
+        get_package_parts(model, load, &keeps_table).map_err(|e| rejected(format!("{e:?}")))?;
+    carried.details().put_into(&mut parts).map_err(rejected)?;
     let texts = &model.workbook.shared_strings;
     let mut strings = Strings::Absent;
     let mut strings_packing = Packing::Compressed;
@@ -369,6 +409,9 @@ fn package_plan(
         .iter_mut()
         .find(|(name, _)| name == SHARED_STRINGS_PART)
     {
+        if carried.text_runs().any_from(0) {
+            *xml = shared_strings_part(&carried.text_runs().items_of(texts, 0, 0, limits.part));
+        }
         let cells = sheets.iter().map(|job| &job.sheet);
         let (written, emptied) = without_unused(std::mem::take(xml), texts, 0, cells);
         strings_packing = packing(texts, &emptied, limits.empty);
@@ -378,22 +421,85 @@ fn package_plan(
             bytes: written.len() as u64,
             users: TextUsers::Worksheets,
             emptied: emptied.into(),
+            taken: Arc::default(),
         });
         *xml = written;
     }
-    let parts = match links.is_empty() {
+    let mut parts: Vec<(String, Vec<u8>)> = match links.is_empty() {
         true => parts
             .into_iter()
             .map(|(name, text)| (name, text.into_bytes()))
             .collect(),
         false => with_links(parts, links)?,
     };
+    tables.put_into(&mut parts, full_part)?;
+    let mut taken: HashSet<String> = parts
+        .iter()
+        .map(|(name, _)| normalized_part_name(name))
+        .chain(sheets.iter().map(|job| normalized_part_name(&job.part)))
+        .collect();
+    let mut allocated: Vec<Option<AllocatedNotes>> = vec![None; sheets.len()];
+    let mut added_types: Vec<(String, String)> = Vec::new();
+    let mut note_parts: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut blocks = ShapeBlocks::default();
+    for settings in sheets.iter().filter_map(|job| job.settings.as_ref()) {
+        if let Some(notes) = settings.elements.notes() {
+            notes.take_read_blocks(&mut blocks);
+        }
+    }
+    for (index, job) in sheets.iter_mut().enumerate() {
+        let Some(notes) = job
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.elements.notes())
+            .filter(|notes| !notes.is_empty())
+            .cloned()
+        else {
+            continue;
+        };
+        let (comments_part, drawing_part) = allocate_note_parts(&mut taken);
+        let rels_part = relationships_part(&job.part);
+        // The links to its tables.
+        let linked = parts.iter().position(|(name, _)| *name == rels_part);
+        let linked = linked
+            .map(|at| String::from_utf8(parts.remove(at).1).map_err(rejected))
+            .transpose()?;
+        let (rels_xml, drawing_rel_id, comments_rel_id) =
+            sheet_rels_with_notes(linked.as_deref(), &job.part, &drawing_part, &comments_part)
+                .map_err(rejected)?;
+        job.settings
+            .get_or_insert_with(SheetSettings::default)
+            .elements
+            .with_legacy_drawing(&drawing_rel_id);
+        note_parts.push((rels_part, rels_xml.into_bytes()));
+        let shape_block = notes.shape_block(&mut blocks);
+        note_parts.extend(notes.parts_as(&comments_part, &drawing_part, shape_block)?);
+        added_types.push((comments_part.clone(), drawing_part.clone()));
+        allocated[index] = Some(AllocatedNotes {
+            comments: comments_part,
+            drawing: drawing_part,
+            drawing_rel_id,
+            comments_rel_id,
+            shape_block,
+            storage: notes.storage(),
+        });
+    }
+    if !added_types.is_empty() {
+        let (_, types_bytes) = parts
+            .iter_mut()
+            .find(|(name, _)| name == CONTENT_TYPES_PART)
+            .ok_or_else(|| rejected(format!("{CONTENT_TYPES_PART} is missing")))?;
+        let types_xml = String::from_utf8(std::mem::take(types_bytes)).map_err(rejected)?;
+        let updated = content_types_with_notes(&types_xml, &added_types).map_err(rejected)?;
+        *types_bytes = updated.into_bytes();
+        parts.extend(note_parts);
+    }
     let plan = FullPlan {
         parts,
         sheets,
         strings_packing,
     };
-    Ok((plan, strings))
+    Ok((plan, strings, allocated))
 }
 
 fn with_links(
@@ -428,36 +534,73 @@ fn with_links(
         .collect())
 }
 
-pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan, EngineError> {
+pub(crate) fn full_plan(
+    model: &Model<'_>,
+    left: LeftToExcel,
+    carried: &Carried,
+) -> Result<FullPlan, EngineError> {
     let data = ModelData::of(model);
-    let sheets = run_with_engine_stack(|| full_sheets(data, carried))?;
-    let links = full_links(&sheets, data.book, carried, SaveTarget::Document)?;
-    let (plan, _) = package_plan(model, sheets, links, TextLimits::OF_AN_OPEN)?;
+    let (sheets, tables) = run_with_engine_stack(|| {
+        let tables = WholeTables::of(data.book, carried);
+        full_sheets(data, carried, &tables).map(|sheets| (sheets, tables))
+    })?;
+    let links = full_links(
+        &sheets,
+        &tables,
+        data.book,
+        carried,
+        SaveTarget::Document,
+        None,
+    )?;
+    let (plan, _, _) = package_plan(
+        model,
+        left,
+        sheets,
+        links,
+        carried,
+        TextLimits::OF_AN_OPEN,
+        tables,
+    )?;
     Ok(plan)
 }
 
 fn full_contents(
     data: ModelData<'_>,
+    left: LeftToExcel,
     carried: &Carried,
     book: BookPrint,
     sheets: Vec<SheetPrint>,
     links: usize,
+    tables: &WholeTables,
 ) -> Result<Contents, EngineError> {
-    let held = Held::written_whole(written_whole(data, carried));
-    let load = load_calculation(sheets.iter().map(SheetPrint::circular_errors));
+    let mut held = Held::written_whole(written_whole(data, carried));
+    let with_tables = |index: &usize| tables.remains(*index) == Remains::TablesAlone;
+    for index in (0..sheets.len()).filter(with_tables) {
+        held.link_tables(index);
+    }
+    let pivot_tables = PivotTables::Missing;
+    let load = load_calculation(
+        asked_load(left, pivot_tables),
+        sheets.iter().map(SheetPrint::circular_errors),
+    );
     let stored_errors = sheets
         .iter()
         .map(|print| StoredErrors::Replaced(print.replaced_errors()))
         .collect();
     Ok(Contents {
         worksheets: (0..sheets.len()).map(full_part).collect(),
-        remains: vec![Remains::Nothing; sheets.len()],
+        remains: (0..sheets.len())
+            .map(|index| tables.remains(index))
+            .collect(),
         sheet_ids: sheet_ids(data.book),
         copy_sources: carried.copy_sources().clone(),
         sheet_names: sheet_names(data.book),
         sheet_states: sheet_states(data.book),
-        table_digests: HashMap::new(),
-        kept_table_rels: vec![None; sheets.len()],
+        table_digests: tables.digests(),
+        kept_table_rels: (0..sheets.len())
+            .map(|index| Some(tables.rel_ids(index)))
+            .collect(),
+        allocated_notes: vec![None; sheets.len()],
         held: match carried.links().kept() {
             true => held.with_external_links(),
             false => held,
@@ -481,11 +624,12 @@ fn full_contents(
         stored_errors,
         links,
         load,
+        pivot_tables,
     })
 }
 
 enum Chosen {
-    Full(Vec<SheetJob>, Vec<ExternalLink>),
+    Full(Vec<SheetJob>, Vec<ExternalLink>, WholeTables),
     Patch(Box<PatchPlan>),
 }
 
@@ -495,6 +639,8 @@ pub(crate) struct Asked<'a> {
     pub(crate) target: SaveTarget,
     pub(crate) history: History,
     pub(crate) text_limits: TextLimits,
+    // By the formulas whose values are not calculated here; its circles are told by the sheets.
+    pub(crate) left: LeftToExcel,
 }
 
 struct Choice {
@@ -515,13 +661,19 @@ fn choose(
 ) -> Result<Choice, EngineError> {
     let Asked { path, target, .. } = asked;
     let source = slot.current();
+    // Only Zenkai reads a copy for recovery, and it knows which file the copy is of.
+    let read_from = slot.links_of();
+    let links_of = match target {
+        SaveTarget::Document => Some(path),
+        SaveTarget::Copy => read_from.as_deref(),
+    };
     let through = source
         .as_ref()
         .map_or(0, |file| file.contents.losses_through);
     let lost: BTreeSet<Unsupported> = carried.dropped_after(through).collect();
-    let whole_fate = |sheets: &[SheetJob]| {
+    let whole_fate = |sheets: &[SheetJob], tables: &WholeTables| {
         let written = written_whole(data, carried);
-        let left_out = match &source {
+        let mut left_out = match &source {
             Some(file) => file.contents.left_out_whole(data, carried, &written),
             None => {
                 let lost = sheet_ids(data.book)
@@ -531,14 +683,101 @@ fn choose(
                 opened.iter().copied().chain(validations).collect()
             }
         };
-        let mut lost = &lost | &unwritable_restored(data, carried);
+        let linked = source
+            .as_ref()
+            .map(|file| file.contents.sheets_with_tables());
+        if tables.hold_all(data.book, carried, &linked.unwrap_or_default())
+            && (source.is_some() || tables.any())
+        {
+            left_out.remove(&Unsupported::Tables);
+        }
+        let mut lost = &lost | &unwritable_restored(data, carried, tables);
         if let Some(file) = &source {
+            let mut written = written.clone();
+            for (index, (kinds, job)) in written.iter_mut().zip(sheets).enumerate() {
+                let on_sheet = carried.sheet_tables(job.sheet.sheet_id);
+                if on_sheet.is_some_and(|on_sheet| tables.writes_all_of(index, on_sheet)) {
+                    kinds.insert(Unsupported::Tables);
+                }
+                let notes = job
+                    .settings
+                    .as_ref()
+                    .and_then(|settings| settings.elements.notes());
+                if let Some(notes) = notes.filter(|notes| !notes.is_empty()) {
+                    kinds.insert(Unsupported::Comments);
+                    if notes.own_the_only_drawing() {
+                        kinds.insert(Unsupported::Images);
+                    }
+                }
+            }
             lost.extend(file.contents.lost_with_deletions(data, carried, &written));
+        }
+        let mut notes_lost = false;
+        let mut drawings = BTreeSet::new();
+        // Besides the notes written since the sheet was read, which an undo takes away.
+        let file_held_read_notes = |sheet_id: u32| {
+            source.as_ref().is_some_and(|file| {
+                let contents = &file.contents;
+                let place = contents.sheet_ids.iter().position(|id| *id == sheet_id);
+                place.is_some_and(|place| {
+                    !carried.deleted_since(sheet_id, contents.deletion)
+                        && contents.held.links_to(place, Unsupported::Comments)
+                        && contents
+                            .allocated_notes
+                            .get(place)
+                            .and_then(Option::as_ref)
+                            .is_none_or(|parts| parts.storage == NotesStorage::InFile)
+                })
+            })
+        };
+        for sheet in &data.book.worksheets {
+            let Some(settings) = carried.get(sheet.sheet_id) else {
+                notes_lost |= file_held_read_notes(sheet.sheet_id);
+                continue;
+            };
+            let notes = settings.elements.notes();
+            if notes.is_some_and(|notes| !notes.can_write_whole()) {
+                notes_lost = true;
+                if notes.is_some_and(Notes::holds_written_text) {
+                    lost.insert(Unsupported::Comments);
+                }
+            }
+            if notes.is_none_or(Notes::is_new) && file_held_read_notes(sheet.sheet_id) {
+                notes_lost = true;
+            }
+            match settings.elements.notes_shown() {
+                NotesShown::NotAll => notes_lost = true,
+                NotesShown::Plain { drawing } => {
+                    drawings.extend(drawing.map(str::to_ascii_lowercase));
+                }
+                NotesShown::NoNotes => {}
+            }
+        }
+        if let Some(file) = &source {
+            for alloc in file.contents.allocated_notes.iter().flatten() {
+                drawings.insert(alloc.drawing.to_ascii_lowercase());
+            }
+            if !notes_lost && file.contents.held.goes_with_sheets(Unsupported::Comments) {
+                left_out.remove(&Unsupported::Comments);
+                if file.contents.held.images_only_in(&drawings) {
+                    left_out.remove(&Unsupported::Images);
+                }
+            }
         }
         if loses_error_values(sheets, source.as_deref()) {
             lost.insert(Unsupported::ErrorValues);
         }
         let mut fate = Fate::full(left_out, lost, &written);
+        if tables.any() {
+            fate.also_hold(Unsupported::Tables);
+        }
+        let wrote_notes = sheets
+            .iter()
+            .filter_map(|job| job.settings.as_ref()?.elements.notes())
+            .any(|notes| !notes.is_empty());
+        if wrote_notes {
+            fate.also_hold_notes();
+        }
         if carried.links().kept() {
             fate.keep(Unsupported::ExternalLinks);
             let already_lost = source
@@ -552,11 +791,12 @@ fn choose(
     };
     let base = source.clone().filter(|base| base.same_kind(path));
     if base.is_none() && target == SaveTarget::Copy {
-        let sheets = full_sheets(data, carried)?;
-        let links = full_links(&sheets, data.book, carried, target)?;
+        let tables = WholeTables::of(data.book, carried);
+        let sheets = full_sheets(data, carried, &tables)?;
+        let links = full_links(&sheets, &tables, data.book, carried, target, links_of)?;
         return Ok(Choice {
-            fate: whole_fate(&sheets),
-            chosen: Chosen::Full(sheets, links),
+            fate: whole_fate(&sheets, &tables),
+            chosen: Chosen::Full(sheets, links, tables),
             adoption: None,
         });
     }
@@ -586,22 +826,46 @@ fn choose(
     };
     let (chosen, mut contents, fate) = match patched {
         Some(Patched {
-            plan,
+            mut plan,
             contents,
             dropped,
         }) => {
-            let fate = Fate {
+            let mut fate = Fate {
                 dropped: dropped.union(&lost).copied().collect(),
                 kept: contents.held.all().into_iter().collect(),
             };
+            if plan.writes_new_notes() {
+                fate.also_hold_notes();
+            }
+            plan.moved_links = read_from
+                .as_deref()
+                .zip(links_of)
+                .and_then(|(from, to)| MovedLinks::between(from, to));
             (Chosen::Patch(Box::new(plan)), contents, fate)
         }
         None => {
-            let sheets = full_sheets(data, carried)?;
-            let links = full_links(&sheets, data.book, carried, target)?;
-            let contents = full_contents(data, carried, book, prints, links.len())?;
-            let fate = whole_fate(&sheets);
-            (Chosen::Full(sheets, links), contents, fate)
+            let tables = WholeTables::of(data.book, carried);
+            let sheets = full_sheets(data, carried, &tables)?;
+            let links = full_links(&sheets, &tables, data.book, carried, target, links_of)?;
+            let mut contents = full_contents(
+                data,
+                asked.left,
+                carried,
+                book,
+                prints,
+                links.len(),
+                &tables,
+            )?;
+            if let Some(file) = &source {
+                let origins = file
+                    .contents
+                    .places_of(&contents.sheet_ids, data.book, carried);
+                contents.held = contents
+                    .held
+                    .still_reading_several_sheets(&file.contents.held, &origins);
+            }
+            let fate = whole_fate(&sheets, &tables);
+            (Chosen::Full(sheets, links, tables), contents, fate)
         }
     };
     if let Some(file) = &source {
@@ -641,11 +905,22 @@ pub(crate) fn snapshot(
     } = run_with_engine_stack(|| choose(asked, data, &tables_in_names, carried, slot, opened))?;
     let plan = match chosen {
         Chosen::Patch(plan) => Plan::Patch(plan),
-        Chosen::Full(sheets, links) => {
-            let (plan, strings) = tracing::info_span!("save_package_parts")
-                .in_scope(|| package_plan(model, sheets, links, asked.text_limits))?;
+        Chosen::Full(sheets, links, tables) => {
+            let (plan, strings, allocated) =
+                tracing::info_span!("save_package_parts").in_scope(|| {
+                    package_plan(
+                        model,
+                        asked.left,
+                        sheets,
+                        links,
+                        carried,
+                        asked.text_limits,
+                        tables,
+                    )
+                })?;
             if let Some(contents) = &mut adoption {
                 contents.strings = strings;
+                contents.set_allocated_notes(allocated);
             }
             Plan::Full(plan)
         }
@@ -834,6 +1109,7 @@ fn verify(
 }
 
 fn adopt(slot: &SavedSlot, path: &Path, contents: Contents) {
+    slot.links_moved_to(path);
     match Stamp::of(path) {
         Ok(stamp) => {
             slot.set_known(Some(KnownFile {
@@ -922,26 +1198,31 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
             slot.refuse_sheet_list(held);
         } else if (base.is_some() && base_failed) || matches!(error, EngineError::ChangedOnDisk(_))
         {
-            if base.is_some() {
+            if let Some(held) = &held {
                 tracing::warn!(%error, "copying from the saved file failed; the next save writes it whole");
+                slot.forget(held);
             } else {
                 tracing::warn!(%error, "the file changed on disk; the next save copies nothing from it");
+                slot.set(None);
             }
-            slot.set(None);
         }
         return Err(error);
     }
     // A write by another program between the last check and the rename goes unnoticed: the
     // check and the rename cannot be one atomic step.
-    let renamed = tracing::info_span!("save_rename").in_scope(|| fs::rename(&temp, &path));
-    if let Err(source) = renamed {
-        remove_temp(&temp);
-        return Err(EngineError::Write { path, source });
-    }
+    tracing::info_span!("save_rename").in_scope(|| replace_with(&temp, &path))?;
     if let Some(mut contents) = adoption {
         if let Some(base) = &held {
             contents.keep_zooms_of(&base.contents, &refused.zooms);
+            if refused.front {
+                contents.keep_front_of(&base.contents);
+            }
+            if refused.load {
+                contents.load = base.contents.load;
+            }
         }
+        contents.keep_taken_items(refused.taken_items);
+        contents.record_allocated_notes(refused.allocated_notes);
         adopt(&slot, &path, contents);
         restored.forget(&seen);
     }
@@ -953,6 +1234,9 @@ mod corruption;
 
 #[cfg(test)]
 mod failed_writes;
+
+#[cfg(test)]
+mod old_sheet_parts;
 
 #[cfg(test)]
 mod text_limits;

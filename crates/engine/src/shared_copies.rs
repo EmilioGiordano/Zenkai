@@ -6,12 +6,14 @@ use crate::auto_filter::worksheet;
 use crate::error::EngineError;
 use crate::text_convert::TargetFormat;
 use crate::text_write::TargetFormats;
-use crate::workbook::{Engine, Workbook, area, check_input, col_i32, rejected, row_i32, select};
+use crate::workbook::{Engine, Workbook, area, check_formula_size, col_i32, rejected, row_i32};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FilledFormat {
-    // Each cell keeps its own.
+    // Each cell keeps its own, with the number format it takes from what the formula reads.
     OfEachCell,
+    // Each cell keeps its own as it is.
+    Kept,
     // The whole format of the cell the line is filled from.
     OfSource,
 }
@@ -63,7 +65,7 @@ impl Workbook {
         self.extended_inputs(sheet, from, text, Range::single(range.end))?
             .iter()
             .flatten()
-            .try_for_each(|text| check_input(text))
+            .try_for_each(|text| check_formula_size(text))
     }
 
     // For a range `can_share_copies` accepted, once its first cell holds its copy.
@@ -90,12 +92,36 @@ impl Workbook {
             .model
             .fill_within(sheet, cells, |model| match format {
                 FilledFormat::OfEachCell => model.fill_formula(from, &target),
+                FilledFormat::Kept => model.fill_formula_keeping_styles(from, &target),
                 FilledFormat::OfSource => model.fill_formula_and_style(from, &target),
             })
             .map_err(rejected)?;
         if !shared {
             return Err(rejected(format!(
                 "the formula of {source} could not be shared over {cells}"
+            )));
+        }
+        Ok(())
+    }
+
+    // `block`, the formulas of one column, repeated with their formats over `cells`, which are
+    // in that column past it.
+    pub(crate) fn repeat_shared(
+        &mut self,
+        sheet: SheetId,
+        block: Range,
+        cells: Range,
+    ) -> Result<(), EngineError> {
+        let (source, target) = (area(sheet, block), area(sheet, cells));
+        let repeated = self
+            .model
+            .fill_within(sheet, cells, |model| {
+                model.repeat_formulas(&source, &target)
+            })
+            .map_err(rejected)?;
+        if !repeated {
+            return Err(rejected(format!(
+                "the formulas of {block} could not be repeated over {cells}"
             )));
         }
         Ok(())
@@ -139,14 +165,7 @@ impl Workbook {
             book.set_inputs(sheet, range.start, &first)?;
             book.share_first_cell(sheet, range, FilledFormat::OfEachCell)
         };
-        let filled = if self.model.is_edit_group_open() {
-            self.evaluated_once(write).and_then(|()| {
-                self.model
-                    .select_without_invalidation(|model| select(model, sheet, range))
-            })
-        } else {
-            self.in_fill_group(sheet, range, write)
-        };
+        let filled = self.in_fill_group(sheet, range, write);
         self.settled(filled).map(|()| true)
     }
 

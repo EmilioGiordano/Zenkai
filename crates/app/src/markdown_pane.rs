@@ -14,11 +14,12 @@ use zenkai_i18n::t;
 use crate::interface_scale::rem_px;
 use crate::markdown_highlight::{LANGUAGE, MarkdownHighlighter};
 use crate::markdown_images::image_path;
+use crate::markdown_links::follows_a_link;
 use crate::text_disk::DiskNotice;
 use crate::text_document::ViewMode;
 use crate::text_zoom::TextZoom;
 
-const READING_WIDTH: f32 = 860.0;
+pub(crate) const READING_WIDTH: f32 = 860.0;
 const WHEEL_LINE: f32 = 20.0;
 const MODES: [ViewMode; 3] = [ViewMode::Source, ViewMode::Split, ViewMode::Preview];
 pub const CONTEXT: &str = "MarkdownDocument";
@@ -65,8 +66,8 @@ mod preview;
 mod zoom_style;
 
 use crate::markdown_depth::Refusal;
-pub(crate) use preview::{Extensions, claim_html_and_math};
-use preview::{Images, blocked_image, extensions, verdicts};
+pub(crate) use preview::{Extensions, blocked_image, claim_html_and_math};
+use preview::{Images, extensions, verdicts};
 
 impl EventEmitter<PaneEvent> for MarkdownPane {}
 
@@ -415,7 +416,10 @@ impl MarkdownPane {
                                     None => blocked_image(),
                                 }
                             })
-                            .on_link_click(move |url, _, _, cx| {
+                            .on_link_click(move |url, click, _, cx| {
+                                if !follows_a_link(click) {
+                                    return;
+                                }
                                 let target = url.to_string();
                                 if let Err(error) =
                                     weak.update(cx, |_, cx| cx.emit(PaneEvent::OpenLink(target)))

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use zenkai_engine::{Engine, EngineError, Operand, Workbook};
 use zenkai_types::{CellPos, Range, SheetId, ValueKind};
@@ -6,6 +7,10 @@ use zenkai_types::{CellPos, Range, SheetId, ValueKind};
 use crate::visible_cells::CopyShape;
 
 pub const MAX_COPY_CELLS: u64 = 1_000_000;
+
+// What a key press copies within a frame of 16 ms at 3 us a cell. Empty cells inside the used
+// area count too, as a copy looks at each of them.
+pub const MAX_CELLS_COPIED_AT_ONCE: u64 = 5_000;
 
 // A value to enter in a cell. A text has to stay one, whatever it reads as.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,7 +134,7 @@ pub fn enter_values(
                 .collect()
         })
         .collect();
-    workbook.set_inputs(sheet, origin, &inputs)
+    workbook.enter_block(sheet, origin, &inputs)
 }
 
 // The copied cells as an operation reads them: what each one computes to, never its formula.
@@ -154,9 +159,17 @@ pub fn operands(workbook: &Workbook, sheet: SheetId, shape: &CopyShape) -> Vec<V
         .collect()
 }
 
-pub fn shown_text(workbook: &Workbook, sheet: SheetId, shape: &CopyShape) -> String {
+pub fn shown_text(
+    workbook: &Workbook,
+    sheet: SheetId,
+    shape: &CopyShape,
+    cancel: &AtomicBool,
+) -> Result<String, EngineError> {
     let mut text = String::new();
     for (index, row) in shape.rows().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(EngineError::Cancelled);
+        }
         if index > 0 {
             text.push('\n');
         }
@@ -174,7 +187,7 @@ pub fn shown_text(workbook: &Workbook, sheet: SheetId, shape: &CopyShape) -> Str
             text.push_str("\"\"");
         }
     }
-    text
+    Ok(text)
 }
 
 // Quotes like the engine's own clipboard text, so `parse_tsv` reads it back.
@@ -265,6 +278,10 @@ mod tests {
         );
     }
 
+    fn text_of(book: &Workbook, shape: &CopyShape) -> String {
+        shown_text(book, SheetId(0), shape, &AtomicBool::new(false)).unwrap()
+    }
+
     #[test]
     fn shown_text_joins_the_cells_of_a_shape_with_tabs_and_lines() {
         let mut book = Workbook::new_empty().unwrap();
@@ -275,7 +292,7 @@ mod tests {
         book.set_inputs(SheetId(0), CellPos::default(), &rows)
             .unwrap();
         let shape = CopyShape::whole(Range::parse_a1("A1:B2").unwrap());
-        assert_eq!(shown_text(&book, SheetId(0), &shape), "1\ta\n2\tb");
+        assert_eq!(text_of(&book, &shape), "1\ta\n2\tb");
     }
 
     #[test]
@@ -306,9 +323,40 @@ mod tests {
         book.set_inputs(SheetId(0), CellPos::default(), &rows)
             .unwrap();
         let shape = CopyShape::whole(Range::parse_a1("A1:A3").unwrap());
-        let text = shown_text(&book, SheetId(0), &shape);
+        let text = text_of(&book, &shape);
         assert_eq!(text, "a\n\"\"\nb");
         assert_eq!(parse_tsv(&text), vec![vec!["a"], vec![""], vec!["b"]]);
+    }
+
+    #[test]
+    fn values_pasted_over_table_headers_name_their_columns_in_one_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.xlsx");
+        let mut source = rust_xlsxwriter::Workbook::new();
+        let columns =
+            ["Name", "Qty"].map(|header| rust_xlsxwriter::TableColumn::new().set_header(header));
+        let table = rust_xlsxwriter::Table::new()
+            .set_name("Sales")
+            .set_columns(&columns);
+        let sheet = source.add_worksheet();
+        sheet.add_table(0, 0, 2, 1, &table).unwrap();
+        sheet.write_number(1, 1, 7.0).unwrap();
+        source.save(&path).unwrap();
+        let mut book = zenkai_engine::open_xlsx(&path).unwrap().workbook;
+        let (sheet, sum) = (SheetId(0), CellPos::parse_a1("D1").unwrap());
+        book.set_input(sheet, sum, "=SUM(Sales[Qty])").unwrap();
+        let depth = book.undo_depth();
+
+        let rows = vec![
+            vec![text("Units"), text("Sold")],
+            vec![text("a"), typed("7")],
+        ];
+        enter_values(&mut book, sheet, CellPos::default(), rows).unwrap();
+        assert_eq!(book.undo_depth(), depth + 1);
+        assert_eq!(book.input(sheet, sum), "=SUM(Sales[Sold])");
+        assert_eq!(book.cell(sheet, sum).text, "7");
+        book.undo().unwrap();
+        assert_eq!(book.input(sheet, sum), "=SUM(Sales[Qty])");
     }
 
     #[test]

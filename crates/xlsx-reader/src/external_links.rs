@@ -64,8 +64,8 @@ fn all_external(relationships: &[u8]) -> bool {
     })
 }
 
-struct Package<'a, R> {
-    archive: &'a mut zip::ZipArchive<R>,
+pub(crate) struct Package<R> {
+    archive: zip::ZipArchive<R>,
     entries: PartEntries,
     names: HashSet<String>,
     meter: CompressedMeter,
@@ -73,9 +73,29 @@ struct Package<'a, R> {
     bytes_left: usize,
 }
 
-impl<R: Read + Seek> Package<'_, R> {
-    fn text(&mut self, part: &str) -> Result<String, ReadError> {
-        let name = self.entries.entry_name(self.archive, part)?;
+impl<R: Read + Seek> Package<R> {
+    pub(crate) fn new(
+        mut archive: zip::ZipArchive<R>,
+        meter: CompressedMeter,
+        bytes_left: usize,
+    ) -> Result<Package<R>, ReadError> {
+        limits::check_archive(&mut archive)?;
+        let names = names_in_order(&mut archive)?;
+        if part_names_of(&names) == PartNames::Duplicated {
+            return Err(unreadable("the file holds a part twice"));
+        }
+        Ok(Package {
+            archive,
+            entries: PartEntries::default(),
+            names: names.into_iter().collect(),
+            meter,
+            budgets: Budgets::production(),
+            bytes_left,
+        })
+    }
+
+    pub(crate) fn text(&mut self, part: &str) -> Result<String, ReadError> {
+        let name = self.entries.entry_name(&mut self.archive, part)?;
         let entry = self.archive.by_name(&name).map_err(unreadable)?;
         let bytes = read_entry(entry, &self.meter, &self.budgets)?;
         String::from_utf8(bytes).map_err(unreadable)
@@ -83,8 +103,8 @@ impl<R: Read + Seek> Package<'_, R> {
 
     // None for a part the package lacks. The declared size is spent before the part is read,
     // so a list naming a damaged part many times inflates no more than the budget.
-    fn capped(&mut self, part: &str, cap: usize) -> Result<Option<Vec<u8>>, ReadError> {
-        let name = self.entries.entry_name(self.archive, part)?;
+    pub(crate) fn capped(&mut self, part: &str, cap: usize) -> Result<Option<Vec<u8>>, ReadError> {
+        let name = self.entries.entry_name(&mut self.archive, part)?;
         if !self.names.contains(&name) {
             return Ok(None);
         }
@@ -121,20 +141,8 @@ impl<R: Read + Seek> Package<'_, R> {
 
 pub fn external_links<R: Read + Seek>(source: R) -> Result<ExternalLinks, ReadError> {
     let meter = CompressedMeter::new();
-    let mut archive = zip::ZipArchive::new(meter.wrap(source)).map_err(unreadable)?;
-    limits::check_archive(&mut archive)?;
-    let names = names_in_order(&mut archive)?;
-    if part_names_of(&names) == PartNames::Duplicated {
-        return Err(unreadable("the file holds a part twice"));
-    }
-    let mut package = Package {
-        archive: &mut archive,
-        entries: PartEntries::default(),
-        names: names.into_iter().collect(),
-        meter,
-        budgets: Budgets::production(),
-        bytes_left: MAX_EXTERNAL_LINK_BYTES,
-    };
+    let archive = zip::ZipArchive::new(meter.wrap(source)).map_err(unreadable)?;
+    let mut package = Package::new(archive, meter, MAX_EXTERNAL_LINK_BYTES)?;
     let workbook = package.text(WORKBOOK_PART)?;
     let workbook = roxmltree::Document::parse(&workbook).map_err(unreadable)?;
     let ids: Vec<Option<&str>> = main_child(&workbook, "externalReferences")?

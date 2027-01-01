@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use crate::cell::CellValue;
-use crate::cf_types::CfRuleInput;
+use crate::cf_types::{CfRuleInput, Cfvo, CfvoFormulaType, ColorScaleThreshold};
 use crate::types::{Cell, Color, Dxf};
 
 use crate::expressions::types::Area;
@@ -1003,7 +1003,7 @@ fn undo_and_redo_of_a_paste_that_sets_the_text_format_first() {
 }
 
 #[test]
-fn copy_within_the_dimension_matches_copy_to_clipboard() {
+fn copy_of_a_range_matches_the_copy_of_the_selection_and_leaves_it() {
     let mut model = new_empty_user_model();
     model.set_user_input(0, 2, 2, "1").unwrap();
     model.set_user_input(0, 3, 3, "=B2*2").unwrap();
@@ -1016,21 +1016,51 @@ fn copy_within_the_dimension_matches_copy_to_clipboard() {
             .set_selected_range(first_row, first_column, last_row, last_column)
             .unwrap();
         let walked = serde_json::to_value(model.copy_to_clipboard().unwrap()).unwrap();
-        let within = serde_json::to_value(model.copy_to_clipboard_within(4, 3).unwrap()).unwrap();
-        assert_eq!(within, walked);
+        model.set_selected_cell(7, 7).unwrap();
+        let range = [first_row, first_column, last_row, last_column];
+        let copied = model
+            .copy_range_to_clipboard(0, range, 4, 3, || Ok(()))
+            .unwrap();
+        assert_eq!(serde_json::to_value(copied).unwrap(), walked);
+        assert_eq!(model.get_selected_view().range, [7, 7, 7, 7]);
     }
 }
 
 #[test]
-fn copy_within_stops_at_the_given_last_row_and_column() {
+fn copy_of_a_range_stops_at_the_given_last_row_and_column() {
     let mut model = new_empty_user_model();
     model.set_user_input(0, 1, 1, "a").unwrap();
     model.set_user_input(0, 5, 4, "b").unwrap();
-    model.set_selected_cell(1, 1).unwrap();
-    model.set_selected_range(1, 1, 9, 9).unwrap();
-    let copied = model.copy_to_clipboard_within(2, 2).unwrap();
+    let copied = model
+        .copy_range_to_clipboard(0, [1, 1, 9, 9], 2, 2, || Ok(()))
+        .unwrap();
     assert_eq!(copied.range, (1, 1, 2, 2));
     assert_eq!(copied.csv, "a");
+}
+
+#[test]
+fn copy_of_a_range_ends_at_the_row_before_which_it_is_told_to() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 5, 1, "a").unwrap();
+    let rows = std::cell::Cell::new(0);
+    let copied = model.copy_range_to_clipboard(0, [1, 1, 5, 1], 5, 1, || {
+        rows.set(rows.get() + 1);
+        if rows.get() == 3 {
+            Err("stopped".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(copied.err().as_deref(), Some("stopped"));
+    assert_eq!(rows.get(), 3);
+}
+
+#[test]
+fn copy_of_a_range_of_a_missing_sheet_is_an_error() {
+    let model = new_empty_user_model();
+    assert!(model
+        .copy_range_to_clipboard(4, [1, 1, 1, 1], 1, 1, || Ok(()))
+        .is_err());
 }
 
 #[test]
@@ -1093,4 +1123,32 @@ fn a_cut_that_lengthens_a_conditional_format_past_the_formula_limit_is_refused()
         .contains("more than the 8192"));
     assert!(rule_of(&model) == before);
     assert_only_a9_is_set(&model);
+}
+
+#[test]
+fn a_cut_that_lengthens_a_threshold_past_the_formula_limit_is_refused() {
+    let frame = "=LEN(\"\")+$A$9".len();
+    let formula = format!("=LEN(\"{}\")+$A$9", "x".repeat(8_192 - frame));
+    for kind in [CfvoFormulaType::Number, CfvoFormulaType::Formula] {
+        let mut model = new_empty_user_model();
+        let thresholds = [Cfvo::Formula(kind, formula.clone()), Cfvo::Max]
+            .map(|cfvo| ColorScaleThreshold {
+                cfvo,
+                color: Color::Rgb("#FF0000".to_string()),
+            })
+            .into();
+        let rule = CfRuleInput::ColorScale { thresholds };
+        model.add_conditional_formatting(0, "C1:C3", rule).unwrap();
+        let rule_of = |model: &UserModel| {
+            model.get_conditional_formatting_list(0).unwrap()[0]
+                .cf_rule
+                .clone()
+        };
+        let before = rule_of(&model);
+        assert!(cut_a9_to_a10(&mut model)
+            .unwrap_err()
+            .contains("more than the 8192"));
+        assert!(rule_of(&model) == before);
+        assert_only_a9_is_set(&model);
+    }
 }

@@ -90,6 +90,18 @@ pub fn escape_xml(s: &'_ str) -> Cow<'_, str> {
     Cow::Owned(result)
 }
 
+/// As [escape_xml], for a text that holds its `_xHHHH_` sequences as a file wrote them.
+pub(super) fn escape_text_of_file(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    for c in text.chars() {
+        match escape_char(c) {
+            Value::Str(escaped) => result.push_str(escaped),
+            Value::Char(c) => result.push(c),
+        }
+    }
+    result
+}
+
 /// The attribute without which Excel trims the white space at the ends of an element's `text`.
 pub(super) fn space_attribute(text: &str) -> &'static str {
     let is_xml_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');

@@ -1,10 +1,11 @@
+use crate::data_table::INPUT_LOST;
 use crate::line_edit::{Axis, LineEdit};
 use crate::model::Model;
 use crate::types::Cell;
 
 impl<'a> Model<'a> {
-    // Returns the cell as written; a spill cell has no `formula` of its own.
-    pub(crate) fn place_cached_cell(
+    // `cell` with `formula`, given as written there. Nothing is written in the sheet.
+    pub(crate) fn cell_with_formula(
         &mut self,
         sheet: u32,
         row: i32,
@@ -16,7 +17,24 @@ impl<'a> Model<'a> {
             let text = formula.strip_prefix('=').unwrap_or(formula);
             let (index, _) = self.store_formula(sheet, row, column, text)?;
             cell.set_formula(index);
+            let (node, _) = &self.parsed_formulas[sheet as usize][index as usize];
+            if cell.loses_data_table_input(row, column, node) {
+                return Err(INPUT_LOST.to_string());
+            }
         }
+        Ok(cell)
+    }
+
+    // Returns the cell as written; a spill cell has no `formula` of its own.
+    pub(crate) fn place_cached_cell(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        formula: Option<&str>,
+        cell: Cell,
+    ) -> Result<Cell, String> {
+        let cell = self.cell_with_formula(sheet, row, column, formula, cell)?;
         self.workbook
             .worksheet_mut(sheet)?
             .update_cell(row, column, cell.clone())?;

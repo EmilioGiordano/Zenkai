@@ -1,11 +1,14 @@
 use std::fs::File;
-use std::io::{BufReader, Cursor};
+use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ironcalc::base::types::Workbook as Book;
-use zenkai_xlsx_reader::{ReadError, SheetTablePart, list_sheets, workbook_differences};
+use zenkai_xlsx_reader::{
+    DocumentDetails, ReadError, SheetTablePart, document_details, list_sheets,
+    reads_several_sheets, workbook_differences,
+};
 
 pub use zenkai_xlsx_reader::ListedSheet;
 
@@ -28,6 +31,7 @@ use crate::preflight::run_with_engine_stack;
 use crate::saved::OpenedParts;
 use crate::sheet_elements::ElementBudget;
 use crate::sheet_settings::{self, SheetSettings};
+use crate::text_runs::TextRuns;
 use crate::workbook::{read_book, read_book_fast, read_book_streaming};
 
 // The sheets of a workbook that is not open, read from its package metadata alone.
@@ -69,6 +73,8 @@ pub(crate) struct ReadBeside {
     pub(crate) settings: Vec<SheetSettings>,
     pub(crate) tables: Vec<Option<Vec<SheetTablePart>>>,
     pub(crate) links: CarriedLinks,
+    pub(crate) details: DocumentDetails,
+    pub(crate) text_runs: TextRuns,
 }
 
 pub(crate) struct FileRead {
@@ -131,12 +137,50 @@ pub(crate) fn read_xlsx_file(
             true => CarriedLinks::read(Cursor::new(bytes)),
             false => CarriedLinks::default(),
         };
+        let mut settings = read_settings(bytes)?;
+        let has_comments = read.unsupported.contains(&Unsupported::Comments);
+        if has_comments
+            || settings
+                .iter()
+                .any(|sheet| sheet.elements.has_legacy_drawing())
+        {
+            let names: Vec<&str> = read
+                .book
+                .worksheets
+                .iter()
+                .map(|ws| ws.name.as_str())
+                .collect();
+            match zenkai_xlsx_reader::sheet_notes_from_bytes(bytes, &names) {
+                Ok(Some(notes)) if settings.len() == notes.len() => {
+                    for (sheet, notes) in settings.iter_mut().zip(&notes) {
+                        sheet.elements.notes_read_if_understood(notes);
+                    }
+                }
+                Ok(_) => {
+                    if has_comments {
+                        for sheet in &mut settings {
+                            sheet.elements.mark_notes_unread();
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "notes could not be read from the archive");
+                    if has_comments {
+                        for sheet in &mut settings {
+                            sheet.elements.mark_notes_unread();
+                        }
+                    }
+                }
+            }
+        }
         Ok(FileRead {
             read,
             beside: ReadBeside {
-                settings: read_settings(bytes)?,
+                settings,
                 tables: Vec::new(),
                 links,
+                details: read_details(Cursor::new(bytes)),
+                text_runs: TextRuns::default(),
             },
             parts: None,
         })
@@ -252,6 +296,13 @@ fn with_rules_cut(mut unsupported: Vec<Unsupported>, sheets: &[usize]) -> Vec<Un
     unsupported
 }
 
+fn read_details<R: Read + Seek>(source: R) -> DocumentDetails {
+    document_details(source).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the properties of the document could not be read");
+        DocumentDetails::default()
+    })
+}
+
 fn take_unsupported(found: Found) -> Result<Vec<Unsupported>, EngineError> {
     let found = found
         .into_inner()
@@ -266,7 +317,7 @@ fn read_streaming(
 ) -> Result<FileRead, ReadError> {
     let found: Found = Mutex::new(Vec::new());
     let inspect = |part: &str, data: &[u8]| inspect_part(&found, part, data);
-    let opened = tracing::info_span!("open_read_streaming")
+    let mut opened = tracing::info_span!("open_read_streaming")
         .in_scope(|| {
             run_with_engine_stack(|| Ok(read_book_streaming(path, name, &inspect, cancel)))
         })
@@ -279,27 +330,42 @@ fn read_streaming(
         .iter()
         .filter_map(|&index| opened.layout.worksheets.get(index));
     found.extend(cut.map(|part| (part.clone(), Unsupported::ExcessConditionalFormats)));
-    let held = Held::of(&found, &opened.layout);
+    let mut held = Held::of(&found, &opened.layout);
     let mut budget = ElementBudget::workbook();
-    let settings = opened
+    let settings: Vec<SheetSettings> = opened
         .sheet_configs
         .iter()
         .zip(&opened.layout.sheet_links)
         .zip(&opened.notes)
+        .zip(&opened.printer_settings)
         .enumerate()
-        .map(|(index, ((config, links), notes))| {
+        .map(|(index, (((config, links), notes), printer_settings))| {
             if config.is_empty() {
-                return Ok(SheetSettings::default());
+                let mut settings = SheetSettings::default();
+                settings.elements.notes_read(notes);
+                return Ok(settings);
             }
             let mut settings = sheet_settings::read_checked(config, &mut budget)?;
             settings.elements.links_read(links);
             settings.elements.linked_kinds_read(&held.linked(index));
-            if let Some(notes) = notes {
-                settings.elements.notes_read(notes);
-            }
+            settings.elements.printer_settings_read(printer_settings);
+            settings.elements.notes_read(notes);
             Ok(settings)
         })
         .collect::<Result<_, ReadError>>()?;
+    for (index, settings) in settings.iter().enumerate() {
+        if settings.elements.links_unread() {
+            held.element_found(index, Unsupported::Hyperlinks);
+        }
+        if settings.elements.points_at_no_printer_settings() {
+            held.printer_settings_unused(index);
+        }
+    }
+    for (index, config) in opened.sheet_configs.iter().enumerate() {
+        if reads_several_sheets(config) {
+            held.several_sheets_found(index);
+        }
+    }
     let unsupported = kinds(&found);
     let links = match unsupported.contains(&Unsupported::ExternalLinks) {
         true => {
@@ -308,6 +374,14 @@ fn read_streaming(
         }
         false => CarriedLinks::default(),
     };
+    let details = match File::open(path) {
+        Ok(file) => read_details(BufReader::new(file)),
+        Err(error) => {
+            tracing::warn!(%error, "the properties of the document could not be read");
+            DocumentDetails::default()
+        }
+    };
+    let text_runs = TextRuns::new(std::mem::take(&mut opened.layout.text_runs));
     Ok(FileRead {
         read: ReadBook {
             book: opened.book,
@@ -318,6 +392,8 @@ fn read_streaming(
             settings,
             tables: opened.sheet_tables,
             links,
+            details,
+            text_runs,
         },
         parts: Some(OpenedParts {
             layout: opened.layout,

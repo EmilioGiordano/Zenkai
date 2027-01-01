@@ -446,7 +446,7 @@ fn deleting_a_column_with_its_own_width_saves_valid_column_ranges() {
     }
 }
 
-// Excel writes r:id on <pageSetup> for its printer settings part, which Zenkai does not
+// Excel writes r:id on <pageSetup> for its printer settings part, which a whole save does not
 // write; a dangling id makes Excel repair the file.
 #[test]
 fn printer_settings_link_is_not_written() {

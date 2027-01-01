@@ -8,7 +8,7 @@ use zenkai_i18n::t;
 use zenkai_types::{SheetId, SheetZoom, WorkbookId};
 
 use crate::csv_options::{CsvBinding, CsvOptions};
-use crate::document::{Document, FileJob};
+use crate::document::{CopyLacks, Document, FileJob};
 use crate::notes_tab::NotesTab;
 use crate::pdf::PdfPosition;
 use crate::pdf_tab::PdfTab;
@@ -35,6 +35,7 @@ pub struct Link {
     pub dirty: bool,
     pub read_only: bool,
     pub unsupported: Vec<Unsupported>,
+    pub copy_lacks: Option<CopyLacks>,
     pub sheet: SheetId,
     pub view: ViewState,
     pub size: Option<u64>,
@@ -95,7 +96,8 @@ impl FileSeen {
     pub fn changed(&self, now: Stamp) -> bool {
         match self.stamp {
             Some(seen) => seen != now,
-            None => now.modified() > self.at,
+            // A file put back from elsewhere can be older than the one it replaced.
+            None => now.modified() != self.at,
         }
     }
 }
@@ -114,8 +116,8 @@ pub struct CsvLoad {
 pub struct Hibernation {
     pub dump: PathBuf,
     pub kept: Kept,
-    // Whether the workbook came from a recovery copy, which can lack what its file holds.
-    pub restored: bool,
+    // `Document::restored` when it went to rest.
+    pub restored: Option<Vec<Unsupported>>,
 }
 
 #[derive(Clone, Debug)]
@@ -124,6 +126,9 @@ pub struct Rested {
     pub hibernation: Option<Hibernation>,
     // By sheet position; empty in a link restored from a session, whose file has the say.
     pub zooms: Vec<SheetZoom>,
+    // `Document::announced` and `Document::rules_left_out_told` when it went to rest.
+    pub announced: bool,
+    pub rules_left_out_told: bool,
 }
 
 pub fn display_name(path: Option<&Path>, untitled: u32) -> String {
@@ -323,6 +328,7 @@ impl Document {
             dirty: self.dirty,
             read_only: self.read_only,
             unsupported: self.unsupported.clone(),
+            copy_lacks: self.copy_lacks.clone(),
             sheet: self.sheet,
             view: self.view,
             size: None,
@@ -339,14 +345,18 @@ impl Document {
                 file: self.file_seen(),
                 hibernation: None,
                 zooms: self.zooms().all(),
+                announced: self.announced,
+                rules_left_out_told: self.rules_left_out_told,
             })),
         }
     }
 
     // A restored workbook stands on a recovery copy, whose own stamp says nothing about the
-    // file, so the guard it was restored with is what carries on.
+    // file, so the guard it was restored with is what carries on. A copy older than the last save
+    // goes with the file before it.
     fn file_seen(&self) -> FileSeen {
-        self.file_guard().unwrap_or_else(|| {
+        let known = self.file_before_save().or(self.file_guard());
+        known.unwrap_or_else(|| {
             FileSeen::from_stamp(self.workbook().and_then(|workbook| workbook.file_stamp()))
         })
     }
@@ -363,9 +373,11 @@ impl Document {
                 hibernation: Some(Hibernation {
                     dump,
                     kept,
-                    restored: self.restored,
+                    restored: self.restored.clone(),
                 }),
                 zooms: self.zooms().all(),
+                announced: self.announced,
+                rules_left_out_told: self.rules_left_out_told,
             })),
             ..self.to_link()
         }

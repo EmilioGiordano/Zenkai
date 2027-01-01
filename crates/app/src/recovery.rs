@@ -1,7 +1,11 @@
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+use std::time::SystemTime;
 
-use zenkai_engine::{EngineError, SaveSnapshot, save_xlsx};
+use zenkai_engine::{EngineError, SaveSnapshot, Workbook, save_xlsx};
 use zenkai_types::WorkbookId;
+
+use crate::document::read_shared;
 
 pub fn session_directory() -> Option<PathBuf> {
     Some(directory()?.parent()?.to_path_buf())
@@ -13,6 +17,8 @@ const TEXT_EXTENSION: &str = "md";
 // Not `.xlsx`, so `leftovers` never offers a dump as work to recover: it only holds the undo
 // history of a workbook whose work the autosave copy keeps.
 const DUMP_EXTENSION: &str = "zkh";
+// A workbook, and never offered either: the autosave copy beside it holds the newer work.
+const SOURCE_SUFFIX: &str = ".source.xlsx";
 
 pub fn directory() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
@@ -63,13 +69,21 @@ pub fn is_text(path: &Path) -> bool {
 }
 
 // Every hibernation writes a fresh path, so removing the dump a wake spent can never delete the
-// dump of a later hibernation of the same workbook. The serial sits after the workbook id,
-// which keeps the session name readable by `lock_of`.
+// dump of a later hibernation of the same workbook.
 pub fn dump_file(directory: &Path, id: WorkbookId) -> PathBuf {
+    fresh_file(directory, id, &format!(".{DUMP_EXTENSION}"))
+}
+
+pub fn source_file(directory: &Path, id: WorkbookId) -> PathBuf {
+    fresh_file(directory, id, SOURCE_SUFFIX)
+}
+
+// The serial sits after the workbook id, which keeps the session name readable by `lock_of`.
+fn fresh_file(directory: &Path, id: WorkbookId, suffix: &str) -> PathBuf {
     static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     directory.join(format!(
-        "{PREFIX}{}-{}.{serial}.{DUMP_EXTENSION}",
+        "{PREFIX}{}-{}.{serial}{suffix}",
         session_name(),
         id.0
     ))
@@ -116,7 +130,17 @@ fn owner_is_alive(autosave: &Path) -> bool {
 fn is_autosave(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with(PREFIX) && has_recovery_extension(name))
+        .is_some_and(|name| {
+            name.starts_with(PREFIX)
+                && has_recovery_extension(name)
+                && !name.ends_with(SOURCE_SUFFIX)
+        })
+}
+
+fn is_source(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(PREFIX) && name.ends_with(SOURCE_SUFFIX))
 }
 
 pub fn leftovers(directory: &Path) -> Vec<PathBuf> {
@@ -141,11 +165,11 @@ fn is_dump(path: &Path) -> bool {
         })
 }
 
-// The dump a file belongs to: the dump itself, or the temp file the engine writes it through
+// The dump or source a file belongs to: that file itself, or the temp file the engine writes it through
 // (`~$<dump name>.<pid>.<count>.tmp`, without the count up to 0.1.4) and leaves behind if the
 // process dies mid-write.
 fn dump_of(path: &Path) -> Option<PathBuf> {
-    if is_dump(path) {
+    if is_dump(path) || is_source(path) {
         return Some(path.to_path_buf());
     }
     let name = path.file_name()?.to_str()?;
@@ -160,8 +184,8 @@ fn dump_of(path: &Path) -> Option<PathBuf> {
     (is_number(last) && is_dump(&dump)).then_some(dump)
 }
 
-// A dump of a session that is gone is useless: its memory went with it, and the autosave
-// copy next to it is what recovery offers.
+// A dump or a source of a session that is gone is useless: its memory went with it, and the
+// autosave copy next to it is what recovery offers.
 pub fn remove_dead_dumps(directory: &Path) {
     let own_lock = lock_file(directory);
     let Ok(entries) = std::fs::read_dir(directory) else {
@@ -178,7 +202,7 @@ pub fn remove_dead_dumps(directory: &Path) {
     }
 }
 
-// Every dump of this session, at the end of it: a hibernated workbook is not loaded again.
+// Every dump and source of this session, at the end of it: no workbook reads them again.
 pub fn remove_own_dumps(directory: &Path) {
     let own_lock = lock_file(directory);
     let Ok(entries) = std::fs::read_dir(directory) else {
@@ -203,6 +227,13 @@ pub fn write(snapshot: SaveSnapshot) -> Result<(), EngineError> {
     save_xlsx(snapshot)
 }
 
+pub fn written_at(copy: &Path) -> Option<SystemTime> {
+    std::fs::metadata(copy)
+        .and_then(|metadata| metadata.modified())
+        .inspect_err(|error| tracing::warn!(?copy, %error, "could not date the recovery copy"))
+        .ok()
+}
+
 // Moves a dead session's copy under this session's name; the copy stays where it was when the
 // move fails, since it may be the only one holding the work.
 pub fn adopt(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -214,6 +245,39 @@ pub fn adopt(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(from, to)?;
     remove_stale_lock(from);
     Ok(())
+}
+
+// For the copy a workbook was just read from. Its saves take from that file what Zenkai does not
+// model, and the autosaves replace the copy, so the file also stays at `source`.
+pub fn adopt_workbook(
+    from: &Path,
+    to: &Path,
+    source: &Path,
+    workbook: &RwLock<Workbook>,
+) -> std::io::Result<()> {
+    match keep_as(from, source) {
+        // Before the move, so a save never finds the copy gone and the source unknown.
+        Ok(()) => read_shared(workbook).file_moved(from, source),
+        Err(error) => {
+            tracing::warn!(?from, %error, "the next autosave replaces the file saves copy from")
+        }
+    }
+    adopt(from, to)?;
+    read_shared(workbook).file_moved(from, to);
+    Ok(())
+}
+
+// With the same modification time, which tells the workbook that it is the same file.
+fn keep_as(copy: &Path, source: &Path) -> std::io::Result<()> {
+    if std::fs::hard_link(copy, source).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(copy, source)?;
+    let modified = std::fs::metadata(copy)?.modified()?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(source)?
+        .set_modified(modified)
 }
 
 // A lock still held belongs to a running session, this one included, and stays.
@@ -239,8 +303,8 @@ pub fn remove(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zenkai_engine::{Engine, SaveTarget, Workbook};
-    use zenkai_types::{CellPos, SheetId, WorkbookId};
+    use zenkai_engine::{Engine, SaveTarget};
+    use zenkai_types::{CellPos, SheetId};
 
     #[test]
     fn autosave_round_trips_and_leftovers_skip_our_own_files() {
@@ -315,6 +379,57 @@ mod tests {
         assert!(own.exists() && live.exists() && !dead.exists());
         remove_own_dumps(dir.path());
         assert!(!own.exists() && live.exists());
+    }
+
+    #[test]
+    fn sources_are_never_offered_for_recovery_and_go_with_their_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let _lock = lock_session(dir.path()).unwrap();
+        let own = source_file(dir.path(), WorkbookId(1));
+        assert_ne!(own, source_file(dir.path(), WorkbookId(1)));
+        assert_eq!(lock_of(&own), lock_file(dir.path()));
+        let dead = dir.path().join("autosave-1-1-0.4.source.xlsx");
+        let live = dir.path().join("autosave-2-2-0.4.source.xlsx");
+        for source in [&own, &dead, &live] {
+            std::fs::write(source, b"x").unwrap();
+        }
+        let live_lock = std::fs::File::create(dir.path().join("autosave-2-2.lock")).unwrap();
+        live_lock.lock().unwrap();
+        assert!(leftovers(dir.path()).is_empty());
+        remove_dead_dumps(dir.path());
+        assert!(own.exists() && live.exists() && !dead.exists());
+        remove_own_dumps(dir.path());
+        assert!(!own.exists() && live.exists());
+    }
+
+    #[test]
+    fn a_copy_kept_as_the_source_outlives_the_autosaves_that_replace_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("autosave-1-1-0.xlsx");
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SheetId(0), CellPos::default(), "work")
+            .unwrap();
+        write(book.save_snapshot(&old, SaveTarget::Copy).unwrap()).unwrap();
+        let bytes = std::fs::read(&old).unwrap();
+        let shared = RwLock::new(zenkai_engine::open_xlsx(&old).unwrap().workbook);
+        let own = document_file(dir.path(), WorkbookId(1));
+        let mut copy = old.clone();
+        // The second round is a workbook read again from this session's own copy.
+        for _ in 0..2 {
+            let source = source_file(dir.path(), WorkbookId(1));
+            adopt_workbook(&copy, &own, &source, &shared).unwrap();
+            assert_eq!(std::fs::read(&source).unwrap(), bytes);
+            assert_eq!(
+                zenkai_engine::Stamp::of(&source).unwrap(),
+                zenkai_engine::Stamp::of(&own).unwrap()
+            );
+            copy.clone_from(&own);
+        }
+        assert!(!old.exists());
+        let source = source_file(dir.path(), WorkbookId(2));
+        keep_as(&own, &source).unwrap();
+        write(book.save_snapshot(&own, SaveTarget::Copy).unwrap()).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
     }
 
     #[test]

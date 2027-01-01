@@ -12,6 +12,7 @@ use crate::{
     line_edit::{Axis, LineEdit},
     model::ParsedDefinedName,
     name_dependencies::{name_cell, NameRead, NameReaders, Names, NAMES_SHEET},
+    stack_room::with_room,
 };
 
 // (sheet, row, column), the key `Model::cells` uses.
@@ -444,6 +445,10 @@ impl<'a> References<'a> {
     }
 
     fn visit(&mut self, node: &'a Node, cell: CellKey) {
+        with_room(|| self.visit_here(node, cell));
+    }
+
+    fn visit_here(&mut self, node: &'a Node, cell: CellKey) {
         match node {
             Node::ReferenceKind { .. } | Node::RangeKind { .. } => {
                 self.found.extend(written_reference(node, cell));
@@ -1664,7 +1669,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::{precedent_rects, precedents_by_offset, DependencyIndex, RowIntervals};
-    use crate::expressions::parser::Node;
+    use crate::expressions::parser::{Child, Node};
     use crate::expressions::token::OpSum;
     use crate::functions::Function;
     use crate::name_dependencies::Names;
@@ -1685,8 +1690,8 @@ mod tests {
     fn mixed_sum() -> Node {
         Node::OpSumKind {
             kind: OpSum::Add,
-            left: Box::new(reference(false, true, 0, 2)),
-            right: Box::new(reference(true, false, 2, 2)),
+            left: Child::new(reference(false, true, 0, 2)),
+            right: Child::new(reference(true, false, 2, 2)),
         }
     }
 

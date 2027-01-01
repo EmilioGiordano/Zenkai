@@ -1,8 +1,8 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::{h_flex, v_flex};
@@ -14,18 +14,19 @@ use gpui_kit::*;
 
 use zenkai_agent::settings::SettingsError;
 use zenkai_engine::{
-    Engine, EngineError, FillDirection, ShownCells, Unsupported, Workbook, YearlessDates, save_xlsx,
+    Engine, EngineError, FillDirection, Orientation, ShownCells, Unsupported, Workbook,
+    YearlessDates, save_xlsx,
 };
 use zenkai_grid::{
     CycleReference, Direction, EditCell, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden,
-    InsertLineBreak, Layout, MAX_TYPED_PREVIEW_CELLS, ScrollToActive, SelectAll, SelectColumn,
+    InsertLineBreak, MAX_TYPED_PREVIEW_CELLS, MenuTarget, ScrollToActive, SelectAll, SelectColumn,
     SelectRow, SheetView, spans_all_columns, spans_all_rows,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
-    BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign, LineAxis,
-    LineChange, LineSize, NumberFormat, Range, Rgb, Rotation, SheetId, SheetZoom, StyleChange,
-    Underline, VAlign, WorkbookId,
+    BorderPreset, CellNote, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign,
+    LineAxis, LineChange, LineSize, NumberFormat, Range, Rgb, Rotation, SheetId, SheetZoom,
+    StyleChange, Underline, VAlign, WorkbookId,
 };
 
 mod agent_access;
@@ -34,6 +35,8 @@ mod agent_chip;
 #[cfg(test)]
 mod agent_copy_mode_paths;
 mod agent_files;
+#[cfg(test)]
+mod agent_moved_sheet_paths;
 mod agent_review;
 #[cfg(test)]
 mod agent_review_moves;
@@ -46,6 +49,9 @@ mod announced_paths;
 mod areas;
 #[cfg(test)]
 mod autofit_paths;
+mod background_copy;
+#[cfg(test)]
+mod background_copy_paths;
 #[cfg(test)]
 mod busy_pill_paths;
 #[cfg(test)]
@@ -55,6 +61,10 @@ mod calm_panels_strips;
 #[cfg(test)]
 mod calm_panels_writes;
 mod chat_dock;
+#[cfg(test)]
+mod chat_history_paths;
+#[cfg(test)]
+mod chat_link_paths;
 mod close_dialog;
 mod closing;
 #[cfg(test)]
@@ -72,9 +82,18 @@ mod condfmt_preview;
 mod condfmt_render;
 mod csv_files;
 #[cfg(test)]
+mod csv_notes_paths;
+#[cfg(test)]
+mod csv_restart_paths;
+#[cfg(test)]
+mod csv_sheets_paths;
+#[cfg(test)]
 mod delete_sheet_paths;
 pub(crate) mod dialog_button;
 pub(crate) mod dialog_controls;
+mod dialog_gate;
+#[cfg(test)]
+mod dialog_shortcut_paths;
 #[cfg(test)]
 mod disabled_paths;
 mod display;
@@ -118,6 +137,7 @@ mod format_dialog_view;
 mod format_font_tab;
 mod format_painter;
 mod format_summary;
+mod formula_bar_click;
 #[cfg(test)]
 mod formula_bar_paths;
 mod goal_seek;
@@ -125,14 +145,32 @@ mod goal_seek_dialog;
 #[cfg(test)]
 mod goal_seek_paths;
 mod grid_forward;
+#[cfg(test)]
+mod long_formula_paths;
 mod messages;
 mod move_copy;
 #[cfg(test)]
 mod move_copy_paths;
 #[cfg(test)]
+mod moved_sheet_paths;
+#[cfg(test)]
 mod multi_area_paths;
 #[cfg(test)]
 mod name_box_paths;
+mod note_card;
+#[cfg(test)]
+mod note_card_paths;
+#[cfg(test)]
+mod note_create_paths;
+mod note_delete;
+mod note_editor;
+mod note_editor_dialog;
+mod note_editor_follow;
+#[cfg(test)]
+mod note_editor_paths;
+mod note_editor_signature;
+#[cfg(test)]
+mod note_test_helpers;
 mod notice_card;
 mod notices;
 #[cfg(test)]
@@ -148,12 +186,20 @@ mod paste_fill_paths;
 mod paste_special_alert;
 mod paste_special_check;
 mod paste_special_dialog;
+#[cfg(test)]
+mod paste_special_letter_paths;
+mod paste_special_letters;
 mod paste_special_render;
 mod paste_special_run;
+#[cfg(test)]
+mod paste_special_sheet_paths;
 mod paste_special_warning;
 mod paste_special_write;
 mod paste_tiled;
 mod pdfs;
+mod refused_text;
+#[cfg(test)]
+mod refused_text_paths;
 #[cfg(test)]
 mod region_paths;
 mod region_scan;
@@ -163,15 +209,31 @@ mod remove_duplicates_warning;
 mod rotation;
 #[cfg(test)]
 mod rotation_paths;
+mod rules_notice;
+#[cfg(test)]
+mod rules_notice_paths;
 mod save_flow;
 #[cfg(test)]
 mod save_session_paths;
+#[cfg(test)]
+mod selected_sheet_paths;
 mod settings_gate;
 mod sheet_commands;
 #[cfg(test)]
+mod sheet_layout_paths;
+#[cfg(test)]
 mod sheet_zoom_paths;
 mod size_dialog;
+#[cfg(test)]
+mod sort_hidden_paths;
+#[cfg(test)]
+mod sort_selection_paths;
+mod sort_warning;
+#[cfg(test)]
+mod sort_warning_paths;
 mod space_panel;
+#[cfg(test)]
+mod status_totals_paths;
 mod tab_color;
 mod text_actions;
 mod text_columns;
@@ -215,7 +277,7 @@ mod whats_new;
 
 use crate::prompt_gate::{PROMPT_OPEN_CONTEXT, PromptGate};
 use agent_calls::{AgentLink, Decision};
-use areas::{Budget, in_areas_step, in_every_area, total_cells};
+use areas::{Budget, in_areas_step, in_every_area, total_cells, within_budget};
 use chat_dock::ChatDock;
 use region_scan::{Verdict, any_time};
 use typing_kept::Typing;
@@ -235,7 +297,7 @@ use crate::csv_export_size::ExportSize;
 use crate::csv_io;
 use crate::csv_preview::Format as ColumnFormat;
 use crate::decimals;
-use crate::document::{self, ChangedFile, Document, DocumentSave, EditMark, FileJob};
+use crate::document::{self, ChangedFile, Document, DocumentSave, EditMark, EditTrace, FileJob};
 use crate::documents::{Documents, Step};
 use crate::failure::{Failure, offer_another_location, offers_another_location, save_failure};
 use crate::files;
@@ -248,7 +310,7 @@ use crate::font_names::SystemFonts;
 use crate::format_dialog::{FormatDialog, FormatTab};
 use crate::go_to::{self, GoToError};
 use crate::interface_scale::{self, rem_px};
-use crate::internal_clip::{CopyOutcome, CopyStamp, InternalClip, copy_still_current};
+use crate::internal_clip::{CopyOutcome, InternalClip, RunningCopy, refused_for_areas};
 use crate::jump::jump_target;
 use crate::keymap;
 use crate::line_size::Lines;
@@ -271,7 +333,8 @@ use crate::space_appearance::SpaceAppearance;
 use crate::spaces::Neighbour;
 use crate::stale_view::StaleRequest;
 use crate::start_view;
-use crate::stats::{self, SelectionStats, StatsJob};
+use crate::stats::{self, SelectionStats};
+use crate::stats_jobs::StatsJobs;
 use crate::tab_color_card::TabColorCard;
 use crate::theme;
 use crate::toolbar;
@@ -284,14 +347,23 @@ mod csv_import;
 mod generate;
 #[cfg(test)]
 mod harness;
+#[cfg(test)]
+mod kept_values_paths;
 mod lifecycle;
 mod line_edit;
 mod line_resize;
 #[cfg(test)]
 mod line_size_paths;
+mod macro_save;
+#[cfg(test)]
+mod macro_save_paths;
 mod main_window;
 mod panels;
 mod prompt;
+#[cfg(test)]
+mod restart_loss_paths;
+#[cfg(test)]
+mod restored_parts_paths;
 mod search;
 mod sidebar;
 mod theme_picker;
@@ -302,6 +374,9 @@ mod title_bar;
 mod title_bar_paths;
 #[cfg(test)]
 mod undo_limit_paths;
+mod waiting_paste;
+#[cfg(test)]
+mod whats_new_paths;
 #[cfg(test)]
 mod whole_line_edit_paths;
 #[cfg(test)]
@@ -330,6 +405,7 @@ use paste_special_dialog::PasteSpecialDialog;
 use search::SearchOverlay;
 use sidebar::SidebarState;
 use size_dialog::SizeDialog;
+use sort_warning::SelectionSort;
 use theme_picker::ThemePicker;
 use title_bar::PalettePlace;
 
@@ -409,8 +485,10 @@ pub struct Workspace {
     grid: Entity<Grid>,
     stats: Option<SelectionStats>,
     stats_request: u64,
+    // The request `stats` answers, which is an earlier one while newer totals are being made.
+    stats_answered: u64,
+    stats_jobs: StatsJobs,
     trace_requests: u64,
-    stats_job: StatsJob,
     active_input: SharedString,
     active_style: CellStyle,
     notices: Notices,
@@ -431,15 +509,21 @@ pub struct Workspace {
     last_recalc: Option<Duration>,
     diagnostics: bool,
     clipboard_source: Option<Arc<InternalClip>>,
+    refused_texts: refused_text::RefusedTexts,
     left_copy: Option<LeftCopy>,
     format_painter: crate::format_painter::FormatPainter,
     pending_paints: Vec<format_painter::PendingPaint>,
     visible_mark: VisibleMark,
-    copy_request: u64,
+    running_copy: RunningCopy,
+    waiting_paste: Option<waiting_paste::WaitingPaste>,
     // The AutoFilter of the sheet on screen, as the grid last drew it.
     filter_bar: Option<Arc<FilterBar>>,
     filter_list: Option<filters::FilterSession>,
     filter_job: Option<filters::FilterJob>,
+    note_card: note_card::NoteCardState,
+    note_deletes: Vec<note_delete::DeleteNotesJob>,
+    note_editor: Option<note_editor::NoteEditor>,
+    held_command: Option<dialog_gate::HeldCommand>,
     rotation_job: Option<rotation::RotationJob>,
     chart: Option<ChartPanel>,
     palette: Option<Entity<CommandState>>,
@@ -506,7 +590,6 @@ pub struct Workspace {
     retitle: bool,
     generate: Option<generate::GenerateSession>,
     colors: toolbar::ColorPickers,
-    autosum_focus: toolbar::AutoSumFocus,
     focus: FocusHandle,
     panes: pane_focus::PaneFocus,
     session_lock: Option<recovery::SessionLock>,
@@ -558,6 +641,7 @@ pub struct Workspace {
     shown_settings_problem: Option<SettingsError>,
     // A settings.json change that gives agents more power, as last shown for confirmation.
     shown_held: Option<HeldChange>,
+    held_shown_at: Instant,
     held_focus: FocusHandle,
     held_return_focus: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
@@ -724,8 +808,9 @@ impl Workspace {
             grid,
             stats: None,
             stats_request: 0,
+            stats_answered: 0,
+            stats_jobs: StatsJobs::default(),
             trace_requests: 0,
-            stats_job: StatsJob::default(),
             active_input: SharedString::default(),
             active_style: CellStyle::default(),
             notices: Notices::default(),
@@ -746,14 +831,20 @@ impl Workspace {
             last_recalc: None,
             diagnostics: false,
             clipboard_source: None,
+            refused_texts: refused_text::RefusedTexts::default(),
             left_copy: None,
             format_painter: crate::format_painter::FormatPainter::Off,
             pending_paints: Vec::new(),
             visible_mark: VisibleMark::default(),
-            copy_request: 0,
+            running_copy: RunningCopy::default(),
+            waiting_paste: None,
             filter_bar: None,
             filter_list: None,
             filter_job: None,
+            note_card: note_card::NoteCardState::new(cx),
+            note_deletes: Vec::new(),
+            note_editor: None,
+            held_command: None,
             rotation_job: None,
             chart: None,
             palette: None,
@@ -809,7 +900,6 @@ impl Workspace {
             retitle: false,
             generate: None,
             colors,
-            autosum_focus: toolbar::AutoSumFocus::new(cx),
             focus: cx.focus_handle(),
             panes: pane_focus::PaneFocus::new(cx),
             session_lock: None,
@@ -830,7 +920,7 @@ impl Workspace {
             pdf_panes: pdfs::PdfPanes::new(),
             notes_pane: None,
             pdf_places: crate::pdf_places::PdfPlaces::default(),
-            pdf_client: crate::pdf::PdfClient::next_to_exe(),
+            pdf_client: crate::pdf::PdfClient::next_to_exe(memory::budget_bytes()),
             text_watch: text_watch::TextWatch::default(),
             lifecycle: Lifecycle::Running,
             persistence: Persistence::Off,
@@ -851,6 +941,7 @@ impl Workspace {
             chat: ChatDock::default(),
             shown_settings_problem: None,
             shown_held: None,
+            held_shown_at: cx.background_executor().now(),
             held_focus: cx.focus_handle(),
             held_return_focus: None,
             _subscriptions: vec![
@@ -866,6 +957,7 @@ impl Workspace {
                 fill_color,
             ],
         };
+        workspace.check_entries(cx);
         workspace.reset_grid(window, cx);
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -905,8 +997,10 @@ impl Workspace {
     fn load_sheet_view(&mut self, cx: &mut Context<Self>) {
         self.forget_find_results();
         self.filter_list = None;
-        let view = self.shown_sheet_view();
+        self.reset_note_hover(cx);
+        let view = self.shown_sheet_view(cx);
         self.grid.update(cx, |grid, cx| grid.reset(view, cx));
+        self.sync_active_note_description(cx);
         self.sync_format_painter_grid(cx);
         self.sync_pending_highlight(cx);
         self.sync_review_marks(cx);
@@ -914,10 +1008,22 @@ impl Workspace {
     }
 
     // The view the grid is about to show; the filter in it is what the workspace answers
-    // copies, totals and pastes from until the next one.
-    fn shown_sheet_view(&mut self) -> SheetView {
+    // copies, totals and pastes from until the next one. A busy workbook gives an empty view,
+    // read again the moment it is free.
+    fn shown_sheet_view(&mut self, cx: &mut Context<Self>) -> SheetView {
         let view = self.sheet_view();
+        if let Some(document) = self.documents.active() {
+            let (id, generation) = (document.id, document.generation());
+            if view.is_ok() {
+                self.missed.view_done(generation);
+            } else {
+                self.missed.miss_view(generation);
+                self.wait_for_workbook(id, cx);
+            }
+        }
+        let (view, notes) = view.unwrap_or_else(|empty| (*empty, Arc::default()));
         self.filter_bar = view.filter.clone();
+        self.apply_sheet_notes(notes, cx);
         view
     }
 
@@ -925,19 +1031,29 @@ impl Workspace {
         self.filter_bar.as_deref().map(|bar| &bar.view)
     }
 
-    fn sheet_view(&self) -> SheetView {
-        let Some(document) = self.documents.active() else {
-            return SheetView::default();
+    // The error is what to show while the workbook is busy.
+    fn sheet_view(&mut self) -> Result<(SheetView, Arc<[CellNote]>), Box<SheetView>> {
+        let Some(document) = self.documents.active_mut() else {
+            return Ok((SheetView::default(), Arc::default()));
         };
         let sheet = document.sheet;
         let zoom = document.zoom();
+        let layout = document.layout();
         document
             .workbook()
-            .map(|wb| {
+            .zip(layout)
+            .map(|(wb, layout)| {
                 let (frozen_rows, frozen_cols) = wb.frozen(sheet);
-                SheetView {
+                let notes = match wb.cell_notes(sheet) {
+                    Ok(notes) => notes,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not read cell notes of the shown sheet");
+                        Arc::default()
+                    }
+                };
+                let view = SheetView {
                     used_end: wb.used_end(sheet),
-                    layout: Layout::from_sizes(&wb.sizes(sheet)),
+                    layout,
                     frozen_rows,
                     frozen_cols,
                     hidden: Hidden {
@@ -947,11 +1063,14 @@ impl Workspace {
                     merges: wb.merged(sheet),
                     filter: filters::filter_bar(&wb, sheet),
                     zoom,
-                }
+                };
+                (view, notes)
             })
-            .unwrap_or_else(|| SheetView {
-                zoom,
-                ..SheetView::default()
+            .ok_or_else(|| {
+                Box::new(SheetView {
+                    zoom,
+                    ..SheetView::default()
+                })
             })
     }
 
@@ -1096,10 +1215,17 @@ impl Workspace {
             return;
         }
         let missed = self.missed.take(generation);
-        if let Some(refresh) = missed.cells {
+        if missed.view {
+            let view = self.shown_sheet_view(cx);
+            self.grid.update(cx, |grid, cx| grid.update_view(view, cx));
+            self.sync_active_note_description(cx);
+        }
+        // Another view shows other cells, and the totals leave out the rows its filter hides.
+        let refresh = missed.cells.or(missed.view.then_some(CellsRefresh::Merge));
+        if let Some(refresh) = refresh {
             self.fetch_cells(refresh, cx);
         }
-        if missed.stats {
+        if missed.stats || missed.view {
             self.refresh_stats(cx);
         }
     }
@@ -1116,6 +1242,9 @@ impl Workspace {
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette_holds_focus(window, cx) {
             self.close_palette(window, cx);
+            return;
+        }
+        if !self.close_note_editor(window, cx) {
             return;
         }
         self.remember_focus_under_overlay(window, cx);
@@ -1165,6 +1294,7 @@ impl Workspace {
                 .into_iter()
                 .fold(Command::new(state), Command::group)
                 .placeholder(t!("palette.placeholder"))
+                .empty(|_, _, cx| nothing_matches(t!("palette.none"), cx))
                 .rounded(rem_px(SHELL_RADIUS))
                 .border_color(Calm::of(cx).hairline_strong)
                 .on_confirm(move |_, window, cx| {
@@ -1269,8 +1399,25 @@ impl Workspace {
         .detach();
     }
 
+    // The grid leaves the screen: the bar shows no totals and none are made.
+    fn clear_stats(&mut self) {
+        self.stats_request += 1;
+        self.stats_jobs.cancel();
+        self.stats = None;
+    }
+
+    // Ends what `StatsJobs::hold` began.
+    fn release_stats(&mut self, cx: &mut Context<Self>) {
+        // With an edit queued the workbook may still be as it was; its end refreshes them.
+        let edited = self.documents.active().is_some_and(Document::has_pending);
+        if self.stats_jobs.release() && !edited {
+            self.refresh_stats(cx);
+        }
+    }
+
     fn refresh_stats(&mut self, cx: &mut Context<Self>) {
         self.stats_request += 1;
+        self.stats_jobs.cancel();
         let selection = self.grid.read(cx).selection();
         let Some(document) = self.documents.active() else {
             self.stats = None;
@@ -1279,15 +1426,13 @@ impl Workspace {
         };
         let sheet = document.sheet;
         let areas = self.grid.read(cx).selected_areas();
-        let inline = stats::cells_in(&areas) <= stats::INLINE_CELLS;
-        if !inline {
-            self.stats = None;
-        }
+        let small = stats::is_small(&areas);
         let (id, generation) = (document.id, document.generation());
         if let Some(wb) = document.workbook() {
             self.missed.stats_done(generation);
-            if inline {
-                self.stats = stats::compute(
+            if small {
+                self.stats_answered = self.stats_request;
+                self.stats = stats::compute_small(
                     &wb,
                     sheet,
                     &areas,
@@ -1310,53 +1455,73 @@ impl Workspace {
             self.missed.miss_stats(generation);
             self.wait_for_workbook(id, cx);
         }
-        if !inline && self.stats_job.request() {
-            self.start_stats_job(cx);
+        if !small {
+            self.drop_stats_if_late(cx);
+            self.start_stats_job(areas, cx);
         }
         cx.notify();
     }
 
-    // A result is dropped when the selection or the document changed while it ran; a
-    // queued request then reruns on the selection as it is at that point.
-    fn start_stats_job(&mut self, cx: &mut Context<Self>) {
-        let areas = self.grid.read(cx).selected_areas();
+    fn drop_stats_if_late(&mut self, cx: &mut Context<Self>) {
+        if self.stats.is_none() {
+            return;
+        }
+        let request = self.stats_request;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(stats::OUTDATED_SHOWN).await;
+            let update = this.update(cx, |this, cx| {
+                if this.stats_answered < request {
+                    this.stats = None;
+                    cx.notify();
+                }
+            });
+            if let Err(error) = update {
+                tracing::debug!(%error, "workspace closed during selection statistics");
+            }
+        })
+        .detach();
+    }
+
+    // A result is dropped when the selection or the document changed while it ran. After an
+    // edit the end of its batch asks for the totals again.
+    fn start_stats_job(&mut self, areas: Vec<Range>, cx: &mut Context<Self>) {
         let Some(document) = self.documents.active() else {
-            self.stats_job = StatsJob::Idle;
             return;
         };
         let sheet = document.sheet;
-        let shared = document.begin_read();
-        let Some(shared) = shared.filter(|_| stats::cells_in(&areas) > stats::INLINE_CELLS) else {
-            self.stats_job = StatsJob::Idle;
+        let (request, generation) = (self.stats_request, document.generation());
+        let Some(shared) = document.begin_read() else {
             return;
         };
-        let (request, generation) = (self.stats_request, document.generation());
+        let Some(reading) = self.stats_jobs.start() else {
+            return;
+        };
         let filter = self.filter_bar.clone();
         cx.spawn(async move |this, cx| {
             let stats = cx
                 .background_executor()
                 .spawn(async move {
-                    stats::compute(
-                        &document::read_shared(&shared),
+                    let stats = stats::compute(
+                        &shared,
                         sheet,
                         &areas,
                         crate::filter::visible::filtered_out(
                             filter.as_deref().map(|bar| &bar.view),
                         ),
-                    )
+                        &reading.cancel,
+                    );
+                    drop(reading);
+                    stats
                 })
                 .await;
             let update = this.update(cx, |this, cx| {
-                let current = this
-                    .documents
-                    .active()
-                    .is_some_and(|document| document.is_current(generation));
-                if this.stats_request == request && current {
+                let current = this.documents.active().is_some_and(|document| {
+                    document.is_current(generation) && !document.has_pending()
+                });
+                if this.stats_request == request && current && stats.is_some() {
                     this.stats = stats;
+                    this.stats_answered = request;
                     cx.notify();
-                }
-                if this.stats_job.finish() {
-                    this.start_stats_job(cx);
                 }
             });
             if let Err(error) = update {
@@ -1420,16 +1585,20 @@ impl Workspace {
         match event {
             GridEvent::SelectionChanged => {
                 self.visible_mark.clear();
+                self.dismiss_note_hover(cx);
+                self.sync_active_note_description(cx);
                 self.dismiss_error_menu(window, cx);
                 self.refresh_error_state(cx);
                 self.refresh_stats(cx);
                 self.follow_review(cx);
             }
             GridEvent::ViewportChanged => {
+                self.dismiss_note_hover_on_viewport(window, cx);
                 self.dismiss_error_menu(window, cx);
                 self.schedule_cell_refresh(window, cx)
             }
             GridEvent::ZoomChanged => {
+                self.dismiss_note_hover(cx);
                 let zoom = SheetZoom::from_factor(self.grid.read(cx).zoom());
                 if let Some(document) = self.documents.active_mut() {
                     document.set_zoom(zoom);
@@ -1437,6 +1606,7 @@ impl Workspace {
                 cx.notify();
             }
             GridEvent::EditChanged => {
+                self.dismiss_note_hover(cx);
                 let read_only = self.documents.active().is_some_and(|d| d.read_only);
                 if read_only && self.grid.read(cx).editor().is_some() {
                     self.grid.update(cx, |grid, cx| grid.take_edit(cx));
@@ -1478,11 +1648,17 @@ impl Workspace {
                     self.commit_text(sheet, *pos, text.clone(), window, cx);
                 }
             }
+            GridEvent::EntryRefused(entry) => {
+                if let Some(error) = self.refusal_of(entry) {
+                    self.notify_edit_error(&error, cx);
+                }
+            }
             GridEvent::CommitToSelection { pos, text, ranges } => {
                 let Some(sheet) = self.active_sheet() else {
                     return;
                 };
                 let (pos, text, ranges) = (*pos, text.clone(), ranges.clone());
+                let refused = self.refused_texts.clone();
                 let previewed = total_cells(&ranges, Budget::Filled) <= MAX_TYPED_PREVIEW_CELLS;
                 if previewed {
                     for range in &ranges {
@@ -1490,9 +1666,11 @@ impl Workspace {
                     }
                 }
                 let dates = yearless_dates();
-                self.edit_over(sheet, window, cx, move |wb| {
-                    in_every_area(wb, &ranges, Budget::Filled, |wb, range| {
-                        wb.fill_typed(sheet, pos, &text, range, dates)
+                self.edit_over(sheet, window, cx, move |wb, sheet| {
+                    refused.keep_if_refused(&text, wb, |wb| {
+                        in_every_area(wb, &ranges, Budget::Filled, |wb, range| {
+                            wb.fill_typed(sheet, pos, &text, range, dates)
+                        })
                     })?;
                     wb.areas_around_skipped(sheet, &ranges)
                 });
@@ -1502,7 +1680,7 @@ impl Workspace {
                     return;
                 };
                 let ranges = ranges.clone();
-                self.edit_over(sheet, window, cx, move |wb| {
+                self.edit_over(sheet, window, cx, move |wb, sheet| {
                     in_every_area(wb, &ranges, Budget::Unlimited, |wb, range| {
                         wb.clear(sheet, range)
                     })?;
@@ -1522,7 +1700,7 @@ impl Workspace {
                     return;
                 };
                 let (source, target, gesture) = (*source, *target, *gesture);
-                self.edit(window, cx, move |wb| {
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
                     let direction = FillDirection::between(source, target);
                     let mode = fill_handle::mode_for(wb, sheet, source, direction, gesture);
                     wb.extend(sheet, source, target, mode)
@@ -1533,7 +1711,10 @@ impl Workspace {
             }
             GridEvent::FillFeedbackChanged => self.update_fill_hint(cx),
             GridEvent::AutoFitRequested { axis, areas } => self.auto_fit(*axis, areas, window, cx),
-            GridEvent::FilterButton(col) => self.open_filter_list(*col, window, cx),
+            GridEvent::FilterButton(col) => {
+                self.dismiss_note_hover(cx);
+                self.open_filter_list(*col, window, cx);
+            }
             GridEvent::EndRequested { extend } => {
                 let Some(end) = self
                     .documents
@@ -1554,6 +1735,12 @@ impl Workspace {
             }
             GridEvent::FormatPainterCancelled => {
                 self.handle_format_painter_esc(cx);
+            }
+            GridEvent::NoteHoverChanged(cell) => {
+                self.on_note_hover_cell(*cell, cx);
+            }
+            GridEvent::NoteHoverDismissed => {
+                self.dismiss_note_hover(cx);
             }
         }
     }
@@ -1594,6 +1781,24 @@ impl Workspace {
         }
         self.disarm_format_painter(crate::format_painter::Input::OtherEdit, cx);
         self.edit_keeping_format_painter(window, cx, edit)
+    }
+
+    // `edit` is given the place its sheet has when it runs.
+    fn edit_on(
+        &mut self,
+        sheet: SheetId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Workbook, SheetId) -> Result<(), EngineError> + Send + 'static,
+    ) -> bool {
+        let Some(document) = self.documents.active() else {
+            return false;
+        };
+        let place = document.place_of(sheet);
+        self.edit(window, cx, move |workbook| {
+            let sheet = place.now(workbook)?;
+            edit(workbook, sheet)
+        })
     }
 
     fn edit_keeping_format_painter(
@@ -1639,8 +1844,6 @@ impl Workspace {
         let Some(document) = self.documents.get_mut(id) else {
             return false;
         };
-        // A copy still running describes cells this edit is about to change.
-        self.copy_request += 1;
         if document.queue_user_edit(Box::new(edit)).is_err() {
             self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             return false;
@@ -1648,6 +1851,7 @@ impl Workspace {
         if shown {
             window.set_window_title(&self.documents.shown_title());
         }
+        self.cancel_copy_of(id, cx);
         self.flush_edits(id, cx);
         true
     }
@@ -1667,6 +1871,7 @@ impl Workspace {
 
     fn flush_edits(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
         let quiet = std::mem::take(&mut self.quiet_next_batch);
+        let shown = self.documents.active_id() == Some(id);
         let Some(document) = self.documents.get_mut(id) else {
             return;
         };
@@ -1674,6 +1879,12 @@ impl Workspace {
         let Some((shared, edits)) = document.take_batch() else {
             return;
         };
+        if shown {
+            // The totals would mix values from before and after the edit.
+            self.stats_jobs.cancel();
+        }
+        let mut layouts = document.take_layouts_before_batch();
+        let sheet_to_show = document.sheet_to_show();
         let generation = document.generation();
         let stale = StaleRequest {
             slot: document.stale_slot(),
@@ -1688,9 +1899,25 @@ impl Workspace {
         }
         let started = Instant::now();
         cx.spawn(async move |this, cx| {
-            let errors = cx
+            let (errors, layouts, wrote_nothing, sheet_after_batch, rules_left_out) = cx
                 .background_executor()
-                .spawn(async move { document::run_batch_serving(&shared, edits, Some(stale)) })
+                .spawn(async move {
+                    let count = edits.len();
+                    let before = EditTrace::of(&document::read_shared(&shared));
+                    let errors = document::run_batch_serving(&shared, edits, Some(stale));
+                    let workbook = document::read_shared(&shared);
+                    let wrote_nothing = before.nothing_written(&workbook, count, &errors);
+                    layouts.follow(&workbook);
+                    let sheet_after_batch = sheet_to_show.take(&workbook);
+                    let rules_left_out = workbook.conditional_formatting_rules_left_out() != 0;
+                    (
+                        errors,
+                        layouts,
+                        wrote_nothing,
+                        sheet_after_batch,
+                        rules_left_out,
+                    )
+                })
                 .await;
             let update = this.update(cx, |this, cx| {
                 this.previews.batch_finished(generation);
@@ -1699,6 +1926,7 @@ impl Workspace {
                 this.finish_rotation_job(id, cx);
                 let typed_on = this.sheet_typed_on(id, cx);
                 let Some(document) = this.documents.get_mut(id) else {
+                    this.show_texts_refused_by_the_batch(cx);
                     this.abandon_removal(id, cx);
                     this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
@@ -1708,12 +1936,12 @@ impl Workspace {
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
+                    this.abandon_note_deletes(id);
                     this.clear_calculating(quiet, cx);
                     return;
                 };
                 let sheets_before = document.sheets.len();
                 let sheet_before = document.sheet;
-                let sheet_after_batch = document.take_sheet_after_batch();
                 let lossy_state = |document: &Document| {
                     document
                         .csv
@@ -1722,6 +1950,7 @@ impl Workspace {
                 };
                 let lossy_before = lossy_state(document);
                 if !document.finish_batch(generation) {
+                    this.show_texts_refused_by_the_batch(cx);
                     this.abandon_find_replace(id);
                     this.abandon_removal(id, cx);
                     this.abandon_paste_special(id, cx);
@@ -1732,8 +1961,13 @@ impl Workspace {
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
+                    this.abandon_note_deletes(id);
                     this.clear_calculating(quiet, cx);
                     return;
+                }
+                document.keep_layouts(layouts);
+                if wrote_nothing && document.forget_refused_batch() {
+                    this.retitle = true;
                 }
                 let lossy_changed = lossy_state(document) != lossy_before;
                 let sheets_version = document.sheets_version();
@@ -1754,6 +1988,8 @@ impl Workspace {
                 }
                 this.last_recalc = Some(started.elapsed());
                 this.close_sheet_dialogs_gone_stale(generation, sheets_version);
+                // Before the error of an edit, which takes the card.
+                this.follow_rules_left_out(id, rules_left_out, cx);
                 if let Some(name) = left_hidden {
                     this.notify(
                         Severity::Info,
@@ -1764,6 +2000,7 @@ impl Workspace {
                 if let Some(error) = errors.first() {
                     this.notify_edit_error(error, cx);
                 }
+                this.show_texts_refused_by_the_batch(cx);
                 let marks_changed = review.as_ref().is_some_and(|review| review.marks_changed);
                 if let Some(caught_up) = review {
                     this.review_caught_up(caught_up, cx);
@@ -1775,8 +2012,9 @@ impl Workspace {
                     } else {
                         // Edits can insert rows, resize, merge or freeze; refresh the
                         // layout without moving the selection.
-                        let view = this.shown_sheet_view();
+                        let view = this.shown_sheet_view(cx);
                         this.grid.update(cx, |grid, cx| grid.update_view(view, cx));
+                        this.sync_active_note_description(cx);
                     }
                     this.finish_pending_paints(id, generation, true, cx);
                     if marks_changed {
@@ -1800,6 +2038,7 @@ impl Workspace {
                 this.finish_find_replace(id, cx);
                 this.finish_fill_series(id, cx);
                 this.finish_conversion(id, cx);
+                this.finish_note_deletes(id, cx);
                 this.finish_undo_transient(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {
@@ -2228,19 +2467,15 @@ impl Workspace {
                 window,
                 cx,
             ),
+            (Some(path), _) if document.is_macro_enabled() && !document.read_only => {
+                self.offer_save_without_macros(id, path, window, cx)
+            }
             (Some(_), _) => {
-                let held = document::labels(&document.unsupported);
                 let detail = if document.read_only {
                     t!("save.read_only_detail").to_string()
-                } else if document.is_macro_enabled() {
-                    let mut text = t!("save.macros_detail").to_string();
-                    if !document.unsupported.is_empty() {
-                        text.push(' ');
-                        text.push_str(&t!("save.also_lost", list = held));
-                    }
-                    text
                 } else {
-                    t!("save.loses_detail", list = held)
+                    let lost = document::labels(document.unseen_losses());
+                    t!("save.loses_detail", list = lost)
                 };
                 self.offer_save_as(id, &detail, window, cx);
             }
@@ -2478,7 +2713,7 @@ impl Workspace {
                 self.save_ended(id, false, window, cx);
             }
             TargetAction::ConfirmReplacingOriginal => {
-                let lost = document.unsupported.clone();
+                let lost = document.unseen_losses().to_vec();
                 self.confirm_replace(id, path, Replacing::Original(lost), window, cx);
             }
             TargetAction::SaveOverOriginal => self.save_to(
@@ -2612,7 +2847,7 @@ impl Workspace {
             self.save_ended(id, false, window, cx);
             return;
         };
-        let zooms = document.waiting_zooms();
+        let chosen = document.chosen_in_window();
         let edits_at_start = document.edit_count();
         let generation = document.generation();
         let guard = document.file_guard();
@@ -2627,7 +2862,7 @@ impl Workspace {
             let result =
                 cx.background_executor()
                     .spawn(async move {
-                        zooms.settle(&shared);
+                        chosen.settle(&shared);
                         let saved = match overwrite {
                             None => document::write_document_copy(&shared, &target, save_xlsx).map(
                                 |copy| Saved::Written {
@@ -2775,7 +3010,7 @@ impl Workspace {
         let areas = self.selected_areas(cx);
         let widens = matches!(change, StyleChange::NumberFormat(_));
         let grows = matches!(change, StyleChange::Wrap(true) | StyleChange::Rotation(_));
-        self.edit(window, cx, move |wb| {
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
             in_areas_step(wb, &areas, Budget::Styled, |wb| {
                 for range in &areas {
                     wb.apply_style(sheet, *range, change.clone())?;
@@ -2848,7 +3083,7 @@ impl Workspace {
         read_only
     }
 
-    fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+    fn copy(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         if cut && self.refuse_read_only(cx) {
             return;
         }
@@ -2871,77 +3106,49 @@ impl Workspace {
         };
         self.disarm_format_painter(crate::format_painter::Input::CopyOrCut, cx);
         // A copy still running in the background must not land over this newer one.
-        self.copy_request += 1;
+        self.running_copy.supersede();
+        self.drop_waiting_paste(cx);
+        let Some(document) = self.documents.active() else {
+            return;
+        };
+        let sheet = document.sheet;
+        let Some(end) = document.workbook().map(|workbook| workbook.used_end(sheet)) else {
+            self.finish_copy(None, sheet, &marquee, cx);
+            return;
+        };
         let scope = self.visible_mark.copy_scope();
         let layout = self.grid.read(cx).layout();
+        let hidden_rows = filtered_out(self.filter_view());
+        let selected = match &lines {
+            Some(lines) => CopyShape::of_lines(lines.axis, &lines.runs, CopyScope::Plain, layout),
+            None => CopyShape::whole(range),
+        };
+        // A filter can leave a run for every other row: too many are refused before any is
+        // collected.
+        let areas = selected
+            .within(end)
+            .shown_block_count(scope, layout, hidden_rows);
+        if let Some(refused) = refused_for_areas(areas, cut) {
+            self.finish_copy(Some(Ok(refused)), sheet, &marquee, cx);
+            return;
+        }
         let shape = match &lines {
             Some(lines) => CopyShape::of_lines(lines.axis, &lines.runs, scope, layout),
             None => CopyShape::of(range, scope, layout),
         }
-        .leaving_out_rows(filtered_out(self.filter_view()));
-        let Some(document) = self.documents.active() else {
-            return;
-        };
-        let sheet = document.sheet;
-        // Several rectangles are several engine copies: they run off the UI thread.
-        if shape.block_count() > 1 {
-            self.copy_in_background(range, marquee, shape, cut, cx);
+        .leaving_out_rows(hidden_rows);
+        // Several rectangles are several engine copies: they run off the UI thread, as a large
+        // one does.
+        let cells = shape.within(end).cell_count();
+        if shape.block_count() > 1 || cells > clipboard::MAX_CELLS_COPIED_AT_ONCE {
+            self.copy_in_background(range, marquee, shape, cut, window, cx);
             return;
         }
+        let never = AtomicBool::new(false);
         let outcome = document
-            .workbook_mut()
-            .map(|mut workbook| InternalClip::copy(&mut workbook, sheet, range, shape, cut));
+            .workbook()
+            .map(|workbook| InternalClip::copy(&workbook, sheet, range, shape, cut, &never));
         self.finish_copy(outcome, sheet, &marquee, cx);
-    }
-
-    fn copy_in_background(
-        &mut self,
-        range: Range,
-        marquee: Vec<Range>,
-        shape: CopyShape,
-        cut: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(document) = self.documents.active() else {
-            return;
-        };
-        let Some(shared) = document.begin_read() else {
-            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-            return;
-        };
-        let sheet = document.sheet;
-        let Some(started) = self.copy_stamp() else {
-            return;
-        };
-        self.start_long_job(LongJob::Calculating, cx);
-        cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut workbook = shared.write().unwrap_or_else(PoisonError::into_inner);
-                    InternalClip::copy(&mut workbook, sheet, range, shape, cut)
-                })
-                .await;
-            let update = this.update(cx, |this, cx| {
-                this.end_long_job(LongJob::Calculating, cx);
-                if copy_still_current(started, this.copy_stamp()) {
-                    this.finish_copy(Some(outcome), sheet, &marquee, cx);
-                }
-            });
-            if let Err(error) = update {
-                tracing::debug!(%error, "workspace closed during a copy");
-            }
-        })
-        .detach();
-    }
-
-    fn copy_stamp(&self) -> Option<CopyStamp> {
-        let document = self.documents.active()?;
-        Some(CopyStamp {
-            request: self.copy_request,
-            document: document.id,
-            generation: document.generation(),
-        })
     }
 
     // The frames are drawn only on the sheet copied from: a switch while a copy runs keeps
@@ -2980,7 +3187,7 @@ impl Workspace {
                         .update(cx, |grid, cx| grid.set_marquee(marquee, cx));
                 }
             }
-            Some(Err(error)) => self.notify(Severity::Error, error.to_string(), cx),
+            Some(Err(error)) => self.notify_edit_error(&error, cx),
         }
     }
 
@@ -3001,6 +3208,9 @@ impl Workspace {
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paste_waits(waiting_paste::PasteCommand::Paste, window, cx) {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
@@ -3042,9 +3252,12 @@ impl Workspace {
                 (height, width)
             }
         };
+        let (rows, cols) = internal
+            .as_ref()
+            .map_or((height, width), |clip| clip.pasted_extent());
         let end = CellPos::new(
-            origin.row.offset(i64::from(height.saturating_sub(1))),
-            origin.col.offset(i64::from(width.saturating_sub(1))),
+            origin.row.offset(i64::from(rows.saturating_sub(1))),
+            origin.col.offset(i64::from(cols.saturating_sub(1))),
         );
         let cut = internal.as_ref().is_some_and(|clip| clip.cut);
         let action = if cut {
@@ -3086,14 +3299,15 @@ impl Workspace {
         let written = match (internal, external) {
             (Some(clip), _) => {
                 let kept = Arc::clone(&clip);
-                let written =
-                    self.edit_over(sheet, window, cx, move |wb| clip.paste(wb, sheet, origin));
+                let written = self.edit_over(sheet, window, cx, move |wb, sheet| {
+                    clip.paste(wb, sheet, origin)
+                });
                 // Pasting a copy keeps copy mode, so the same cells can be pasted again; a
                 // paste that was refused keeps a cut too.
                 self.clipboard_source = (!written || !kept.cut).then_some(kept);
                 written
             }
-            (None, Some(rows)) => self.edit_over(sheet, window, cx, move |wb| {
+            (None, Some(rows)) => self.edit_over(sheet, window, cx, move |wb, sheet| {
                 clipboard::enter_values(wb, sheet, origin, rows).map(|()| covered)
             }),
             (None, None) => false,
@@ -3136,7 +3350,7 @@ impl Workspace {
                     .collect()
             });
         let keep = internal.clone();
-        let queued = self.edit_over(sheet, window, cx, move |wb| {
+        let queued = self.edit_over(sheet, window, cx, move |wb, sheet| {
             match (internal, external) {
                 (Some(clip), _) => match targets {
                     Some(targets) => {
@@ -3174,6 +3388,9 @@ impl Workspace {
     // Excel's Paste Values: the values shown in the copied cells, without formulas or
     // formats; works for copies from Zenkai and from other programs alike.
     fn paste_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paste_waits(waiting_paste::PasteCommand::Values, window, cx) {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
@@ -3234,7 +3451,7 @@ impl Workspace {
         // A cut ends with its first paste, as in Excel; a copy stays ready.
         let keep = self.clipboard_source.clone().filter(|clip| !clip.cut);
         if route == PasteRoute::FillSelection {
-            let written = self.edit_over(sheet, window, cx, move |wb| {
+            let written = self.edit_over(sheet, window, cx, move |wb, sheet| {
                 let rows = match source {
                     Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                     None => external,
@@ -3250,12 +3467,15 @@ impl Workspace {
             return;
         }
         let covered = vec![Range::new(origin, end)];
-        let written = self.edit_over(sheet, window, cx, move |wb| {
-            let rows = match source {
-                Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
-                None => external,
-            };
-            clipboard::enter_values(wb, sheet, origin, rows).map(|()| covered)
+        let written = self.edit_over(sheet, window, cx, move |wb, sheet| {
+            let mut written = covered;
+            match source {
+                Some(clip) => {
+                    written.extend(clip.paste_values(wb, sheet, origin, Orientation::AsCopied)?);
+                }
+                None => clipboard::enter_values(wb, sheet, origin, external)?,
+            }
+            Ok(written)
         });
         if !written {
             return;
@@ -3284,9 +3504,11 @@ impl Workspace {
             return;
         };
         document.sheet = sheet;
+        self.drop_waiting_paste(cx);
         self.tab_color = None;
         self.unhide = None;
         self.move_copy = None;
+        self.drop_paste_special_windows();
         self.duplicates = remove_duplicates::Duplicates::Idle;
         self.reset_text_columns();
         self.reset_goal_seek(window, cx);
@@ -3307,6 +3529,8 @@ impl Workspace {
             Some(editor) => editor.text.clone().into(),
             None => self.active_input.clone(),
         };
+        let shown = StyledText::new(content.clone());
+        let layout = shown.layout().clone();
         h_flex()
             .h(rem_px(32.0))
             .px_2()
@@ -3401,10 +3625,11 @@ impl Workspace {
                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                             this.formula_stop_key(event, window, cx)
                         }))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_formula_bar(window, cx);
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            let caret = formula_bar_click::caret_at(&layout, event);
+                            this.click_formula_bar(caret, window, cx);
                         }))
-                        .child(content),
+                        .child(shown),
                 )
             })
     }
@@ -3586,22 +3811,22 @@ impl Workspace {
         }
         match action {
             StructureEdit::Lines(LineAxis::Row, LineChange::Insert) => {
-                self.edit(window, cx, move |wb| {
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
                     wb.insert_rows(sheet, selection.start.row, rows)
                 });
             }
             StructureEdit::Lines(LineAxis::Row, LineChange::Delete) => {
-                self.edit(window, cx, move |wb| {
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
                     wb.delete_rows(sheet, selection.start.row, rows)
                 });
             }
             StructureEdit::Lines(LineAxis::Column, LineChange::Insert) => {
-                self.edit(window, cx, move |wb| {
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
                     wb.insert_columns(sheet, selection.start.col, cols)
                 });
             }
             StructureEdit::Lines(LineAxis::Column, LineChange::Delete) => {
-                self.edit(window, cx, move |wb| {
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
                     wb.delete_columns(sheet, selection.start.col, cols)
                 });
             }
@@ -3625,7 +3850,9 @@ impl Workspace {
                     );
                     return;
                 }
-                self.edit(window, cx, move |wb| wb.set_frozen(sheet, rows, cols));
+                self.edit_on(sheet, window, cx, move |wb, sheet| {
+                    wb.set_frozen(sheet, rows, cols)
+                });
             }
         }
     }
@@ -3654,27 +3881,35 @@ impl Workspace {
         }
     }
 
-    // With a single cell selected, Excel sorts its current region.
+    // With a single cell selected, Excel sorts its current region, leaves the cell selected and
+    // scrolls back to it when it is out of view.
     fn sort(&mut self, descending: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        // Taken before the region is selected, which moves the active cell to its corner.
         let key = self.grid.read(cx).selection().active.col;
         let Some(range) = self.single_area(cx) else {
             return;
         };
         if range.cell_count() == 1 {
-            self.select_current_region_then(
+            self.find_current_region_then(
                 window,
                 cx,
                 sort_verdict,
                 move |this, region, window, cx| {
+                    // First, as the edit keeps the rows in view to draw them while it runs.
+                    this.grid.update(cx, |grid, cx| grid.scroll_to_active(cx));
                     this.sort_range(sheet, region, key, descending, window, cx)
                 },
             );
         } else {
-            self.sort_range(sheet, range, key, descending, window, cx);
+            let sort = SelectionSort {
+                sheet,
+                range,
+                key,
+                descending,
+            };
+            self.sort_selection(sort, window, cx);
         }
     }
 
@@ -3691,7 +3926,9 @@ impl Workspace {
             self.notify(Severity::Info, t!("notice.nothing_to_sort"), cx);
             return;
         }
-        self.edit(window, cx, move |wb| wb.sort(sheet, range, key, descending));
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
+            wb.sort(sheet, range, key, descending)
+        });
     }
 
     // The new format comes from the active cell, as in Excel, and applies to the selection.
@@ -3719,7 +3956,7 @@ impl Workspace {
         ) else {
             return;
         };
-        self.edit(window, cx, move |wb| {
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
             in_areas_step(wb, &areas, Budget::Styled, |wb| {
                 for range in &areas {
                     wb.set_number_format(sheet, *range, &code)?;
@@ -3783,7 +4020,7 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.cannot_hide_everything"), cx);
             return;
         }
-        self.edit(window, cx, move |wb| {
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
             in_every_area(wb, &areas, Budget::Unlimited, |wb, range| {
                 if rows {
                     wb.set_rows_hidden(sheet, range, hidden)
@@ -3803,12 +4040,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.give_back_refused(sheet, pos, &text, window, cx) {
+            return false;
+        }
         if self.active_sheet() == Some(sheet) {
             self.show_typed(Range::single(pos), &text, cx);
         }
         let dates = yearless_dates();
-        self.edit_over(sheet, window, cx, move |wb| {
-            enter_text(wb, sheet, pos, &text, dates).map(|()| vec![Range::single(pos)])
+        let refused = self.refused_texts.clone();
+        self.edit_over(sheet, window, cx, move |wb, sheet| {
+            refused
+                .keep_if_refused(&text, wb, |wb| enter_text(wb, sheet, pos, &text, dates))
+                .map(|()| vec![Range::single(pos)])
         })
     }
 
@@ -3901,7 +4144,9 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        self.edit(window, cx, move |wb| wb.set_frozen(sheet, rows, cols));
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
+            wb.set_frozen(sheet, rows, cols)
+        });
     }
 
     fn fill(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -3911,7 +4156,9 @@ impl Workspace {
         let Some(range) = self.single_area(cx) else {
             return;
         };
-        self.edit(window, cx, move |wb| wb.fill(sheet, range, down));
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
+            wb.fill(sheet, range, down)
+        });
     }
 
     // Alt+= proposes =SUM over the numbers right above (or to the left), in edit mode.
@@ -3954,7 +4201,7 @@ impl Workspace {
             match found {
                 Ok(totals) if totals.is_empty() => {}
                 Ok(totals) => {
-                    self.edit_over(sheet, window, cx, move |wb| {
+                    self.edit_over(sheet, window, cx, move |wb, sheet| {
                         auto_sum::write_totals(wb, sheet, aggregate, filter, &totals)?;
                         let targets = totals.iter().map(|total| Range::single(total.target));
                         Ok(targets.collect())
@@ -3986,7 +4233,7 @@ impl Workspace {
             // An ISO date is recognised and formatted by the engine in one undo step.
             let text = now.format("%Y-%m-%d").to_string();
             let dates = yearless_dates();
-            self.edit_over(sheet, window, cx, move |wb| {
+            self.edit_over(sheet, window, cx, move |wb, sheet| {
                 enter_text(wb, sheet, active, &text, dates).map(|()| vec![Range::single(active)])
             });
             return;
@@ -3995,7 +4242,7 @@ impl Workspace {
         // Excel stores a time of day as the fraction of a day.
         let fraction = (now - midnight).num_milliseconds() as f64 / 86_400_000.0;
         let text = fraction.to_string();
-        self.edit_over(sheet, window, cx, move |wb| {
+        self.edit_over(sheet, window, cx, move |wb, sheet| {
             let cell = Range::single(active);
             wb.as_one_undo_step(|wb| {
                 wb.set_input(sheet, active, &text)?;
@@ -4009,14 +4256,15 @@ impl Workspace {
         if !self.enter_typed_text(window, cx) {
             return;
         }
-        let Some(sheet) = self.active_sheet() else {
+        let Some(document) = self.documents.active() else {
             return;
         };
-        if self.edit(window, cx, move |wb| wb.duplicate_sheet(sheet))
-            && let Some(document) = self.documents.active_mut()
-        {
-            document.show_sheet_after_edit(SheetId(sheet.0 + 1));
-        }
+        let (sheet, to_show) = (document.sheet, document.sheet_to_show());
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
+            wb.duplicate_sheet(sheet)?;
+            to_show.note(wb, SheetId(sheet.0 + 1));
+            Ok(())
+        });
     }
 
     fn add_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4026,12 +4274,12 @@ impl Workspace {
         let Some(document) = self.documents.active() else {
             return;
         };
-        let new_sheet = SheetId(u32::try_from(document.sheets.len()).unwrap_or(0));
-        if self.edit(window, cx, |wb| wb.add_sheet().map(|_| ()))
-            && let Some(document) = self.documents.active_mut()
-        {
-            document.show_sheet_after_edit(new_sheet);
-        }
+        let to_show = document.sheet_to_show();
+        self.edit(window, cx, move |wb| {
+            let added = wb.add_sheet()?;
+            to_show.note(wb, added);
+            Ok(())
+        });
     }
 
     fn open_go_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4131,7 +4379,9 @@ impl Workspace {
                 if !name.is_empty()
                     && let Some(sheet) = this.active_sheet()
                 {
-                    this.edit(window, cx, move |wb| wb.rename_sheet(sheet, &name));
+                    this.edit_on(sheet, window, cx, move |wb, sheet| {
+                        wb.rename_sheet(sheet, &name)
+                    });
                 }
             }
         });
@@ -4234,11 +4484,12 @@ impl Workspace {
         let Some(target) = sheet_tabs::move_target(&document.sheets, sheet, left) else {
             return;
         };
-        if self.edit(window, cx, move |wb| wb.move_sheet(sheet, target))
-            && let Some(document) = self.documents.active_mut()
-        {
-            document.show_sheet_after_edit(SheetId(target));
-        }
+        let to_show = document.sheet_to_show();
+        self.edit_on(sheet, window, cx, move |wb, sheet| {
+            wb.move_sheet(sheet, target)?;
+            to_show.note(wb, SheetId(target));
+            Ok(())
+        });
     }
 
     // Opening a large file takes seconds; the status bar text alone went unnoticed.
@@ -4254,6 +4505,7 @@ impl Workspace {
             LongJob::Saving => t!("busy.saving"),
             LongJob::SplittingColumns => t!("busy.splitting_columns"),
             LongJob::Calculating => t!("busy.calculating"),
+            LongJob::Copying => t!("busy.copying"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
             LongJob::PastingSpecial => self.paste_special_busy_label(),
             LongJob::CondFmt => t!("busy.condfmt"),
@@ -4455,23 +4707,19 @@ impl Workspace {
                 .child(t!("whats_new.name"))
                 .child(t!("status.read_only"));
         }
-        match self.stats.filter(|_| self.documents.active().is_some()) {
-            Some(stats) if stats.count > 1 => {
-                let chosen = &cx.global::<AgentConfig>().settings().general.status_summary;
-                for item in chosen.items() {
-                    if let Some(value) = stats.value(*item) {
-                        right = right.child(format!(
-                            "{}: {}",
-                            summary_label(*item),
-                            format_number(value)
-                        ));
-                    }
+        if let Some(stats) = self.stats.filter(|stats| stats.count > 1)
+            && self.documents.active().is_some()
+        {
+            let chosen = &cx.global::<AgentConfig>().settings().general.status_summary;
+            for item in chosen.items() {
+                if let Some(value) = stats.value(*item) {
+                    right = right.child(format!(
+                        "{}: {}",
+                        summary_label(*item),
+                        format_number(value)
+                    ));
                 }
             }
-            None if self.documents.active().is_some() => {
-                right = right.child(t!("status.selection_too_large"))
-            }
-            _ => {}
         }
         // Modes that change what the sheet shows or allows are named, never only implied.
         if self.show_formulas {
@@ -4628,7 +4876,6 @@ impl Workspace {
                     }),
                     cx,
                 ),
-                &self.autosum_focus,
                 window,
                 cx,
             ))
@@ -4660,17 +4907,39 @@ impl Workspace {
                             .children(self.render_review_popover(cx))
                             .children(self.render_error_tag(cx))
                             .children(self.render_error_menu(cx))
+                            .children(self.render_note_card(window, cx))
+                            .children(self.render_note_editor(window, cx))
                             .context_menu({
                                 let grid = self.grid.clone();
                                 let grid_focus = grid.focus_handle(cx);
+                                let workspace = cx.weak_entity();
                                 move |menu, window, cx| {
+                                    let refused = workspace.upgrade().is_some_and(|workspace| {
+                                        workspace.read(cx).keeps_refused_text(cx)
+                                    });
+                                    if refused {
+                                        return menu;
+                                    }
                                     let grid = grid.read(cx);
+                                    let target = grid.menu_target();
                                     let show_errors = error_convert::error_tag_at(grid).is_some();
+                                    let notes = workspace
+                                        .upgrade()
+                                        .filter(|_| target == MenuTarget::Cells)
+                                        .map(|workspace| {
+                                            let workspace = workspace.read(cx);
+                                            selection_menu::NoteMenu {
+                                                entry: workspace.active_cell_note_menu(cx),
+                                                delete: workspace.selection_has_deletable_note(cx),
+                                            }
+                                        })
+                                        .unwrap_or_default();
                                     selection_menu::build(
                                         menu,
                                         grid_focus.clone(),
-                                        grid.menu_target(),
+                                        target,
                                         show_errors,
+                                        notes,
                                         window,
                                     )
                                 }
@@ -4715,14 +4984,20 @@ impl Render for Workspace {
             window.focus(&focus, cx);
         }
         self.focus_pending_paste_alert(window, cx);
+        self.focus_pending_note_dialog(window, cx);
+        self.give_held_command(window, cx);
         self.release_review_focus(window, cx);
         self.close_overlay_under_dialog(window, cx);
+        self.dismiss_note_hover_if_blocked(cx);
+        self.release_note_card_focus(window, cx);
+        self.close_lost_note_card(window, cx);
         if std::mem::take(&mut self.retitle) {
             window.set_window_title(&self.window_title());
         }
         self.rest_hidden_pdfs(window, cx);
         let busy_label = self.busy_label();
-        let root = Self::leave_full_window_for_sheet_commands(v_flex(), cx);
+        let root = Self::keep_commands_in_the_dialog(v_flex(), cx);
+        let root = Self::leave_full_window_for_sheet_commands(root, cx);
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_move_copy_actions(root, cx);
@@ -4733,6 +5008,7 @@ impl Render for Workspace {
         let root = Self::with_goal_seek_actions(root, cx);
         let root = Self::with_fill_series_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
+        let root = Self::with_waiting_paste_actions(root, cx);
         let root = Self::with_find_actions(root, cx);
         let theme = cx.theme();
         root.relative()
@@ -4831,10 +5107,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &Copy, window, cx| {
                 if !this.forward_to_pdf(window, cx, |view, _, cx| view.copy_selection(cx)) {
-                    this.copy(false, cx);
+                    this.copy(false, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Cut, _, cx| this.copy(true, cx)))
+            .on_action(cx.listener(|this, _: &Cut, window, cx| this.copy(true, window, cx)))
             .on_action(cx.listener(|this, _: &Paste, window, cx| this.paste(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleBold, window, cx| {
                 this.toggle_flag(|s| s.bold, StyleChange::Bold, window, cx)
@@ -4916,7 +5192,10 @@ impl Render for Workspace {
                 this.style(StyleChange::Borders(BorderPreset::None), window, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectCurrentRegion, window, cx| {
-                this.select_current_region_then(window, cx, any_time, |_, _, _, _| {});
+                this.find_current_region_then(window, cx, any_time, |this, region, _, cx| {
+                    this.grid
+                        .update(cx, |grid, cx| grid.select(region.start, region.end, cx));
+                });
             }))
             // The palette is a sibling of the grid, so its commands reach the workspace, not the grid.
             .on_action(cx.listener(|this, _: &ScrollToActive, _, cx| {
@@ -5116,7 +5395,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ClearFormats, window, cx| {
                 if let Some(sheet) = this.active_sheet() {
                     let areas = this.selected_areas(cx);
-                    this.edit(window, cx, move |wb| {
+                    this.edit_on(sheet, window, cx, move |wb, sheet| {
                         in_every_area(wb, &areas, Budget::Styled, |wb, range| {
                             wb.clear_formats(sheet, range)
                         })
@@ -5126,12 +5405,23 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ClearAll, window, cx| {
                 if let Some(sheet) = this.active_sheet() {
                     let areas = this.selected_areas(cx);
-                    this.edit(window, cx, move |wb| {
-                        in_every_area(wb, &areas, Budget::Styled, |wb, range| {
-                            wb.clear_all(sheet, range)
-                        })
+                    this.edit_on(sheet, window, cx, move |wb, sheet| {
+                        within_budget(&areas, Budget::Styled)?;
+                        wb.clear_all_areas(sheet, &areas)
                     });
                 }
+            }))
+            .on_action(cx.listener(|this, _: &EditNote, window, cx| {
+                this.open_note_editor(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseNoteEditor, window, cx| {
+                this.close_note_editor(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseNoteDialog, window, cx| {
+                this.close_note_dialog(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteNote, window, cx| {
+                this.delete_notes(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CancelFormulaBar, window, cx| {
                 this.close_formula_bar(false, window, cx)
@@ -5454,7 +5744,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &RenameSpace, window, cx| this.rename_space(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &DeleteSpace, _, cx| this.delete_space(cx)))
+            .on_action(
+                cx.listener(|this, _: &DeleteSpace, window, cx| this.delete_space(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &CycleSpaceColor, _, cx| this.cycle_space_color(cx)))
             .on_action(
                 cx.listener(|this, _: &CustomizeSpace, window, cx| {
@@ -5484,6 +5776,16 @@ impl Render for Workspace {
                 this.decide_held_settings(HeldDecision::Keep, cx)
             }))
             .on_action(cx.listener(|this, _: &LetAgentsEdit, _, cx| this.toggle_agent_editing(cx)))
+            .capture_action(cx.listener(|this, _: &zenkai_grid::Cancel, _, cx| {
+                if this.dismiss_note_card_on_escape(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &DismissNotice, _, cx| {
+                if this.dismiss_note_card_on_escape(cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &DismissNotice, window, cx| this.dismiss_notice(window, cx)),
             )
@@ -5602,6 +5904,7 @@ impl Render for Workspace {
             .children(self.render_toast(cx))
             .children(self.render_notice_card(window, cx))
             .children(self.render_messages(window, cx))
+            .children(self.render_dialog_cover())
             .children(self.render_csv_preview())
             .children(self.render_format_dialog(window, cx))
             .children(self.render_tab_color(window, cx))
@@ -5610,6 +5913,7 @@ impl Render for Workspace {
             .children(self.render_size_dialog(window, cx))
             .children(self.render_paste_special(window, cx))
             .children(self.render_paste_warning(window, cx))
+            .children(self.render_note_dialog(window, cx))
             .children(self.render_duplicates(window, cx))
             .children(self.render_condfmt(window, cx))
             .children(self.render_text_columns(window, cx))
@@ -5653,6 +5957,17 @@ impl OverlayPlace {
             scrim: None,
         }
     }
+}
+
+// The component has this text in English only.
+fn nothing_matches(text: &'static str, cx: &App) -> Div {
+    div()
+        .w_full()
+        .py(rem_px(22.0))
+        .text_center()
+        .text_sm()
+        .text_color(Calm::of(cx).muted_text)
+        .child(text)
 }
 
 // The scrim covers the window: a click outside the panel closes it, and Esc does too.
@@ -5770,7 +6085,7 @@ fn enter_text(
     dates: YearlessDates,
 ) -> Result<(), EngineError> {
     wb.without_counting(|wb| {
-        wb.as_one_undo_step(|wb| {
+        wb.as_one_undo_step_or_nothing(|wb| {
             // Excel turns on wrap text for a cell typed with a line break.
             let wraps = text.contains('\n') && !text.starts_with('=');
             wb.enter_typed(sheet, pos, text, dates)?;

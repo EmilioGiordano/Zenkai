@@ -1,7 +1,9 @@
 use statrs::distribution::{ChiSquared, Continuous, ContinuousCDF};
 
+use crate::array_room::reference_size;
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
+use crate::range_cells::{RangeCells, RangeWalk};
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
@@ -261,8 +263,12 @@ impl<'a> Model<'a> {
         &mut self,
         left: CellReferenceIndex,
         right: CellReferenceIndex,
+        cell: CellReferenceIndex,
     ) -> Result<Vec<Option<f64>>, CalcResult> {
-        let mut values = Vec::new();
+        let (rows, columns) = reference_size(left, right);
+        let count = rows.saturating_mul(columns);
+        self.room_for::<Option<f64>>(1, count, cell)?;
+        let mut values = Vec::with_capacity(count);
         for row_offset in 0..=(right.row - left.row) {
             for col_offset in 0..=(right.column - left.column) {
                 let cell_ref = CellReferenceIndex {
@@ -283,6 +289,51 @@ impl<'a> Model<'a> {
             }
         }
         Ok(values)
+    }
+
+    /// The numbers of the reference, row by row, or its first error: what `values_from_range` gives
+    /// without the `None`s, for a function that does not need to know where they were.
+    pub(crate) fn numbers_from_range(
+        &mut self,
+        left: CellReferenceIndex,
+        right: CellReferenceIndex,
+        cell: CellReferenceIndex,
+    ) -> Result<Vec<f64>, CalcResult> {
+        let mut numbers = Vec::new();
+        self.visit_numbers(left, right, cell, |_, number| numbers.push(number))?;
+        self.room_for::<f64>(1, numbers.len(), cell)?;
+        Ok(numbers)
+    }
+
+    /// Gives `visit` each number of the reference with its cell, row by row, up to the first error.
+    pub(crate) fn visit_numbers(
+        &mut self,
+        left: CellReferenceIndex,
+        right: CellReferenceIndex,
+        cell: CellReferenceIndex,
+        visit: impl FnMut(CellReferenceIndex, f64),
+    ) -> Result<(), CalcResult> {
+        let cells = RangeCells::new(self, left, right, cell)?;
+        match self.visit_numbers_until_error(cells, visit) {
+            Some((_, error)) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// As [Model::visit_numbers], with the first error and the cell it is in.
+    pub(crate) fn visit_numbers_until_error(
+        &mut self,
+        mut cells: RangeCells,
+        mut visit: impl FnMut(CellReferenceIndex, f64),
+    ) -> Option<(CellReferenceIndex, CalcResult)> {
+        while let Some(reference) = cells.next(self, RangeWalk::Occupied) {
+            match self.evaluate_cell(reference) {
+                CalcResult::Number(number) => visit(reference, number),
+                error @ CalcResult::Error { .. } => return Some((reference, error)),
+                _ => {}
+            }
+        }
+        None
     }
 
     pub(crate) fn values_from_array(

@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::h_flex;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, FocusableExt, Icon, TitleBar, window_paddings};
+use gpui_kit::component::{ActiveTheme, Icon, TitleBar, window_paddings};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use zenkai_i18n::t;
@@ -21,7 +21,7 @@ use crate::theme;
 
 pub(super) const CONTEXT: &str = "TitleBar";
 
-const BAR_HEIGHT: f32 = 34.0;
+pub(super) const BAR_HEIGHT: f32 = 34.0;
 const BUTTON_WIDTH: f32 = 32.0;
 const BUTTON_HEIGHT: f32 = 28.0;
 const FIELD_HEIGHT: f32 = 25.0;
@@ -222,18 +222,16 @@ impl BarFills {
 
 // A button of the bar: 28 px high so its focus line, drawn inside its edge, clears the bar.
 pub(super) fn bar_button(button: Button, cx: &App) -> Button {
-    let line = Calm::of(cx).inset_line();
     let fills = BarFills::of(cx);
     let look = ButtonCustomVariant::new(cx)
         .hover(fills.hover)
         .active(fills.pressed);
-    button
+    let button = button
         .custom(look)
         .compact()
         .w(rem_px(BUTTON_WIDTH))
-        .h(rem_px(BUTTON_HEIGHT))
-        .focus_ring(false)
-        .focus_visible(move |style| style.shadow(line))
+        .h(rem_px(BUTTON_HEIGHT));
+    focus_ring::keyboard_line(button, cx)
 }
 
 impl Workspace {

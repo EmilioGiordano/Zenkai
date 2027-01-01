@@ -413,8 +413,8 @@ pub fn report(dir: &Path, out: &Path) -> Result<()> {
         "\n## Saving\n\n",
         "What disappears from the file after a save (by part name, top-level element or key ",
         "attribute). Each save starts from a copy of the file.\n\n",
-        "- **Full save**: the worst case, every sheet written from the model. The app writes ",
-        "this when it cannot patch the file, and for a copy elsewhere.\n",
+        "- **Full save**: every sheet written from the model. The app writes this when there ",
+        "is no file of the same kind to patch, or when the patch cannot be made.\n",
         "- **App save, cell edit**: A1 of the first sheet is set to text, then saved over the ",
         "file as the app does: a patch save that copies what the edit did not touch, with the ",
         "drop check of the save dialog.\n",
@@ -423,7 +423,7 @@ pub fn report(dir: &Path, out: &Path) -> Result<()> {
         "was saved.\n",
         "- **Dropped without warning**: what any of the three loses with no warning; the ",
         "corpus test fails unless it is empty.\n\n",
-        "Content of a kind Zenkai does not detect (embedded objects, form controls) is never ",
+        "Content of a kind Zenkai does not detect is never ",
         "warned about and may be dropped when the sheet holding it is written again. Slicers, ",
         "timelines and the data model are detected as the engine tests show; the corpus has no ",
         "file for them yet.\n\n",
@@ -456,7 +456,9 @@ pub fn report(dir: &Path, out: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check, generate};
+    use std::path::Path;
+
+    use super::{check, generate, report};
     use crate::compat_save::Outcome;
 
     // The corpus must keep opening, matching the cached values and surviving a save.
@@ -503,5 +505,24 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 10);
+    }
+
+    #[test]
+    fn the_report_in_the_docs_is_what_the_corpus_gives_now() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let dir = tempfile::tempdir().unwrap();
+        let written = dir.path().join("report.md");
+        report(&root.join("fixtures/compat"), &written).unwrap();
+        let now = std::fs::read_to_string(&written).unwrap();
+        let committed = std::fs::read_to_string(root.join("docs/COMPATIBILITY.md")).unwrap();
+        assert!(
+            committed.replace("\r\n", "\n") == now,
+            "docs/COMPATIBILITY.md is out of date. Run `cargo run --release -p zenkai-bench -- \
+             compat fixtures/compat docs/COMPATIBILITY.md`, or make it:\n{now}"
+        );
+        let (_, saving) = now.split_once("## Saving").unwrap();
+        for row in saving.lines().filter(|line| line.starts_with("| ")).skip(2) {
+            assert!(row.ends_with("| - |"), "loses without a warning: {row}");
+        }
     }
 }

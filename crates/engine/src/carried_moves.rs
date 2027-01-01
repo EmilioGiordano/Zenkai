@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::file::Unsupported;
 use crate::model::HistoryStep;
-use crate::sheet_elements::Elements;
+use crate::sheet_elements::{Elements, ShownBefore};
 use crate::sheet_settings::{Indexed, SheetSettings};
 use crate::table_shift::SheetTables;
 
@@ -14,11 +14,15 @@ pub(crate) struct Taken {
     pub(crate) rows: Option<Indexed>,
     pub(crate) columns: Option<Indexed>,
     pub(crate) elements: Option<Elements>,
+    pub(crate) display_notes: ShownBefore,
 }
 
 impl Taken {
     pub(crate) fn is_empty(&self) -> bool {
-        self.rows.is_none() && self.columns.is_none() && self.elements.is_none()
+        self.rows.is_none()
+            && self.columns.is_none()
+            && self.elements.is_none()
+            && self.display_notes.is_none()
     }
 
     pub(crate) fn exchange(self, settings: &mut SheetSettings) -> Taken {
@@ -29,9 +33,15 @@ impl Taken {
             columns: self
                 .columns
                 .map(|columns| std::mem::replace(&mut settings.columns, columns)),
-            elements: self
-                .elements
-                .map(|elements| std::mem::replace(&mut settings.elements, elements)),
+            elements: self.elements.map(|mut elements| {
+                elements.set_display_notes(settings.elements.take_display_notes());
+                let mut previous = std::mem::replace(&mut settings.elements, elements);
+                previous.clear_display_notes();
+                previous
+            }),
+            display_notes: self
+                .display_notes
+                .map(|notes| settings.elements.replace_display_notes(notes)),
         }
     }
 
@@ -41,6 +51,7 @@ impl Taken {
         self.rows = self.rows.take().or(later.rows);
         self.columns = self.columns.take().or(later.columns);
         self.elements = self.elements.take().or(later.elements);
+        self.display_notes = self.display_notes.take().or(later.display_notes);
     }
 }
 
@@ -107,7 +118,10 @@ pub(crate) struct Moves {
 
 impl Moves {
     pub(crate) fn push(&mut self, taken: MoveTaken) {
-        self.redone.clear();
+        // An open group may still be abandoned, leaving the model's redo stack intact.
+        if self.step_from.is_none() {
+            self.redone.clear();
+        }
         if self.step_entry().is_some()
             && let Some(entry) = self.undone.last_mut()
         {
@@ -124,7 +138,7 @@ impl Moves {
     }
 
     // Whether the open step already holds what the sheet's tables were when it began, so a
-    // later move of the step has no need to copy them.
+    // later move of the step does not record them.
     pub(crate) fn step_holds_tables_of(&self, sheet_id: u32) -> bool {
         self.step_entry()
             .is_some_and(|entry| entry.tables.iter().any(|(id, _)| *id == sheet_id))
@@ -144,7 +158,18 @@ impl Moves {
     }
 
     pub(crate) fn close_step(&mut self) {
-        self.step_from = None;
+        if let Some(from) = self.step_from.take()
+            && self.undone.len() > from
+        {
+            self.redone.clear();
+        }
+    }
+
+    pub(crate) fn abandon_step(&mut self) -> Option<MoveTaken> {
+        let from = self.step_from.take()?;
+        (self.undone.len() > from)
+            .then(|| self.undone.pop())
+            .flatten()
     }
 
     pub(crate) fn pop(&mut self, step: HistoryStep) -> Option<MoveTaken> {

@@ -289,6 +289,40 @@ fn paste_special_add_of_several_whole_columns_adds_only_the_used_cells(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn paste_special_add_over_cells_an_array_fills_changes_nothing_and_says_so(
+    cx: &mut TestAppContext,
+) {
+    for (content, target) in [
+        (Content::All, "A1:A3"),
+        (Content::All, "A2:A3"),
+        (Content::Values, "A2:A2"),
+    ] {
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SHEET, at("A1"), "=SEQUENCE(3)").unwrap();
+        book.set_input(SHEET, at("C1"), "10").unwrap();
+        let mut app = Harness::open(cx, book);
+        let depth = undo_depth(&mut app);
+        app.select("C1:C1");
+        app.press("ctrl-c");
+        app.select(target);
+        paste_special(&mut app, content, Operation::Add);
+        assert_eq!(
+            app.notice_texts(),
+            [t!("notice.array_cells_kept")],
+            "{target}"
+        );
+        assert_eq!(
+            ["A1", "A2", "A3"].map(|a1| app.input(a1)),
+            ["=SEQUENCE(3)", "2", "3"],
+            "{target}"
+        );
+        assert_eq!(undo_depth(&mut app), depth, "{target}");
+        assert!(app.update(|workspace, _| workspace.paste_run.is_none()));
+        assert!(app.update(|workspace, _| workspace.clipboard_source.is_some()));
+    }
+}
+
+#[gpui_kit::test]
 fn a_copy_finished_after_a_sheet_switch_keeps_the_clip_without_frames_on_the_new_sheet(
     cx: &mut TestAppContext,
 ) {
@@ -345,6 +379,32 @@ fn paste_special_of_whole_columns_over_whole_columns_lands_once_at_their_start(
         ["H1", "I1", "J1", "J8", "K1", "H9", "M1"].map(|a1| app.input(a1)),
         ["b1", "c1", "e1", "e8", "", "", ""]
     );
+}
+
+// Measured in Excel: the blank cells of a whole column clear too, and the formats stay.
+#[gpui_kit::test]
+fn the_values_of_a_whole_column_clear_what_is_below_them(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    app.select("F3:F8");
+    app.press("delete");
+    for from_the_dialog in [false, true] {
+        app.select(&columns("F", "F"));
+        app.press("ctrl-c");
+        app.select("B1:B1");
+        let depth = undo_depth(&mut app);
+        if from_the_dialog {
+            paste_special(&mut app, Content::Values, Operation::None);
+        } else {
+            app.press("ctrl-shift-v");
+        }
+        assert_eq!(
+            ["B1", "B2", "B3", "B8", "A8", "C8"].map(|a1| app.input(a1)),
+            ["f1", "f2", "", "", "a8", "c8"]
+        );
+        assert_eq!(undo_depth(&mut app), depth + 1);
+        app.undo();
+        assert_eq!(app.input("B8"), "b8");
+    }
 }
 
 fn assert_refused_keeping_the_copy(app: &mut Harness<'_>, depth: usize, what: &str) {

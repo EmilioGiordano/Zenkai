@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -15,6 +17,7 @@ use crate::actions::{
     AllowAgentChange, AllowChatPermission, DenyAgentChange, DenyChatPermission, ShowAgentChange,
 };
 use crate::keymap;
+use crate::view::dialog_button::ignoring_early_keys;
 
 pub(crate) struct AgentChange {
     pub caption: Option<String>,
@@ -22,6 +25,7 @@ pub(crate) struct AgentChange {
     pub consequence: String,
     pub sample: Option<String>,
     pub offer_show: bool,
+    pub asked_at: Instant,
     pub focus: FocusHandle,
 }
 
@@ -149,12 +153,13 @@ impl ChatPanel {
             open,
             body: Some(sample.clone()),
         });
+        let allow = Button::new("agent-change-allow")
+            .primary()
+            .small()
+            .label(t!("approval.allow"))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(AllowAgentChange), cx));
         let mut answers = vec![
-            Button::new("agent-change-allow")
-                .primary()
-                .small()
-                .label(t!("approval.allow"))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(AllowAgentChange), cx)),
+            ignoring_early_keys(allow, change.asked_at),
             Button::new("agent-change-deny")
                 .secondary()
                 .small()

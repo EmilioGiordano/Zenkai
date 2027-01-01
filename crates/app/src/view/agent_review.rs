@@ -119,10 +119,10 @@ impl Workspace {
         sheet: SheetId,
         window: &mut Window,
         cx: &mut Context<Self>,
-        edit: impl FnOnce(&mut Workbook) -> Result<Vec<Range>, EngineError> + Send + 'static,
+        edit: impl FnOnce(&mut Workbook, SheetId) -> Result<Vec<Range>, EngineError> + Send + 'static,
     ) -> bool {
-        self.edit(window, cx, move |workbook| {
-            let written = edit(workbook)?;
+        self.edit_on(sheet, window, cx, move |workbook, sheet| {
+            let written = edit(workbook, sheet)?;
             workbook.log_overwritten(sheet, written);
             Ok(())
         })
@@ -207,17 +207,20 @@ impl Workspace {
             sheet: document.sheet,
             pos: active,
         };
+        let Some(changes) = document.review.change_at(cell) else {
+            return;
+        };
+        // Several cells can leave at once, and the next one is the first after them.
+        if let Some(first) = changes.cells().first() {
+            document.review.follow(first.cell);
+        }
         match resolution {
             Resolution::Keep => {
                 document.review.keep(cell);
                 self.sync_review_marks(cx);
                 self.release_review_focus(window, cx);
             }
-            Resolution::Reject => {
-                if let Some(changes) = document.review.change_at(cell) {
-                    self.reject_changes(changes, window, cx);
-                }
-            }
+            Resolution::Reject => self.reject_changes(changes, window, cx),
         }
     }
 
@@ -348,7 +351,7 @@ impl Workspace {
         let keep_all = bar_button(
             "review-keep-all",
             keymap::labeled(cx, t!("review.keep_all"), &KeepAllAgentChanges),
-            ButtonLook::CompactPrimary,
+            ButtonLook::CompactPrimaryOnWash,
             window,
             cx,
             || Box::new(KeepAllAgentChanges),

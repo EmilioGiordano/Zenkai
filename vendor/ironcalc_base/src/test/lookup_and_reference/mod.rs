@@ -1,3 +1,4 @@
+mod test_binary_lookups;
 mod test_fn_address_areas;
 mod test_fn_choosecols_chooserows;
 mod test_fn_expand;
@@ -13,3 +14,4 @@ mod test_fn_wrapcols_wraprows;
 mod test_fn_xlookup;
 mod test_fn_xmatch;
 mod test_neighbour_lookups;
+mod test_sorted_lookups;

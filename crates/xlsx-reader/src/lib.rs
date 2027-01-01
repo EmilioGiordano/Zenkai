@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
+mod added_parts;
 mod assemble;
 mod base;
 mod diff;
+mod document_details;
 mod drawing_cells;
 mod end_spaces;
 mod external_links;
@@ -11,12 +13,17 @@ mod layout;
 pub mod limits;
 mod links;
 mod load_calculation;
+mod lost_references;
+mod moved_links;
 mod nesting;
+mod note_parts;
 mod notes;
 mod package;
 mod parallel;
+mod rich_errors;
 mod shapes;
 mod shared_strings;
+mod shared_texts;
 mod sheet_data;
 mod sheet_list;
 mod sheet_removal;
@@ -24,15 +31,16 @@ mod sheet_stream;
 mod splice;
 mod stream;
 mod string_items;
-mod strings_listing;
 mod styles_part;
 #[cfg(test)]
 mod test_sheets;
 mod text;
 mod unit_pool;
 mod verify;
+mod workbook_settings;
 mod written_limits;
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek};
 use std::num::NonZeroU64;
@@ -44,10 +52,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ironcalc::base::types::Workbook;
 use ironcalc::import::{AmbiguousPart, PartEntries, relationship_part_name};
 
+pub use added_parts::shared_strings_part;
 pub use base::{
-    BaseFacts, BasePackage, CalcChain, FILTER_DATABASE, NameFormula, NamesPlace, WORKBOOK_PART,
+    BaseFacts, BasePackage, CONTENT_TYPES_PART, CalcChain, FILTER_DATABASE, NameFormula,
+    NamesPlace, WORKBOOK_PART, may_read_several_sheets,
 };
 pub use diff::workbook_differences;
+pub use document_details::{DocumentDetails, document_details};
 pub use end_spaces::EndSpaces;
 pub use external_links::{
     ExternalLink, ExternalLinks, MAX_EXTERNAL_LINK_BYTES, MAX_EXTERNAL_LINKS, PackageLists,
@@ -55,21 +66,34 @@ pub use external_links::{
 };
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;
-pub use links::{SheetLink, SheetLinks, SheetTablePart, normalized_part_name, relationships_part};
+pub use links::{
+    LinkOwners, SheetLink, SheetLinks, SheetTablePart, normalized_part_name, relationships_part,
+};
 pub use load_calculation::with_full_calculation;
+pub use moved_links::MovedLinks;
 pub use nesting::check_joined_nesting;
-pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
-pub use package::TextUsers;
-pub use shared_strings::{SHARED_STRINGS_PART, StringChanges};
-pub use sheet_list::{AddedSheet, RenamedSheet, SheetStates, active_sheet, with_sheets_in_order};
+pub use note_parts::{allocate_note_parts, content_types_with_notes, sheet_rels_with_notes};
+pub use notes::{
+    BesideNotes, MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts, SheetNotes,
+    VmlDrawing,
+};
+pub use package::{OtherSheet, TextUsers};
+pub use rich_errors::importer_rich_errors;
+pub use shared_strings::{SHARED_STRINGS_PART, StringChanges, TakenItems};
+pub use sheet_list::{
+    AddedSheet, RenamedSheet, SheetStates, active_sheets, with_first_window_on,
+    with_sheets_in_order,
+};
 pub use sheet_removal::{Removal, RemovedSheet};
 pub use splice::{
     AnchorKind, ReachingAnchor, RowFormulas, RowSpan, SheetRenames, TabMark, ViewEdit, ViewZoom,
-    cannot_splice, is_cannot_splice, with_sheets_renamed_in_xml,
+    cannot_splice, is_cannot_splice, reads_several_sheets, with_sheets_renamed_in_xml,
 };
-pub use strings_listing::shared_strings_part;
 pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
+pub use text::decode_xlsx_escapes;
+pub use text::decoded_xlsx_chars;
 pub use verify::{PartDigest, Written, check_written, check_xml};
+pub use workbook_settings::loses_workbook_settings;
 
 use crate::formulas::Names;
 use crate::package::{importer_part_loads, importer_worksheet_paths, read_package, stub_archive};
@@ -77,6 +101,7 @@ use crate::parallel::{Job, Open, ReadPlan, SheetStreams, SheetTask};
 use crate::sheet_stream::{StreamedSheet, Tuning, stream_config, stream_worksheet};
 use crate::stream::{
     Budgets, CHUNK_BYTES, CompressedMeter, Counted, PartUse, read_part_if_checked,
+    read_sheet_to_inspect,
 };
 
 pub use stream::{has_checked_element, start_tag_names};
@@ -107,7 +132,9 @@ pub struct OpenedBook {
     pub sheet_tables: Vec<Option<Vec<SheetTablePart>>>,
     pub layout: PackageLayout,
     // By position, as the layout's worksheets.
-    pub notes: Vec<Option<NoteParts>>,
+    pub notes: Vec<SheetNotes>,
+    // By position too: the ids that lead to the printer settings the package holds.
+    pub printer_settings: Vec<BTreeSet<String>>,
     // The positions of the sheets read without all their conditional formatting rules.
     pub sheets_with_rules_cut: Vec<usize>,
 }
@@ -274,9 +301,12 @@ fn read_phases<R: Read + Seek>(
     let meter = &meter;
     tracing::info_span!("open_check_archive").in_scope(|| limits::check_archive(&mut archive))?;
     let budgets = Budgets::with_whole_cap(plan.cells, plan.whole_cap).with_stop(cancel.clone());
-    let package = tracing::info_span!("open_read_package")
+    let mut package = tracing::info_span!("open_read_package")
         .in_scope(|| read_package(&mut archive, meter, &budgets))?;
     package.check_no_part_is_skipped()?;
+    let mut entries = PartEntries::default();
+    package.rich_errors = rich_errors::rich_errors(&mut archive, &mut entries, meter, &budgets)?;
+    let package = package;
 
     let positions: std::collections::HashMap<&str, usize> = package
         .worksheets
@@ -300,7 +330,6 @@ fn read_phases<R: Read + Seek>(
     }
     drop(declared_span);
     // The importer reads these two by name, under whatever spelling the archive keeps them.
-    let mut entries = PartEntries::default();
     let strings_name = entries.entry_name(&mut archive, SHARED_STRINGS_PART)?;
     let styles_name = entries.entry_name(&mut archive, STYLES_PART)?;
     if positions.contains_key(strings_name.as_str()) {
@@ -345,7 +374,7 @@ fn read_phases<R: Read + Seek>(
     drop(entries_span);
     check_not_cancelled(cancel)?;
 
-    let strings = tracing::info_span!("open_shared_strings").in_scope(|| {
+    let shared = tracing::info_span!("open_shared_strings").in_scope(|| {
         guarded(|| string_items::shared_strings(&mut archive, &strings_name, meter, &budgets))
     })?;
     check_not_cancelled(cancel)?;
@@ -376,11 +405,13 @@ fn read_phases<R: Read + Seek>(
     let ironcalc::import::LoadedWorkbook {
         mut workbook,
         sheets_with_rules_cut,
+        unknown_column_style,
     } = tracing::info_span!("open_ironcalc_load").in_scope(|| {
         guarded(|| {
             ironcalc::import::load_from_xlsx_bytes_reporting(
                 &stub,
-                Some(strings),
+                Some(shared.strings),
+                None,
                 name,
                 locale,
                 timezone,
@@ -399,6 +430,11 @@ fn read_phases<R: Read + Seek>(
             "IronCalc read a different list of sheets".to_string(),
         ));
     }
+    if unknown_column_style {
+        return Err(ReadError::Unsupported(
+            "a column style past cellXfs".to_string(),
+        ));
+    }
     check_not_cancelled(cancel)?;
     let worksheet_paths: Vec<String> = package
         .worksheets
@@ -408,9 +444,16 @@ fn read_phases<R: Read + Seek>(
     let links::SheetLinksAndTables {
         links: sheet_links,
         tables: sheet_tables,
+        printer_settings,
+        owners: link_owners,
     } = tracing::info_span!("open_sheet_links").in_scope(|| {
         links::sheet_links_and_tables(&mut archive, meter, &budgets, &worksheet_paths)
     })?;
+    let only_worksheets = package.worksheets.len() == package.sheet_names.len();
+    let link_owners = match only_worksheets {
+        true => link_owners,
+        false => LinkOwners::OthersToo,
+    };
     let notes = tracing::info_span!("open_sheet_notes").in_scope(|| {
         notes::sheet_notes(
             &mut archive,
@@ -442,7 +485,9 @@ fn read_phases<R: Read + Seek>(
         part_names,
         names_place: package.names_place,
         sheet_links,
+        link_owners,
         shared_formulas: Vec::new(),
+        text_runs: std::collections::BTreeMap::new(),
         refused_values: cells.iter().map(|cells| cells.refused_value).collect(),
     };
     let names = Names {
@@ -456,14 +501,27 @@ fn read_phases<R: Read + Seek>(
         .zip(&cells)
         .map(|(part, cells)| (part.name.as_str(), cells.jobs.as_slice()))
         .collect();
-    let converted = tracing::info_span!("open_convert_formulas")
+    let mut converted = tracing::info_span!("open_convert_formulas")
         .in_scope(|| formulas::convert(&jobs, &names, cancel))?;
     drop(jobs);
+    if let Some(had) = shared_texts::split_unparsed(&mut cells, &converted, &budgets)? {
+        let added: Vec<(&str, &[crate::sheet_data::FormulaJob])> = package
+            .worksheets
+            .iter()
+            .zip(&cells)
+            .zip(had)
+            .map(|((part, cells), had)| (part.name.as_str(), &cells.jobs[had..]))
+            .collect();
+        converted.append(formulas::convert(&added, &names, cancel)?)?;
+    }
     check_not_cancelled(cancel)?;
     tracing::info_span!("open_fill")
         .in_scope(|| {
             guarded(|| {
-                layout.shared_formulas = assemble::fill(&mut workbook, cells, converted)?;
+                let filled = assemble::fill(&mut workbook, cells, converted, &shared.runs)?;
+                layout.shared_formulas = filled.shared_formulas;
+                layout.text_runs = shared.runs;
+                layout.text_runs.extend(filled.text_runs);
                 Ok(workbook)
             })
         })
@@ -473,6 +531,7 @@ fn read_phases<R: Read + Seek>(
             sheet_tables,
             layout,
             notes,
+            printer_settings,
             sheets_with_rules_cut,
         })
 }
@@ -655,7 +714,7 @@ fn scan_archive<R: Read + Seek>(
         } else {
             PartUse::of(&entry_name, &part_loads)
         };
-        let (_, part, usage) = read_part_if_checked(
+        let (_, mut part, usage) = read_part_if_checked(
             archive,
             index,
             meter,
@@ -668,6 +727,11 @@ fn scan_archive<R: Read + Seek>(
         )?;
         if let Some(loads) = loads {
             budgets.check_importer_usage(usage.repeated(loads))?;
+        }
+        // What a save drops from a sheet can be a mere attribute, which no element name tells.
+        // Without a package that names its sheets the importer fails, so nothing is saved.
+        if part.is_empty() && count_cells && package_sheets.is_some() {
+            part = read_sheet_to_inspect(archive, index, meter, budgets)?;
         }
         inspect(&entry_name, &part)?;
     }
@@ -693,6 +757,37 @@ pub fn sheet_configs_from_bytes(bytes: &[u8]) -> Result<Vec<String>, ReadError> 
     let archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes)))
         .map_err(|e| ReadError::Unreadable(e.to_string()))?;
     sheet_configs_from(archive, &meter)
+}
+
+// None when the package's sheet list does not match `sheet_names`, as when IronCalc
+// loaded a different set of sheets than `read_package` sees.
+pub fn sheet_notes_from_bytes(
+    bytes: &[u8],
+    sheet_names: &[&str],
+) -> Result<Option<Vec<SheetNotes>>, ReadError> {
+    let meter = CompressedMeter::new();
+    let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes)))
+        .map_err(|e| ReadError::Unreadable(e.to_string()))?;
+    limits::check_archive(&mut archive)?;
+    let budgets = Budgets::production();
+    let package = read_package(&mut archive, &meter, &budgets)?;
+    let same_sheets = package.worksheets.len() == sheet_names.len()
+        && package
+            .worksheets
+            .iter()
+            .zip(sheet_names)
+            .all(|(part, name)| part.name == *name);
+    if !same_sheets {
+        return Ok(None);
+    }
+    let worksheet_paths: Vec<String> = package
+        .worksheets
+        .iter()
+        .map(|part| part.path.clone())
+        .collect();
+    let links =
+        links::sheet_links_and_tables(&mut archive, &meter, &budgets, &worksheet_paths)?.links;
+    notes::sheet_notes(&mut archive, &meter, &budgets, &worksheet_paths, &links).map(Some)
 }
 
 fn sheet_configs_from<R: Read + Seek>(

@@ -26,7 +26,9 @@ As in the mockup, inside the normal workbook area (sidebar and status bar unchan
    notes kept before): "Zenkai 0.1.3 is available. You have 0.1.0.",
    a "View on GitHub" link button (the Releases page, through the same prompt as any link) and the primary "Update now" button (the existing `UpdateNow` action; in this
    branch it opens Releases, the install comes in a later branch). Both are Tab stops.
-2. A 640 px column, centred, scrolling inside the tab. A "What's new" title, then one section
+2. A centred column, scrolling inside the tab: as wide as the tab up to 860 px, the reading
+   width of a Markdown preview, times the interface size and the zoom, as the text is (it was
+   640 px until 0.1.5, #1113). A "What's new" title, then one section
    per version, newest first, up to 20. Each section is:
    - a heading the tab draws itself: the version at 15 px semibold and the date beside it,
      lighter and in the muted colour;
@@ -102,13 +104,14 @@ Each state says what is going on in words, never by colour alone.
 
 | State | Shows |
 |---|---|
-| Notes available | Banner (if an update is available) and the notes. |
+| Notes available | Banner (if an update is available) and the notes, newest first: any newer versions first, then the installed version and earlier ones. |
+| Up to date, notes cached | A line "Zenkai is up to date." above the notes of the installed version and earlier ones. |
 | Checking | A line "Checking for updates..." above the notes or the empty message. |
 | Offline or failed check, notes cached | The cached notes with a warning line led by a warning mark: "Could not check for updates. Showing the notes saved from the last check." |
-| Up to date, nothing newer | Centred: "Zenkai is up to date." and a "Check for Updates" button (`CheckForUpdates`). |
+| Up to date, nothing cached | Centred: "Zenkai is up to date." and a "Check for Updates" button (`CheckForUpdates`). |
 | Never checked, or failed with nothing cached | Centred: "No release notes yet. Zenkai fetches them when it checks for updates, which needs a connection." and the same button. |
 | A version whose note is too large (over 64 KiB), empty, or too deeply nested | Its heading stays, followed by "The notes for this version are not shown here." and its link row, which always has the release page. The update stays available. |
-| More than 20 versions behind (the list was cut, not merely full) | After the last note: "Older versions are on the Releases page on GitHub." with an "All releases on GitHub" link button. |
+| More than 20 releases (the list was cut, not merely full) | After the last note: "Older versions are on the Releases page on GitHub." with an "All releases on GitHub" link button. |
 | Cache file corrupt or over 4 MiB | Ignored, as if there were no cache; the next check writes a new one. |
 
 The tab does not make its own request: it shows what the update check already fetched and
@@ -134,8 +137,9 @@ keys work inside the tab.
   versions and the oldest are left out if escaping would take it past 4 MiB; a file over 4 MiB,
   with more than 20 versions, a body over 64 KiB, versions out of order or a malformed
   version or date is refused whole.
-- Versions are kept only above the installed one when fetched, and cut again when read, since
-  the installed version changes after an update.
+- Up to 20 stable releases are kept newest first when fetched and when read, including the
+  installed version and earlier ones, so the notes of a version just installed stay readable
+  offline after an update.
 - A link with an explicit port, including `:443`, is refused as written, even though the URL
   parser would drop a default port. The nesting limit is on the parsed tree: 32 for notes, 64 in the Markdown pane.
 - New direct dependencies: `url` for the link check and `markdown` (the parser GPUI already

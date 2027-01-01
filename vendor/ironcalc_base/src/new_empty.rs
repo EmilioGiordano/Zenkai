@@ -25,23 +25,26 @@ use crate::{
     locale::{get_default_locale, get_locale},
     model::{get_milliseconds_since_epoch, Model, ParsedDefinedName},
     types::{
-        CalculationSettings, DateSystem, DefinedName, Metadata, SheetState, Workbook,
-        WorkbookSettings, WorkbookView, Worksheet, WorksheetView,
+        CalculationSettings, CompatibilityVersion, DateSystem, DefinedName, Metadata, SheetState,
+        Workbook, WorkbookSettings, WorkbookView, Worksheet, WorksheetView,
     },
     utils::ParsedReference,
 };
 
+use crate::array_room::MAX_ARRAY_BYTES;
+use crate::cf_room::{CfRoom, CfSink};
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::Recalculation;
 use crate::lambda_use::{Lambda, LambdaUse};
-use crate::line_edit::{reads_lost_cells, with_sheet_renamed, LostName};
+use crate::line_edit::{reads_lost_cells, with_sheet_renamed_among, LostName};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::name_formulas::refuse_endless_names;
 use crate::name_use::NameUse;
 use crate::open_budget::ResultText;
+use crate::ordered_ranges::OrderedRanges;
 use crate::range_totals::RangeTotals;
-use crate::sheet_references::SheetLosses;
+use crate::sheet_references::{rename_sheet_at_ends, SheetLosses};
 use crate::spill_reads::SpillReads;
 use crate::tz::Tz;
 
@@ -251,7 +254,8 @@ impl<'a> Model<'a> {
                 match self.parse_internal_formula(formula_body, &dummy_ref) {
                     Node::LambdaDefKind { parameters, body } => {
                         ParsedDefinedName::LambdaDefinition(Arc::new(Lambda::new(
-                            parameters, *body,
+                            parameters,
+                            body.into_node(),
                         )))
                     }
                     Node::WrongReferenceKind { .. }
@@ -575,6 +579,7 @@ impl<'a> Model<'a> {
                 name: defined_name.name.clone(),
                 formula,
                 sheet_id: Some(new_sheet_id),
+                attributes: defined_name.attributes.clone(),
             });
         }
         self.workbook.defined_names.extend(new_defined_names);
@@ -628,6 +633,7 @@ impl<'a> Model<'a> {
 
         let formulas = self.rename_sheet_in_formulas(sheet_index, new_name);
 
+        let sheets = self.workbook.get_worksheet_names();
         // We reparse all the defined names formulas
         let mut defined_names = Vec::new();
         let mut names = Vec::new();
@@ -639,10 +645,11 @@ impl<'a> Model<'a> {
         };
         for (place, defined_name) in (0u32..).zip(&self.workbook.defined_names) {
             let mut t = self.parser.parse(&defined_name.formula, cell_reference);
+            rename_sheet_at_ends(&mut t, &old_name, new_name);
             rename_sheet_in_node(&mut t, sheet_index, new_name);
             let formula = match t {
                 Node::ParseErrorKind { .. } => {
-                    with_sheet_renamed(&defined_name.formula, &old_name, new_name)
+                    with_sheet_renamed_among(&defined_name.formula, &old_name, new_name, &sheets)
                         .unwrap_or_else(|| defined_name.formula.clone())
                 }
                 _ => to_localized_string(&t, cell_reference, self.locale, self.language),
@@ -654,6 +661,7 @@ impl<'a> Model<'a> {
                 name: defined_name.name.clone(),
                 formula,
                 sheet_id: defined_name.sheet_id,
+                attributes: defined_name.attributes.clone(),
             });
         }
         self.workbook.defined_names = defined_names;
@@ -684,27 +692,14 @@ impl<'a> Model<'a> {
     /// Sheet order is only a position in the worksheet vector; formulas key off
     /// the sheet name (and defined names off the sheet id), so cross-sheet
     /// references stay valid across a move — `reset_parsed_structures` re-resolves
-    /// every reference by name against the reordered vector.
+    /// every reference by name against the reordered vector. Only those over several
+    /// sheets read the order, and change when an end of theirs goes past the other.
     ///
     /// Fails if either index is out of range. Moving a sheet to its current
     /// position is a no-op.
     pub fn move_sheet(&mut self, sheet_index: u32, new_index: u32) -> Result<(), String> {
-        let sheet_count = self.workbook.worksheets.len() as u32;
-        if sheet_index >= sheet_count {
-            return Err("Sheet index too large".to_string());
-        }
-        if new_index >= sheet_count {
-            return Err("Target sheet index too large".to_string());
-        }
-        if sheet_index == new_index {
-            return Ok(());
-        }
-        let worksheet = self.workbook.worksheets.remove(sheet_index as usize);
-        self.workbook
-            .worksheets
-            .insert(new_index as usize, worksheet);
-        self.reset_parsed_structures();
-        Ok(())
+        self.move_sheet_and_references(sheet_index, new_index)
+            .map(|_| ())
     }
 
     /// Deletes a sheet by name. Fails if:
@@ -796,6 +791,7 @@ impl<'a> Model<'a> {
                 locale: locale_id.to_string(),
                 date_system: DateSystem::Date1900,
                 calculation: CalculationSettings::default(),
+                compatibility_version: CompatibilityVersion::default(),
             },
             metadata: Metadata {
                 application: APPLICATION.to_string(),
@@ -834,6 +830,9 @@ impl<'a> Model<'a> {
             lambdas: HashMap::new(),
             last_lambda_id: 0,
             lambda_use: LambdaUse::default(),
+            max_array_bytes: MAX_ARRAY_BYTES,
+            live_bytes: 0,
+            is_array_refused: false,
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),
@@ -841,7 +840,8 @@ impl<'a> Model<'a> {
             name_use: NameUse::default(),
             name_order: Vec::new(),
             cf_runs: Vec::new(),
-            cf_sink: Vec::new(),
+            cf_sink: CfSink::default(),
+            cf_room: CfRoom::default(),
             dependencies: None,
             circular_hits: 0,
             circular_cells: HashSet::new(),
@@ -852,6 +852,7 @@ impl<'a> Model<'a> {
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),
             range_totals: RangeTotals::new(),
+            ordered_ranges: OrderedRanges::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
             formula_evaluations: 0,
@@ -860,6 +861,8 @@ impl<'a> Model<'a> {
             open_allowance: None,
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
+            unparsed_formulas: 0,
+            data_tables: 0,
             keeps_file_values: false,
             table_moves: None,
         };

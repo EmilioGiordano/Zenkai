@@ -8,16 +8,16 @@ use crate::{
     cell::CellValue,
     cf_runs::cell_with_value,
     cf_types::{
-        CfCellResult, CfDataBar, CfIcon, CfRating, CfRule, CfRuleInput, Cfvo, ColorScaleThreshold,
-        ConditionalFormatting, ConditionalFormattingView, ExtendedStyle, Icon, IconThreshold,
-        PeriodType, TextOperator, ValueOperator,
+        CfCellResult, CfDataBar, CfIcon, CfRating, CfRule, CfRuleInput, Cfvo, CfvoFormulaType,
+        ColorScaleThreshold, ConditionalFormatting, ConditionalFormattingView, ExtendedStyle, Icon,
+        IconThreshold, PeriodType, TextOperator, ValueOperator,
     },
     expressions::{
         parser::{stringify::to_english_string, Node},
         types::{CellReferenceIndex, CellReferenceRC},
     },
     functions::util::compare_values,
-    types::{Color, DateSystem, Dxf},
+    types::{Color, DateSystem, Dxf, Style},
     Model,
 };
 
@@ -101,6 +101,30 @@ fn parse_hex_color(s: &str) -> (u8, u8, u8) {
     }
 }
 
+fn least(values: &[f64]) -> f64 {
+    values.iter().copied().fold(f64::INFINITY, f64::min)
+}
+
+fn greatest(values: &[f64]) -> f64 {
+    values.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+}
+
+fn at_percent(percent: f64, values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let (min, max) = (least(values), greatest(values));
+    Some(min + (max - min) * percent / 100.0)
+}
+
+fn at_percentile(percentile: f64, values: &[f64]) -> Option<f64> {
+    let last = values.len().checked_sub(1)?;
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let index = ((percentile / 100.0) * last as f64).floor() as usize;
+    sorted.get(index.min(last)).copied()
+}
+
 /// Returns the 0-indexed icon position for `v` given the ordered thresholds.
 /// The icon with index `i` applies when `v >= thresholds[i]`.
 fn compute_icon_index(v: f64, thresholds: &[(f64, bool)]) -> u32 {
@@ -128,7 +152,7 @@ fn parse_cf_date_bound(value: &str, date_system: DateSystem) -> Option<f64> {
 
 // The top-left cell of the box around `areas`, which the formulas of a rule are relative
 // to, as `parse_cf_rule_formula` reads them.
-fn top_left(areas: &[(i32, i32, i32, i32)]) -> Option<(i32, i32)> {
+pub(crate) fn top_left(areas: &[(i32, i32, i32, i32)]) -> Option<(i32, i32)> {
     areas
         .iter()
         .map(|&(row, column, _, _)| (row, column))
@@ -400,8 +424,19 @@ impl<'a> Model<'a> {
         }
     }
 
-    fn record_cf_result(&mut self, row: i32, col: i32, result: CfCellResult, stop_if_true: bool) {
-        self.cf_sink.push((row, col, result, stop_if_true));
+    // Whether the rule still fits in the memory for the results. Once one does not, the rule is
+    // left out whole, so evaluating the rest of its cells would be for nothing.
+    #[must_use]
+    fn record_cf_result(
+        &mut self,
+        row: i32,
+        col: i32,
+        result: CfCellResult,
+        stop_if_true: bool,
+    ) -> bool {
+        #[cfg(test)]
+        crate::cf_room::offered::count();
+        self.cf_sink.add((row, col), (result, stop_if_true))
     }
 
     /// Collects all numeric values from the given set of ranges on `sheet`.
@@ -420,32 +455,25 @@ impl<'a> Model<'a> {
         values
     }
 
-    /// Resolves a Cfvo threshold to a concrete f64 value.
-    fn resolve_cfvo(&mut self, cfvo: &Cfvo, values: &[f64], sheet: u32) -> f64 {
-        match cfvo {
-            Cfvo::Min => values.iter().cloned().fold(f64::INFINITY, f64::min),
-            Cfvo::Max => values.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
-            Cfvo::Number(n) => *n,
-            Cfvo::Percent(p) => {
-                if values.is_empty() {
-                    return 0.0;
+    /// The number a threshold stands for among `values`. A rule with one that has none paints
+    /// nothing, as in Excel.
+    fn resolve_cfvo(&mut self, cfvo: &Cfvo, values: &[f64], sheet: u32) -> Option<f64> {
+        let number = match cfvo {
+            Cfvo::Min => least(values),
+            Cfvo::Max => greatest(values),
+            Cfvo::Number(number) => *number,
+            Cfvo::Percent(percent) => at_percent(*percent, values)?,
+            Cfvo::Percentile(percentile) => at_percentile(*percentile, values)?,
+            Cfvo::Formula(of, formula) => {
+                let result = self.evaluate_formula(formula, sheet)?;
+                match of {
+                    CfvoFormulaType::Formula | CfvoFormulaType::Number => result,
+                    CfvoFormulaType::Percent => at_percent(result, values)?,
+                    CfvoFormulaType::Percentile => at_percentile(result, values)?,
                 }
-                let min = values.iter().cloned().fold(f64::INFINITY, f64::min);
-                let max = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-                let p = *p;
-                min + (max - min) * p / 100.0
             }
-            Cfvo::Percentile(p) => {
-                if values.is_empty() {
-                    return 0.0;
-                }
-                let mut sorted = values.to_vec();
-                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                let idx = ((p / 100.0) * (sorted.len() - 1) as f64).floor() as usize;
-                sorted[idx.min(sorted.len() - 1)]
-            }
-            Cfvo::Formula(f) => self.evaluate_formula(f, sheet).unwrap_or(0.0),
-        }
+        };
+        number.is_finite().then_some(number)
     }
 
     fn apply_cf_color_scale(
@@ -467,7 +495,10 @@ impl<'a> Model<'a> {
             .collect();
         let mut stops: Vec<f64> = Vec::with_capacity(thresholds.len());
         for t in thresholds {
-            stops.push(self.resolve_cfvo(&t.cfvo, &values, sheet));
+            let Some(stop) = self.resolve_cfvo(&t.cfvo, &values, sheet) else {
+                return;
+            };
+            stops.push(stop);
         }
         // Excel sorts only the threshold values, keeping colors at their original
         // positional indices. A formula cfvo that resolves out-of-order (e.g. $G$13=0
@@ -481,12 +512,14 @@ impl<'a> Model<'a> {
                     if let Ok(CellValue::Number(v)) = self.get_cell_value_by_index(sheet, row, col)
                     {
                         let color = interpolate_color(v, &stops, &colors);
-                        self.record_cf_result(
+                        if !self.record_cf_result(
                             row,
                             col,
                             CfCellResult::ColorScale(Color::Rgb(color)),
                             false,
-                        );
+                        ) {
+                            return;
+                        }
                     }
                 }
             }
@@ -511,11 +544,14 @@ impl<'a> Model<'a> {
         }
         let min_val = match min {
             Some(cfvo) => self.resolve_cfvo(cfvo, &values, sheet),
-            None => values.iter().cloned().fold(0.0_f64, f64::min),
+            None => Some(values.iter().cloned().fold(0.0_f64, f64::min)),
         };
         let max_val = match max {
             Some(cfvo) => self.resolve_cfvo(cfvo, &values, sheet),
-            None => values.iter().cloned().fold(0.0_f64, f64::max),
+            None => Some(values.iter().cloned().fold(0.0_f64, f64::max)),
+        };
+        let (Some(min_val), Some(max_val)) = (min_val, max_val) else {
+            return;
         };
         let span = max_val - min_val;
         if span.abs() < f64::EPSILON {
@@ -529,7 +565,7 @@ impl<'a> Model<'a> {
                     if let Ok(CellValue::Number(v)) = self.get_cell_value_by_index(sheet, row, col)
                     {
                         let proportion = ((v - min_val) / span).clamp(0.0, 1.0);
-                        self.record_cf_result(
+                        if !self.record_cf_result(
                             row,
                             col,
                             CfCellResult::DataBar {
@@ -541,7 +577,9 @@ impl<'a> Model<'a> {
                                 show_value,
                             },
                             false,
-                        );
+                        ) {
+                            return;
+                        }
                     }
                 }
             }
@@ -559,10 +597,13 @@ impl<'a> Model<'a> {
             return;
         }
         let values = self.collect_numeric_values(sheet, ranges);
-        let stops: Vec<(f64, bool)> = thresholds
+        let stops: Option<Vec<(f64, bool)>> = thresholds
             .iter()
-            .map(|t| (self.resolve_cfvo(&t.cfvo, &values, sheet), t.is_strict))
+            .map(|t| Some((self.resolve_cfvo(&t.cfvo, &values, sheet)?, t.is_strict)))
             .collect();
+        let Some(stops) = stops else {
+            return;
+        };
         let n = thresholds.len();
 
         for &(r1, c1, r2, c2) in ranges {
@@ -571,7 +612,7 @@ impl<'a> Model<'a> {
                     if let Ok(CellValue::Number(v)) = self.get_cell_value_by_index(sheet, row, col)
                     {
                         let idx = (compute_icon_index(v, &stops) as usize).min(n - 1);
-                        self.record_cf_result(
+                        if !self.record_cf_result(
                             row,
                             col,
                             CfCellResult::Icon {
@@ -580,7 +621,9 @@ impl<'a> Model<'a> {
                                 show_value,
                             },
                             false,
-                        );
+                        ) {
+                            return;
+                        }
                     }
                 }
             }
@@ -609,10 +652,13 @@ impl<'a> Model<'a> {
 
         let values = self.collect_numeric_values(sheet, ranges);
         // Pre-resolve all Cfvo entries before iterating cells.
-        let resolved: Vec<(f64, bool)> = thresholds
+        let resolved: Option<Vec<(f64, bool)>> = thresholds
             .iter()
-            .map(|(cfvo, is_strict)| (self.resolve_cfvo(cfvo, &values, sheet), *is_strict))
+            .map(|(cfvo, is_strict)| Some((self.resolve_cfvo(cfvo, &values, sheet)?, *is_strict)))
             .collect();
+        let Some(resolved) = resolved else {
+            return;
+        };
 
         for &(r1, c1, r2, c2) in ranges {
             for row in r1..=r2 {
@@ -633,7 +679,7 @@ impl<'a> Model<'a> {
                         if reversed {
                             count = max + 1 - count.clamp(1, max);
                         }
-                        self.record_cf_result(
+                        if !self.record_cf_result(
                             row,
                             col,
                             CfCellResult::Rating {
@@ -644,7 +690,9 @@ impl<'a> Model<'a> {
                                 show_value,
                             },
                             false,
-                        );
+                        ) {
+                            return;
+                        }
                     }
                 }
             }
@@ -682,8 +730,15 @@ impl<'a> Model<'a> {
                         }
                         None => continue,
                     };
-                    if cell_is_matches(operator, &value, &bounds) {
-                        self.record_cf_result(row, column, CfCellResult::Dxf(dxf_id), stop_if_true);
+                    if cell_is_matches(operator, &value, &bounds)
+                        && !self.record_cf_result(
+                            row,
+                            column,
+                            CfCellResult::Dxf(dxf_id),
+                            stop_if_true,
+                        )
+                    {
+                        return;
                     }
                 }
             }
@@ -766,13 +821,15 @@ impl<'a> Model<'a> {
                 for col in c1..=c2 {
                     if let Ok(CellValue::Number(v)) = self.get_cell_value_by_index(sheet, row, col)
                     {
-                        if (above && v > avg) || (!above && v < avg) {
-                            self.record_cf_result(
+                        if ((above && v > avg) || (!above && v < avg))
+                            && !self.record_cf_result(
                                 row,
                                 col,
                                 CfCellResult::Dxf(dxf_id),
                                 stop_if_true,
-                            );
+                            )
+                        {
+                            return;
                         }
                     }
                 }
@@ -820,13 +877,15 @@ impl<'a> Model<'a> {
                         } else {
                             v >= threshold
                         };
-                        if matches {
-                            self.record_cf_result(
+                        if matches
+                            && !self.record_cf_result(
                                 row,
                                 col,
                                 CfCellResult::Dxf(dxf_id),
                                 stop_if_true,
-                            );
+                            )
+                        {
+                            return;
                         }
                     }
                 }
@@ -859,8 +918,15 @@ impl<'a> Model<'a> {
                         }
                         None => continue,
                     };
-                    if text_rule_matches(operator, &cell_value, &search) {
-                        self.record_cf_result(row, column, CfCellResult::Dxf(dxf_id), stop_if_true);
+                    if text_rule_matches(operator, &cell_value, &search)
+                        && !self.record_cf_result(
+                            row,
+                            column,
+                            CfCellResult::Dxf(dxf_id),
+                            stop_if_true,
+                        )
+                    {
+                        return;
                     }
                 }
             }
@@ -897,7 +963,9 @@ impl<'a> Model<'a> {
                         };
                         if matches {
                             let result = CfCellResult::Dxf(dxf_id);
-                            model.record_cf_result(row, column, result, stop_if_true);
+                            if !model.record_cf_result(row, column, result, stop_if_true) {
+                                return;
+                            }
                         }
                     }
                 }
@@ -929,13 +997,15 @@ impl<'a> Model<'a> {
                 for col in c1..=c2 {
                     if let Ok(v) = self.get_cell_value_by_index(sheet, row, col) {
                         if let Some(k) = cell_value_key(&v) {
-                            if counts.get(&k).copied().unwrap_or(0) == 1 {
-                                self.record_cf_result(
+                            if counts.get(&k).copied().unwrap_or(0) == 1
+                                && !self.record_cf_result(
                                     row,
                                     col,
                                     CfCellResult::Dxf(dxf_id),
                                     stop_if_true,
-                                );
+                                )
+                            {
+                                return;
                             }
                         }
                     }
@@ -1079,13 +1149,15 @@ impl<'a> Model<'a> {
                     {
                         let day = date_system.to_1900(v.floor() as i64) as f64;
                         let inside = day >= range.0 && day <= range.1;
-                        if inside != negate {
-                            self.record_cf_result(
+                        if inside != negate
+                            && !self.record_cf_result(
                                 row,
                                 col,
                                 CfCellResult::Dxf(dxf_id),
                                 stop_if_true,
-                            );
+                            )
+                        {
+                            return;
                         }
                     }
                 }
@@ -1118,13 +1190,15 @@ impl<'a> Model<'a> {
                 for col in c1..=c2 {
                     if let Ok(v) = self.get_cell_value_by_index(sheet, row, col) {
                         if let Some(k) = cell_value_key(&v) {
-                            if counts.get(&k).copied().unwrap_or(0) > 1 {
-                                self.record_cf_result(
+                            if counts.get(&k).copied().unwrap_or(0) > 1
+                                && !self.record_cf_result(
                                     row,
                                     col,
                                     CfCellResult::Dxf(dxf_id),
                                     stop_if_true,
-                                );
+                                )
+                            {
+                                return;
                             }
                         }
                     }
@@ -1148,8 +1222,10 @@ impl<'a> Model<'a> {
                         self.get_cell_value_by_index(sheet, row, col),
                         Ok(CellValue::None)
                     );
-                    if is_blank != invert {
-                        self.record_cf_result(row, col, CfCellResult::Dxf(dxf_id), stop_if_true);
+                    if is_blank != invert
+                        && !self.record_cf_result(row, col, CfCellResult::Dxf(dxf_id), stop_if_true)
+                    {
+                        return;
                     }
                 }
             }
@@ -1174,8 +1250,10 @@ impl<'a> Model<'a> {
                         .ok()
                         .and_then(|ws| ws.cell(row, col))
                         .is_some_and(|c| c.get_type() == CellType::ErrorValue);
-                    if is_error != invert {
-                        self.record_cf_result(row, col, CfCellResult::Dxf(dxf_id), stop_if_true);
+                    if is_error != invert
+                        && !self.record_cf_result(row, col, CfCellResult::Dxf(dxf_id), stop_if_true)
+                    {
+                        return;
                     }
                 }
             }
@@ -1199,20 +1277,15 @@ impl<'a> Model<'a> {
         column: i32,
     ) -> Result<ExtendedStyle, String> {
         let base = self.get_style_for_cell(sheet, row, column)?;
-        let extended = self.cf_results(sheet, row, column);
-        if extended.is_empty() {
-            return Ok(ExtendedStyle {
-                style: base,
-                icon: None,
-                data_bar: None,
-                rating: None,
-            });
-        }
+        Ok(self.extended_style(base, &self.cf_results(sheet, row, column)))
+    }
+
+    pub(crate) fn extended_style(&self, base: Style, extended: &[&CfCellResult]) -> ExtendedStyle {
         let mut style = base;
         let mut icon = None;
         let mut data_bar = None;
         let mut rating = None;
-        // `extended` contains the cached conditional-formatting results for this cell in the
+        // `extended` contains the cached conditional-formatting results for the cell in the
         // order produced by the evaluator. Dxf results accumulate as we iterate; for exclusive
         // types (ColorScale, DataBar, Icon, Rating), the last assignment in this evaluated
         // result order wins.
@@ -1271,12 +1344,12 @@ impl<'a> Model<'a> {
                 }
             }
         }
-        Ok(ExtendedStyle {
+        ExtendedStyle {
             style,
             icon,
             data_bar,
             rating,
-        })
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1529,7 +1602,7 @@ impl<'a> Model<'a> {
     }
 
     fn cfvo_to_internal(&mut self, cfvo: &mut Cfvo, ctx: &CellReferenceRC) -> Result<(), String> {
-        if let Cfvo::Formula(f) = cfvo {
+        if let Some(f) = cfvo.formula_mut() {
             *f = self.user_formula_to_internal(f, ctx)?;
         }
         Ok(())
@@ -1579,7 +1652,7 @@ impl<'a> Model<'a> {
     }
 
     fn cfvo_to_display(&self, cfvo: &mut Cfvo, ctx: &CellReferenceRC) {
-        if let Cfvo::Formula(f) = cfvo {
+        if let Some(f) = cfvo.formula_mut() {
             *f = self.internal_formula_to_display(f, ctx);
         }
     }

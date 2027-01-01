@@ -1,64 +1,111 @@
 use std::{
-    collections::{hash_map::RandomState, HashMap},
+    collections::{hash_map::RandomState, HashMap, HashSet},
     hash::BuildHasher,
     io::Read,
 };
 
+pub(crate) use ironcalc_base::expressions::utils::decode_xlsx_escapes;
 use roxmltree::Node;
 
 use crate::error::XlsxError;
 
+/// A text that a cell holds itself
+pub(crate) struct InlineText {
+    pub(crate) text: String,
+    /// The XML it is written with, when it has fonts of its own
+    pub(crate) fonts: Option<String>,
+}
+
 /// The shared strings while the sheets are read. A text that a cell holds itself becomes one.
 pub(crate) struct SharedStrings {
     strings: Vec<String>,
-    // The first string of each text, by the hash of the text. Most files have no such cell,
+    // The last string of each text, by the hash of the text. Most files have no such cell,
     // so it is built for the first one.
-    first: Option<HashMap<u64, Vec<usize>>>,
+    last: Option<HashMap<u64, Vec<usize>>>,
     hasher: RandomState,
+    // The string of each text with fonts of its own, by the XML it is written with.
+    with_fonts: HashMap<String, usize>,
+    // Those texts, in order.
+    twins: Vec<String>,
 }
 
 impl SharedStrings {
     pub(crate) fn new(strings: Vec<String>) -> SharedStrings {
         SharedStrings {
             strings,
-            first: None,
+            last: None,
             hasher: RandomState::new(),
+            with_fonts: HashMap::new(),
+            twins: Vec::new(),
         }
     }
 
-    /// The index of the first string equal to `text`, which is added when there is none
-    pub(crate) fn index_of(&mut self, text: &str) -> usize {
-        let strings = &self.strings;
-        let hasher = &self.hasher;
-        let find = |indexes: &[usize], text: &str| {
-            indexes
-                .iter()
-                .copied()
-                .find(|index| strings.get(*index).is_some_and(|string| string == text))
+    /// The index of a string for the text. One with fonts of its own shares it only with those
+    /// written alike, so that a caller that keeps the fonts does not give them to another text.
+    pub(crate) fn index_of_inline(&mut self, inline: &InlineText) -> usize {
+        let Some(fonts) = &inline.fonts else {
+            return self.index_of(&inline.text);
         };
-        let first = self.first.get_or_insert_with(|| {
-            let mut first: HashMap<u64, Vec<usize>> = HashMap::with_capacity(strings.len());
-            for (index, string) in strings.iter().enumerate() {
-                let indexes = first.entry(hasher.hash_one(string.as_str())).or_default();
-                if find(indexes, string).is_none() {
-                    indexes.push(index);
-                }
-            }
-            first
-        });
-        let indexes = first.entry(hasher.hash_one(text)).or_default();
-        if let Some(index) = find(indexes, text) {
-            return index;
+        if let Some(index) = self.with_fonts.get(fonts) {
+            return *index;
         }
-        let index = strings.len();
+        last_strings(&mut self.last, &self.strings, &self.hasher);
+        let index = self.strings.len();
+        self.strings.push(inline.text.clone());
+        self.with_fonts.insert(fonts.clone(), index);
+        self.twins.push(inline.text.clone());
+        index
+    }
+
+    /// The index of the last string equal to `text`, which is added when there is none
+    pub(crate) fn index_of(&mut self, text: &str) -> usize {
+        let last = last_strings(&mut self.last, &self.strings, &self.hasher);
+        let indexes = last.entry(self.hasher.hash_one(text)).or_default();
+        if let Some(place) = place_of(&self.strings, indexes, text) {
+            return indexes[place];
+        }
+        let index = self.strings.len();
         indexes.push(index);
         self.strings.push(text.to_string());
         index
     }
 
+    /// The last string equal to a text is the one a plain cell gets, here and in the model, so
+    /// a plain one follows those with fonts
     pub(crate) fn into_strings(self) -> Vec<String> {
-        self.strings
+        let mut strings = self.strings;
+        let mut twinned = HashSet::new();
+        for text in self.twins {
+            if twinned.insert(text.clone()) {
+                strings.push(text);
+            }
+        }
+        strings
     }
+}
+
+fn place_of(strings: &[String], indexes: &[usize], text: &str) -> Option<usize> {
+    indexes
+        .iter()
+        .position(|index| strings.get(*index).is_some_and(|string| string == text))
+}
+
+fn last_strings<'l>(
+    last: &'l mut Option<HashMap<u64, Vec<usize>>>,
+    strings: &[String],
+    hasher: &RandomState,
+) -> &'l mut HashMap<u64, Vec<usize>> {
+    last.get_or_insert_with(|| {
+        let mut last: HashMap<u64, Vec<usize>> = HashMap::with_capacity(strings.len());
+        for (index, string) in strings.iter().enumerate() {
+            let indexes = last.entry(hasher.hash_one(string.as_str())).or_default();
+            match place_of(strings, indexes, string) {
+                Some(place) => indexes[place] = index,
+                None => indexes.push(index),
+            }
+        }
+        last
+    })
 }
 
 /// Reads the list of shared strings in an Excel workbook
@@ -104,45 +151,6 @@ pub fn read_shared_strings_from_string(text: &str) -> Result<Vec<String>, XlsxEr
 /// the text itself, so Excel leaves it out of the cell's value.
 pub(crate) fn is_phonetic_run_text(node: Node) -> bool {
     node.ancestors().any(|n| n.has_tag_name("rPh"))
-}
-
-/// Decodes Excel's `_xXXXX_` escape sequences for characters that are invalid in XML 1.0.
-/// For example, `_x0001_` → U+0001 (SOH).
-pub(crate) fn decode_xlsx_escapes(s: &str) -> String {
-    if !s.contains("_x") {
-        return s.to_string();
-    }
-
-    let bytes = s.as_bytes();
-    let len = bytes.len();
-    let mut result = String::with_capacity(len);
-    let mut i = 0;
-
-    while i < len {
-        // Look for _xHHHH_ pattern (7 bytes: '_', 'x', 4 hex digits, '_')
-        if i + 6 < len && bytes[i] == b'_' && bytes[i + 1] == b'x' && bytes[i + 6] == b'_' {
-            let hex = &s[i + 2..i + 6];
-
-            if hex.chars().all(|c| c.is_ascii_hexdigit()) {
-                if let Ok(code) = u32::from_str_radix(hex, 16) {
-                    if let Some(c) = char::from_u32(code) {
-                        result.push(c);
-                        i += 7;
-                        continue;
-                    }
-                }
-            }
-        }
-
-        if let Some(c) = s[i..].chars().next() {
-            result.push(c);
-            i += c.len_utf8();
-        } else {
-            break;
-        }
-    }
-
-    result
 }
 
 #[cfg(test)]

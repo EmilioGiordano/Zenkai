@@ -3,7 +3,8 @@ use std::io::{Cursor, Read, Seek, Write};
 use std::num::NonZeroU64;
 
 use ironcalc::base::expressions::parser::DefinedNameS;
-use ironcalc::import::{PartEntries, relationship_part_name, relationships_part};
+use ironcalc::base::expressions::utils::decode_formula_escapes;
+use ironcalc::import::{PartEntries, RichErrors, relationship_part_name, relationships_part};
 
 use crate::ReadError;
 use crate::base::{NamesPlace, WORKBOOK_PART, WORKBOOK_RELS_PART, names_place};
@@ -62,6 +63,12 @@ pub enum TextUsers {
     OtherSheetsToo,
 }
 
+// A chart sheet, a macro sheet or a dialog sheet, which the model does not hold.
+pub struct OtherSheet {
+    pub sheet_id: u32,
+    pub part: String,
+}
+
 // What sheet parsing needs from workbook.xml, built the way IronCalc's importer builds it:
 // every <sheet> (chart sheets included) names a formula target, and defined names carry
 // their raw formulas, scoped by sheet position.
@@ -71,9 +78,12 @@ pub(crate) struct Package {
     pub(crate) defined_names: Vec<DefinedNameS>,
     pub(crate) names_place: NamesPlace,
     pub(crate) worksheets: Vec<WorksheetPart>,
+    pub(crate) other_sheets: Vec<OtherSheet>,
     pub(crate) shared_strings: Option<String>,
     pub(crate) text_users: TextUsers,
     pub(crate) importer_sheets: ImporterSheets,
+    // Only an open reads them, after the rest.
+    pub(crate) rich_errors: Option<RichErrors>,
 }
 
 impl Package {
@@ -100,6 +110,7 @@ impl Package {
             sheet: &self.worksheets[position].name,
             sheets: &self.sheet_names,
             defined_names: &self.defined_names,
+            rich_errors: self.rich_errors.as_ref(),
         }
     }
 }
@@ -203,12 +214,13 @@ pub(crate) fn read_package<R: Read + Seek>(
             name.to_string(),
             scope,
             // A comment inside the element splits its text in several nodes.
-            node.children()
-                .filter(|child| child.is_text())
-                .filter_map(|text| text.text())
-                .collect::<String>()
-                .trim_end()
-                .to_string(),
+            decode_formula_escapes(
+                node.children()
+                    .filter(|child| child.is_text())
+                    .filter_map(|text| text.text())
+                    .collect::<String>()
+                    .trim_end(),
+            ),
         ));
     }
 
@@ -241,6 +253,8 @@ pub(crate) fn read_package<R: Read + Seek>(
         entries.entry_name(archive, part).map_err(ReadError::from)
     };
     let mut worksheets: Vec<WorksheetPart> = Vec::new();
+    let mut other_sheets = Vec::new();
+    let mut other_parts = std::collections::HashSet::new();
     let mut importer_sheets = ImporterSheets {
         themes: theme_parts(targets.values()),
         ..ImporterSheets::default()
@@ -254,6 +268,14 @@ pub(crate) fn read_package<R: Read + Seek>(
         if !kind.ends_with("worksheet") {
             if !kind.ends_with("chartsheet") {
                 text_users = TextUsers::OtherSheetsToo;
+            }
+            match entry_of(part) {
+                Ok(part) if other_parts.insert(part.clone()) => other_sheets.push(OtherSheet {
+                    sheet_id: sheet.sheet_id,
+                    part,
+                }),
+                Ok(_) => {}
+                Err(error) => tracing::debug!(%error, "a sheet that is not read has no part"),
             }
             continue;
         }
@@ -269,6 +291,8 @@ pub(crate) fn read_package<R: Read + Seek>(
             path,
         });
     }
+    // A save writes the cells of a worksheet, which a copy with other marks must not take the place of.
+    other_sheets.retain(|sheet: &OtherSheet| !seen_paths.contains(&sheet.part));
     let shared_strings = targets
         .values()
         .find(|(kind, _)| kind.ends_with("/sharedStrings"))
@@ -280,9 +304,11 @@ pub(crate) fn read_package<R: Read + Seek>(
         defined_names,
         names_place,
         worksheets,
+        other_sheets,
         shared_strings,
         text_users,
         importer_sheets,
+        rich_errors: None,
     })
 }
 

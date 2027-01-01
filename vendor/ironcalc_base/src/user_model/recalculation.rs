@@ -2,7 +2,7 @@ use crate::{
     cell_areas::{CellArea, MAX_AREAS, MIN_AREA_CELLS},
     expressions::types::Area,
     line_edit::LineEdit,
-    types::Cell,
+    types::{Cell, Row},
     user_model::{
         history::Diff,
         remove_duplicates::{changed_cells, reordered_changed_cells},
@@ -16,7 +16,7 @@ const MAX_PENDING_CELLS: usize = 2_000_000;
 #[derive(Clone, Default)]
 pub(crate) struct Edits {
     pub(crate) cells: Vec<(u32, i32, i32)>,
-    // Filled with one formula, or emptied of it. At most `MAX_AREAS`.
+    // Filled with one formula or the ones of a block, or emptied of them. At most `MAX_AREAS`.
     pub(crate) areas: Vec<CellArea>,
     // Hiding or showing a row changes no cell, only what SUBTOTAL gives over its sheet, so
     // the sheet is kept instead of every cell of the row.
@@ -28,7 +28,7 @@ impl Edits {
         self.cells.is_empty() && self.areas.is_empty()
     }
 
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.cells.len() + self.areas.iter().map(CellArea::count).sum::<usize>()
     }
 }
@@ -205,6 +205,19 @@ impl PendingRecalculation {
                     width: *width,
                     height: *height,
                 }),
+                Diff::RepeatFormulas {
+                    sheet,
+                    column,
+                    row,
+                    height,
+                    ..
+                } => self.add_filled(&Area {
+                    sheet: *sheet,
+                    row: *row,
+                    column: *column,
+                    width: 1,
+                    height: *height,
+                }),
                 Diff::RangeClearContents {
                     sheet,
                     row,
@@ -219,6 +232,9 @@ impl PendingRecalculation {
                     old_value,
                     ..
                 } => self.add_cleared(*sheet, *row, *column, old_value),
+                Diff::RemoveCells {
+                    sheet, old_cells, ..
+                } => self.add_cells(old_cells.iter().map(|kept| (*sheet, kept.row, kept.column))),
                 Diff::RemoveDuplicateRows {
                     sheet,
                     removed_rows,
@@ -293,6 +309,7 @@ impl PendingRecalculation {
                 | Diff::DuplicateSheet { .. }
                 | Diff::DeleteSheet { .. }
                 | Diff::RenameSheet { .. }
+                | Diff::RenameTableColumns { .. }
                 | Diff::MoveSheet { .. }
                 | Diff::CreateDefinedName { .. }
                 | Diff::DeleteDefinedName { .. }
@@ -308,6 +325,48 @@ impl PendingRecalculation {
             }
         }
     }
+}
+
+// Excel hides a row of height 0, and its SUBTOTAL and AGGREGATE may then skip it. The evaluation
+// here does not.
+fn has_no_height(row: &Option<Row>) -> bool {
+    row.as_ref()
+        .is_some_and(|row| row.has_height && row.height == 0.0)
+}
+
+fn changes_a_height_of_zero(diff: &Diff) -> bool {
+    match diff {
+        Diff::SetRowHeight {
+            new_value,
+            old_value,
+            ..
+        } => (*new_value == 0.0) != has_no_height(old_value),
+        Diff::SetRowEntries { changes, .. } => changes
+            .iter()
+            .any(|change| has_no_height(&change.old) != has_no_height(&change.new)),
+        _ => false,
+    }
+}
+
+/// Whether a step may change what some cell holds or gives, here or in Excel. The edits of whole
+/// rows and columns are not told to [PendingRecalculation::add].
+pub(crate) fn changes_cells(diff_list: &[Diff]) -> bool {
+    let moves_lines = diff_list.iter().any(|diff| {
+        matches!(
+            diff,
+            Diff::InsertRows { .. }
+                | Diff::DeleteRows { .. }
+                | Diff::InsertColumns { .. }
+                | Diff::DeleteColumns { .. }
+                | Diff::MoveColumns { .. }
+                | Diff::MoveRows { .. }
+                | Diff::RestoreFormulas { .. }
+                | Diff::RestoreLineLosses { .. }
+        )
+    });
+    let mut pending = PendingRecalculation::nothing();
+    pending.add(diff_list);
+    moves_lines || !pending.changes_no_cell() || diff_list.iter().any(changes_a_height_of_zero)
 }
 
 #[cfg(test)]

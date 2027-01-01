@@ -2,7 +2,10 @@ use bitcode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fmt::Display};
 
-use crate::{cell_store::CellStore, cf_types::ConditionalFormatting, expressions::token::Error};
+use crate::{
+    cell_store::CellStore, cf_types::ConditionalFormatting, data_table::DataTable,
+    expressions::token::Error,
+};
 
 fn default_as_false() -> bool {
     false
@@ -112,6 +115,18 @@ pub enum DateSystem {
     Date1904,
 }
 
+/// The version of Excel's functions a workbook is calculated with (`xlwcv:version setVersion` in
+/// xlsx). It decides how LEN, MID, FIND, SEARCH and REPLACE count a character outside the Basic
+/// Multilingual Plane, such as an emoji.
+#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum CompatibilityVersion {
+    /// It counts as two. What a file that says nothing means.
+    #[default]
+    Version1,
+    /// It counts as one.
+    Version2,
+}
+
 /// When Excel calculates a workbook (`calcPr calcMode` in xlsx).
 #[derive(Encode, Decode, Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum CalculationMode {
@@ -184,6 +199,7 @@ pub struct WorkbookSettings {
     pub locale: String,
     pub date_system: DateSystem,
     pub calculation: CalculationSettings,
+    pub compatibility_version: CompatibilityVersion,
 }
 
 /// A Workbook View tracks of the selected sheet for each view
@@ -218,6 +234,9 @@ pub struct DefinedName {
     pub name: String,
     pub formula: String,
     pub sheet_id: Option<u32>,
+    /// What a file says of it besides its name and its sheet, such as `hidden` or `comment`:
+    /// each attribute with its value as the file has it, `_xHHHH_` sequences included.
+    pub attributes: Vec<(String, String)>,
 }
 
 /// * state:
@@ -598,13 +617,16 @@ pub enum SpillValue {
     Error(Error),
 }
 
-/// Whether an array formula is a CSE (Ctrl+Shift+Enter) formula or a dynamic formula.
-#[derive(Encode, Decode, Debug, Clone, PartialEq)]
+/// Whether an array formula is a CSE (Ctrl+Shift+Enter) formula, a dynamic formula or a what-if
+/// data table.
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ArrayKind {
     /// Ctrl+Shift+Enter array formula: fills a fixed declared range.
     Cse,
     /// Dynamic array formula: spills into adjacent cells automatically.
     Dynamic,
+    /// What-if data table: fills a fixed range with the values of the file, never evaluated.
+    DataTable(DataTable),
 }
 
 // A cell in a worksheet.
@@ -614,7 +636,7 @@ pub enum ArrayKind {
 // * `si`   — shared string index (SharedString cells only)
 // * `v`    — evaluated value (formula/spill cells)
 // * `r`    — spill range (width, height) for array/dynamic formula anchors
-// * `kind` — Cse or Dynamic for array formula anchors
+// * `kind` — Cse, Dynamic or DataTable for array formula anchors
 // * `a`    — anchor cell (row, column) for spill cells
 #[derive(Encode, Decode, Debug, Clone, PartialEq)]
 pub enum Cell {
@@ -635,7 +657,7 @@ pub enum Cell {
     SpillCell(Box<SpillCellValue>),
 }
 
-// `kind` distinguishes CSE from dynamic; `r` is the spill range (width, height).
+// `kind` distinguishes CSE, dynamic and data table; `r` is the spill range (width, height).
 // `v` is `Unevaluated` transiently during evaluation, then holds the anchor cell result.
 #[derive(Encode, Decode, Debug, Clone, PartialEq)]
 pub struct ArrayFormulaCell {
@@ -745,9 +767,29 @@ pub struct DxfFont {
 pub struct Dxf {
     pub font: Option<DxfFont>,
     pub fill: Option<Fill>,
-    pub border: Option<Border>,
+    pub border: Option<DxfBorder>,
     pub num_fmt: Option<NumFmt>,
     pub alignment: Option<Alignment>,
+}
+
+/// The border of a [Dxf]. A side that is `None` stays as it was.
+#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Clone, Default)]
+pub struct DxfBorder {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<DxfBorderSide>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right: Option<DxfBorderSide>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top: Option<DxfBorderSide>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<DxfBorderSide>,
+}
+
+#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Clone)]
+pub enum DxfBorderSide {
+    /// Written without a line: it takes away the one that was there.
+    Empty,
+    Line(BorderItem),
 }
 
 #[derive(Encode, Decode, Debug, PartialEq, Clone)]
@@ -898,6 +940,11 @@ pub struct Font {
     pub scheme: FontScheme,
 }
 
+impl Font {
+    /// Apart, to compare with it without making a font.
+    pub(crate) const DEFAULT_COLOR: Color = Color::None;
+}
+
 impl Default for Font {
     fn default() -> Self {
         Font {
@@ -906,7 +953,7 @@ impl Default for Font {
             b: false,
             i: false,
             sz: 12.0,
-            color: Color::None,
+            color: Font::DEFAULT_COLOR,
             name: "Inter".to_string(),
             family: 2,
             scheme: FontScheme::Minor,
@@ -1108,16 +1155,21 @@ impl Default for CellStyles {
 
 #[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Eq, PartialOrd, Clone)]
 #[serde(rename_all = "lowercase")]
+// From the lightest to the heaviest, which is the one a shared edge shows.
 pub enum BorderStyle {
+    Hair,
+    Dotted,
+    DashDotDot,
+    DashDot,
+    Dashed,
     Thin,
+    MediumDashDotDot,
+    SlantDashDot,
+    MediumDashDot,
+    MediumDashed,
     Medium,
     Thick,
     Double,
-    Dotted,
-    SlantDashDot,
-    MediumDashed,
-    MediumDashDotDot,
-    MediumDashDot,
 }
 
 impl Display for BorderStyle {
@@ -1125,13 +1177,17 @@ impl Display for BorderStyle {
         match self {
             BorderStyle::Thin => write!(formatter, "thin"),
             BorderStyle::Thick => write!(formatter, "thick"),
-            BorderStyle::SlantDashDot => write!(formatter, "slantdashdot"),
-            BorderStyle::MediumDashed => write!(formatter, "mediumdashed"),
-            BorderStyle::MediumDashDotDot => write!(formatter, "mediumdashdotdot"),
-            BorderStyle::MediumDashDot => write!(formatter, "mediumdashdot"),
+            BorderStyle::SlantDashDot => write!(formatter, "slantDashDot"),
+            BorderStyle::MediumDashed => write!(formatter, "mediumDashed"),
+            BorderStyle::MediumDashDotDot => write!(formatter, "mediumDashDotDot"),
+            BorderStyle::MediumDashDot => write!(formatter, "mediumDashDot"),
             BorderStyle::Medium => write!(formatter, "medium"),
             BorderStyle::Double => write!(formatter, "double"),
             BorderStyle::Dotted => write!(formatter, "dotted"),
+            BorderStyle::Hair => write!(formatter, "hair"),
+            BorderStyle::Dashed => write!(formatter, "dashed"),
+            BorderStyle::DashDot => write!(formatter, "dashDot"),
+            BorderStyle::DashDotDot => write!(formatter, "dashDotDot"),
         }
     }
 }

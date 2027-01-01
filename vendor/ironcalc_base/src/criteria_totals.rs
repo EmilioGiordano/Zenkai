@@ -238,7 +238,7 @@ impl Model<'_> {
         sums: Option<&AreaValues>,
         cell: CellReferenceIndex,
     ) -> Option<f64> {
-        if !self.criteria_ranges.is_keeping() {
+        if !self.criteria_ranges.is_reading() {
             return None;
         }
         let (key, mut total) = self.criteria_ranges.totals.remove_entry(key)?;
@@ -268,9 +268,10 @@ impl Model<'_> {
                     }
                 }
             }
+            let store = &self.criteria_ranges;
             // A read that was not kept leaves a slot a later delta would need.
-            if self.criteria_ranges.misses != misses
-                || !self.criteria_ranges.is_keeping()
+            if store.misses != misses
+                || !cases.iter().chain(sums).all(|values| store.holds(values))
                 || !total.sum.is_exact()
             {
                 self.criteria_ranges.refund(total.bytes());
@@ -294,10 +295,12 @@ impl Model<'_> {
     }
 
     // Keeps a total just read from every cell, when every value it read was kept: a later
-    // delta reads them as the old values.
+    // delta reads them as the old values. `cases` and `sums` are the areas `key` was made from.
     pub(crate) fn keep_total(
         &mut self,
         key: TotalKey,
+        cases: &[AreaValues],
+        sums: Option<&AreaValues>,
         sum: ExactSum,
         misses: u64,
         cell: CellReferenceIndex,
@@ -305,7 +308,7 @@ impl Model<'_> {
         let store = &mut self.criteria_ranges;
         if store.misses != misses
             || !sum.is_exact()
-            || !key.areas().all(|area| store.is_kept(&area))
+            || !cases.iter().chain(sums).all(|values| store.holds(values))
             || store.totals.contains_key(&key)
         {
             return;

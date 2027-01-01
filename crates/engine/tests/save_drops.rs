@@ -18,12 +18,16 @@ use zenkai_engine::{
 };
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 
+mod support;
+
 #[path = "save_drops/after_rules.rs"]
 mod after_rules;
 #[path = "save_drops/details.rs"]
 mod details;
 #[path = "save_drops/kinds.rs"]
 mod kinds;
+#[path = "save_drops/printer.rs"]
+mod printer;
 
 const HELD_PART: &str = "xl/worksheets/sheet1.xml";
 const HELD_RELS: &str = "xl/worksheets/_rels/sheet1.xml.rels";
@@ -327,7 +331,8 @@ fn assert_sound(saved: &Saved, original: &[u8]) {
 // Checks every save path against the file it wrote. An edit on the sheet holding the
 // content keeps it: the relationships part goes along unchanged, and `element`, the sheet
 // element holding the content or pointing at it, is written back. Of all this only the
-// validations are written by a save that writes every part.
+// validations, the tables and the notes, whose drawing counts as an image, are written by a
+// save that writes every part.
 fn kept_by_each_path(source: &Path, element: Option<&str>) {
     let original = std::fs::read(source).unwrap();
     let found = scan(&original);
@@ -360,9 +365,13 @@ fn kept_by_each_path(source: &Path, element: Option<&str>) {
     assert_sound(&same, &original);
 
     let full = saved_after(source, Edit::OtherKind);
-    let (written, lost): (Vec<Unsupported>, Vec<Unsupported>) = found
-        .into_iter()
-        .partition(|kind| *kind == Unsupported::DataValidation);
+    let notes = found.contains(&Unsupported::Comments);
+    let (written, lost): (Vec<Unsupported>, Vec<Unsupported>) =
+        found.into_iter().partition(|kind| match kind {
+            Unsupported::DataValidation | Unsupported::Tables => true,
+            Unsupported::Comments | Unsupported::Images => notes,
+            _ => false,
+        });
     assert_eq!(full.dropped, lost);
     assert_eq!(full.kept, written);
     assert_eq!(scan(&full.bytes), written);
@@ -544,6 +553,46 @@ fn a_chart_is_kept_when_its_sheet_is_edited() {
         held.insert_chart(8, 4, &chart).unwrap();
     });
     kept_by_each_path(&path, Some("drawing"));
+}
+
+fn with_chart(held: &mut Worksheet) {
+    let mut chart = Chart::new(ChartType::Column);
+    chart.add_series().set_values("Held!$A$1:$A$3");
+    held.insert_chart(8, 4, &chart).unwrap();
+}
+
+// Each copy lands right after the sheet it was made from.
+#[test]
+fn a_copy_of_a_copy_tells_the_chart_it_lacks_when_the_first_copy_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), with_chart);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.duplicate_sheet(SheetId(0)).unwrap();
+    let copied = save(&book, &dir.path().join("copied.xlsx")).dropped;
+    assert!(copied.contains(&Unsupported::Charts), "{copied:?}");
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    for source in 0..3 {
+        book.duplicate_sheet(SheetId(source)).unwrap();
+    }
+    for _ in 0..2 {
+        book.delete_sheet(SheetId(1)).unwrap();
+    }
+    assert_eq!(save(&book, &path).dropped, copied);
+    // Told once, as the file no longer holds it for that sheet.
+    book.set_input(SheetId(1), pos("D10"), "5").unwrap();
+    assert_eq!(save(&book, &path).dropped, []);
+}
+
+#[test]
+fn a_copy_of_a_saved_copy_does_not_tell_its_chart_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), with_chart);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.duplicate_sheet(SheetId(0)).unwrap();
+    assert!(save(&book, &path).dropped.contains(&Unsupported::Charts));
+    book.duplicate_sheet(SheetId(1)).unwrap();
+    assert_eq!(save(&book, &path).dropped, []);
 }
 
 // The file gets the shared strings part it lacks, so nothing around the cells is lost.
@@ -883,11 +932,11 @@ fn deleting_the_header_row_of_a_table_drops_its_tables_and_says_so() {
 // Excel repairs a file whose table header cells differ from the column names the table
 // part holds, and the part is copied unchanged.
 #[test]
-fn editing_a_table_header_drops_its_tables_and_says_so() {
+fn a_formula_in_a_table_header_drops_its_tables_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let path = source(dir.path(), with_table);
     let mut book = open_xlsx(&path).unwrap().workbook;
-    book.set_input(SheetId(0), pos("A1"), "Renamed").unwrap();
+    support::lose_header(&mut book, SheetId(0), pos("A1"));
     let saved = save(&book, &dir.path().join("header.xlsx"));
     assert!(
         saved.dropped.contains(&Unsupported::Tables),

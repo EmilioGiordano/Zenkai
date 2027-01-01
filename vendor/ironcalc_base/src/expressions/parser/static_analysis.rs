@@ -4,7 +4,9 @@ use crate::functions::{
     Function,
 };
 
-use super::{structured_reference::any_node, Node};
+use crate::stack_room::with_room;
+
+use super::{structured_reference::any_node, Child, Node};
 
 #[cfg(target_arch = "wasm32")]
 use regex_lite as regex;
@@ -176,6 +178,15 @@ impl Context {
 // Returns whether an `@` was added where more than one cell could be read, so that the formula
 // means something else without it. INDIRECT("A1") takes one that changes nothing.
 fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Variables) -> bool {
+    with_room(|| intersect_here(node, context, names, variables))
+}
+
+fn intersect_here(
+    node: &mut Node,
+    context: Context,
+    names: Names,
+    variables: &mut Variables,
+) -> bool {
     match node {
         Node::BooleanKind(_)
         | Node::NumberKind(_)
@@ -207,7 +218,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             }
             *node = Node::ImplicitIntersection {
                 automatic: true,
-                child: Box::new(node.clone()),
+                child: Child::new(node.clone()),
             };
             true
         }
@@ -228,7 +239,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             if is_one_value {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(Node::RangeKind {
+                    child: Child::new(Node::RangeKind {
                         sheet_name: sheet_name.clone(),
                         sheet_index: *sheet_index,
                         absolute_row1: *absolute_row1,
@@ -250,7 +261,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             if is_one_value {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(Node::OpRangeKind {
+                    child: Child::new(Node::OpRangeKind {
                         left: left.clone(),
                         right: right.clone(),
                     }),
@@ -279,7 +290,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             if is_intersected {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(Node::DefinedNameKind(v.to_owned())),
+                    child: Child::new(Node::DefinedNameKind(v.to_owned())),
                 }
             }
             is_intersected
@@ -291,7 +302,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             if is_intersected {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(node.clone()),
+                    child: Child::new(node.clone()),
                 }
             }
             is_intersected
@@ -310,7 +321,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             }
             *node = Node::ImplicitIntersection {
                 automatic: true,
-                child: Box::new(node.clone()),
+                child: Child::new(node.clone()),
             };
             true
         }
@@ -332,7 +343,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
                 }
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(node.clone()),
+                    child: Child::new(node.clone()),
                 };
                 return true;
             }
@@ -350,7 +361,7 @@ fn intersect(node: &mut Node, context: Context, names: Names, variables: &mut Va
             ) {
                 *node = Node::ImplicitIntersection {
                     automatic: true,
-                    child: Box::new(node.clone()),
+                    child: Child::new(node.clone()),
                 };
                 changed |= result != StaticResult::SingleCell;
             }
@@ -483,6 +494,15 @@ pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
 }
 
 fn remove_redundant(node: &mut Node, context: Context, names: Names, variables: &mut Variables) {
+    with_room(|| remove_redundant_here(node, context, names, variables));
+}
+
+fn remove_redundant_here(
+    node: &mut Node,
+    context: Context,
+    names: Names,
+    variables: &mut Variables,
+) {
     match node {
         // Leaves and nodes that never contain a nested implicit intersection.
         Node::BooleanKind(_)
@@ -705,6 +725,10 @@ fn static_analysis_op_nodes(left: &Node, right: &Node) -> StaticResult {
 //  * Range(a, b) if we know it will be a a x b range.
 //  * Unknown if we cannot guaranty either
 pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
+    with_room(|| run_static_analysis_here(node))
+}
+
+fn run_static_analysis_here(node: &Node) -> StaticResult {
     match node {
         Node::BooleanKind(_)
         | Node::NumberKind(_)
@@ -1040,6 +1064,15 @@ fn static_analysis_indirect(args: &[Node]) -> StaticResult {
             StaticResult::SingleCell
         }
         _ => StaticResult::OneCellOrMore,
+    }
+}
+
+// Unknown over a range, so that a plain formula takes its `@` on the whole call, as in Excel.
+fn static_analysis_of_each_cell(args: &[Node]) -> StaticResult {
+    if scalar_arguments(args).may_spill() {
+        StaticResult::Unknown
+    } else {
+        StaticResult::Scalar
     }
 }
 
@@ -1826,7 +1859,7 @@ fn cut_constant(node: &mut Node) -> bool {
     let constant = std::mem::replace(node, Node::EmptyArgKind);
     *node = Node::ImplicitIntersection {
         automatic: true,
-        child: Box::new(constant),
+        child: Child::new(constant),
     };
     true
 }
@@ -1988,7 +2021,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Iserr => args_signature_scalars(arg_count, 1, 0),
         Function::Iserror => args_signature_scalars(arg_count, 1, 0),
         Function::Iseven => args_signature_whole_range(arg_count),
-        Function::Isformula => args_signature_scalars(arg_count, 1, 0),
+        Function::Isformula => args_signature_one_vector(arg_count),
         Function::Islogical => args_signature_scalars(arg_count, 1, 0),
         Function::Isna => args_signature_scalars(arg_count, 1, 0),
         Function::Isnontext => args_signature_scalars(arg_count, 1, 0),
@@ -2217,7 +2250,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Subtotal => args_signature_npv(arg_count),
         Function::Rand => args_signature_no_args(arg_count),
         Function::Randbetween => args_signature_scalars(arg_count, 2, 0),
-        Function::Formulatext => args_signature_scalars(arg_count, 1, 0),
+        Function::Formulatext => args_signature_one_vector(arg_count),
         Function::Unicode => args_signature_scalars(arg_count, 1, 0),
         Function::Unichar => args_signature_scalars(arg_count, 1, 0),
         Function::Char => args_signature_scalars(arg_count, 1, 0),
@@ -2638,7 +2671,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Iserr => scalar_arguments(args),
         Function::Iserror => scalar_arguments(args),
         Function::Iseven => one_value_or_elements(args),
-        Function::Isformula => scalar_arguments(args),
+        Function::Isformula => static_analysis_of_each_cell(args),
         Function::Islogical => scalar_arguments(args),
         Function::Isna => scalar_arguments(args),
         Function::Isnontext => scalar_arguments(args),
@@ -2729,14 +2762,14 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Dollar => one_value_arguments(kind, args),
         Function::Findb => scalar_arguments(args),
         Function::Fixed => one_value_arguments(kind, args),
-        Function::Leftb => not_implemented(args),
+        Function::Leftb => scalar_arguments(args),
         Function::Lenb => scalar_arguments(args),
-        Function::Midb => not_implemented(args),
+        Function::Midb => scalar_arguments(args),
         Function::Numbervalue => one_value_arguments(kind, args),
         Function::Proper => one_value_arguments(kind, args),
         Function::Replace => one_value_arguments(kind, args),
         Function::Replaceb => one_value_arguments(kind, args),
-        Function::Rightb => not_implemented(args),
+        Function::Rightb => scalar_arguments(args),
         Function::Searchb => scalar_arguments(args),
         Function::Upper => scalar_arguments(args),
         Function::Value => scalar_arguments(args),
@@ -2889,7 +2922,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Rand => not_implemented(args),
         Function::Randbetween => one_value_arguments(kind, args),
         Function::Eomonth => one_value_arguments(kind, args),
-        Function::Formulatext => not_implemented(args),
+        Function::Formulatext => static_analysis_of_each_cell(args),
         Function::Geomean => not_implemented(args),
         Function::Networkdays => one_value_arguments(kind, args),
         Function::NetworkdaysIntl => one_value_arguments(kind, args),
@@ -2939,21 +2972,21 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Percentof => StaticResult::Scalar,
         Function::N => first_cells_or_elements(args),
         Function::Sheets => StaticResult::Scalar,
-        // CELL reads only the first cell of a reference, so it gives a single value.
-        Function::Cell => StaticResult::Scalar,
+        // CELL reads only the first cell of a reference, so it gives a value for each question.
+        Function::Cell => one_value_arguments(kind, args),
         Function::Info => static_analysis_info(args),
-        Function::Dget => not_implemented(args),
-        Function::Dmax => not_implemented(args),
-        Function::Dmin => not_implemented(args),
-        Function::Dcount => not_implemented(args),
-        Function::Daverage => not_implemented(args),
-        Function::Dsum => not_implemented(args),
-        Function::Dcounta => not_implemented(args),
-        Function::Dproduct => not_implemented(args),
-        Function::Dstdev => not_implemented(args),
-        Function::Dvar => not_implemented(args),
-        Function::Dvarp => not_implemented(args),
-        Function::Dstdevp => not_implemented(args),
+        Function::Dget => one_value_arguments(kind, args),
+        Function::Dmax => one_value_arguments(kind, args),
+        Function::Dmin => one_value_arguments(kind, args),
+        Function::Dcount => one_value_arguments(kind, args),
+        Function::Daverage => one_value_arguments(kind, args),
+        Function::Dsum => one_value_arguments(kind, args),
+        Function::Dcounta => one_value_arguments(kind, args),
+        Function::Dproduct => one_value_arguments(kind, args),
+        Function::Dstdev => one_value_arguments(kind, args),
+        Function::Dvar => one_value_arguments(kind, args),
+        Function::Dvarp => one_value_arguments(kind, args),
+        Function::Dstdevp => one_value_arguments(kind, args),
         Function::BetaDist => one_value_arguments(kind, args),
         Function::BetaInv => one_value_arguments(kind, args),
         Function::BinomDist => one_value_arguments(kind, args),

@@ -11,6 +11,7 @@ use zenkai_pdf_host::host::ABORT_ENVIRONMENT;
 use zenkai_pdf_host::wire::{DocId, Job, OpenError, PageIdx, Reply, Request};
 
 const HOST: &str = env!("CARGO_BIN_EXE_zenkai-pdf-host");
+const MEMORY_CEILING: u64 = 4 * 1024 * 1024 * 1024;
 const WAIT: Duration = Duration::from_secs(60);
 
 fn host_folder() -> PathBuf {
@@ -22,7 +23,8 @@ fn library_present() -> bool {
 }
 
 fn client() -> PdfClient {
-    PdfClient::new(Some(PathBuf::from(HOST))).with_environment(ABORT_ENVIRONMENT, "1")
+    PdfClient::new(Some(PathBuf::from(HOST)), MEMORY_CEILING)
+        .with_environment(ABORT_ENVIRONMENT, "1")
 }
 
 fn channel() -> (Sender<Reply>, Receiver<Reply>) {
@@ -96,9 +98,10 @@ fn open_job(path: &Path) -> Job {
 
 #[test]
 fn a_missing_host_exe_is_reported_on_the_open() {
-    let client = PdfClient::new(Some(PathBuf::from(
-        "C:\\no\\such\\folder\\zenkai-pdf-host.exe",
-    )));
+    let client = PdfClient::new(
+        Some(PathBuf::from("C:\\no\\such\\folder\\zenkai-pdf-host.exe")),
+        MEMORY_CEILING,
+    );
     let (reply, replies) = channel();
     ask(&client, 1, &reply, open_job(Path::new("a.pdf")));
     assert!(matches!(
@@ -164,7 +167,7 @@ fn a_real_pdf_opens_renders_and_is_searched_through_the_process() {
     if !library_present() {
         return;
     }
-    let client = PdfClient::new(Some(PathBuf::from(HOST)));
+    let client = PdfClient::new(Some(PathBuf::from(HOST)), MEMORY_CEILING);
     let work = tempfile::tempdir().unwrap();
     let path = work.path().join("tiny.pdf");
     std::fs::write(&path, tiny_pdf()).unwrap();
@@ -216,13 +219,22 @@ fn a_real_pdf_opens_renders_and_is_searched_through_the_process() {
     assert_eq!(matches.len(), 2);
 }
 
+// Without pdfium the host still answers an open, so only the ceiling can stop it here.
+#[test]
+fn a_host_that_cannot_keep_its_memory_ceiling_reads_nothing() {
+    let client = PdfClient::new(Some(PathBuf::from(HOST)), 1);
+    let (reply, replies) = channel();
+    ask(&client, 1, &reply, open_job(Path::new("a.pdf")));
+    assert!(matches!(next(&replies), Reply::Stopped));
+}
+
 // whoami.exe prints a line of text and exits: not a frame, so the reply is a violation.
 #[cfg(windows)]
 #[test]
 fn a_host_that_answers_with_garbage_is_dropped() {
     let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap();
     let impostor = system.join("System32").join("whoami.exe");
-    let client = PdfClient::new(Some(impostor));
+    let client = PdfClient::new(Some(impostor), MEMORY_CEILING);
     let (reply, replies) = channel();
     ask(&client, 1, &reply, open_job(Path::new("a.pdf")));
     assert!(matches!(next(&replies), Reply::Stopped));
@@ -236,7 +248,7 @@ fn a_host_that_hangs_is_stopped_at_the_deadline_and_replaced() {
 
     let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap();
     let hanging = system.join("System32").join("cmd.exe");
-    let client = PdfClient::new(Some(hanging))
+    let client = PdfClient::new(Some(hanging), MEMORY_CEILING)
         .with_arguments(&["/c", "ping -n 60 127.0.0.1 >nul"])
         .with_deadlines(Deadlines {
             open: Duration::from_millis(400),
@@ -254,9 +266,10 @@ fn a_host_that_hangs_is_stopped_at_the_deadline_and_replaced() {
 
 #[test]
 fn a_host_that_cannot_start_answers_the_waiting_requests() {
-    let client = PdfClient::new(Some(PathBuf::from(
-        r"C:\no\such\folder\zenkai-pdf-host.exe",
-    )));
+    let client = PdfClient::new(
+        Some(PathBuf::from(r"C:\no\such\folder\zenkai-pdf-host.exe")),
+        MEMORY_CEILING,
+    );
     let (reply, replies) = channel();
     ask(&client, 1, &reply, open_job(Path::new("a.pdf")));
     ask(&client, 1, &reply, Job::Sizes);

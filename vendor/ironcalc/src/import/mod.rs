@@ -1,7 +1,10 @@
 mod auto_filter;
 mod conditional_formatting;
+mod data_tables;
 mod metadata;
 mod part_names;
+mod rich_errors;
+mod rule_formats;
 pub(crate) mod shared_strings;
 mod styles;
 mod tables;
@@ -34,12 +37,17 @@ use shared_strings::{read_shared_strings, SharedStrings};
 pub use shared_strings::read_shared_strings_from_string;
 
 pub use auto_filter::is_auto_filter_damaged;
+pub use data_tables::{has_whole_data_table, keeps_data_table_value};
 pub use part_names::{
     relationship_part_name, relationships_part, AmbiguousPart, PartEntries, MAX_TARGET_BYTES,
 };
 
+pub use rich_errors::{stored_error, ErrorOf, RichErrors};
+
 use metadata::load_metadata;
-use styles::load_styles;
+use rule_formats::RuleFormats;
+pub use styles::DEFAULT_STYLES;
+use styles::{load_styles, read_styles, LoadedStyles};
 use util::get_attribute;
 use workbook::load_workbook;
 use worksheets::{load_sheets, LoadedSheets, Relationship};
@@ -50,6 +58,8 @@ pub struct LoadedWorkbook {
     /// The positions of the sheets that hold conditional formatting rules past the most a
     /// workbook is read with, which were left out.
     pub sheets_with_rules_cut: Vec<usize>,
+    /// Whether a column has a style past `cellXfs`, which was read as the default one.
+    pub unknown_column_style: bool,
 }
 
 fn load_relationships<R: Read + std::io::Seek>(
@@ -127,10 +137,22 @@ fn oversized_part<R: Read + std::io::Seek>(
     Ok(())
 }
 
+// A workbook that names a styles part has one, here or under another name; reading it with the
+// default styles would lose its formats.
+fn lacks_styles<R: Read + std::io::Seek>(
+    archive: &zip::ZipArchive<R>,
+    path: &str,
+    rels: &HashMap<String, Relationship>,
+) -> bool {
+    !archive.file_names().any(|name| name == path)
+        && !rels.values().any(|rel| rel.rel_type.ends_with("/styles"))
+}
+
 fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     name: String,
     reader: R,
     shared_strings: Option<Vec<String>>,
+    rich_errors: Option<&RichErrors>,
     locale: &str,
     tz: &str,
 ) -> Result<LoadedWorkbook, XlsxError> {
@@ -169,7 +191,14 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     // Styles must be loaded before the worksheets: conditional-formatting rules
     // stored in x14 `extLst` extensions carry inline `<x14:dxf>` formats that we
     // append to `styles.dxfs`, referencing them back by index from the rule.
-    let mut styles = load_styles(&mut archive, &styles_path, &theme)?;
+    let LoadedStyles {
+        mut styles,
+        formats_as_written,
+    } = if lacks_styles(&archive, &styles_path, &rels) {
+        read_styles(DEFAULT_STYLES, &theme)?
+    } else {
+        load_styles(&mut archive, &styles_path, &theme)?
+    };
     for sheet in &workbook.worksheets {
         let rel = rels.get(&sheet.id).ok_or_else(|| {
             XlsxError::Workbook(format!("sheet {} has no relationship", sheet.name))
@@ -190,6 +219,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
         worksheets,
         selected: selected_sheet,
         rules_cut: sheets_with_rules_cut,
+        unknown_column_style,
     } = load_sheets(
         &mut archive,
         &mut entries,
@@ -198,8 +228,9 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
         &mut tables,
         &mut shared_strings,
         &theme,
-        &mut styles.dxfs,
+        &mut RuleFormats::new(&mut styles.dxfs, formats_as_written),
         styles.cell_xfs.len(),
+        rich_errors,
     )?;
     // reparse formulas in defined names, since they may refer to sheets and tables that have been loaded
     let worksheet_names = worksheets
@@ -254,6 +285,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
             locale: locale.to_string(),
             date_system: workbook.date_system,
             calculation: workbook.calculation,
+            compatibility_version: workbook.compatibility_version,
         },
         metadata,
         tables,
@@ -263,6 +295,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     Ok(LoadedWorkbook {
         workbook,
         sheets_with_rules_cut,
+        unknown_column_style,
     })
 }
 
@@ -276,7 +309,7 @@ fn load_from_excel(file_name: &str, locale: &str, tz: &str) -> Result<Workbook, 
         .ok_or_else(|| XlsxError::IO("Could not extract workbook name".to_string()))?
         .to_string_lossy()
         .to_string();
-    load_xlsx_from_reader(name, reader, None, locale, tz).map(|loaded| loaded.workbook)
+    load_xlsx_from_reader(name, reader, None, None, locale, tz).map(|loaded| loaded.workbook)
 }
 
 /// Loads a [Workbook] from the bytes of an xlsx file.
@@ -287,20 +320,30 @@ pub fn load_from_xlsx_bytes(
     locale: &str,
     tz: &str,
 ) -> Result<Workbook, XlsxError> {
-    load_from_xlsx_bytes_reporting(bytes, None, name, locale, tz).map(|loaded| loaded.workbook)
+    load_from_xlsx_bytes_reporting(bytes, None, None, name, locale, tz)
+        .map(|loaded| loaded.workbook)
 }
 
 /// Loads a workbook as [load_from_xlsx_bytes] does, or as [load_from_xlsx_bytes_with_strings]
-/// when given the shared strings, and tells what the read left out.
+/// when given the shared strings, and tells what the read left out. `rich_errors` are those the
+/// caller read from the file's rich values.
 pub fn load_from_xlsx_bytes_reporting(
     bytes: &[u8],
     shared_strings: Option<Vec<String>>,
+    rich_errors: Option<&RichErrors>,
     name: &str,
     locale: &str,
     tz: &str,
 ) -> Result<LoadedWorkbook, XlsxError> {
     let reader = BufReader::new(Cursor::new(bytes));
-    load_xlsx_from_reader(name.to_string(), reader, shared_strings, locale, tz)
+    load_xlsx_from_reader(
+        name.to_string(),
+        reader,
+        shared_strings,
+        rich_errors,
+        locale,
+        tz,
+    )
 }
 
 /// Loads a [Workbook] from the bytes of an xlsx file whose shared strings the caller has
@@ -313,7 +356,7 @@ pub fn load_from_xlsx_bytes_with_strings(
     locale: &str,
     tz: &str,
 ) -> Result<Workbook, XlsxError> {
-    load_from_xlsx_bytes_reporting(bytes, Some(shared_strings), name, locale, tz)
+    load_from_xlsx_bytes_reporting(bytes, Some(shared_strings), None, name, locale, tz)
         .map(|loaded| loaded.workbook)
 }
 
@@ -377,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_in_a_cell_takes_the_number_of_the_first_string_equal_to_it() {
+    fn a_text_in_a_cell_takes_the_number_of_the_last_string_equal_to_it() {
         let model = Model::new_empty("b", "en", "UTC", "en").unwrap();
         let bytes = crate::export::save_xlsx_to_writer(&model, Cursor::new(Vec::new()))
             .unwrap()
@@ -391,6 +434,13 @@ mod tests {
             r#"<c r="D1" t="str"><v>b</v></c>"#,
             r#"<c r="E1" t="str"><v>last</v></c>"#,
             r#"<c r="F1" t="inlineStr"><is><t>last</t></is></c>"#,
+            // One with a font of its own is apart from the plain ones, and a plain one follows it.
+            r#"<c r="G1" t="inlineStr"><is><r><rPr><b/></rPr><t>b</t></r></is></c>"#,
+            r#"<c r="H1" t="inlineStr"><is><t>b</t></is></c>"#,
+            r#"<c r="I1" t="inlineStr"><is><r><rPr><b/></rPr><t>bold</t></r></is></c>"#,
+            r#"<c r="J1" t="inlineStr"><is><t>bold</t></is></c>"#,
+            r#"<c r="K1" t="inlineStr"><is><r><rPr><b/></rPr><t>b</t></r></is></c>"#,
+            r#"<c r="L1" t="inlineStr"><is><r><rPr><i/></rPr><t>b</t></r></is></c>"#,
             r#"</row></sheetData></worksheet>"#
         );
         let mut archive = archived(&bytes);
@@ -411,7 +461,10 @@ mod tests {
         let given = ["a", "b", "a"].map(str::to_string).to_vec();
         let read =
             load_from_xlsx_bytes_with_strings(&zipped(&entries), given, "b", "en", "UTC").unwrap();
-        assert_eq!(read.shared_strings, ["a", "b", "a", "new", "last"]);
+        assert_eq!(
+            read.shared_strings,
+            ["a", "b", "a", "new", "last", "b", "bold", "bold", "b", "b", "bold"]
+        );
         let numbers: Vec<i32> = read.worksheets[0]
             .sheet_data
             .iter()
@@ -420,7 +473,7 @@ mod tests {
                 other => panic!("{other:?} is not a shared string"),
             })
             .collect();
-        assert_eq!(numbers, [0, 3, 3, 1, 4, 4]);
+        assert_eq!(numbers, [2, 3, 3, 1, 4, 4, 5, 1, 6, 7, 5, 8]);
     }
 
     #[test]

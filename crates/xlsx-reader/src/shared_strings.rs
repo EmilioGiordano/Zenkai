@@ -1,10 +1,9 @@
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
 
-use quick_xml::events::BytesStart;
-
 use crate::end_spaces::{EndSpaces, SpaceMarker};
 use crate::layout::{ItemMark, StringScan, skipped_markup};
+use crate::splice::{attribute_span, tag_name};
 use crate::stream::{CHUNK_BYTES, Guard};
 
 // IronCalc's importer reads the shared strings from this path whatever the
@@ -16,6 +15,8 @@ pub const SHARED_STRINGS_PART: &str = "xl/sharedStrings.xml";
 pub(crate) const SST_HEAD_BYTES: usize = 4096;
 
 const ITEM_END: &str = "</si>";
+// Those of `<si><t>text</t>`.
+const PLAIN_ITEM_TAGS: usize = 3;
 
 // Where the <sst ...> start tag of an open root lies, quotes honored.
 pub(crate) fn sst_root(head: &[u8]) -> Option<(usize, usize)> {
@@ -50,22 +51,45 @@ fn invalid(message: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
+// `tag` without attribute `name` and the space before it, its other bytes as they are.
+fn without_attribute(tag: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+    let (value_start, value_end) = attribute_span(tag, name)?;
+    let before = tag[..value_start - 1]
+        .trim_ascii_end()
+        .strip_suffix(b"=")?
+        .trim_ascii_end()
+        .strip_suffix(name)?
+        .trim_ascii_end();
+    Some([before, &tag[value_end + 1..]].concat())
+}
+
 // count and uniqueCount are optional and would be wrong once strings are appended.
-fn without_counts(tag: &[u8]) -> io::Result<Vec<u8>> {
-    let inner = std::str::from_utf8(&tag[1..tag.len() - 1]).map_err(invalid)?;
-    let start = BytesStart::from_content(inner, 3);
-    let mut kept = BytesStart::new("sst");
-    for attribute in start.attributes() {
-        let attribute = attribute.map_err(invalid)?;
-        if !matches!(attribute.key.as_ref(), b"count" | b"uniqueCount") {
-            kept.push_attribute(attribute);
-        }
+fn without_counts(tag: &[u8]) -> Vec<u8> {
+    [&b"count"[..], b"uniqueCount"]
+        .into_iter()
+        .fold(tag.to_vec(), |tag, name| {
+            without_attribute(&tag, name).unwrap_or(tag)
+        })
+}
+
+// What comes before the root, declared as UTF-8. The part is read as UTF-8 whatever it
+// declares and the new texts are written in it, so another program must read it so too.
+fn declared_as_utf8(prolog: &[u8]) -> Cow<'_, [u8]> {
+    let mark = if prolog.starts_with(b"\xEF\xBB\xBF") {
+        3
+    } else {
+        0
+    };
+    let declaration = &prolog[mark..];
+    if tag_name(declaration) != b"?xml" {
+        return Cow::Borrowed(prolog);
     }
-    let mut rewritten = Vec::with_capacity(tag.len());
-    rewritten.push(b'<');
-    rewritten.extend_from_slice(&kept);
-    rewritten.push(b'>');
-    Ok(rewritten)
+    match attribute_span(declaration, b"encoding") {
+        Some((start, end)) if !declaration[start..end].eq_ignore_ascii_case(b"UTF-8") => {
+            Cow::Owned([&prolog[..mark + start], b"UTF-8", &declaration[end..]].concat())
+        }
+        _ => Cow::Borrowed(prolog),
+    }
 }
 
 // What a copy of the part changes. Both hold whole <si> elements.
@@ -76,17 +100,23 @@ pub struct StringChanges<'a> {
     pub appended: &'a [u8],
 }
 
-// Writes the part on with its `changes`, `appended` in front of its closing tag, holding only
-// what `scan` has not looked at yet.
+// The items a copy of the part replaced that held more than their letters, whole, by number.
+pub type TakenItems = Vec<(usize, String)>;
+
+// Writes the part on with its `changes`, `appended` after its last item, holding only what
+// `scan` has not looked at yet.
 struct Closing<'a> {
     scan: StringScan,
     held: Vec<u8>,
-    // Where `held` starts in the part.
+    // Where `held` starts in the part, and up to where the part is written or left out.
+    held_from: u64,
     written: u64,
     changes: StringChanges<'a>,
     // How many items have started, and whether the last one is left out.
     items: usize,
     leaving_out: bool,
+    left_out: Vec<u8>,
+    taken: TakenItems,
     inserted: bool,
 }
 
@@ -99,12 +129,15 @@ impl<'a> Closing<'a> {
         }
         scan.push(root);
         Closing {
+            held_from: root.len() as u64,
             written: root.len() as u64,
             held: Vec::new(),
             scan,
             changes,
             items: 0,
             leaving_out: false,
+            left_out: Vec::new(),
+            taken: Vec::new(),
             inserted: false,
         }
     }
@@ -120,19 +153,22 @@ impl<'a> Closing<'a> {
             let start = match mark {
                 ItemMark::Start(at) => at,
                 ItemMark::End(at) => {
-                    self.write_until(at, out)?;
-                    self.leaving_out = false;
+                    if self.leaving_out {
+                        self.write_until(at, out)?;
+                        self.keep_left_out()?;
+                        self.leaving_out = false;
+                    }
                     continue;
                 }
             };
             self.check_none_left_out()?;
-            self.write_until(start, out)?;
             if let Some(((number, item), rest)) = self.changes.replaced.split_first()
                 && *number == self.items
             {
                 let content = item
                     .strip_suffix(ITEM_END)
                     .ok_or_else(|| invalid("no item"))?;
+                self.write_until(start, out)?;
                 out.write_all(content.as_bytes())?;
                 self.changes.replaced = rest;
                 self.leaving_out = true;
@@ -140,14 +176,29 @@ impl<'a> Closing<'a> {
             self.items += 1;
         }
         if !self.inserted
-            && let Some(at) = self.scan.closing_at()
+            && let Some(at) = self.scan.items_end_at()
         {
             self.check_none_left_out()?;
             self.write_until(at, out)?;
             out.write_all(self.changes.appended)?;
             self.inserted = true;
         }
-        self.write_until(self.scan.scanned_bytes(), out)
+        self.write_until(self.scan.scanned_bytes(), out)?;
+        self.held
+            .drain(..self.written.saturating_sub(self.held_from) as usize);
+        self.held_from = self.written;
+        Ok(())
+    }
+
+    fn keep_left_out(&mut self) -> io::Result<()> {
+        let mut item = std::mem::take(&mut self.left_out);
+        if item.iter().filter(|&&byte| byte == b'<').count() > PLAIN_ITEM_TAGS {
+            item.extend_from_slice(ITEM_END.as_bytes());
+            let number = self.items.saturating_sub(1);
+            self.taken
+                .push((number, String::from_utf8(item).map_err(invalid)?));
+        }
+        Ok(())
     }
 
     fn check_none_left_out(&self) -> io::Result<()> {
@@ -158,16 +209,18 @@ impl<'a> Closing<'a> {
     }
 
     fn write_until(&mut self, position: u64, out: &mut impl Write) -> io::Result<()> {
-        let count = position.saturating_sub(self.written) as usize;
-        if !self.leaving_out {
-            out.write_all(&self.held[..count])?;
+        let until = position.max(self.written);
+        let place = |at: u64| at.saturating_sub(self.held_from) as usize;
+        let bytes = &self.held[place(self.written)..place(until)];
+        match self.leaving_out {
+            true => self.left_out.extend_from_slice(bytes),
+            false => out.write_all(bytes)?,
         }
-        self.held.drain(..count);
-        self.written += count as u64;
+        self.written = until;
         Ok(())
     }
 
-    fn finish(mut self, expected: usize, out: &mut impl Write) -> io::Result<()> {
+    fn finish(mut self, expected: usize, out: &mut impl Write) -> io::Result<TakenItems> {
         self.scan.finish();
         self.release(out)?;
         if self.scan.appendable_items() != Some(expected) || !self.changes.replaced.is_empty() {
@@ -175,7 +228,7 @@ impl<'a> Closing<'a> {
                 "the shared strings part is not the one the file was read with",
             ));
         }
-        Ok(())
+        Ok(self.taken)
     }
 }
 
@@ -198,7 +251,7 @@ impl Items<'_> {
         }
     }
 
-    fn finish(mut self, expected: usize, out: &mut impl Write) -> io::Result<()> {
+    fn finish(mut self, expected: usize, out: &mut impl Write) -> io::Result<TakenItems> {
         if let Some(marker) = self.marker.take() {
             self.marked.clear();
             marker.finish(&mut self.marked)?;
@@ -224,7 +277,7 @@ pub(crate) fn copy_changed<R: Read>(
     changes: StringChanges<'_>,
     spaces: EndSpaces,
     out: &mut impl Write,
-) -> io::Result<()> {
+) -> io::Result<TakenItems> {
     let mut reader = GuardRead(guard);
     let mut head = Vec::with_capacity(SST_HEAD_BYTES);
     (&mut reader)
@@ -232,10 +285,13 @@ pub(crate) fn copy_changed<R: Read>(
         .read_to_end(&mut head)?;
     let (start, end) =
         sst_root(&head).ok_or_else(|| invalid("the shared strings part has no <sst> root"))?;
-    out.write_all(&head[..start])?;
+    match changes.appended.is_empty() && changes.replaced.is_empty() {
+        true => out.write_all(&head[..start])?,
+        false => out.write_all(&declared_as_utf8(&head[..start]))?,
+    }
     match changes.appended.is_empty() {
         true => out.write_all(&head[start..end])?,
-        false => out.write_all(&without_counts(&head[start..end])?)?,
+        false => out.write_all(&without_counts(&head[start..end]))?,
     }
     let mut items = Items {
         marker: match spaces {
@@ -276,10 +332,30 @@ mod tests {
     #[test]
     fn the_counts_are_dropped_and_the_rest_kept() {
         let tag = br#"<sst xmlns="m" count="5" uniqueCount="2" xml:space='a'>"#;
+        assert_eq!(without_counts(tag), br#"<sst xmlns="m" xml:space='a'>"#);
+        let quoted = br#"<sst a='x"y' count = '5' xmlns="m">"#;
+        assert_eq!(without_counts(quoted), br#"<sst a='x"y' xmlns="m">"#);
+        assert_eq!(without_counts(b"<sst>"), b"<sst>");
+    }
+
+    #[test]
+    fn a_part_that_takes_texts_is_declared_as_utf8() {
+        let declared = |prolog: &str| {
+            String::from_utf8(declared_as_utf8(prolog.as_bytes()).into_owned()).unwrap()
+        };
         assert_eq!(
-            without_counts(tag).unwrap(),
-            br#"<sst xmlns="m" xml:space="a">"#
+            declared("\u{feff}<?xml version='1.0' encoding='ISO-8859-1'?><!-- a -->"),
+            "\u{feff}<?xml version='1.0' encoding='UTF-8'?><!-- a -->"
         );
+        for kept in [
+            "",
+            "<!-- encoding='x' -->",
+            "<?xml-stylesheet encoding='x'?>",
+            "<?xml version='1.0'?>",
+            "<?xml version='1.0' encoding='utf-8'?>",
+        ] {
+            assert_eq!(declared(kept), kept);
+        }
     }
 
     const APPENDED: &str = "<si><t>new</t></si>";
@@ -289,7 +365,7 @@ mod tests {
             replaced: &[],
             appended: APPENDED.as_bytes(),
         };
-        changed(part, changes, expected, chunk)
+        changed(part, changes, expected, chunk).map(|(written, _)| written)
     }
 
     fn changed(
@@ -297,7 +373,7 @@ mod tests {
         changes: StringChanges<'_>,
         expected: usize,
         chunk: usize,
-    ) -> io::Result<String> {
+    ) -> io::Result<(String, TakenItems)> {
         let part = part.as_bytes();
         let (_, end) = sst_root(part).ok_or_else(|| invalid("no root"))?;
         let mut out = part[..end].to_vec();
@@ -305,8 +381,8 @@ mod tests {
         for piece in part[end..].chunks(chunk) {
             closing.push(piece, &mut out)?;
         }
-        closing.finish(expected, &mut out)?;
-        String::from_utf8(out).map_err(invalid)
+        let taken = closing.finish(expected, &mut out)?;
+        Ok((String::from_utf8(out).map_err(invalid)?, taken))
     }
 
     // Each part is split where the appended items belong.
@@ -325,6 +401,10 @@ mod tests {
                 "</sst><!-- </sst> <si> --> <?x </sst> ?>\n",
             ),
             ("<!-- <sst> --><sst><si><t>a b</t></si>", "</sst>"),
+            (
+                "<sst><si><t>a b</t></si>",
+                "<extLst><ext><n:a/></ext></extLst></sst>",
+            ),
         ];
         for (before, after) in parts {
             let part = format!("{before}{after}");
@@ -354,16 +434,19 @@ mod tests {
             (
                 vec![empty(0), (3, Cow::from("<si><t>c</t></si>"))],
                 "<sst>\n<si><t/></si>\n<si><r><t>b</t></r></si><!-- <si> --><si/><si><t>c</t></si>\n<x/><si><t>new</t></si></sst>\n",
+                vec![],
             ),
             (
                 vec![empty(1)],
                 "<sst>\n<si><t>a</t></si>\n<si><t/></si><!-- <si> --><si/><si a=\"x\"><t>d</t></si>\n<x/><si><t>new</t></si></sst>\n",
+                vec![(1, "<si><r><t>b</t></r></si>".to_string())],
             ),
         ];
         for chunk in 1..=part.len() {
-            for (replaced, expected) in &cases {
-                let written = changed(part, changes(replaced), 4, chunk).unwrap();
+            for (replaced, expected, expected_taken) in &cases {
+                let (written, taken) = changed(part, changes(replaced), 4, chunk).unwrap();
                 assert_eq!(written, *expected, "by {chunk}");
+                assert_eq!(taken, *expected_taken, "by {chunk}");
             }
             // One that has no end tag, and one past the last.
             for refused in [empty(2), empty(4)] {

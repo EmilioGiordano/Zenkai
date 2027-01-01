@@ -2,8 +2,8 @@ use crate::cf_runs::{
     forced, CHECKS_PER_CELL, CHECKS_PER_FORMULA_CELL, CHECKS_PER_RANKED_CELL, MAX_FORMATS_CHECKS,
 };
 use crate::cf_types::{
-    CfRuleInput, Cfvo, ColorScaleThreshold, Icon, IconThreshold, PeriodType, TextOperator,
-    ValueOperator,
+    CfRuleInput, Cfvo, CfvoFormulaType, ColorScaleThreshold, Icon, IconThreshold, PeriodType,
+    TextOperator, ValueOperator,
 };
 use crate::test::util::{edits_of, new_empty_model};
 use crate::types::{Color, Dxf, Fill};
@@ -11,9 +11,9 @@ use crate::{Recalculation, UserModel};
 
 use super::{color_scale_rule, data_bar_rule};
 
-const SHEETS: u32 = 2;
-const ROWS: i32 = 22;
-const COLUMNS: i32 = 12;
+pub(super) const SHEETS: u32 = 2;
+pub(super) const ROWS: i32 = 22;
+pub(super) const COLUMNS: i32 = 12;
 
 fn dxf(index: u32) -> Dxf {
     Dxf {
@@ -27,7 +27,11 @@ fn dxf(index: u32) -> Dxf {
     }
 }
 
-fn cell_is(operator: ValueOperator, formula: &str, formula2: Option<&str>) -> CfRuleInput {
+pub(super) fn cell_is(
+    operator: ValueOperator,
+    formula: &str,
+    formula2: Option<&str>,
+) -> CfRuleInput {
     CfRuleInput::CellIs {
         operator,
         formula: formula.to_string(),
@@ -37,7 +41,7 @@ fn cell_is(operator: ValueOperator, formula: &str, formula2: Option<&str>) -> Cf
     }
 }
 
-fn formula(formula: &str, index: u32) -> CfRuleInput {
+pub(super) fn formula(formula: &str, index: u32) -> CfRuleInput {
     CfRuleInput::Formula {
         formula: formula.to_string(),
         format: dxf(index),
@@ -55,7 +59,7 @@ fn threshold(cfvo: Cfvo) -> IconThreshold {
 }
 
 // One rule of each kind, some overlapping and one that stops the ones below it.
-fn rules() -> Vec<(u32, &'static str, CfRuleInput)> {
+pub(super) fn rules() -> Vec<(u32, &'static str, CfRuleInput)> {
     vec![
         (0, "A1:A20", color_scale_rule()),
         (0, "B1:B20", data_bar_rule()),
@@ -87,7 +91,7 @@ fn rules() -> Vec<(u32, &'static str, CfRuleInput)> {
             CfRuleInput::ColorScale {
                 thresholds: vec![
                     ColorScaleThreshold {
-                        cfvo: Cfvo::Formula("=$K$3".to_string()),
+                        cfvo: Cfvo::Formula(CfvoFormulaType::Formula, "=$K$3".to_string()),
                         color: Color::Rgb("#FF0000".to_string()),
                     },
                     ColorScaleThreshold {
@@ -95,6 +99,20 @@ fn rules() -> Vec<(u32, &'static str, CfRuleInput)> {
                         color: Color::Rgb("#00FF00".to_string()),
                     },
                 ],
+            },
+        ),
+        (
+            0,
+            "J1:J20",
+            CfRuleInput::IconSet {
+                thresholds: [
+                    (CfvoFormulaType::Number, "=$K$4"),
+                    (CfvoFormulaType::Percent, "=Sheet2!$K$5"),
+                    (CfvoFormulaType::Percentile, "=$K$6"),
+                ]
+                .map(|(kind, formula)| threshold(Cfvo::Formula(kind, formula.to_string())))
+                .into(),
+                show_value: true,
             },
         ),
         (
@@ -231,10 +249,10 @@ fn rules() -> Vec<(u32, &'static str, CfRuleInput)> {
     ]
 }
 
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
-    fn below(&mut self, bound: u64) -> u64 {
+    pub(super) fn below(&mut self, bound: u64) -> u64 {
         self.0 = self
             .0
             .wrapping_mul(6364136223846793005)
@@ -285,7 +303,7 @@ impl Random {
         }
     }
 
-    fn inputs(&mut self, most: u64) -> Vec<(i32, i32, String)> {
+    pub(super) fn inputs(&mut self, most: u64) -> Vec<(i32, i32, String)> {
         (0..1 + self.below(most))
             .map(|_| {
                 let row = 1 + i32::try_from(self.below(20)).unwrap();
@@ -320,7 +338,7 @@ fn results(model: &UserModel) -> Vec<String> {
     for sheet in 0..SHEETS {
         for row in 1..=ROWS {
             for column in 1..=COLUMNS {
-                let cell = model.get_model().cf_results(sheet, row, column);
+                let cell = model.get_model().every_cf_result(sheet, row, column);
                 results.push(format!("{cell:?}"));
             }
         }
@@ -328,7 +346,7 @@ fn results(model: &UserModel) -> Vec<String> {
     results
 }
 
-fn styles(model: &UserModel) -> Vec<String> {
+pub(super) fn styles(model: &UserModel) -> Vec<String> {
     let mut styles = Vec::new();
     for sheet in 0..SHEETS {
         for row in 1..=ROWS {
@@ -469,7 +487,7 @@ fn rules_away_from_many_changed_cells_are_not_applied_again() {
     assert_eq!(whole_passes(&rule, 0, ranges, 1, false), 0);
 }
 
-fn model_without_circles(seed: u64) -> UserModel<'static> {
+pub(super) fn model_without_circles(seed: u64) -> UserModel<'static> {
     let mut random = Random(seed);
     let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
     model.new_sheet().unwrap();

@@ -6,7 +6,7 @@ use zenkai_types::{
 
 use crate::error::EngineError;
 use crate::paste_special::{Blanks, Orientation, PasteContent};
-use crate::workbook::{Copied, Engine, Workbook};
+use crate::workbook::{Copied, Engine, Workbook, col_i32, row_i32};
 
 const SHEET: SheetId = SheetId(0);
 const BLUE: Rgb = Rgb(0x1F_4E_79);
@@ -347,6 +347,100 @@ fn skipping_blanks_in_a_single_block_is_one_undo_step() {
     assert_eq!(snapshot(&book), after);
 }
 
+// Written cell by cell, the undo step would hold a text and a style for each cell.
+#[test]
+fn one_formula_pasted_over_a_column_is_one_formula_in_the_undo_history() {
+    const ROWS: usize = 6_000;
+    for (content, blanks) in [
+        (PasteContent::Formulas, Blanks::Paste),
+        (PasteContent::Formulas, Blanks::Skip),
+        (PasteContent::All, Blanks::Skip),
+    ] {
+        let mut book = Workbook::new_empty().unwrap();
+        for (cell, input) in [("A1", "4"), ("A6000", "9"), ("B1", "=A1*2")] {
+            book.set_input(SHEET, pos(cell), input).unwrap();
+        }
+        book.apply_style(SHEET, range("B1"), StyleChange::Bold(true))
+            .unwrap();
+        let copied = book.copy(SHEET, range("B1")).unwrap();
+        let (depth, bytes) = (book.undo_depth(), book.undo_history_bytes());
+        let written = book
+            .paste_special(
+                SHEET,
+                range(&format!("D1:D{ROWS}")),
+                &copied,
+                content,
+                Orientation::AsCopied,
+                blanks,
+            )
+            .unwrap();
+        assert_eq!(written, [range("D1:D6000")], "{content:?} {blanks:?}");
+        assert_eq!(book.undo_depth(), depth + 1);
+        let step = book.undo_history_bytes() - bytes;
+        assert!(step < ROWS, "{content:?} {blanks:?}: {step} bytes");
+        let cells = ["D1", "D2", "D6000"];
+        let formulas = ["=C1*2", "=C2*2", "=C6000*2"];
+        assert_eq!(inputs(&book, &cells), formulas);
+        assert_eq!(style(&book, "D6000").bold, content == PasteContent::All);
+        book.undo().unwrap();
+        assert_eq!(inputs(&book, &cells), [""; 3]);
+        assert!(!style(&book, "D6000").bold);
+        book.redo().unwrap();
+        assert_eq!(inputs(&book, &cells), formulas);
+    }
+}
+
+// A file can hold a formula whose format has a quote prefix; sharing it would drop the prefix.
+#[test]
+fn a_formula_with_a_quote_prefix_keeps_it_in_every_cell_it_is_pasted_on() {
+    let quoted = |book: &Workbook, cells: &[&str]| -> Vec<bool> {
+        let model = book.model.get_model();
+        let of = |cell: &&str| {
+            let at = pos(cell);
+            let style = model.get_style_for_cell(0, row_i32(at.row), col_i32(at.col));
+            style.unwrap().quote_prefix
+        };
+        cells.iter().map(of).collect()
+    };
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_number(0, 0, 4).unwrap();
+    let format = rust_xlsxwriter::Format::new().set_quote_prefix();
+    sheet
+        .write_formula_with_format(0, 1, "=A1*2", &format)
+        .unwrap();
+    let bytes = source.save_to_buffer().unwrap();
+    let cells = ["D1", "D2", "D3"];
+    for (content, blanks) in [
+        (PasteContent::Formulas, Blanks::Paste),
+        (PasteContent::Formulas, Blanks::Skip),
+        (PasteContent::All, Blanks::Skip),
+    ] {
+        let paste = |targets: &[&str]| {
+            let mut book = Workbook::from_xlsx_bytes(&bytes, "quoted").unwrap();
+            assert_eq!(quoted(&book, &["B1"]), [true]);
+            let copied = book.copy(SHEET, range("B1")).unwrap();
+            for target in targets {
+                book.paste_special(
+                    SHEET,
+                    range(target),
+                    &copied,
+                    content,
+                    Orientation::AsCopied,
+                    blanks,
+                )
+                .unwrap();
+            }
+            book
+        };
+        let (once, each) = (paste(&["D1:D3"]), paste(&cells));
+        assert_eq!(quoted(&once, &cells), [true; 3], "{content:?} {blanks:?}");
+        assert_eq!(quoted(&each, &cells), [true; 3], "{content:?} {blanks:?}");
+        assert_eq!(snapshot(&once), snapshot(&each), "{content:?} {blanks:?}");
+        assert_eq!(inputs(&once, &cells), ["=C1*2", "=C2*2", "=C3*2"]);
+    }
+}
+
 #[test]
 fn a_paste_refused_after_its_first_cells_takes_them_back() {
     let mut book = Workbook::new_empty().unwrap();
@@ -376,7 +470,7 @@ fn a_paste_refused_after_its_first_cells_takes_them_back() {
             blanks,
         );
         assert!(
-            matches!(&pasted, Err(EngineError::Rejected(_))),
+            matches!(&pasted, Err(EngineError::ArrayCellsKept)),
             "{pasted:?}"
         );
         assert_eq!(snapshot(&book), before, "{source} {blanks:?}");
@@ -405,7 +499,7 @@ fn a_refused_paste_leaves_no_value_of_a_spill_it_took_back() {
         Blanks::Paste,
     );
     assert!(
-        matches!(&pasted, Err(EngineError::Rejected(_))),
+        matches!(&pasted, Err(EngineError::ArrayCellsKept)),
         "{pasted:?}"
     );
     assert_eq!(snapshot(&book), before);

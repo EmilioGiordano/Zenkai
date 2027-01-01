@@ -6,7 +6,7 @@ use std::io;
 use std::ops::Range;
 
 use ironcalc::base::types::SheetState;
-use ironcalc::base::with_sheets_renamed;
+use ironcalc::base::with_sheets_renamed_among;
 
 use crate::base::{MAIN_NAMESPACE, WORKBOOK_PART, main_child, spliced, tag_prefix};
 use crate::external_links::{
@@ -129,11 +129,14 @@ pub(crate) fn with_sheet_names(text: &str, renamed: &[RenamedSheet]) -> io::Resu
     edited(text, edits)
 }
 
-// The model writes the defined names, so a renamed sheet may be named in them, where a save can
+// The model writes the defined names, so a renamed or a deleted sheet may be named in them, where a save can
 // read it, and nowhere else.
 pub(crate) fn check_workbook_follows(text: &str, renames: &SheetRenames) -> io::Result<()> {
-    with_sheets_renamed_in_xml(text, renames)?;
     let document = parsed(text)?;
+    let sheets = main_child(&document, "sheets").map_err(cannot_splice)?;
+    let listed = sheets.into_iter().flat_map(|sheets| sheets.children());
+    let renames = &renames.among(listed.filter_map(|sheet| sheet.attribute("name")));
+    with_sheets_renamed_in_xml(text, renames)?;
     let names = main_child(&document, "definedNames").map_err(cannot_splice)?;
     let without_names = names.map(|names| (names.range(), String::new()));
     let rest = edited(text, without_names.into_iter().collect())?;
@@ -170,10 +173,11 @@ fn sheets_read_by_names(
             .filter_map(|node| node.text())
             .collect();
         let named = RefCell::new(Vec::new());
-        let certain = with_sheets_renamed(&text, |sheet| {
+        let note = |sheet: &str| {
             named.borrow_mut().push(sheet.to_string());
             None
-        });
+        };
+        let certain = with_sheets_renamed_among(&text, note, |_| true);
         if certain.is_none() && renames.mentioned_in(&text) {
             return Err(cannot_splice(
                 "a defined name that reads a renamed sheet and cannot be read",
@@ -376,21 +380,56 @@ fn active_place(window: &roxmltree::Node<'_, '_>) -> Option<usize> {
     place.trim().parse().ok()
 }
 
-// The `sheetId` of the sheet the first window opens on in `text`, the workbook part. It may be
-// the one of a chart sheet. `None` when the part does not tell.
-pub fn active_sheet(text: &str) -> io::Result<Option<u32>> {
+// Far past the windows anyone opens on a workbook. Every sheet has a view for each of them.
+const MAX_WINDOWS: usize = 256;
+
+// The `sheetId` of the sheet each window opens on in `text`, the workbook part, the first one
+// when it lists no windows. It may be the one of a chart sheet. `None` when the part does not tell.
+// Windows past `MAX_WINDOWS` are left out.
+pub fn active_sheets(text: &str) -> io::Result<Vec<Option<u32>>> {
     let document = parsed(text)?;
-    let place = match windows(&document)?.first() {
-        Some(window) => active_place(window),
-        None => Some(0),
-    };
+    let windows = windows(&document)?;
+    let mut places: Vec<_> = windows.iter().take(MAX_WINDOWS).map(active_place).collect();
+    if places.is_empty() {
+        places.push(Some(0));
+    }
     let sheets = main_child(&document, "sheets").map_err(cannot_splice)?;
-    let mut listed = sheets
+    let listed: Vec<Option<u32>> = sheets
+        .into_iter()
+        .flat_map(|sheets| sheets.children())
+        .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "sheet")))
+        .map(|sheet| sheet.attribute("sheetId")?.trim().parse().ok())
+        .collect();
+    let active = places
+        .into_iter()
+        .map(|place| listed.get(place?).copied().flatten());
+    Ok(active.collect())
+}
+
+// `text`, the workbook part, with its first window opening on the sheet `id`.
+pub fn with_first_window_on(text: &str, id: u32) -> io::Result<String> {
+    let document = parsed(text)?;
+    let windows = windows(&document)?;
+    let window = windows
+        .first()
+        .ok_or_else(|| cannot_splice("the workbook part lists no windows"))?;
+    let sheets = main_child(&document, "sheets").map_err(cannot_splice)?;
+    let listed = sheets
         .into_iter()
         .flat_map(|sheets| sheets.children())
         .filter(|node| node.has_tag_name((MAIN_NAMESPACE, "sheet")));
-    let active = place.and_then(|place| listed.nth(place));
-    Ok(active.and_then(|sheet| sheet.attribute("sheetId")?.trim().parse().ok()))
+    let mut places = listed.enumerate().filter(|(_, sheet)| {
+        let held = sheet
+            .attribute("sheetId")
+            .map(|held| held.trim().parse::<u32>());
+        held == Some(Ok(id))
+    });
+    let (Some((place, _)), None) = (places.next(), places.next()) else {
+        return Err(cannot_splice("the sheet in front is not listed once"));
+    };
+    let start = window.range().start;
+    let edit = attribute_edit(text, start, "activeTab", &place.to_string())?;
+    edited(text, vec![edit])
 }
 
 impl SheetStates {
@@ -653,23 +692,30 @@ mod tests {
         ] {
             let written = hide.written_in(&with_views(before, sheets)).unwrap();
             assert_eq!(written, with_views(after, hidden));
-            assert_eq!(active_sheet(&written).unwrap(), Some(7));
+            let active = active_sheets(&written).unwrap();
+            assert!(active.iter().all(|sheet| *sheet == Some(7)), "{active:?}");
         }
     }
 
     #[test]
-    fn the_active_sheet_is_the_one_the_first_window_names() {
+    fn the_active_sheets_are_the_ones_the_windows_name() {
         let sheets = r#"<sheet name="One" sheetId="1"/><sheet name="Two" sheetId="7"/>"#;
         for (view, active) in [
-            ("", Some(1)),
-            ("<workbookView/>", Some(1)),
-            (r#"<workbookView activeTab="1"/><workbookView/>"#, Some(7)),
-            (r#"<workbookView activeTab="2"/>"#, None),
-            (r#"<workbookView activeTab="x"/>"#, None),
+            ("", vec![Some(1)]),
+            ("<workbookView/>", vec![Some(1)]),
+            (
+                r#"<workbookView activeTab="1"/><workbookView/>"#,
+                vec![Some(7), Some(1)],
+            ),
+            (r#"<workbookView activeTab="2"/>"#, vec![None]),
+            (r#"<workbookView activeTab="x"/>"#, vec![None]),
         ] {
-            let found = active_sheet(&with_views(view, sheets));
+            let found = active_sheets(&with_views(view, sheets));
             assert_eq!(found.unwrap(), active, "{view}");
         }
+        let many = "<workbookView/>".repeat(MAX_WINDOWS + 1);
+        let found = active_sheets(&with_views(&many, sheets)).unwrap();
+        assert_eq!(found, vec![Some(1); MAX_WINDOWS]);
     }
 
     #[test]
@@ -875,6 +921,7 @@ mod tests {
         };
         check("New!$A$1,Two!$A$1").unwrap();
         check("Two!$A$1").unwrap();
+        check("SUM(New:Two!$A$1)").unwrap();
         for stale in ["one!$A$1,Two!$A$1", "New!$A$1+One!$B$2", "One:Two!$A$1"] {
             assert!(is_cannot_splice(&check(stale).unwrap_err()), "{stale}");
         }
@@ -909,6 +956,11 @@ mod tests {
         let renames = SheetRenames::new([("One", "New")]);
         let text = named(["One", "Two"], &name("One!$A$1"));
         check_workbook_follows(&text, &renames).unwrap();
+        let several = named(["One", "Two"], &name("SUM(One:Two!$A$1)"));
+        check_workbook_follows(&several, &renames).unwrap();
+        let of_a_name = named(["One", "Two"], &name("SUM(total:One!$A$1)"));
+        let error = check_workbook_follows(&of_a_name, &renames).unwrap_err();
+        assert!(is_cannot_splice(&error), "{error}");
         let elsewhere = text.replace("</workbook>", "<x><f>One!$A$1</f></x></workbook>");
         let error = check_workbook_follows(&elsewhere, &renames).unwrap_err();
         assert!(is_cannot_splice(&error), "{error}");

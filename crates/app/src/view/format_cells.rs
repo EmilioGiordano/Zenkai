@@ -857,11 +857,7 @@ impl Workspace {
                 zenkai_i18n::active().language(),
             )
         {
-            self.notify(
-                Severity::Warning,
-                t!("notice.invalid_number_format", error = error),
-                cx,
-            );
+            self.notify_edit_error(&error, cx);
             return;
         }
         let name = dialog.font.name.read(cx).value().to_string();
@@ -897,7 +893,7 @@ impl Workspace {
             return;
         };
         if number.is_some() || !font.is_empty() || !alignment.is_empty() {
-            self.edit(window, cx, move |wb| {
+            self.edit_on(sheet, window, cx, move |wb, sheet| {
                 apply_format(wb, sheet, &areas, number.as_deref(), &font, &alignment)
             });
         }

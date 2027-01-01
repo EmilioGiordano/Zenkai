@@ -9,11 +9,11 @@ use zenkai_engine::{
     EngineError, ShownCells, Workbook, run_with_engine_stack, write_atomic_streaming,
 };
 use zenkai_formats::{
-    CsvError, CsvWriter, Delimiter, Fidelity, FinalNewline, MAX_CSV_BYTES, ParsedCsv, TextColumns,
-    apply, import_input, parse_csv,
+    CsvError, CsvWriter, DateOrder, Delimiter, Fidelity, FinalNewline, MAX_CSV_BYTES, ParsedCsv,
+    TextColumns, apply, import_input, parse_csv,
 };
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, MAX_ROWS, RowIdx, SheetId};
+use zenkai_types::{CellPos, Language, MAX_ROWS, RowIdx, SheetId};
 
 use crate::csv_options::CsvOptions;
 use crate::document::read_shared;
@@ -151,7 +151,7 @@ pub fn load_csv(path: &Path, stored: Option<CsvOptions>) -> Result<FileLoad, Loa
         &options.text,
         &mut rows,
     );
-    let workbook = workbook_from_rows(rows, &options.text)
+    let workbook = workbook_from_rows(rows, &options.text, options.date_order)
         .map_err(|e| LoadFailure::Engine(EngineError::Rejected(e)))?;
     let sheet = workbook.sheet_key(SheetId(0));
     Ok(FileLoad {
@@ -173,6 +173,7 @@ pub fn load_csv(path: &Path, stored: Option<CsvOptions>) -> Result<FileLoad, Loa
 pub fn workbook_from_rows(
     mut rows: Vec<Vec<String>>,
     text: &TextColumns,
+    date_order: DateOrder,
 ) -> Result<Workbook, String> {
     if *text != TextColumns::Everything {
         for row in &mut rows {
@@ -186,7 +187,11 @@ pub fn workbook_from_rows(
             }
         }
     }
-    run_with_engine_stack(move || Workbook::from_inputs_with_text(&rows, |col| text.holds(col)))
+    let dates = match date_order {
+        DateOrder::DayFirst => Language::Spanish,
+        DateOrder::MonthFirst => Language::English,
+    };
+    run_with_engine_stack(move || Workbook::from_csv(&rows, |col| text.holds(col), dates))
         .map_err(|e| e.to_string())
 }
 
@@ -460,7 +465,9 @@ mod tests {
         std::fs::write(&source, "name;qty\nAna;3\nLuis;4\n").unwrap();
         let parsed = read_csv(&source).unwrap().parsed;
         assert_eq!(parsed.delimiter, Delimiter::Semicolon);
-        let workbook = workbook_from_rows(parsed.rows, &TextColumns::default()).unwrap();
+        let workbook =
+            workbook_from_rows(parsed.rows, &TextColumns::default(), DateOrder::MonthFirst)
+                .unwrap();
         let target = dir.path().join("out.csv");
         let shown = workbook.shown_cells(SheetId(0)).unwrap();
         write_csv_file(&target, &shown, &AtomicBool::new(false)).unwrap();
@@ -605,11 +612,12 @@ mod tests {
         let mut rows = vec![vec!["1.234,5".to_string(), "=A1*2".to_string()]];
         apply(
             DecimalMark::Comma,
-            zenkai_formats::DateOrder::MonthFirst,
+            DateOrder::MonthFirst,
             &TextColumns::default(),
             &mut rows,
         );
-        let workbook = workbook_from_rows(rows, &TextColumns::default()).unwrap();
+        let workbook =
+            workbook_from_rows(rows, &TextColumns::default(), DateOrder::MonthFirst).unwrap();
         let doubled = number_at(&workbook, 1);
         assert_eq!(doubled, Some(2469.0));
     }
@@ -619,11 +627,12 @@ mod tests {
         let mut rows = vec![vec!["08/10/2026".to_string(), "25/10/2026".to_string()]];
         apply(
             DecimalMark::Dot,
-            zenkai_formats::DateOrder::DayFirst,
+            DateOrder::DayFirst,
             &TextColumns::default(),
             &mut rows,
         );
-        let workbook = workbook_from_rows(rows, &TextColumns::default()).unwrap();
+        let workbook =
+            workbook_from_rows(rows, &TextColumns::default(), DateOrder::DayFirst).unwrap();
         let serial = |col| number_at(&workbook, col);
         // 8 October 2026 and 25 October 2026 as Excel serials.
         assert_eq!(serial(0), Some(46303.0));

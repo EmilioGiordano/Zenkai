@@ -213,13 +213,13 @@ impl Workbook {
         let rows = self.split_source(sheet, job, cancel, rows_read)?;
         let plan = self.checked_plan(sheet, job, &rows, cancel, MAX_STYLED_CELLS)?;
         let writes = self.block_writes(sheet, job, &rows, &plan, cancel)?;
-        self.write_blocks(sheet, plan.block, &writes, || {
-            cancel.load(Ordering::Relaxed)
+        let changed: Vec<Range> = writes.iter().map(BlockWrite::range).collect();
+        self.naming_headers(sheet, &changed, |book| {
+            book.write_blocks(sheet, plan.block, &writes, || {
+                cancel.load(Ordering::Relaxed)
+            })
         })?;
-        Ok(SplitDone {
-            plan,
-            changed: writes.iter().map(BlockWrite::range).collect(),
-        })
+        Ok(SplitDone { plan, changed })
     }
 
     pub(crate) fn checked_plan(

@@ -40,31 +40,31 @@ pub fn height_of_lines(lines: f32) -> f32 {
 }
 
 // Turned text is as tall as its width times the sine of the angle plus its height times the
-// cosine; stacked text takes one line per character.
+// cosine; stacked text is as tall as its longest line, as each one takes a column.
 pub fn rotated_height(rotation: Rotation, text: &str) -> Option<f32> {
     match rotation {
         Rotation::Degrees(degrees) => {
             let angle = f32::from(degrees.unsigned_abs()).to_radians();
-            let widest = text
-                .split('\n')
-                .map(|line| line.chars().count())
-                .max()
-                .unwrap_or(0);
-            let width = widest as f32 * AUTOFIT_CHAR_WIDTH;
+            let width = longest_line(text) as f32 * AUTOFIT_CHAR_WIDTH;
             let height = text.split('\n').count() as f32 * LINE_HEIGHT;
             Some(width * angle.sin() + height * angle.cos() + ROW_PADDING)
         }
-        Rotation::Stacked => {
-            let characters = text.chars().filter(|character| *character != '\n').count();
-            Some(characters as f32 * LINE_HEIGHT + ROW_PADDING)
-        }
+        Rotation::Stacked => Some(longest_line(text) as f32 * LINE_HEIGHT + ROW_PADDING),
         Rotation::Off | Rotation::Kept(_) => None,
     }
 }
 
+fn longest_line(text: &str) -> usize {
+    text.lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0)
+}
+
 fn cell_height(view: &CellView, width: f32, default_height: f32) -> f32 {
     let rotated = rotated_height(view.style.rotation, &view.text).unwrap_or(default_height);
-    let lines = if view.style.wrap && view.kind == ValueKind::Text {
+    let wraps = view.style.wrap && view.style.rotation != Rotation::Stacked;
+    let lines = if wraps && view.kind == ValueKind::Text {
         wrapped_lines(&view.text, width)
     } else {
         1.0
@@ -636,11 +636,21 @@ mod tests {
         let upright = rotated_height(Rotation::Degrees(90), "abcdefghij").unwrap();
         assert!((upright - (width + 4.0)).abs() < 0.01, "{upright}");
         assert_eq!(
-            rotated_height(Rotation::Stacked, "ab\ncd"),
-            Some(4.0 * 19.0 + 4.0)
+            rotated_height(Rotation::Stacked, "ab\r\n\r\ncde"),
+            Some(3.0 * 19.0 + 4.0)
         );
         assert_eq!(rotated_height(Rotation::Off, "abc"), None);
         assert_eq!(rotated_height(Rotation::Kept(200), "abc"), None);
+    }
+
+    #[test]
+    fn a_stacked_cell_that_wraps_takes_the_height_of_its_longest_line() {
+        let mut book = book_with(&[("A1", "ab\ncd\nef\ngh"), ("B1", "x")]);
+        turned(&mut book, "A1", Rotation::Stacked);
+        wrapped(&mut book, "A1");
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 0)]).unwrap();
+        let wanted = rotated_height(Rotation::Stacked, "ab").unwrap();
+        assert_eq!(heights(&book), [(0, wanted)]);
     }
 
     #[test]

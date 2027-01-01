@@ -6,6 +6,7 @@ use zenkai_engine::{ColumnFormat, EngineError, SplitPlan, SplitRefusal, TextToCo
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId};
 
+use super::format_painter::edit_error_text;
 use super::remove_duplicates::Origin;
 use super::text_columns::{Phase, Session, Step, field_text};
 use super::text_columns_report::{overlap_text, past_end_text, past_rows_text, plan_is_clean};
@@ -51,9 +52,15 @@ impl Workspace {
             Session::Open(wizard) => field_text(&wizard.destination_text, cx),
             Session::Idle => return,
         };
+        let found = document
+            .workbook()
+            .map(|workbook| workbook.text_to_columns_destination(sheet, typed.trim()));
         let destination = {
-            let workbook = document::read_shared(&shared);
-            match workbook.text_to_columns_destination(sheet, typed.trim()) {
+            let Some(found) = found else {
+                self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+                return;
+            };
+            match found {
                 Ok(destination) => destination,
                 Err(SplitRefusal::OtherSheet) => {
                     let error = match sheet_name {
@@ -239,7 +246,7 @@ impl Workspace {
                     wizard.phase = Phase::Editing;
                     window.focus(&wizard.finish_focus.clone(), cx);
                 }
-                self.notify(Severity::Warning, error.to_string(), cx);
+                self.notify(Severity::Warning, edit_error_text(&error), cx);
             }
             Ok(plan) => {
                 if plan_is_clean(&plan) {

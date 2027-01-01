@@ -14,7 +14,7 @@ use zenkai_agent::tools::{
 };
 
 use super::agent_review::AgentWrite;
-use super::dialog_button::{ButtonLook, bar_button};
+use super::dialog_button::{ButtonLook, bar_button, ignoring_early_keys};
 use super::{Severity, Workspace};
 use crate::actions::{AllowAgentChange, DenyAgentChange, ShowAgentChange};
 use crate::agent_review::{Written, cells_in, changes_since};
@@ -23,6 +23,7 @@ use crate::agent_settings::{AgentConfig, BridgeStatus};
 use crate::calm::{Calm, Rule};
 use crate::chat::approval::AgentChange;
 use crate::document::{self, Document};
+use crate::sheet_place::SheetPlace;
 
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const APPROVAL_CHECK: Duration = Duration::from_secs(1);
@@ -38,6 +39,8 @@ pub(super) enum Decision {
 pub(super) enum Change {
     Write {
         plan: PlannedWrite,
+        // The sheet can move while the change waits, and `plan` keeps where it was.
+        place: SheetPlace,
         id: WorkbookId,
         generation: u64,
     },
@@ -51,6 +54,7 @@ impl Change {
                 plan,
                 id,
                 generation,
+                ..
             } => Some((plan, *id, *generation)),
             Change::Create(_) => None,
         }
@@ -296,18 +300,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if Self::permission(cx) == PermissionMode::Automatic {
-            self.apply_agent_write(call, id, plan, window, cx);
-            return;
-        }
-        let Some(generation) = self.documents.get(id).map(Document::generation) else {
+        let Some(document) = self.documents.get(id) else {
             call.respond(Err(ToolError::UnknownWorkbook(id)));
             return;
         };
+        let (place, generation) = (document.place_of(plan.sheet()), document.generation());
+        if Self::permission(cx) == PermissionMode::Automatic {
+            self.apply_agent_write(call, id, plan, place, window, cx);
+            return;
+        }
         self.ask_for_approval(
             call,
             Change::Write {
                 plan,
+                place,
                 id,
                 generation,
             },
@@ -336,7 +342,7 @@ impl Workspace {
             call,
             change,
             serial,
-            asked_at: Instant::now(),
+            asked_at: cx.background_executor().now(),
             focus,
             return_focus,
         });
@@ -358,7 +364,9 @@ impl Workspace {
                     if pending.serial != serial {
                         return true;
                     }
-                    let timed_out = pending.asked_at.elapsed() >= APPROVAL_TIMEOUT;
+                    let now = cx.background_executor().now();
+                    let waited = now.saturating_duration_since(pending.asked_at);
+                    let timed_out = waited >= APPROVAL_TIMEOUT;
                     if !timed_out && !pending.call.is_abandoned() {
                         return false;
                     }
@@ -390,6 +398,7 @@ impl Workspace {
         call: ToolCall,
         id: WorkbookId,
         plan: PlannedWrite,
+        place: SheetPlace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -397,10 +406,16 @@ impl Workspace {
             call.respond(Err(ToolError::DialogOpen));
             return;
         }
-        let Some(name) = self.documents.get(id).map(Document::name) else {
+        let Some(document) = self.documents.get(id) else {
             call.respond(Err(ToolError::UnknownWorkbook(id)));
             return;
         };
+        if document.sheet_at(place).is_none() {
+            self.notify(Severity::Warning, t!("notice.edit_sheet_gone"), cx);
+            call.respond(Err(ToolError::UnknownSheet(plan.sheet_name().to_string())));
+            return;
+        }
+        let name = document.name();
         let summary = plan.summary();
         let description = plan.describe();
         let write = AgentWrite {
@@ -413,7 +428,7 @@ impl Workspace {
             description: plan.headline(),
             sheet_name: plan.sheet_name().to_string(),
         };
-        let (sheet, block) = (plan.sheet(), plan.input_block());
+        let block = plan.input_block();
         let (done, finished) = async_channel::bounded::<Result<Written, String>>(1);
         // An armed painter belongs to the active workbook, so only a write there can move its
         // source.
@@ -421,16 +436,17 @@ impl Workspace {
             self.disarm_format_painter(crate::format_painter::Input::OtherEdit, cx);
         }
         let accepted = self.edit_document(id, window, cx, move |workbook| {
-            let before = block.map(|block| cells_in(workbook, sheet, block));
-            let applied = plan.apply(workbook);
-            let outcome = applied
-                .as_ref()
-                .map(|_| {
-                    let cells = before
-                        .map_or_else(Vec::new, |before| changes_since(workbook, sheet, before));
-                    Written::now(workbook, sheet, cells)
-                })
-                .map_err(ToString::to_string);
+            let applied = place.now(workbook).and_then(|sheet| {
+                let before = block.map(|block| cells_in(workbook, sheet, block));
+                plan.on_sheet(sheet).apply(workbook)?;
+                let cells =
+                    before.map_or_else(Vec::new, |before| changes_since(workbook, sheet, before));
+                Ok(Written::now(workbook, sheet, cells))
+            });
+            let (outcome, applied) = match applied {
+                Ok(written) => (Ok(written), Ok(())),
+                Err(error) => (Err(error.to_string()), Err(error)),
+            };
             if done.try_send(outcome).is_err() {
                 tracing::debug!("nobody waits for this agent write any more");
             }
@@ -487,12 +503,13 @@ impl Workspace {
                 Decision::Allow,
                 Change::Write {
                     plan,
+                    place,
                     id,
                     generation,
                 },
             ) => {
                 if self.holds_document(id, generation) {
-                    self.apply_agent_write(pending.call, id, plan, window, cx);
+                    self.apply_agent_write(pending.call, id, plan, place, window, cx);
                 } else {
                     pending.call.respond(Err(ToolError::UnknownWorkbook(id)));
                 }
@@ -507,7 +524,9 @@ impl Workspace {
             .clone()
             .unwrap_or_else(|| t!("approval.external_agent").to_string());
         match &pending.change {
-            Change::Write { plan, id, .. } => {
+            Change::Write {
+                plan, place, id, ..
+            } => {
                 let workbook = self.documents.get(*id).map_or_else(
                     || t!("approval.closed_workbook").to_string(),
                     Document::name,
@@ -518,8 +537,7 @@ impl Workspace {
                     summary: plan.headline(),
                     consequence: t!("chat.approval.not_saved").to_string(),
                     sample: plan.sample(),
-                    on_screen: self.documents.active_id() == Some(*id)
-                        && self.active_sheet() == Some(plan.sheet()),
+                    on_screen: self.shows_place(*id, *place),
                 }
             }
             Change::Create(new) => {
@@ -576,6 +594,7 @@ impl Workspace {
                 consequence: text.consequence,
                 sample: text.sample,
                 offer_show: !text.on_screen,
+                asked_at: pending.asked_at,
                 focus: pending.focus.clone(),
             }
         });
@@ -614,7 +633,7 @@ impl Workspace {
         let deny = bar_button(
             "agent-deny",
             t!("approval.deny"),
-            ButtonLook::CompactPrimary,
+            ButtonLook::CompactPrimaryOnWash,
             window,
             cx,
             || Box::new(DenyAgentChange),
@@ -627,6 +646,7 @@ impl Workspace {
             cx,
             || Box::new(AllowAgentChange),
         );
+        let allow = ignoring_early_keys(allow, pending.asked_at);
         let ring = pending.focus.is_focused(window);
         Some(
             calm.band(v_flex(), Rule::Bottom)
@@ -665,37 +685,49 @@ impl Workspace {
         )
     }
 
+    fn shows_place(&self, id: WorkbookId, place: SheetPlace) -> bool {
+        self.documents.active().is_some_and(|document| {
+            document.id == id && document.sheet_at(place) == Some(document.sheet)
+        })
+    }
+
     // The amber outline follows the pending change only while its workbook and sheet are on screen.
     pub(super) fn sync_pending_highlight(&mut self, cx: &mut Context<Self>) {
         let range = self
             .agent
             .pending
             .as_ref()
-            .and_then(|pending| pending.change.write())
-            .filter(|(plan, id, _)| {
-                self.documents.active_id() == Some(*id) && self.active_sheet() == Some(plan.sheet())
-            })
-            .map(|(plan, _, _)| plan.target());
+            .and_then(|pending| match &pending.change {
+                Change::Write {
+                    plan, place, id, ..
+                } => self.shows_place(*id, *place).then(|| plan.target()),
+                Change::Create(_) => None,
+            });
         self.grid.update(cx, |grid, cx| grid.set_pending(range, cx));
         self.sync_chat_change(cx);
     }
 
     pub(super) fn show_agent_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, sheet, target)) = self
-            .agent
-            .pending
-            .as_ref()
-            .and_then(|pending| pending.change.write())
-            .map(|(plan, id, _)| (id, plan.sheet(), plan.target()))
+        let Some(PendingChange {
+            change: Change::Write {
+                plan, place, id, ..
+            },
+            ..
+        }) = self.agent.pending.as_ref()
         else {
             return;
         };
+        let (id, place, target) = (*id, *place, plan.target());
         self.show_sheet_beside_chat(cx);
         self.switch_to(id, window, cx);
         if self.documents.active_id() != Some(id) {
             return;
         }
-        if !self.show_sheet(sheet, window, cx) {
+        let sheet = self
+            .documents
+            .active()
+            .and_then(|document| document.sheet_at(place));
+        if !sheet.is_some_and(|sheet| self.show_sheet(sheet, window, cx)) {
             return;
         }
         self.grid.update(cx, |grid, cx| {
@@ -705,7 +737,9 @@ impl Workspace {
     }
 
     pub(super) fn user_is_editing(&self, cx: &App) -> bool {
-        self.formula_bar.is_some() || self.grid.read(cx).editor().is_some()
+        self.formula_bar.is_some()
+            || self.grid.read(cx).editor().is_some()
+            || self.note_editor.is_some()
     }
 
     pub(super) fn typing_in_a_field(&self, cx: &App) -> bool {
@@ -750,6 +784,10 @@ impl Workspace {
             return;
         }
         let target = previous.unwrap_or_else(|| self.grid.focus_handle(cx));
+        let target = self
+            .shown_pdf_view()
+            .and_then(|view| view.read(cx).focus_instead_of(&target, cx))
+            .unwrap_or(target);
         window.focus(&target, cx);
     }
 

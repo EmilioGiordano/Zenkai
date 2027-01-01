@@ -165,6 +165,12 @@ impl EmptyStyles {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MovedBy {
+    Sort,
+    Removal,
+}
+
 struct PreparedRowMove {
     target: i32,
     moved: Vec<(i32, Option<String>, Cell)>,
@@ -204,24 +210,14 @@ pub(super) fn reordered_changed_cells<'a>(
 }
 
 impl UserModel<'_> {
-    /// Removes the rows of `area` below its first `header_rows` rows whose cells in
-    /// `key_columns` match those of an earlier such row, as one undo step, the way Excel's
-    /// Remove Duplicates does. Cells match when they show the same text ignoring case, so
-    /// the number 1 and the text "1" match and so do two blank cells. The first of each set
-    /// of matching rows is kept; the rows below move up within `area` only, their formulas
-    /// rewritten for their new row, and the rows freed at the bottom of `area` are emptied,
-    /// formats included. Cells outside `area` never move, and references to cells of `area`
-    /// keep their addresses. Nothing is written, nor an undo step added, when no row
-    /// matches.
-    ///
-    /// Refuses, changing nothing, an area that overlaps merged cells and one whose rows that
-    /// would move hold part of an array of more than one cell.
-    pub fn remove_duplicate_rows(
-        &mut self,
+    /// The rows [UserModel::remove_duplicate_rows] would remove, ascending. Refuses what it
+    /// refuses but for the arrays in the rows that would move and the cells to restyle.
+    pub fn duplicate_rows(
+        &self,
         area: &Area,
         header_rows: i32,
         key_columns: &[i32],
-    ) -> Result<RemovedRows, RemoveDuplicatesError> {
+    ) -> Result<Vec<i32>, RemoveDuplicatesError> {
         if !valid_area(area) {
             return Err(RemoveDuplicatesError::Model("Invalid area".to_string()));
         }
@@ -253,12 +249,34 @@ impl UserModel<'_> {
             &self.key_ids(area.sheet, first_row, last_row, key_columns)?,
             key_width,
         );
-        let removed_rows: Vec<i32> = (first_row..)
+        Ok((first_row..)
             .zip(&keep)
             .filter(|(_, kept)| !**kept)
             .map(|(row, _)| row)
-            .collect();
-        let remaining = (keep.len() - removed_rows.len()) as u32;
+            .collect())
+    }
+
+    /// Removes the rows of `area` below its first `header_rows` rows whose cells in
+    /// `key_columns` match those of an earlier such row, as one undo step, the way Excel's
+    /// Remove Duplicates does. Cells match when they show the same text ignoring case, so
+    /// the number 1 and the text "1" match and so do two blank cells. The first of each set
+    /// of matching rows is kept; the rows below move up within `area` only, their formulas
+    /// rewritten for their new row, and the rows freed at the bottom of `area` are emptied,
+    /// formats included. Cells outside `area` never move, and references to cells of `area`
+    /// keep their addresses. Nothing is written, nor an undo step added, when no row
+    /// matches.
+    ///
+    /// Refuses, changing nothing, an area that overlaps merged cells and one whose rows that
+    /// would move hold part of an array of more than one cell.
+    pub fn remove_duplicate_rows(
+        &mut self,
+        area: &Area,
+        header_rows: i32,
+        key_columns: &[i32],
+    ) -> Result<RemovedRows, RemoveDuplicatesError> {
+        let removed_rows = self.duplicate_rows(area, header_rows, key_columns)?;
+        let last_row = area.row + area.height - 1;
+        let remaining = (area.height - header_rows) as u32 - removed_rows.len() as u32;
         let Some(&first_removed) = removed_rows.first() else {
             return Ok(RemovedRows {
                 removed: 0,
@@ -369,6 +387,19 @@ impl UserModel<'_> {
         Ok(())
     }
 
+    /// At most how many empty cells [UserModel::reorder_rows] writes for `moves`, so that the
+    /// slots without a cell keep the style they show.
+    pub fn cells_reordering_restyles(
+        &self,
+        area: &Area,
+        moves: &[(i32, i32)],
+    ) -> Result<u64, String> {
+        if !valid_area(area) {
+            return Err("Invalid area".to_string());
+        }
+        self.restyled_slots_for(area, moves.iter().copied())
+    }
+
     // The first merged range overlapping `area`, as (row, column, width, height). A merge
     // that does not read as a range covers no cell the model can tell.
     fn first_merge_in(&self, area: &Area) -> Result<Option<(i32, i32, i32, i32)>, String> {
@@ -456,8 +487,8 @@ impl UserModel<'_> {
         Ok(ids)
     }
 
-    // The anchor and size of the first array of more than one cell with a cell in `block`,
-    // as (row, column, width, height). Moving part of one would split it.
+    // The anchor and size of the first array of more than one cell, or data table, with a cell in
+    // `block`, as (row, column, width, height). Moving part of one would split it.
     fn array_in(&self, block: &Area) -> Result<Option<(i32, i32, i32, i32)>, String> {
         let data = &self.model.workbook.worksheet(block.sheet)?.sheet_data;
         let columns = block.column..block.column + block.width;
@@ -467,7 +498,11 @@ impl UserModel<'_> {
                     continue;
                 }
                 let array = match cell {
-                    Cell::ArrayFormula(array) if array.r != (1, 1) => Some((row, column, array.r)),
+                    Cell::ArrayFormula(array)
+                        if array.r != (1, 1) || cell.data_table().is_some() =>
+                    {
+                        Some((row, column, array.r))
+                    }
                     Cell::SpillCell(spill) => {
                         let (anchor_row, anchor_column) = spill.a;
                         let size = match data.get(anchor_row, anchor_column) {
@@ -503,7 +538,9 @@ impl UserModel<'_> {
                     continue;
                 }
                 let splits = match cell {
-                    Cell::ArrayFormula(array) => array.r != (1, 1) && !spills_again(cell),
+                    Cell::ArrayFormula(array) => {
+                        (array.r != (1, 1) || cell.data_table().is_some()) && !spills_again(cell)
+                    }
                     Cell::SpillCell(spill) => {
                         let (anchor_row, anchor_column) = spill.a;
                         let anchored_in_rows = columns.contains(&anchor_column)
@@ -600,7 +637,8 @@ impl UserModel<'_> {
         let mut known_formulas = None;
         let mut freed = block.row;
         for (source, target) in moves(block, removed) {
-            let prepared = self.prepare_row_move(block, (source, target), &styles)?;
+            let prepared =
+                self.prepare_row_move(block, (source, target), &styles, MovedBy::Removal)?;
             self.apply_row_move(block, prepared, &mut known_formulas)?;
             freed = target + 1;
         }
@@ -621,7 +659,9 @@ impl UserModel<'_> {
         let styles = EmptyStyles::of(self.model.workbook.worksheet(block.sheet)?, block)?;
         let prepared: Vec<PreparedRowMove> = moves
             .iter()
-            .map(|&(source, target)| self.prepare_row_move(block, (source, target), &styles))
+            .map(|&(source, target)| {
+                self.prepare_row_move(block, (source, target), &styles, MovedBy::Sort)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut known_formulas = None;
         for row_move in prepared {
@@ -719,6 +759,7 @@ impl UserModel<'_> {
         block: &Area,
         (source, target): (i32, i32),
         styles: &EmptyStyles,
+        moved_by: MovedBy,
     ) -> Result<PreparedRowMove, String> {
         let sheet = block.sheet;
         let columns = block.column..block.column + block.width;
@@ -730,18 +771,20 @@ impl UserModel<'_> {
             .row_cells(source)
             .filter(|(column, _)| columns.contains(column))
             .map(|(column, cell)| {
-                let formula = if cell.is_cached_value() && !cell.is_circular_value() {
+                let formula = if !cell.has_formula() {
+                    None
+                } else if moved_by == MovedBy::Sort {
+                    Some(self.model.sorted_formula(sheet, source, column, target)?)
+                } else if cell.is_cached_value() && !cell.is_circular_value() {
                     Some(
                         self.model
                             .formula_moved_with_kept_value(sheet, source, column, target)?,
                     )
-                } else if cell.has_formula() {
+                } else {
                     Some(
                         self.model
                             .extend_to(sheet, source, column, target, column)?,
                     )
-                } else {
-                    None
                 };
                 Ok((column, formula, cell.clone()))
             })
@@ -811,7 +854,8 @@ impl UserModel<'_> {
             .row_columns(row)
             .filter(|column| columns.contains(column))
             .collect();
-        for column in cleared {
+        // From the last one, as each cell removed moves those after it in the row.
+        for column in cleared.into_iter().rev() {
             data.remove(row, column);
         }
         Ok(())

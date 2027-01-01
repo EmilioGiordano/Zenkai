@@ -1,8 +1,6 @@
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::num::NonZeroU64;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -15,8 +13,9 @@ use crate::nesting::NestingCheck;
 
 pub(crate) const CHUNK_BYTES: usize = 64 * 1024;
 
-const CHECKED_ELEMENTS: [&[u8]; 19] = [
+const CHECKED_ELEMENTS: &[&[u8]] = &[
     b"f",
+    b"cfvo",
     b"formula",
     b"formula1",
     b"formula2",
@@ -34,6 +33,8 @@ const CHECKED_ELEMENTS: [&[u8]; 19] = [
     b"slicerList",
     b"timelineRefs",
     b"workbookProtection",
+    // Every workbook part has it: what a save loses there can be an extension of any name.
+    b"sheets",
     PHONETIC_RUN,
 ];
 
@@ -97,7 +98,7 @@ pub(crate) struct Prefilter {
 
 impl Prefilter {
     pub(crate) fn new() -> Prefilter {
-        Prefilter::watching(&CHECKED_ELEMENTS)
+        Prefilter::watching(CHECKED_ELEMENTS)
     }
 
     fn watching(names: &'static [&'static [u8]]) -> Prefilter {
@@ -377,11 +378,11 @@ fn is_delimiter(byte: u8) -> bool {
 // inside the decoder can attribute a few kilobytes to the wrong entry; against the
 // 64 MB gate that never decides a refusal.
 #[derive(Clone)]
-pub(crate) struct CompressedMeter(Rc<Cell<u64>>);
+pub(crate) struct CompressedMeter(Arc<AtomicU64>);
 
 impl CompressedMeter {
     pub(crate) fn new() -> CompressedMeter {
-        CompressedMeter(Rc::new(Cell::new(0)))
+        CompressedMeter(Arc::default())
     }
 
     pub(crate) fn wrap<R>(&self, inner: R) -> Counted<R> {
@@ -392,7 +393,7 @@ impl CompressedMeter {
     }
 
     pub(crate) fn snapshot(&self) -> u64 {
-        self.0.get()
+        self.0.load(Ordering::Relaxed)
     }
 
     pub(crate) fn used_since(&self, start: u64) -> u64 {
@@ -402,13 +403,13 @@ impl CompressedMeter {
 
 pub(crate) struct Counted<R> {
     inner: R,
-    count: Rc<Cell<u64>>,
+    count: Arc<AtomicU64>,
 }
 
 impl<R: Read> Read for Counted<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let read = self.inner.read(buf)?;
-        self.count.set(self.count.get().saturating_add(read as u64));
+        self.count.fetch_add(read as u64, Ordering::Relaxed);
         Ok(read)
     }
 }
@@ -784,6 +785,8 @@ enum WholeLimit {
     // already bounded it before this read, so the cap for other parts kept whole
     // would only refuse large valid sheets. The per-part cap still applies.
     DomCharged,
+    // A worksheet the walk already checked and charged, let go of before IronCalc holds it.
+    Inspected,
     // A part the walk reads again later: this read only has to fit, so the charge for
     // its bytes is made once, by that later read.
     Peek,
@@ -807,6 +810,7 @@ fn read_part_with<R: Read>(
                 match limit {
                     WholeLimit::KeptWhole => guard.check_whole(bytes.len() as u64)?,
                     WholeLimit::DomCharged => guard.charge_whole(bytes.len() as u64)?,
+                    WholeLimit::Inspected => {}
                     WholeLimit::Peek => guard.whole_fits(bytes.len() as u64)?,
                 }
                 return Ok(bytes);
@@ -816,7 +820,7 @@ fn read_part_with<R: Read>(
                     nesting.push(&chunk[..read])?;
                 }
                 bytes.extend_from_slice(&chunk[..read]);
-                if !matches!(limit, WholeLimit::DomCharged) {
+                if !matches!(limit, WholeLimit::DomCharged | WholeLimit::Inspected) {
                     guard.whole_fits(bytes.len() as u64)?;
                 }
             }
@@ -935,6 +939,25 @@ pub(crate) fn read_part_if_checked<R: Read + Seek>(
         )?,
         usage,
     ))
+}
+
+// The worksheet `read_part_if_checked` has just let through without its bytes.
+pub(crate) fn read_sheet_to_inspect<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    index: usize,
+    meter: &CompressedMeter,
+    budgets: &Budgets,
+) -> Result<Vec<u8>, ReadError> {
+    let entry = archive
+        .by_index(index)
+        .map_err(|e| ReadError::Unreadable(e.to_string()))?;
+    let name = entry.name().to_string();
+    read_part_with(
+        budgets.stream_reread(entry, meter, &name),
+        &name,
+        WholeLimit::Inspected,
+        false,
+    )
 }
 
 // XML forbids control characters and noncharacters anywhere, so they are checked on

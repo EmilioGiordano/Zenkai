@@ -8,30 +8,42 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Write};
+use std::sync::Arc;
 
-use ironcalc::base::LostColumns;
-use ironcalc::base::types::{Color, DefaultSizes, Workbook};
+use ironcalc::base::types::{Color, DefaultSizes, Table, Workbook};
+use ironcalc::base::{ColumnRenames, LostColumns};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
-use zenkai_types::{CellPos, Language, LineAxis, LineOp, SheetZoom};
-use zenkai_xlsx_reader::{ReadError, SheetRenames};
+use zenkai_types::{
+    CellNote, CellPos, Language, LineAxis, LineOp, NoteEdit, NotesDeleted, Range, SheetZoom,
+};
+use zenkai_xlsx_reader::{DocumentDetails, ReadError, SheetRenames};
 
 use crate::carried_moves::{
     DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken, drop_before,
 };
 use crate::column_units;
 use crate::data_validations::{ChangedElement, SheetChange, SheetChangeHistory, SheetEdit};
+use crate::error::EngineError;
 use crate::external_links::CarriedLinks;
 use crate::file::Unsupported;
 use crate::kept_beside::Weight;
 use crate::model::HistoryStep;
+use crate::row_moves::RowMoves;
 use crate::saved::Remains;
 use crate::sheet_elements::{
-    ElementBudget, Elements, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML, holder_after_rules,
+    CopiedAround, ElementBudget, Elements, Followed, MAX_WORKBOOK_ELEMENT_BYTES, NotesState, Place,
+    XML, holder_after_rules,
 };
+use crate::sheet_notes::weigh_shown;
 use crate::sheet_zoom::zoom_of;
+use crate::table_cells::{TablesAsCells, defined_tables};
 use crate::table_columns::lost_columns;
-use crate::table_shift::{SheetTables, move_other_sheet, move_same_sheet};
+use crate::table_header_names::with_columns_renamed;
+use crate::table_shift::{
+    CarriedTable, MoveOutcome, SheetTables, move_other_sheet, move_same_sheet,
+};
+use crate::text_runs::TextRuns;
 
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COLUMN: u32 = 16_384;
@@ -127,7 +139,9 @@ const PAGE_MARGINS: &[(&str, Value)] = &[
     ("header", Value::Real(0.0, 100.0)),
     ("footer", Value::Real(0.0, 100.0)),
 ];
-// r:id is left out on purpose: it points at a printer settings part IronCalc does not write.
+const PAGE_SETUP_START: &str = "<pageSetup";
+// r:id is left out on purpose: only a save that keeps the printer settings it points at writes
+// it (`write_trailing_elements`).
 const PAGE_SETUP: &[(&str, Value)] = &[
     ("paperSize", Value::Int(1, 118)),
     ("paperHeight", Value::Measure),
@@ -297,10 +311,11 @@ impl SheetSettings {
     }
 
     pub fn is_empty(&self) -> bool {
-        let written = SheetSettings {
+        let mut written = SheetSettings {
             tab_color_read: String::new(),
             ..self.clone()
         };
+        written.elements.clear_display_notes();
         written == SheetSettings::default()
     }
 
@@ -403,7 +418,13 @@ impl SheetSettings {
     // CT_Worksheet requires.
     pub fn write_trailing_elements(&self, out: &mut impl Write) -> io::Result<()> {
         self.elements.write_at(out, Place::BeforePrint)?;
-        out.write_all(self.print.as_bytes())?;
+        let setup = self.elements.printer_settings_attribute();
+        match setup.zip(self.print.split_once(PAGE_SETUP_START)) {
+            Some((attribute, (before, after))) => {
+                write!(out, "{before}{PAGE_SETUP_START}{attribute}{after}")?;
+            }
+            None => out.write_all(self.print.as_bytes())?,
+        }
         out.write_all(self.rows.breaks_element("rowBreaks").as_bytes())?;
         out.write_all(self.columns.breaks_element("colBreaks").as_bytes())?;
         self.elements.write_at(out, Place::AfterBreaks)
@@ -509,7 +530,24 @@ struct DeletedSheet {
     from: usize,
     held: Option<SheetSettings>,
     zoom: Option<SheetZoom>,
-    source: Option<u32>,
+    source: Option<CopySource>,
+}
+
+// The sheet a copy was made from, which had `sheet_id` when `deletion` was the last one: a new
+// sheet can take the id of a deleted one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CopySource {
+    pub(crate) sheet_id: u32,
+    deletion: u64,
+    // The one that sheet was a copy of, which outlives it.
+    before: Option<Arc<CopySource>>,
+}
+
+impl CopySource {
+    // This one and those before it, the nearest first.
+    pub(crate) fn chain(&self) -> impl Iterator<Item = &CopySource> {
+        std::iter::successors(Some(self), |source| source.before.as_deref())
+    }
 }
 
 // The settings carried for every sheet, by IronCalc's sheet id so they follow a sheet
@@ -521,7 +559,7 @@ pub struct Carried {
     // The zoom of the sheets shown at another one than their settings hold.
     zooms: HashMap<u32, SheetZoom>,
     // The sheet each copy was made from.
-    copy_sources: HashMap<u32, u32>,
+    copy_sources: HashMap<u32, CopySource>,
     deleted: Vec<DeletedSheet>,
     undeleted: Vec<DeletedSheet>,
     deletions: u64,
@@ -538,15 +576,51 @@ pub struct Carried {
     losses: u64,
     moves: HashMap<u32, u64>,
     links: CarriedLinks,
+    // For a save that copies no part, even when the file they came from is gone.
+    details: Arc<DocumentDetails>,
+    text_runs: TextRuns,
+}
+
+// A row or column edit of one sheet, for the tables of all of them.
+struct LineMove<'a> {
+    sheet_id: u32,
+    sheet: &'a str,
+    op: LineOp,
+    language: Language,
+    lost: LostColumns,
+    all_sheets: &'a [String],
 }
 
 impl Carried {
+    pub(crate) fn with_text_runs(self, text_runs: TextRuns) -> Carried {
+        Carried { text_runs, ..self }
+    }
+
+    pub(crate) fn text_runs(&self) -> &TextRuns {
+        &self.text_runs
+    }
+
     pub(crate) fn with_links(self, links: CarriedLinks) -> Carried {
         Carried { links, ..self }
     }
 
+    pub(crate) fn read_links_of(&mut self, file: Option<&std::path::Path>) {
+        self.links.read_from(file);
+    }
+
     pub(crate) fn links(&self) -> &CarriedLinks {
         &self.links
+    }
+
+    pub(crate) fn with_details(self, details: DocumentDetails) -> Carried {
+        Carried {
+            details: Arc::new(details),
+            ..self
+        }
+    }
+
+    pub(crate) fn details(&self) -> &DocumentDetails {
+        &self.details
     }
 
     #[cfg(test)]
@@ -576,6 +650,8 @@ impl Carried {
             losses: 0,
             moves: HashMap::new(),
             links: CarriedLinks::default(),
+            details: Arc::default(),
+            text_runs: TextRuns::default(),
         }
     }
 
@@ -631,12 +707,19 @@ impl Carried {
         self.sheets.get(&sheet_id)
     }
 
+    pub(crate) fn cell_notes(&self, sheet_id: u32) -> Arc<[CellNote]> {
+        match self.get(sheet_id) {
+            Some(settings) => settings.elements.cell_notes(),
+            None => crate::sheet_notes::empty_notes(),
+        }
+    }
+
     fn file_zoom(&self, sheet_id: u32) -> SheetZoom {
         self.get(sheet_id)
             .map_or_else(SheetZoom::default, |settings| zoom_of(&settings.view))
     }
 
-    pub(crate) fn copy_sources(&self) -> &HashMap<u32, u32> {
+    pub(crate) fn copy_sources(&self) -> &HashMap<u32, CopySource> {
         &self.copy_sources
     }
 
@@ -701,6 +784,49 @@ impl Carried {
         })
     }
 
+    // What the move of the lines does to the tables of each sheet.
+    fn move_tables(&mut self, moved: &LineMove<'_>, book: &Workbook) -> HashMap<u32, MoveOutcome> {
+        let LineMove {
+            sheet_id,
+            sheet: moved_name,
+            op,
+            language,
+            lost,
+            all_sheets,
+        } = moved;
+        let mut outcomes = HashMap::new();
+        for sheet in &book.worksheets {
+            let id = sheet.sheet_id;
+            let outcome = match self.tables.get_mut(&id) {
+                Some(tables) if id == *sheet_id => {
+                    move_same_sheet(tables, *op, *language, lost, sheet, book, all_sheets)
+                }
+                Some(tables) => {
+                    move_other_sheet(tables, *op, lost, &sheet.name, moved_name, all_sheets)
+                }
+                None if id == *sheet_id && !book.tables.is_empty() => {
+                    let dropped = SheetTables::Unmanaged {
+                        dropped_by_move: true,
+                    };
+                    self.tables.insert(id, dropped);
+                    MoveOutcome {
+                        changed: true,
+                        dropped_any: true,
+                        managed: false,
+                    }
+                }
+                None => continue,
+            };
+            outcomes.insert(id, outcome);
+        }
+        outcomes
+    }
+
+    // The tables of the workbook as formulas read them now.
+    pub(crate) fn defined_tables(&self, book: &Workbook) -> HashMap<String, Table> {
+        defined_tables(book, &self.tables)
+    }
+
     // The elements a move drops are reported by the save that writes the sheet without
     // them, against what the file it copies from holds (`Held`).
     pub(crate) fn lines_moved(
@@ -723,76 +849,83 @@ impl Carried {
             .map(|ws| ws.name.as_str())
             .unwrap_or_default();
         let mut lost: Vec<Unsupported> = Vec::new();
-        let lost_columns = lost_columns(self.tables.get(&sheet_id), op);
-        let mut taken_tables: Vec<(u32, Option<SheetTables>)> = Vec::new();
-        let mut table_outcomes: HashMap<u32, (bool, bool, Vec<String>)> = HashMap::new();
-        for ws in &book.worksheets {
-            let id = ws.sheet_id;
-            let held = self.taken.step_holds_tables_of(id);
-            if id == sheet_id {
-                if let Some(entry) = self.tables.get_mut(&id) {
-                    let before = (!held).then(|| entry.clone());
-                    let outcome =
-                        move_same_sheet(entry, op, language, &lost_columns, ws, book, &all_sheets);
-                    if outcome.changed
-                        && let Some(before) = before
-                    {
-                        taken_tables.push((id, Some(before)));
-                    }
-                    if outcome.dropped_any && !lost.contains(&Unsupported::Tables) {
-                        lost.push(Unsupported::Tables);
-                    }
-                    let rel_ids = match entry {
-                        SheetTables::Tracked(list) => {
-                            list.iter().map(|table| table.rel_id.clone()).collect()
-                        }
-                        SheetTables::Unmanaged { .. } => Vec::new(),
-                    };
-                    table_outcomes.insert(id, (outcome.managed, outcome.dropped_any, rel_ids));
-                } else if !book.tables.is_empty() {
-                    self.tables.insert(
-                        id,
-                        SheetTables::Unmanaged {
-                            dropped_by_move: true,
-                        },
-                    );
-                    taken_tables.push((id, None));
-                }
-            } else if let Some(entry) = self.tables.get_mut(&id) {
-                let before = (!held).then(|| entry.clone());
-                let outcome =
-                    move_other_sheet(entry, op, &lost_columns, &ws.name, moved_name, &all_sheets);
-                if outcome.changed
-                    && let Some(before) = before
-                {
-                    taken_tables.push((id, Some(before)));
-                }
-                if outcome.dropped_any && !lost.contains(&Unsupported::Tables) {
-                    lost.push(Unsupported::Tables);
-                }
-                let rel_ids = match entry {
-                    SheetTables::Tracked(list) => {
-                        list.iter().map(|table| table.rel_id.clone()).collect()
-                    }
-                    SheetTables::Unmanaged { .. } => Vec::new(),
-                };
-                table_outcomes.insert(id, (outcome.managed, outcome.dropped_any, rel_ids));
+        let line_move = LineMove {
+            sheet_id,
+            sheet: moved_name,
+            op,
+            language,
+            lost: lost_columns(self.tables.get(&sheet_id), op),
+            all_sheets: &all_sheets,
+        };
+        let before = self.tables.clone();
+        let mut moved = self.move_tables(&line_move, book);
+        let mut gone = BTreeSet::new();
+        let mut reading_cells = BTreeSet::new();
+        // The tables that read one the edit drops read its cells from before it, which then
+        // move as any others. That may drop one more.
+        while moved.values().any(|outcome| outcome.dropped_any) {
+            let known = defined_tables(book, &before);
+            let left = self.defined_tables(book);
+            let found = gone.len();
+            gone.extend(known.keys().filter(|key| !left.contains_key(*key)).cloned());
+            if gone.len() == found {
+                break;
             }
+            let mut cells = TablesAsCells::new(book, known, &gone);
+            let mut tables = before.clone();
+            reading_cells = book
+                .worksheets
+                .iter()
+                .filter(|sheet| {
+                    tables
+                        .get_mut(&sheet.sheet_id)
+                        .is_some_and(|tables| tables.read_cells(&mut cells, &sheet.name))
+                })
+                .map(|sheet| sheet.sheet_id)
+                .collect();
+            if reading_cells.is_empty() {
+                break;
+            }
+            self.tables = tables;
+            moved = self.move_tables(&line_move, book);
         }
+        if moved
+            .values()
+            .any(|outcome| outcome.managed && outcome.dropped_any)
+        {
+            lost.push(Unsupported::Tables);
+        }
+        let taken_tables: Vec<(u32, Option<SheetTables>)> = book
+            .worksheets
+            .iter()
+            .map(|sheet| sheet.sheet_id)
+            .filter(|id| {
+                let changed = moved.get(id).is_some_and(|outcome| outcome.changed);
+                (changed || reading_cells.contains(id)) && !self.taken.step_holds_tables_of(*id)
+            })
+            .map(|id| (id, before.get(&id).cloned()))
+            .collect();
         let mut taken = Vec::new();
         for (id, settings) in &mut self.sheets {
             let mut gone = Taken::default();
-            let (managed, dropped_any, rel_ids) = table_outcomes
-                .get(id)
-                .map(|(m, d, r)| (*m, *d, r.as_slice()))
-                .unwrap_or((false, false, &[]));
+            let (managed, dropped_any) = moved.get(id).map_or((false, false), |outcome| {
+                (outcome.managed, outcome.dropped_any)
+            });
+            let rel_ids: Vec<String> = match self.tables.get(id) {
+                Some(SheetTables::Tracked(list)) => {
+                    list.iter().map(|table| table.rel_id.clone()).collect()
+                }
+                _ => Vec::new(),
+            };
             if *id != sheet_id {
                 gone.elements = if managed {
-                    settings
-                        .elements
-                        .moved_elsewhere_with_tables(!dropped_any, rel_ids)
+                    settings.elements.moved_elsewhere_with_tables(
+                        moved_name,
+                        !dropped_any,
+                        &rel_ids,
+                    )
                 } else {
-                    settings.elements.moved_elsewhere()
+                    settings.elements.moved_elsewhere(moved_name)
                 };
             } else {
                 let indexed = match op.axis {
@@ -811,10 +944,11 @@ impl Carried {
                     }
                 }
                 gone.elements = if managed {
-                    settings.elements.moved_keeping_tables(op, rel_ids)
+                    settings.elements.moved_keeping_tables(op, &rel_ids)
                 } else {
                     settings.elements.moved(op)
                 };
+                gone.display_notes = settings.elements.shift_display_notes(op);
             }
             if !gone.is_empty() {
                 taken.push((*id, gone));
@@ -1007,12 +1141,143 @@ impl Carried {
         self.changes.redo_emptied();
     }
 
+    // Whether the sheet keeps something on its cells that goes with them.
+    pub(crate) fn may_follow_rows(&self, sheet_id: u32) -> bool {
+        self.get(sheet_id)
+            .is_some_and(|settings| settings.elements.may_follow_rows())
+    }
+
+    pub(crate) fn following_rows(
+        &self,
+        sheet_id: u32,
+        moves: &RowMoves,
+        copied: CopiedAround,
+    ) -> Result<Option<Followed>, EngineError> {
+        match self.get(sheet_id) {
+            Some(settings) => settings.elements.following_rows(moves, copied),
+            None => Ok(None),
+        }
+    }
+
+    // The rows moved, in the step after the depth `model_depth`.
+    pub(crate) fn follow_rows(&mut self, sheet_id: u32, followed: Followed, model_depth: usize) {
+        let Some(settings) = self.sheets.get_mut(&sheet_id) else {
+            return;
+        };
+        let (elements, display_notes) = settings.elements.follow_rows(followed);
+        let before = Taken {
+            elements,
+            display_notes,
+            ..Taken::default()
+        };
+        self.taken.push(MoveTaken {
+            from: model_depth,
+            sheets: vec![(sheet_id, before)],
+            ..MoveTaken::default()
+        });
+    }
+
+    pub(crate) fn saves_notes(&self, sheet_id: u32) -> bool {
+        self.sheets
+            .get(&sheet_id)
+            .is_some_and(|settings| settings.elements.saves_notes())
+    }
+
+    pub(crate) fn notes_state(&self, sheet_id: u32) -> NotesState {
+        self.get(sheet_id)
+            .map_or(NotesState::None, |settings| settings.elements.notes_state())
+    }
+
+    pub(crate) fn delete_notes(
+        &mut self,
+        sheet_id: u32,
+        areas: &[Range],
+        merges: &[Range],
+        skipped: Option<&HashSet<u32>>,
+    ) -> Result<(NotesDeleted, Option<Taken>), EngineError> {
+        let Some(settings) = self.sheets.get_mut(&sheet_id) else {
+            return Ok((NotesDeleted::default(), None));
+        };
+        let (outcome, elements, display_notes) =
+            settings.elements.delete_notes(areas, merges, skipped)?;
+        let taken = Taken {
+            elements,
+            display_notes,
+            ..Taken::default()
+        };
+        Ok((outcome, (!taken.is_empty()).then_some(taken)))
+    }
+
+    pub(crate) fn set_note_text(
+        &mut self,
+        sheet_id: u32,
+        at: CellPos,
+        text: &str,
+    ) -> Result<(NoteEdit, Option<Taken>), EngineError> {
+        let Some(settings) = self.sheets.get_mut(&sheet_id) else {
+            return Err(EngineError::NoteGone);
+        };
+        let (edit, elements) = settings.elements.set_note_text(at, text)?;
+        let taken = Taken {
+            elements,
+            ..Taken::default()
+        };
+        Ok((edit, (!taken.is_empty()).then_some(taken)))
+    }
+
+    pub(crate) fn takes_new_notes(&self, sheet_id: u32) -> Result<(), EngineError> {
+        self.sheets
+            .get(&sheet_id)
+            .map_or(Ok(()), |settings| settings.elements.takes_new_notes())
+    }
+
+    pub(crate) fn add_note(
+        &mut self,
+        sheet_id: u32,
+        at: CellPos,
+        author: Option<&str>,
+        text: &str,
+    ) -> Result<Taken, EngineError> {
+        let had = self.sheets.contains_key(&sheet_id);
+        let settings = self.sheets.entry(sheet_id).or_default();
+        let before = match settings.elements.add_note(at, author, text) {
+            Ok(before) => before,
+            Err(error) => {
+                if !had {
+                    self.sheets.remove(&sheet_id);
+                }
+                return Err(error);
+            }
+        };
+        Ok(Taken {
+            elements: Some(before),
+            ..Taken::default()
+        })
+    }
+
+    pub(crate) fn record_notes_change(&mut self, sheet_id: u32, taken: Taken, model_depth: usize) {
+        self.taken.push(MoveTaken {
+            from: model_depth,
+            sheets: vec![(sheet_id, taken)],
+            ..MoveTaken::default()
+        });
+    }
+
+    // Whether the step replayed to the depth `model_depth` moved what follows the rows.
+    pub(crate) fn rows_followed_by(&self, step: HistoryStep, model_depth: usize) -> bool {
+        let from = match step {
+            HistoryStep::Undo => Some(model_depth),
+            HistoryStep::Redo => model_depth.checked_sub(1),
+        };
+        from.is_some_and(|from| self.taken.of_step(step, from).is_some())
+    }
+
     fn element_bytes_left(&self) -> usize {
         let held: usize = self.sheets.values().map(|held| held.elements.bytes()).sum();
         MAX_WORKBOOK_ELEMENT_BYTES.saturating_sub(held)
     }
 
-    // The step after `model_depth` renamed or deleted a sheet, which the elements and the
+    // The step after `model_depth` renamed, deleted or moved a sheet, which the elements and the
     // tables of the sheets that are left follow.
     pub(crate) fn sheet_changed(&mut self, change: SheetEdit<'_>, model_depth: usize) {
         let mut left = self.element_bytes_left();
@@ -1037,17 +1302,59 @@ impl Carried {
                 let renames = SheetRenames::new([(old, new)]);
                 self.change_tables(|tables| tables.rename_sheets(&renames))
             }
-            SheetEdit::Deleted { name, tables } => {
+            SheetEdit::Taken { sheet, tables } => {
                 let mut lost = LostColumns::default();
                 for table in tables {
                     lost.insert_table(table);
                 }
-                self.change_tables(|tables| tables.lose_sheet(name, &lost))
+                self.change_tables(|tables| tables.follow_sheet(sheet, &lost))
             }
         };
         self.changes.push(SheetChange {
             from: model_depth,
             elements,
+            tables,
+        });
+    }
+
+    // The tables with cells of their header row in `range`. None that names two columns alike,
+    // which Excel never writes.
+    pub(crate) fn tables_with_header_in(
+        &self,
+        sheet_id: u32,
+        range: Range,
+    ) -> impl Iterator<Item = &CarriedTable> {
+        let tables = self
+            .sheet_tables(sheet_id)
+            .map_or(&[][..], SheetTables::list);
+        tables.iter().filter(move |table| {
+            let header = Range::new(
+                table.range.start,
+                CellPos::new(table.range.start.row, table.range.end.col),
+            );
+            let alike = || {
+                let names = table.columns.iter().map(|name| name.to_lowercase());
+                names.collect::<HashSet<String>>().len() < table.columns.len()
+            };
+            table.header_rows == 1 && header.intersects(&range) && !alike()
+        })
+    }
+
+    // Whether the part of the table can hold the new names.
+    pub(crate) fn can_rename_columns(&self, renames: &ColumnRenames) -> bool {
+        self.tables
+            .values()
+            .flat_map(SheetTables::list)
+            .find(|table| renames.is_of(&table.name))
+            .is_some_and(|table| with_columns_renamed(table, renames).is_some())
+    }
+
+    // The step after `model_depth` gave columns of a table new names.
+    pub(crate) fn columns_renamed(&mut self, renames: &ColumnRenames, model_depth: usize) {
+        let tables = self.change_tables(|tables| tables.rename_columns(renames));
+        self.changes.push(SheetChange {
+            from: model_depth,
+            elements: Vec::new(),
             tables,
         });
     }
@@ -1074,26 +1381,38 @@ impl Carried {
             if !replayed {
                 continue;
             }
-            for ChangedElement {
-                sheet_id,
-                name,
-                held,
-            } in &mut changed.elements
-            {
-                match self.sheets.get_mut(sheet_id) {
-                    Some(settings) => *held = settings.elements.exchange(name, held.take()),
-                    None => {
-                        tracing::warn!(sheet_id = *sheet_id, "elements of a missing sheet changed");
-                    }
-                }
-            }
-            for (id, held) in &mut changed.tables {
-                match self.tables.get_mut(id) {
-                    Some(tables) => std::mem::swap(tables, held),
-                    None => tracing::warn!(sheet_id = *id, "tables of a missing sheet changed"),
-                }
-            }
+            self.exchange(&mut changed);
             self.changes.push_inverse(step, changed);
+        }
+    }
+
+    // The model took back an open step, which leaves it at `model_depth` with nothing to redo
+    // of it.
+    pub(crate) fn sheet_changes_taken_back(&mut self, model_depth: usize) {
+        while let Some(mut changed) = self.changes.pop(HistoryStep::Undo, model_depth) {
+            self.exchange(&mut changed);
+        }
+    }
+
+    fn exchange(&mut self, changed: &mut SheetChange) {
+        for ChangedElement {
+            sheet_id,
+            name,
+            held,
+        } in &mut changed.elements
+        {
+            match self.sheets.get_mut(sheet_id) {
+                Some(settings) => *held = settings.elements.exchange(name, held.take()),
+                None => {
+                    tracing::warn!(sheet_id = *sheet_id, "elements of a missing sheet changed");
+                }
+            }
+        }
+        for (id, held) in &mut changed.tables {
+            match self.tables.get_mut(id) {
+                Some(tables) => std::mem::swap(tables, held),
+                None => tracing::warn!(sheet_id = *id, "tables of a missing sheet changed"),
+            }
         }
     }
 
@@ -1116,6 +1435,11 @@ impl Carried {
         let held = match copy {
             Some(copy) => self.sheets.insert(id, copy),
             None => self.sheets.remove(&id),
+        };
+        let source = CopySource {
+            sheet_id: source,
+            deletion: self.deletion(),
+            before: self.copy_sources.get(&source).cloned().map(Arc::new),
         };
         self.deleted.push(DeletedSheet {
             id,
@@ -1183,6 +1507,9 @@ impl Carried {
             if let Some(elements) = &taken.elements {
                 elements.weigh(weight);
             }
+            if let Some(Some(shown)) = &taken.display_notes {
+                weigh_shown(shown, weight);
+            }
         }
         weight.list(tables);
         for held in tables.iter().filter_map(|(_, tables)| tables.as_ref()) {
@@ -1193,7 +1520,7 @@ impl Carried {
 
     fn texts_still_held(&self, sheet_id: u32, weight: &mut Weight) {
         if let Some(settings) = self.sheets.get(&sheet_id) {
-            weight.still_held(settings.elements.texts());
+            settings.elements.still_held(weight);
         }
         if let Some(tables) = self.tables.get(&sheet_id) {
             weight.still_held(tables.texts());
@@ -1232,6 +1559,18 @@ impl Carried {
             .iter()
             .any(|sheet| sheet.id == id && sheet.deletion > Some(deletion))
             || self.dropped_deletions.get(&id) > Some(&deletion)
+    }
+
+    // Whether a copy was made from the sheet a file held under that id when `deletion` was the
+    // last one, and not from a later sheet that took the id.
+    pub(crate) fn copied_from_file(&self, source: &CopySource, deletion: u64) -> bool {
+        let between = |at: u64| deletion < at && at <= source.deletion;
+        let in_history = self
+            .deleted
+            .iter()
+            .any(|sheet| sheet.id == source.sheet_id && sheet.deletion.is_some_and(between));
+        let dropped = self.dropped_deletions.get(&source.sheet_id).copied();
+        !in_history && !dropped.is_some_and(between)
     }
 
     // The ids of the sheets deleted after `deletion` was the last one. Nothing once that one was
@@ -1313,6 +1652,37 @@ impl Carried {
 
     pub(crate) fn close_move_step(&mut self) {
         self.taken.close_step();
+    }
+
+    pub(crate) fn abandon_move_step(&mut self) {
+        let Some(taken) = self.taken.abandon_step() else {
+            return;
+        };
+        for (id, gone) in taken.sheets {
+            if let Some(settings) = self.sheets.get_mut(&id) {
+                drop(gone.exchange(settings));
+            }
+        }
+        for (id, saved) in taken.tables {
+            match saved {
+                Some(tables) => {
+                    self.tables.insert(id, tables);
+                }
+                None => {
+                    self.tables.remove(&id);
+                }
+            }
+        }
+        for lost in taken.kinds {
+            match lost.before {
+                Some(count) => {
+                    self.dropped.insert(lost.kind, count);
+                }
+                None => {
+                    self.dropped.remove(&lost.kind);
+                }
+            }
+        }
     }
 
     fn record(&mut self, lost: Vec<Unsupported>) {
@@ -1400,6 +1770,10 @@ fn element(node: Node, name: &str, spec: &[(&str, Value)]) -> String {
 fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
     node.children()
         .find(|n| n.is_element() && n.tag_name().name() == name)
+}
+
+pub(crate) fn page_setup<'a, 'input>(after_rules: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
+    child(after_rules, "pageSetup")
 }
 
 fn escape_text(text: &str) -> String {
@@ -1518,7 +1892,7 @@ fn print(sheet: Node) -> String {
             tracing::warn!("page margins with missing or invalid values are not kept");
         }
     }
-    if let Some(setup) = child(sheet, "pageSetup") {
+    if let Some(setup) = page_setup(sheet) {
         out.push_str(&element(setup, "pageSetup", PAGE_SETUP));
     }
     if let Some(header_footer) = child(sheet, "headerFooter") {
@@ -1806,7 +2180,8 @@ fn end_tag_at(part: &str, from: usize, at: usize) -> Option<usize> {
 }
 
 // Read the way an XML reader reads it: `<` only ever opens markup, and comments, CDATA
-// sections and processing instructions are skipped whole.
+// sections and processing instructions are skipped whole. No search goes past the next `<`, or a
+// part full of tags that never close would take a search to its end for each.
 fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
     let mut found = None;
     let mut offset = from;
@@ -1822,7 +2197,7 @@ fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
             continue;
         };
         let name_end = tag
-            .find(|c: char| c.is_ascii_whitespace() || c == '>')
+            .find(|c: char| c.is_ascii_whitespace() || matches!(c, '<' | '>'))
             .unwrap_or(tag.len());
         let (prefix, local) = tag[..name_end]
             .rsplit_once(':')
@@ -1830,11 +2205,9 @@ fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
         if local != "sheetData" || prefix.is_empty() {
             continue;
         }
-        let Some(close) = tag[name_end..].find('>') else {
-            return found;
-        };
-        if tag[name_end..name_end + close].trim().is_empty() {
-            found = Some((start, start + 2 + name_end + close + 1));
+        let after_name = tag[name_end..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+        if after_name.starts_with('>') {
+            found = Some((start, start + 2 + tag.len() - after_name.len() + 1));
         }
     }
     found
@@ -1965,6 +2338,29 @@ mod tests {
             assert!(lost(&format!("{open}<dataValidations/>{close}")), "{open}");
             assert!(!lost(&format!("{open}<sheetData/>{close}")), "{open}");
         }
+    }
+
+    #[test]
+    fn page_setup_is_written_with_the_id_of_printer_settings_the_file_holds() {
+        let part = sheet(
+            r#"<sheetData/><pageSetup paperSize="9" r:id="a&amp;b"/><headerFooter><oddHeader>&lt;pageSetup</oddHeader></headerFooter>"#,
+        );
+        let written = |ids: &[&str]| {
+            let mut settings = read(&part, &mut ElementBudget::workbook());
+            let ids = ids.iter().map(ToString::to_string).collect();
+            settings.elements.printer_settings_read(&ids);
+            let mut out = Vec::new();
+            settings.write_trailing_elements(&mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let text = "<headerFooter><oddHeader>&lt;pageSetup</oddHeader></headerFooter>";
+        for ids in [&[][..], &["a", "a&amp;b"]] {
+            assert_eq!(written(ids), format!(r#"<pageSetup paperSize="9"/>{text}"#));
+        }
+        assert_eq!(
+            written(&["a", "a&b"]),
+            format!(r#"<pageSetup r:id="a&amp;b" paperSize="9"/>{text}"#)
+        );
     }
 
     #[test]
@@ -2153,6 +2549,20 @@ mod tests {
         assert_eq!(after, "<!-- </x:sheetData> -->");
         let commented = format!("<sheetData>{data}<!-- </sheetData> -->");
         assert_eq!(split_at_cell_data(&commented), (commented.as_str(), "", ""));
+    }
+
+    #[test]
+    fn end_tags_that_never_close_take_one_pass() {
+        for unclosed in ["</sheetData ", "</x:sheetData", "</"] {
+            let many = unclosed.repeat(2_000_000 / unclosed.len());
+            let part = sheet(&format!("<sheetData>1</sheetData>{many}/><!-- -->"));
+            let started = std::time::Instant::now();
+            let (_, cells, after) = split_at_cell_data(&part);
+            assert_eq!(cells, "1", "{unclosed}");
+            assert!(after.starts_with(unclosed), "{unclosed}");
+            let limit = std::time::Duration::from_secs(10);
+            assert!(started.elapsed() < limit, "{unclosed}");
+        }
     }
 
     // Each holds a whole tag before the lookalike, so the `>` of that tag does not end the markup.

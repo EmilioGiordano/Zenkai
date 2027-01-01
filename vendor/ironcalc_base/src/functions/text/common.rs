@@ -14,11 +14,15 @@ use crate::{
         token::Error,
         types::CellReferenceIndex,
     },
-    formatter::format::{format_number_with_date_system, parse_formatted_number},
+    formatter::format::format_number_with_date_system,
     functions::{
         lift::{ElementError, ElementResult},
         math_and_trigonometry::array_size::check_array_size,
-        text::util::{substitute, text_after, text_before, Case},
+        text::counting::{
+            byte_of_position, counted_length, counted_width, position_of_byte, units_between,
+            with_second_units,
+        },
+        text::util::{lowered_in_place, substitute, text_after, text_before, Case},
         util::from_wildcard_to_regex,
     },
     model::Model,
@@ -27,6 +31,7 @@ use crate::{
     text_limit::{
         text_length, text_too_long, LimitedText, TextTooLong, MAX_TEXT_LENGTH, TEXT_TOO_LONG,
     },
+    types::CompatibilityVersion,
 };
 
 /// A LEFT/RIGHT/MID argument: a single scalar value or a 2-D array of values.
@@ -143,6 +148,7 @@ fn mid_element(
     text: Option<&ArrayNode>,
     start: Option<&ArrayNode>,
     length: Option<&ArrayNode>,
+    version: CompatibilityVersion,
 ) -> Result<Cut, Error> {
     let (text, start, length) = match (text, start, length) {
         (Some(t), Some(s), Some(l)) => (t, s, l),
@@ -157,8 +163,14 @@ fn mid_element(
     if length < 0.0 {
         return Err(Error::VALUE);
     }
-    let begin = end_of_chars(&s, (start.floor() as usize).saturating_sub(1));
-    let end = begin + end_of_chars(&s[begin..], length.floor() as usize);
+    let before = (start.floor() as usize).saturating_sub(1);
+    let count = length.floor() as usize;
+    if version == CompatibilityVersion::Version1 {
+        let (text, walked) = units_between(&s, before, count);
+        return Ok(Cut { text, walked });
+    }
+    let begin = end_of_chars(&s, before);
+    let end = begin + end_of_chars(&s[begin..], count);
     Ok(Cut {
         text: s[begin..end].to_string(),
         walked: end,
@@ -259,15 +271,14 @@ fn found_at(position: Option<i32>) -> ElementResult {
     }
 }
 
-/// Finds the first instance of 'search_for' in text starting at char index start
-fn find(search_for: &str, text: &str, start: usize) -> Option<i32> {
-    let ch = text.chars();
-    let mut byte_index = 0;
-    for (char_index, c) in ch.enumerate() {
-        if char_index + 1 >= start && text[byte_index..].starts_with(search_for) {
-            return Some((char_index + 1) as i32);
+/// Finds the first instance of 'search_for' in text starting at the place start, from 1
+fn find(search_for: &str, text: &str, start: usize, version: CompatibilityVersion) -> Option<i32> {
+    let mut position = 1;
+    for (byte_index, c) in text.char_indices() {
+        if position >= start && text[byte_index..].starts_with(search_for) {
+            return Some(position as i32);
         }
-        byte_index += c.len_utf8();
+        position += counted_width(c, version);
     }
     None
 }
@@ -276,25 +287,20 @@ fn find(search_for: &str, text: &str, start: usize) -> Option<i32> {
 /// * A question mark matches any single character.
 /// * An asterisk matches any sequence of characters.
 /// * If you want to find an actual question mark or asterisk, type a tilde (~) before the character.
-fn search(re: &Regex, text: &str, start: usize) -> Option<i32> {
-    let ch = text.chars();
-    let mut byte_index = 0;
-    for (char_index, c) in ch.enumerate() {
-        if char_index + 1 >= start {
-            {
-                let m = re.find(&text[byte_index..])?;
-                return Some((text[0..(m.start() + byte_index)].chars().count() as i32) + 1);
-            }
-        }
-        byte_index += c.len_utf8();
-    }
-    None
+///
+/// `re` and `text` are made from texts of [with_second_units].
+fn search(re: &Regex, text: &str, start: usize, version: CompatibilityVersion) -> Option<i32> {
+    let from = byte_of_position(text, start, version)?;
+    let found = from + re.find(&text[from..])?.start();
+    Some(position_of_byte(text, found, version) as i32)
 }
 
 impl<'a> Model<'a> {
     pub(crate) fn fn_concat(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let mut result = LimitedText::default();
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::String(value) => result.push(&value),
                 // Once the text is too long only an error argument still matters.
@@ -386,6 +392,11 @@ impl<'a> Model<'a> {
                 };
                 let locale = self.locale;
                 let date_system = self.workbook.settings.date_system;
+                let columns = arr.first().map_or(0, Vec::len);
+                let mut room = match self.room_for_array(arr.len(), columns, cell) {
+                    Ok(room) => room,
+                    Err(error) => return error,
+                };
                 let mut output = Vec::with_capacity(arr.len());
                 for row in arr {
                     let mut data_row = Vec::with_capacity(row.len());
@@ -421,6 +432,9 @@ impl<'a> Model<'a> {
                             ArrayNode::String(s) => ArrayNode::String(s),
                             e @ ArrayNode::Error(_) => e,
                         };
+                        if !room.fits(&out) {
+                            return self.array_too_large(cell);
+                        }
                         data_row.push(out);
                     }
                     output.push(data_row);
@@ -481,7 +495,8 @@ impl<'a> Model<'a> {
             let wanted = element_text(elements[0])?;
             let text = element_text(elements[1])?;
             let start = find_start(model, elements.get(2), &text)?;
-            found_at(find(&wanted, &text, start))
+            let version = model.workbook.settings.compatibility_version;
+            found_at(find(&wanted, &text, start, version))
         })
     }
 
@@ -501,25 +516,38 @@ impl<'a> Model<'a> {
             let start = find_start(model, elements.get(2), &text)?;
             if !matches!(&compiled, Some((last, _)) if *last == *wanted) {
                 // SEARCH is case insensitive
-                let pattern = from_wildcard_to_regex(&wanted.to_lowercase(), false).ok();
+                let lowered = lowered_in_place(&wanted);
+                let pattern = from_wildcard_to_regex(&with_second_units(&lowered), false).ok();
                 compiled = Some((wanted.into_owned(), pattern));
             }
+            let version = model.workbook.settings.compatibility_version;
+            let lowered = lowered_in_place(&text);
             let position = compiled
                 .as_ref()
                 .and_then(|(_, pattern)| pattern.as_ref())
-                .and_then(|pattern| search(pattern, &text.to_lowercase(), start));
+                .and_then(|pattern| search(pattern, &with_second_units(&lowered), start, version));
             found_at(position)
         })
     }
 
     // LEN, LEFT, RIGHT, MID, LOWER, UPPER, TRIM
     pub(crate) fn fn_len(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        let version = self.workbook.settings.compatibility_version;
+        self.lengths(args, cell, |text| counted_length(text, version))
+    }
+
+    pub(super) fn lengths(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+        length: impl Fn(&str) -> usize,
+    ) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
         self.lift(args, cell, |_, elements| {
             let text = element_text(elements[0])?;
-            Ok(ArrayNode::Number(text.chars().count() as f64))
+            Ok(ArrayNode::Number(length(&text) as f64))
         })
     }
 
@@ -561,18 +589,29 @@ impl<'a> Model<'a> {
         }
         match self.get_string_or_array(&args[0], cell) {
             Ok(crate::cast::StringOrArray::String(s)) => CalcResult::String(f(&s)),
-            Ok(crate::cast::StringOrArray::Array(arr)) => CalcResult::Array(
-                arr.iter()
-                    .map(|row| {
-                        row.iter()
-                            .map(|n| match crate::cast::array_node_to_string(n) {
-                                Ok(s) => crate::expressions::parser::ArrayNode::String(f(&s)),
-                                Err(e) => crate::expressions::parser::ArrayNode::Error(e),
-                            })
-                            .collect()
-                    })
-                    .collect(),
-            ),
+            Ok(crate::cast::StringOrArray::Array(arr)) => {
+                let columns = arr.first().map_or(0, Vec::len);
+                let mut room = match self.room_for_array(arr.len(), columns, cell) {
+                    Ok(room) => room,
+                    Err(error) => return error,
+                };
+                let mut output = Vec::with_capacity(arr.len());
+                for row in &arr {
+                    let mut data_row = Vec::with_capacity(row.len());
+                    for value in row {
+                        let node = match array_node_to_string(value) {
+                            Ok(s) => ArrayNode::String(f(&s)),
+                            Err(e) => ArrayNode::Error(e),
+                        };
+                        if !room.fits(&node) {
+                            return self.array_too_large(cell);
+                        }
+                        data_row.push(node);
+                    }
+                    output.push(data_row);
+                }
+                CalcResult::Array(output)
+            }
             Err(e) => e,
         }
     }
@@ -670,8 +709,14 @@ impl<'a> Model<'a> {
             Ok(o) => o,
             Err(e) => return e,
         };
+        let version = self.workbook.settings.compatibility_version;
         broadcast_text(cell, &[&text, &start, &length], |i, j| {
-            mid_element(text.elem(i, j), start.elem(i, j), length.elem(i, j))
+            mid_element(
+                text.elem(i, j),
+                start.elem(i, j),
+                length.elem(i, j),
+                version,
+            )
         })
     }
 
@@ -690,7 +735,7 @@ impl<'a> Model<'a> {
         };
         // In i64: an i32 product overflows for a long text, and would let its result past
         // the limit.
-        let text_len = text.len() as i64;
+        let text_len = text_length(&text) as i64;
 
         // We normally don't follow Excel's sometimes archaic size's restrictions
         // But this might be a security issue
@@ -768,7 +813,7 @@ impl<'a> Model<'a> {
                 message: "instance_num must be <> 0".to_string(),
             };
         }
-        if delimiter.len() > text.len() {
+        if text_length(&delimiter) > text_length(&text) {
             // so this is fun(!)
             // if the function was provided with two arguments is a #VALUE!
             // if it had more is a #N/A (irrespective of their values)
@@ -873,7 +918,7 @@ impl<'a> Model<'a> {
                 message: "instance_num must be <> 0".to_string(),
             };
         }
-        if delimiter.len() > text.len() {
+        if text_length(&delimiter) > text_length(&text) {
             // so this is fun(!)
             // if the function was provided with two arguments is a #VALUE!
             // if it had more is a #N/A (irrespective of their values)
@@ -981,7 +1026,9 @@ impl<'a> Model<'a> {
                 RangeWalk::Every
             }
         };
+        let held = self.live_bytes;
         for arg in &args[2..] {
+            self.live_bytes = held;
             match self.evaluate_node_in_context(arg, cell) {
                 CalcResult::Number(_) if joined.is_too_long() => {}
                 CalcResult::Number(value) => join(&mut joined, &number_text(value)),
@@ -1110,7 +1157,9 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let mut result = LimitedText::default();
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             let text = match self.get_string(arg, cell) {
                 Ok(s) => s,
                 Err(error) => return error,
@@ -1144,14 +1193,10 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         self.lift(args, cell, |model, elements| match elements[0] {
-            ArrayNode::String(text) => parse_formatted_number(
-                text,
-                &["$", "€"],
-                model.locale,
-                model.workbook.settings.date_system,
-            )
-            .map(|(value, _)| ArrayNode::Number(value))
-            .map_err(|_| ElementError::new(Error::VALUE, "Invalid number")),
+            ArrayNode::String(text) => model
+                .value_of_text(text)
+                .map(ArrayNode::Number)
+                .ok_or_else(|| ElementError::new(Error::VALUE, "Invalid number")),
             ArrayNode::Number(number) => Ok(ArrayNode::Number(*number)),
             ArrayNode::Boolean(_) => Err(ElementError::new(Error::VALUE, "Invalid number")),
             ArrayNode::Empty => Ok(ArrayNode::Number(0.0)),

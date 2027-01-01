@@ -3,8 +3,12 @@
 use crate::{
     calc_result::CalcResult,
     expressions::{parser::Node, token::Error, types::CellReferenceIndex},
-    functions::math_and_trigonometry::decimal_rounding::rounded_digits,
+    functions::{
+        math_and_trigonometry::decimal_rounding::rounded_digits,
+        text::counting::with_units_replaced,
+    },
     model::Model,
+    types::CompatibilityVersion,
 };
 
 // Excel's FIXED and DOLLAR take at most 127 decimals and are #VALUE! past it.
@@ -172,6 +176,11 @@ impl<'a> Model<'a> {
             return CalcResult::new_error(Error::VALUE, cell, "Invalid separators".to_string());
         }
 
+        // The documented result of an empty text, which VALUE does not share.
+        if text.is_empty() {
+            return CalcResult::Number(0.0);
+        }
+
         let trimmed = text.trim();
 
         // Handle percentage suffix
@@ -209,7 +218,12 @@ impl<'a> Model<'a> {
                 }
                 CalcResult::Number(v)
             }
-            Err(_) => CalcResult::new_error(Error::VALUE, cell, "Cannot parse number".to_string()),
+            Err(_) => match self.time_or_date(text.trim_matches(' ')) {
+                Some(value) => CalcResult::Number(value),
+                None => {
+                    CalcResult::new_error(Error::VALUE, cell, "Cannot parse number".to_string())
+                }
+            },
         }
     }
 
@@ -269,6 +283,10 @@ impl<'a> Model<'a> {
             Err(e) => return e,
         };
 
+        if self.workbook.settings.compatibility_version == CompatibilityVersion::Version1 {
+            let replaced = with_units_replaced(&old_text, start_num - 1, num_chars, &new_text);
+            return CalcResult::String(replaced);
+        }
         let chars: Vec<char> = old_text.chars().collect();
         let len = chars.len();
         // start_num is 1-indexed; clamp to valid range

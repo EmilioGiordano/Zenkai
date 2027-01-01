@@ -20,9 +20,18 @@ pub fn used_region(
     used_end: CellPos,
     filled: impl Fn(CellPos) -> bool,
 ) -> Option<Range> {
+    used_region_of(Range::single(active), used_end, filled)
+}
+
+/// The block that `range` belongs to: `used_region` grown from all of it.
+pub fn used_region_of(
+    range: Range,
+    used_end: CellPos,
+    filled: impl Fn(CellPos) -> bool,
+) -> Option<Range> {
     let budget =
         PROBES_PER_USED_LINE * (u64::from(used_end.row.get()) + u64::from(used_end.col.get()) + 2);
-    let grown = grow(active, used_end, budget, filled);
+    let grown = grow(range, used_end, budget, filled);
     grown.complete.then_some(grown.range)
 }
 
@@ -37,9 +46,12 @@ pub fn any_filled_around(active: CellPos, filled: impl Fn(CellPos) -> bool) -> b
     })
 }
 
-fn grow(active: CellPos, last: CellPos, budget: u64, filled: impl Fn(CellPos) -> bool) -> Grown {
-    let (mut top, mut left) = (i64::from(active.row.get()), i64::from(active.col.get()));
-    let (mut bottom, mut right) = (top, left);
+fn grow(from: Range, last: CellPos, budget: u64, filled: impl Fn(CellPos) -> bool) -> Grown {
+    let (mut top, mut left) = (
+        i64::from(from.start.row.get()),
+        i64::from(from.start.col.get()),
+    );
+    let (mut bottom, mut right) = (i64::from(from.end.row.get()), i64::from(from.end.col.get()));
     let last_row = i64::from(last.row.get());
     let last_col = i64::from(last.col.get());
     let probes = Cell::new(0_u64);

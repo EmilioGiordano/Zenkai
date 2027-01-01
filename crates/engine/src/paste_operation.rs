@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use zenkai_types::{CellPos, Contents, Range, SheetId, ValueKind};
 
 use crate::error::EngineError;
+use crate::inputs_plan::holds_array_cells;
 use crate::paste_special::{Blanks, Orientation};
 use crate::range_set::RangeSet;
 use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook};
@@ -236,6 +237,16 @@ pub(crate) fn plan(
     if target.cell_count() > MAX_FILL_CELLS {
         return Err(EngineError::FillTooManyCells);
     }
+    if math.operation != Operation::None {
+        let worksheet = book.model.get_model().workbook.worksheet(sheet.0);
+        let sheet_data = &worksheet
+            .map_err(|_| EngineError::UnknownSheet(sheet))?
+            .sheet_data;
+        // As Excel: also over the whole of the array, and where a skipped blank writes nothing.
+        if holds_array_cells(sheet_data, target) {
+            return Err(EngineError::ArrayCellsKept);
+        }
+    }
     let (height, width) = match math.orientation {
         Orientation::AsCopied => (rows, cols),
         Orientation::Transposed => (cols, rows),
@@ -299,7 +310,10 @@ pub(crate) fn paste_math(
         return Ok(MathPasted::Changed(plan.losses));
     }
     if !plan.writes.is_empty() {
-        book.as_one_undo_step_or_nothing(|book| book.set_scattered_inputs(sheet, &plan.writes))?;
+        let cells = plan.writes.iter().map(|(pos, _)| *pos);
+        book.naming_headers_among(sheet, cells, |book| {
+            book.as_one_undo_step_or_nothing(|book| book.set_scattered_inputs(sheet, &plan.writes))
+        })?;
     }
     Ok(MathPasted::Written {
         text_left: plan.text_left,

@@ -2,10 +2,14 @@
 
 use std::collections::HashMap;
 
+use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::lexer::LexerMode;
-use crate::expressions::parser::stringify::{to_rc_format, to_string_displaced, DisplaceData};
+use crate::expressions::parser::stringify::{
+    to_english_string, to_rc_format, to_string_displaced, DisplaceData,
+};
 use crate::expressions::parser::Node;
 use crate::expressions::types::CellReferenceRC;
+use crate::has_parse_error;
 use crate::language::get_default_language;
 use crate::locale::get_default_locale;
 
@@ -412,6 +416,30 @@ fn test_parser_excel_xlfn() {
 }
 
 #[test]
+fn references_past_an_edge_of_the_sheet_are_lost() {
+    let cell = |row, column| CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row,
+        column,
+    };
+    let mut parser = new_parser(vec!["Sheet1".to_string()], vec![], HashMap::new());
+    let node = parser.parse("Sheet1!C4+SUM(A1:C4)+$A$1048576", &cell(2, 2));
+    for (landed, expected) in [
+        ((3, 3), "Sheet1!D5+SUM(B2:D5)+$A$1048576"),
+        ((1, 2), "Sheet1!C3+SUM(#REF!)+$A$1048576"),
+        (
+            (LAST_ROW - 2, 2),
+            "Sheet1!C1048576+SUM(A1048573:C1048576)+$A$1048576",
+        ),
+        ((LAST_ROW - 1, 2), "#REF!+SUM(#REF!)+$A$1048576"),
+        ((2, LAST_COLUMN), "#REF!+SUM(#REF!)+$A$1048576"),
+    ] {
+        let context = cell(landed.0, landed.1);
+        assert_eq!(to_english_string(&node, &context), expected, "{landed:?}");
+    }
+}
+
+#[test]
 fn test_to_string_displaced() {
     let context = &CellReferenceRC {
         sheet: "Sheet1".to_string(),
@@ -561,4 +589,38 @@ fn a1_text_left_after_the_expression_is_a_parse_error() {
     }
     let node = parser.parse("A1 ", &cell_reference);
     assert_eq!(to_rc_format(&node), "R[0]C[0]");
+}
+
+// The text a cell stores is read again on every open; one that failed there would lose the formula.
+#[test]
+fn stored_r1c1_text_reads_back_as_the_same_formula() {
+    let worksheets = vec!["Sheet1".to_string(), "My sheet".to_string()];
+    let mut parser = new_parser(worksheets, vec![], HashMap::new());
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 7,
+        column: 4,
+    };
+    for formula in [
+        "#N/A",
+        "IFERROR(#DIV/0!,1)",
+        "SUM({1,2;3,4})",
+        "{-1.5,TRUE;\"a\"\"b\",#N/A}",
+        "SUM(A1#)",
+        "@A1:A9",
+        "LET(x,1,x+A1)",
+        "LAMBDA(x,x*2)(3)",
+        "'My sheet'!B2+$C$3",
+        "SUM('My sheet'!B2:C3)",
+        "A1 ",
+    ] {
+        let typed = parser.parse(formula, &cell_reference);
+        assert!(!has_parse_error(&typed), "{formula}");
+        let stored = to_rc_format(&typed);
+        parser.set_lexer_mode(LexerMode::R1C1);
+        let read = parser.parse(&stored, &cell_reference);
+        parser.set_lexer_mode(LexerMode::A1);
+        assert!(!has_parse_error(&read), "{formula} stored as {stored}");
+        assert_eq!(to_rc_format(&read), stored, "{formula}");
+    }
 }

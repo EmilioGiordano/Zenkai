@@ -227,6 +227,7 @@ fn a_filtered_sheet_gets_one_filter_database_name_that_follows_its_filter() {
             name: "_xlnm._FilterDatabase".to_string(),
             formula: formula.to_string(),
             sheet_id: Some(sheet_id),
+            attributes: Vec::new(),
         });
     }
     let filter = AutoFilter {
@@ -270,6 +271,62 @@ fn a_filtered_sheet_gets_one_filter_database_name_that_follows_its_filter() {
 }
 
 #[test]
+fn the_attributes_of_a_name_are_read_as_they_were_written() {
+    use ironcalc_base::types::DefinedName;
+
+    let mut model = new_empty_model();
+    let attributes = [
+        ("comment", "a < \"b\" & 'c'\n_x000a_d"),
+        ("hidden", "1"),
+        ("workbookParameter", "true"),
+    ];
+    model.workbook.defined_names.push(DefinedName {
+        name: "Rate".to_string(),
+        formula: "Sheet1!$A$1".to_string(),
+        sheet_id: None,
+        attributes: attributes
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .to_vec(),
+    });
+    let temp_file_name = "temp_file_test_name_attributes.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let read = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    fs::remove_file(temp_file_name).unwrap();
+    assert_eq!(read.workbook.defined_names, model.workbook.defined_names);
+}
+
+#[test]
+fn the_name_of_a_macro_is_written_as_a_plain_one() {
+    use ironcalc_base::types::DefinedName;
+
+    let mut model = new_empty_model();
+    let attributes = [
+        ("function", "1"),
+        ("vbProcedure", "1"),
+        ("xlm", "1"),
+        ("functionGroupId", "14"),
+        ("shortcutKey", "k"),
+        ("comment", "kept"),
+    ];
+    model.workbook.defined_names.push(DefinedName {
+        name: "Rate".to_string(),
+        formula: "Sheet1!$A$1".to_string(),
+        sheet_id: None,
+        attributes: attributes
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .to_vec(),
+    });
+    let temp_file_name = "temp_file_test_name_of_a_macro.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let read = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    fs::remove_file(temp_file_name).unwrap();
+    assert_eq!(
+        read.workbook.defined_names[0].attributes,
+        [("comment".to_string(), "kept".to_string())]
+    );
+}
+
+#[test]
 fn a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out() {
     use ironcalc_base::types::DefinedName;
 
@@ -279,6 +336,7 @@ fn a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out() {
             name: name.to_string(),
             formula: "Sheet1!$A$1".to_string(),
             sheet_id,
+            attributes: Vec::new(),
         });
     }
     let temp_file_name = "temp_file_test_orphan_name.xlsx";
@@ -292,6 +350,50 @@ fn a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out() {
         .map(|name| name.name.as_str())
         .collect();
     assert_eq!(names, ["Kept"]);
+}
+
+#[test]
+fn a_name_reads_no_sheet_the_exported_workbook_lacks() {
+    use ironcalc_base::types::DefinedName;
+
+    let mut model = new_empty_model();
+    // Only a file gives a name such a formula.
+    for (name, formula) in [
+        ("Auto_Open", "Macro1!$A$1"),
+        ("Both", "SUM(sheet1!$A$1:$A$2,'My Macros'!$B$1)"),
+        ("List", "Sheet1!$A$1,Macro1!$A$1"),
+        ("Other", "[1]Macro1!$A$1"),
+        ("Text", "\"Macro1!$A$1\""),
+    ] {
+        model.new_defined_name(name, None, "Sheet1!$A$1").unwrap();
+        let added = model.workbook.defined_names.last_mut().unwrap();
+        added.formula = formula.to_string();
+    }
+    // A caller that writes into a file with other sheets keeps them.
+    let names: Vec<&DefinedName> = model.workbook.defined_names.iter().take(1).collect();
+    let kept = get_defined_name_formulas(&model.workbook, &names, &|_| true);
+    assert_eq!(kept, ["Macro1!$A$1"]);
+
+    let temp_file_name = "temp_file_test_name_of_a_missing_sheet.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let model = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    fs::remove_file(temp_file_name).unwrap();
+    let formulas: Vec<&str> = model
+        .workbook
+        .defined_names
+        .iter()
+        .map(|name| name.formula.as_str())
+        .collect();
+    assert_eq!(
+        formulas,
+        [
+            "#REF!",
+            "SUM(Sheet1!$A$1:$A$2,#REF!)",
+            "Sheet1!$A$1,#REF!",
+            "[1]Macro1!$A$1",
+            "\"Macro1!$A$1\"",
+        ]
+    );
 }
 
 #[test]
@@ -709,7 +811,7 @@ fn the_style_items_after_the_existing_ones_end_each_list() {
     });
 
     let items = get_style_items_xml(&model.workbook.styles, before);
-    let styles = crate::export::get_package_parts(&model, crate::export::LoadCalculation::AsSet)
+    let styles = crate::export::get_package_parts(&model, crate::export::LoadCalculation::AsSet, &|_| false)
         .unwrap()
         .into_iter()
         .find(|(name, _)| name == "xl/styles.xml")

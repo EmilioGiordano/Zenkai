@@ -5,6 +5,21 @@ use zenkai_i18n::t;
 
 use crate::actions;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoteEntry {
+    #[default]
+    None,
+    New,
+    Edit,
+    ShowComment,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoteMenu {
+    pub entry: NoteEntry,
+    pub delete: bool,
+}
+
 pub enum Entry {
     Item(&'static str, Box<dyn Action>),
     Separator,
@@ -18,7 +33,7 @@ fn item(label: &'static str, action: impl Action) -> Entry {
 // header shows only the insert and delete of its own line and the size and visibility
 // commands of the lines. The error rows come after the paste group whenever the tag
 // would show: the active cell is flagged or a flagged cell is visible in the selection.
-pub fn entries(target: MenuTarget, show_errors: bool) -> Vec<Entry> {
+pub fn entries(target: MenuTarget, show_errors: bool, notes: NoteMenu) -> Vec<Entry> {
     let rows = target != MenuTarget::ColumnHeader;
     let columns = target != MenuTarget::RowHeader;
     let mut entries = vec![
@@ -80,6 +95,20 @@ pub fn entries(target: MenuTarget, show_errors: bool) -> Vec<Entry> {
         Entry::Separator,
     ]);
     if target == MenuTarget::Cells {
+        if notes.entry != NoteEntry::None || notes.delete {
+            match notes.entry {
+                NoteEntry::New => entries.push(item(t!("menu.new_note"), actions::EditNote)),
+                NoteEntry::Edit => entries.push(item(t!("menu.edit_note"), actions::EditNote)),
+                NoteEntry::ShowComment => {
+                    entries.push(item(t!("menu.show_comment"), actions::EditNote))
+                }
+                NoteEntry::None => {}
+            }
+            if notes.delete {
+                entries.push(item(t!("menu.delete_note"), actions::DeleteNote));
+            }
+            entries.push(Entry::Separator);
+        }
         entries.extend([
             item(t!("menu.format_cells"), actions::FormatCells),
             Entry::Separator,
@@ -104,9 +133,10 @@ pub fn build(
     grid_focus: FocusHandle,
     target: MenuTarget,
     show_errors: bool,
+    notes: NoteMenu,
     window: &Window,
 ) -> PopupMenu {
-    entries(target, show_errors)
+    entries(target, show_errors, notes)
         .into_iter()
         .fold(menu.action_context(grid_focus), |menu, entry| match entry {
             Entry::Item(label, action) => menu.menu(label, action),
@@ -120,14 +150,14 @@ pub fn build(
 mod tests {
     use zenkai_grid::MenuTarget;
 
-    use super::{Entry, entries};
+    use super::{Entry, NoteEntry, NoteMenu, entries};
 
     fn labels(target: MenuTarget) -> Vec<&'static str> {
-        labels_with(target, false)
+        labels_with(target, false, NoteMenu::default())
     }
 
-    fn labels_with(target: MenuTarget, show_errors: bool) -> Vec<&'static str> {
-        entries(target, show_errors)
+    fn labels_with(target: MenuTarget, show_errors: bool, notes: NoteMenu) -> Vec<&'static str> {
+        entries(target, show_errors, notes)
             .iter()
             .map(|entry| match entry {
                 Entry::Item(label, _) => *label,
@@ -137,13 +167,20 @@ mod tests {
     }
 
     fn action_of(target: MenuTarget, label: &str) -> String {
-        entries(target, true)
-            .into_iter()
-            .find_map(|entry| match entry {
-                Entry::Item(found, action) if found == label => Some(action.name().to_string()),
-                _ => None,
-            })
-            .unwrap()
+        entries(
+            target,
+            true,
+            NoteMenu {
+                entry: NoteEntry::Edit,
+                delete: true,
+            },
+        )
+        .into_iter()
+        .find_map(|entry| match entry {
+            Entry::Item(found, action) if found == label => Some(action.name().to_string()),
+            _ => None,
+        })
+        .unwrap()
     }
 
     #[test]
@@ -277,10 +314,10 @@ mod tests {
             MenuTarget::RowHeader,
             MenuTarget::ColumnHeader,
         ] {
-            let plain = labels_with(target, false);
+            let plain = labels_with(target, false, NoteMenu::default());
             assert!(!plain.contains(&"Convert to number"));
             assert!(!plain.contains(&"Ignore error"));
-            let shown = labels_with(target, true);
+            let shown = labels_with(target, true, NoteMenu::default());
             let at = shown
                 .iter()
                 .position(|label| *label == "Convert to number")
@@ -334,12 +371,108 @@ mod tests {
             MenuTarget::ColumnHeader,
         ] {
             for error_items in [false, true] {
-                let labels = labels_with(target, error_items);
+                let labels = labels_with(target, error_items, NoteMenu::default());
                 let count = labels
                     .iter()
                     .filter(|label| **label == "Format cells…")
                     .count();
                 assert_eq!(count, 1, "{target:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn note_rows_sit_in_their_own_group_between_sort_and_format_cells_only_in_the_cell_menu() {
+        let delete_only = NoteMenu {
+            entry: NoteEntry::None,
+            delete: true,
+        };
+        let cell = labels_with(MenuTarget::Cells, false, delete_only);
+        let at = cell
+            .iter()
+            .position(|label| *label == "Delete note")
+            .unwrap();
+        assert_eq!(
+            cell[at - 2..at + 3],
+            ["Sort Z to A", "-", "Delete note", "-", "Format cells…"]
+        );
+        assert_eq!(
+            action_of(MenuTarget::Cells, "Delete note"),
+            "zenkai::DeleteNote"
+        );
+
+        let new_only = NoteMenu {
+            entry: NoteEntry::New,
+            delete: false,
+        };
+        let cell = labels_with(MenuTarget::Cells, false, new_only);
+        let at = cell.iter().position(|label| *label == "New note").unwrap();
+        assert_eq!(
+            cell[at - 2..at + 3],
+            ["Sort Z to A", "-", "New note", "-", "Format cells…"]
+        );
+        assert!(!cell.contains(&"Edit note"));
+        let new_action = entries(MenuTarget::Cells, false, new_only)
+            .into_iter()
+            .find_map(|entry| match entry {
+                Entry::Item("New note", action) => Some(action.name().to_string()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(new_action, "zenkai::EditNote");
+
+        let both = NoteMenu {
+            entry: NoteEntry::Edit,
+            delete: true,
+        };
+        let cell = labels_with(MenuTarget::Cells, false, both);
+        let at = cell.iter().position(|label| *label == "Edit note").unwrap();
+        assert_eq!(
+            cell[at - 2..at + 4],
+            [
+                "Sort Z to A",
+                "-",
+                "Edit note",
+                "Delete note",
+                "-",
+                "Format cells…"
+            ]
+        );
+        assert!(!cell.contains(&"New note"));
+        assert_eq!(
+            action_of(MenuTarget::Cells, "Edit note"),
+            "zenkai::EditNote"
+        );
+
+        let show_comment = NoteMenu {
+            entry: NoteEntry::ShowComment,
+            delete: false,
+        };
+        let cell = labels_with(MenuTarget::Cells, false, show_comment);
+        let at = cell
+            .iter()
+            .position(|label| *label == "Show comment")
+            .unwrap();
+        assert_eq!(
+            cell[at - 2..at + 3],
+            ["Sort Z to A", "-", "Show comment", "-", "Format cells…"]
+        );
+        let show_action = entries(MenuTarget::Cells, false, show_comment)
+            .into_iter()
+            .find_map(|entry| match entry {
+                Entry::Item("Show comment", action) => Some(action.name().to_string()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(show_action, "zenkai::EditNote");
+
+        for target in [MenuTarget::RowHeader, MenuTarget::ColumnHeader] {
+            for notes in [new_only, both, show_comment] {
+                let labels = labels_with(target, false, notes);
+                assert!(!labels.contains(&"New note"));
+                assert!(!labels.contains(&"Edit note"));
+                assert!(!labels.contains(&"Show comment"));
+                assert!(!labels.contains(&"Delete note"));
             }
         }
     }

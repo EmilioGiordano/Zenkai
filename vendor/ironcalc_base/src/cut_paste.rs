@@ -3,13 +3,16 @@ use std::collections::HashMap;
 use bitcode::{Decode, Encode};
 
 use crate::{
+    cf_runs::threshold_formulas,
     cf_types::CfRule,
+    constants::{LAST_COLUMN, LAST_ROW},
+    data_table::INPUT_LOST,
     expressions::{
         parser::{
             cut_range::{after_cut, AfterCut},
-            move_formula::{moved_node, moved_whole_node, ref_is_in_area, MoveContext},
+            move_formula::{moved_node, ref_is_in_area, MoveContext},
             static_analysis::run_static_analysis_on_node,
-            stringify::{to_english_string, to_localized_string, to_rc_format},
+            stringify::{to_localized_string, to_rc_format},
             structured_reference::change_leaves,
             Node,
         },
@@ -44,62 +47,15 @@ pub(crate) fn check_stored_length(formula: &str) -> Result<(), String> {
 pub(crate) fn check_rule_length(rule: &CfRule) -> Result<(), String> {
     match rule {
         CfRule::Formula { formula, .. } => check_stored_length(formula),
-        CfRule::CellIs {
-            formula, formula2, ..
-        } => {
-            check_stored_length(formula)?;
-            formula2.as_deref().map_or(Ok(()), check_stored_length)
-        }
-        _ => Ok(()),
+        _ => threshold_formulas(rule)
+            .into_iter()
+            .try_for_each(check_stored_length),
     }
 }
 
 // ---------------------------------------------------------------------------
 // sqref helpers
 // ---------------------------------------------------------------------------
-
-/// Updates a single sqref range part if both corners are fully inside the cut area.
-fn cf_range_part_update_for_cut(part: &str, area: &Area, row_delta: i32, col_delta: i32) -> String {
-    let upper = part.to_uppercase();
-    let segs: Vec<&str> = upper.splitn(2, ':').collect();
-    match segs.len() {
-        1 => {
-            if let Some(r) = utils::parse_reference_a1(segs[0]) {
-                if ref_is_in_area(area.sheet, r.row, r.column, area) {
-                    if let Some(c) = utils::number_to_column(r.column + col_delta) {
-                        return format!("{}{}", c, r.row + row_delta);
-                    }
-                }
-            }
-            part.to_string()
-        }
-        2 => {
-            if let (Some(r1), Some(r2)) = (
-                utils::parse_reference_a1(segs[0]),
-                utils::parse_reference_a1(segs[1]),
-            ) {
-                if ref_is_in_area(area.sheet, r1.row, r1.column, area)
-                    && ref_is_in_area(area.sheet, r2.row, r2.column, area)
-                {
-                    if let (Some(c1), Some(c2)) = (
-                        utils::number_to_column(r1.column + col_delta),
-                        utils::number_to_column(r2.column + col_delta),
-                    ) {
-                        return format!(
-                            "{}{}:{}{}",
-                            c1,
-                            r1.row + row_delta,
-                            c2,
-                            r2.row + row_delta
-                        );
-                    }
-                }
-            }
-            part.to_string()
-        }
-        _ => part.to_string(),
-    }
-}
 
 /// Maps a single CF sqref range part to the target location, intersecting with the copied area.
 /// Returns `None` if the CF range part does not overlap the copy source.
@@ -167,15 +123,6 @@ pub(crate) fn map_cf_sqref_to_target(
         .filter_map(|p| {
             map_cf_range_part_to_target(p, src_r1, src_c1, src_r2, src_c2, tgt_row, tgt_col)
         })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Updates every part of a space-separated sqref string for a cut operation.
-fn cf_sqref_update_for_cut(sqref: &str, area: &Area, row_delta: i32, col_delta: i32) -> String {
-    sqref
-        .split_whitespace()
-        .map(|p| cf_range_part_update_for_cut(p, area, row_delta, col_delta))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -301,6 +248,9 @@ impl<'a> Model<'a> {
             let Some(node) = moved_node(node, &context) else {
                 continue;
             };
+            if cell.loses_data_table_input(row, column, &node) {
+                return Err(INPUT_LOST.to_string());
+            }
             let text = to_rc_format(&node);
             // The text shown is never four times as long as this one, so most need no second one.
             if text.len() > MAX_FORMULA_CHARS / 4 {
@@ -424,11 +374,15 @@ impl<'a> Model<'a> {
                     ) else {
                         continue;
                     };
-                    let cell = format!("{sheet}!${first_column}${}", reads.row);
+                    let (first_row, last_row) = (reads.row, reads.row + reads.height - 1);
                     if is_cell {
-                        cell
+                        format!("{sheet}!${first_column}${first_row}")
+                    } else if reads.height == LAST_ROW {
+                        format!("{sheet}!${first_column}:${last_column}")
+                    } else if reads.width == LAST_COLUMN {
+                        format!("{sheet}!${first_row}:${last_row}")
                     } else {
-                        format!("{cell}:${last_column}${}", reads.row + reads.height - 1)
+                        format!("{sheet}!${first_column}${first_row}:${last_column}${last_row}")
                     }
                 }
                 // Excel writes the sheet before it, a form the lexer does not read.
@@ -481,122 +435,6 @@ impl<'a> Model<'a> {
             }
         });
         Ok(has_moved.then_some(node))
-    }
-
-    /// Returns updated range strings and CF rules for all conditional formatting entries
-    /// on `area.sheet` whose applied range or formula references land inside `area`,
-    /// after a cut-paste that moves `area` to (`target_row`, `target_column`).
-    ///
-    /// Returns `(sheet, cf_idx, new_range, new_rule)` for each entry that changed.
-    pub(crate) fn get_conditional_formatting_updates_for_cut(
-        &mut self,
-        area: &Area,
-        target_row: i32,
-        target_column: i32,
-    ) -> Result<Vec<(u32, usize, String, CfRule)>, String> {
-        let row_delta = target_row - area.row;
-        let column_delta = target_column - area.column;
-        if row_delta == 0 && column_delta == 0 {
-            return Ok(vec![]);
-        }
-
-        let sheet = area.sheet;
-        let sheet_name = self
-            .workbook
-            .worksheets
-            .get(sheet as usize)
-            .ok_or_else(|| format!("Sheet {sheet} not found"))?
-            .get_name();
-
-        // Phase 1 – collect CF data (immutable reads)
-        let cf_entries: Vec<(String, CfRule)> = self.workbook.worksheets[sheet as usize]
-            .conditional_formatting
-            .iter()
-            .map(|cf| (cf.range.clone(), cf.cf_rule.clone()))
-            .collect();
-
-        // Phase 2 – compute updates (may need &mut self.parser)
-        let mut updates = Vec::new();
-        for (cf_idx, (old_range, old_rule)) in cf_entries.into_iter().enumerate() {
-            let new_range = cf_sqref_update_for_cut(&old_range, area, row_delta, column_delta);
-
-            // Use the top-left cell of the CF range as the formula parse anchor.
-            let anchor = cf_sqref_anchor(&old_range);
-            let mut new_rule = old_rule.clone();
-            if let Some((anchor_row, anchor_col)) = anchor {
-                self.cf_rule_move_formulas(
-                    &mut new_rule,
-                    &sheet_name,
-                    anchor_row,
-                    anchor_col,
-                    area,
-                    row_delta,
-                    column_delta,
-                );
-            }
-
-            if new_range != old_range || new_rule != old_rule {
-                updates.push((sheet, cf_idx, new_range, new_rule));
-            }
-        }
-
-        Ok(updates)
-    }
-
-    /// Points the formulas of a rule at where a cut moves the cells they read. One that reads
-    /// none of them keeps its text.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn cf_rule_move_formulas(
-        &mut self,
-        rule: &mut CfRule,
-        sheet_name: &str,
-        anchor_row: i32,
-        anchor_col: i32,
-        area: &Area,
-        row_delta: i32,
-        col_delta: i32,
-    ) {
-        let mut move_f = |formula: &mut String| {
-            let trimmed = formula.trim();
-            let (sign, body) = match trimmed.strip_prefix('=') {
-                Some(body) => ("=", body),
-                None => ("", trimmed),
-            };
-            let cell_ref = CellReferenceRC {
-                sheet: sheet_name.to_string(),
-                row: anchor_row,
-                column: anchor_col,
-            };
-            // CF formulas are stored internally in English.
-            let node = self.parse_internal_formula(body, &cell_ref);
-            let context = MoveContext {
-                source_sheet_name: sheet_name,
-                row: anchor_row,
-                column: anchor_col,
-                formula_moves: ref_is_in_area(area.sheet, anchor_row, anchor_col, area),
-                area,
-                target_sheet: area.sheet,
-                target_sheet_name: sheet_name,
-                row_delta,
-                column_delta: col_delta,
-            };
-            if let Some(moved) = moved_whole_node(&node, &context) {
-                *formula = format!("{sign}{}", to_english_string(&moved, &cell_ref));
-            }
-        };
-
-        match rule {
-            CfRule::Formula { formula, .. } => move_f(formula),
-            CfRule::CellIs {
-                formula, formula2, ..
-            } => {
-                move_f(formula);
-                if let Some(formula2) = formula2 {
-                    move_f(formula2);
-                }
-            }
-            _ => {}
-        }
     }
 
     /// Returns CF rules to add when copy-pasting cells from `source_sheet`.

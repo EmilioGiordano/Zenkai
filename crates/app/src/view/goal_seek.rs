@@ -409,9 +409,9 @@ impl Workspace {
         let request = seek.checked.request;
         let text = end.input_text.clone();
         let recorded = Arc::clone(&depth);
-        let written = self.edit(window, cx, move |workbook| {
+        let written = self.edit_on(request.sheet, window, cx, move |workbook, sheet| {
             recorded.get_or_init(|| workbook.undo_depth());
-            let written = workbook.set_input(request.sheet, request.change, &text);
+            let written = workbook.set_input(sheet, request.change, &text);
             // Cancel takes it back in an edit of its own.
             workbook.hold_dropped_steps();
             written
@@ -449,8 +449,16 @@ impl Workspace {
 
     // OK on the status dialog: the solution is already in the workbook as one undo step.
     pub(super) fn keep_goal_seek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.goal_seek, Session::Status(_)) {
+        let Session::Status(status) = &self.goal_seek else {
             return;
+        };
+        // When a job has the workbook, the steps wait for one edit more.
+        if let Some(mut workbook) = self
+            .documents
+            .get(status.origin.document)
+            .and_then(|document| document.workbook_mut())
+        {
+            workbook.release_dropped_steps();
         }
         self.goal_seek = Session::Idle;
         self.focus_grid(window, cx);

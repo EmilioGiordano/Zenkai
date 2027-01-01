@@ -2,16 +2,33 @@ use std::{collections::HashMap, io::Read};
 
 use ironcalc_base::types::{
     Alignment, Border, BorderItem, BorderStyle, CellStyleXfs, CellStyles, CellXfs, Color, Dxf,
-    DxfFont, Fill, Font, FontScheme, FontUnderline, HorizontalAlignment, NumFmt, Styles, Theme,
-    VerticalAlignment,
+    DxfBorder, DxfBorderSide, DxfFont, Fill, Font, FontScheme, FontUnderline, HorizontalAlignment,
+    NumFmt, Styles, Theme, VerticalAlignment,
 };
 use roxmltree::Node;
 
-use crate::error::XlsxError;
+use crate::{error::XlsxError, export::dxfs_styles::get_dxf_xml};
 
+use super::rule_formats::FormatsAsWritten;
 use super::util::{
     get_attribute, get_bool, get_bool_false, get_color_indexed, get_number, parse_rgb,
 };
+
+/// The styles of a workbook without a styles part, which the format allows: those of a new one.
+/// A caller that adds the part starts from this text, as the workbook was read from it.
+pub const DEFAULT_STYLES: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+    r#"<fonts count="1"><font><sz val="11"/><name val="Calibri"/><family val="2"/>"#,
+    r#"<scheme val="minor"/></font></fonts>"#,
+    r#"<fills count="2"><fill><patternFill patternType="none"/></fill>"#,
+    r#"<fill><patternFill patternType="gray125"/></fill></fills>"#,
+    r#"<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"#,
+    r#"<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>"#,
+    r#"<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>"#,
+    r#"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>"#,
+    "</styleSheet>",
+);
 
 // Excel allows at most 64,000 cell formats, so no real file references a style format past it.
 const MAX_PADDED_CELL_STYLE_XFS: i32 = 64_000;
@@ -63,15 +80,20 @@ fn get_border(
             Some("medium") => BorderStyle::Medium,
             Some("thick") => BorderStyle::Thick,
             Some("double") => BorderStyle::Double,
-            Some("slantdashdot") => BorderStyle::SlantDashDot,
-            Some("mediumdashed") => BorderStyle::MediumDashed,
-            Some("mediumdashdot") => BorderStyle::MediumDashDot,
-            Some("mediumdashdotdot") => BorderStyle::MediumDashDotDot,
-            // TODO: Should we fail in this case or set the border to None?
-            Some(_) => BorderStyle::Thin,
-            None => {
+            Some("hair") => BorderStyle::Hair,
+            Some("dotted") => BorderStyle::Dotted,
+            Some("dashed") => BorderStyle::Dashed,
+            Some("dashDot") => BorderStyle::DashDot,
+            Some("dashDotDot") => BorderStyle::DashDotDot,
+            Some("slantDashDot") => BorderStyle::SlantDashDot,
+            Some("mediumDashed") => BorderStyle::MediumDashed,
+            Some("mediumDashDot") => BorderStyle::MediumDashDot,
+            Some("mediumDashDotDot") => BorderStyle::MediumDashDotDot,
+            Some("none") | None => {
                 return Ok(None);
             }
+            // TODO: Should we fail in this case or set the border to None?
+            Some(_) => BorderStyle::Thin,
         };
 
         let color_node = border
@@ -89,15 +111,40 @@ fn get_border(
     Ok(Some(BorderItem { style, color }))
 }
 
+fn get_dxf_border_side(
+    node: Node,
+    name: &str,
+    theme: &Theme,
+    indexed: Option<&[String]>,
+) -> Result<Option<DxfBorderSide>, XlsxError> {
+    if !node.children().any(|n| n.has_tag_name(name)) {
+        return Ok(None);
+    }
+    let side = match get_border(node, name, theme, indexed)? {
+        Some(item) => DxfBorderSide::Line(item),
+        None => DxfBorderSide::Empty,
+    };
+    Ok(Some(side))
+}
+
+pub(super) struct LoadedStyles {
+    pub(super) styles: Styles,
+    pub(super) formats_as_written: FormatsAsWritten,
+}
+
 pub(super) fn load_styles<R: Read + std::io::Seek>(
     archive: &mut zip::read::ZipArchive<R>,
     path: &str,
     theme: &Theme,
-) -> Result<Styles, XlsxError> {
+) -> Result<LoadedStyles, XlsxError> {
     let mut file = archive.by_name(path)?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
-    let doc = roxmltree::Document::parse(&text)?;
+    read_styles(&text, theme)
+}
+
+pub(super) fn read_styles(text: &str, theme: &Theme) -> Result<LoadedStyles, XlsxError> {
+    let doc = roxmltree::Document::parse(text)?;
     let style_sheet = doc
         .root()
         .first_child()
@@ -171,13 +218,13 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
                     };
                 }
                 "b" => {
-                    b = true;
+                    b = get_bool(feature, "val");
                 }
                 "i" => {
-                    i = true;
+                    i = get_bool(feature, "val");
                 }
                 "strike" => {
-                    strike = true;
+                    strike = get_bool(feature, "val");
                 }
                 // ECMA-376 §18.8.29 (`name`): the `val` attribute is the font's typeface.
                 "name" => {
@@ -499,17 +546,20 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
         style.xf_id = known(style.xf_id, cell_style_xfs.len());
     }
 
-    let dxfs = load_dxfs(style_sheet, theme, indexed)?;
+    let (dxfs, formats_as_written) = load_dxfs(style_sheet, theme, indexed)?;
 
-    Ok(Styles {
-        num_fmts,
-        fonts,
-        fills,
-        borders,
-        cell_style_xfs,
-        cell_xfs,
-        cell_styles,
-        dxfs,
+    Ok(LoadedStyles {
+        styles: Styles {
+            num_fmts,
+            fonts,
+            fills,
+            borders,
+            cell_style_xfs,
+            cell_xfs,
+            cell_styles,
+            dxfs,
+        },
+        formats_as_written,
     })
 }
 
@@ -517,22 +567,28 @@ fn load_dxfs(
     style_sheet: Node,
     theme: &Theme,
     indexed: Option<&[String]>,
-) -> Result<Vec<Dxf>, XlsxError> {
+) -> Result<(Vec<Dxf>, FormatsAsWritten), XlsxError> {
     let mut dxfs = Vec::new();
+    let mut as_written = FormatsAsWritten::new();
     let dxfs_nodes = style_sheet
         .children()
         .filter(|n| n.has_tag_name("dxfs"))
         .collect::<Vec<Node>>();
     if dxfs_nodes.is_empty() {
-        return Ok(dxfs);
+        return Ok((dxfs, as_written));
     }
     for dxf_node in dxfs_nodes[0].children() {
         if !dxf_node.is_element() {
             continue;
         }
-        dxfs.push(parse_dxf(dxf_node, theme, indexed)?);
+        let dxf = parse_dxf(dxf_node, theme, indexed)?;
+        let written = get_dxf_xml(&dxf);
+        if dxf_node.document().input_text().get(dxf_node.range()) == Some(written.as_str()) {
+            as_written.entry(written).or_insert(dxfs.len() as u32);
+        }
+        dxfs.push(dxf);
     }
-    Ok(dxfs)
+    Ok((dxfs, as_written))
 }
 
 /// Parses a single `<dxf>` (differential format) node into a [`Dxf`].
@@ -559,16 +615,16 @@ pub(super) fn parse_dxf(
                             f.color = get_color_indexed(feat, theme, indexed)?;
                         }
                         "b" => {
-                            f.b = Some(true);
+                            f.b = Some(get_bool(feat, "val"));
                         }
                         "i" => {
-                            f.i = Some(true);
+                            f.i = Some(get_bool(feat, "val"));
                         }
                         "u" => {
-                            f.u = Some(true);
+                            f.u = Some(feat.attribute("val") != Some("none"));
                         }
                         "strike" => {
-                            f.strike = Some(true);
+                            f.strike = Some(get_bool(feat, "val"));
                         }
                         "sz" => {
                             f.sz = Some(
@@ -581,7 +637,8 @@ pub(super) fn parse_dxf(
                         _ => {}
                     }
                 }
-                font = Some(f);
+                // The export writes no font for an empty one, so it must read back the same.
+                font = (f != DxfFont::default()).then_some(f);
             }
             "fill" => {
                 let pattern_fill_nodes = child
@@ -610,19 +667,11 @@ pub(super) fn parse_dxf(
                 }
             }
             "border" => {
-                let left = get_border(child, "left", theme, indexed)?;
-                let right = get_border(child, "right", theme, indexed)?;
-                let top = get_border(child, "top", theme, indexed)?;
-                let bottom = get_border(child, "bottom", theme, indexed)?;
-                let diagonal = get_border(child, "diagonal", theme, indexed)?;
-                border = Some(Border {
-                    diagonal_up: false,
-                    diagonal_down: false,
-                    left,
-                    right,
-                    top,
-                    bottom,
-                    diagonal,
+                border = Some(DxfBorder {
+                    left: get_dxf_border_side(child, "left", theme, indexed)?,
+                    right: get_dxf_border_side(child, "right", theme, indexed)?,
+                    top: get_dxf_border_side(child, "top", theme, indexed)?,
+                    bottom: get_dxf_border_side(child, "bottom", theme, indexed)?,
                 });
             }
             "numFmt" => {
@@ -726,18 +775,32 @@ mod indexed_color_tests {
     #[test]
     fn indexed_override_wins_over_default_palette() {
         let mut archive = archive_of(&styles_xml(OVERRIDE));
-        let styles = load_styles(&mut archive, "xl/styles.xml", &Theme::default()).unwrap();
+        let styles = load_styles(&mut archive, "xl/styles.xml", &Theme::default())
+            .unwrap()
+            .styles;
         // fill 2: fgColor indexed=13 -> the file's #FFD931 (default 13 is #FFFF00).
         assert_eq!(styles.fills[2].color, Color::Rgb("#FFD931".to_string()));
         // font 1: color indexed=14 -> the file's #FE634D (default 14 is #FF00FF).
         assert_eq!(styles.fonts[1].color, Color::Rgb("#FE634D".to_string()));
     }
 
+    #[test]
+    fn the_default_styles_are_those_of_a_part_without_lists() {
+        let theme = Theme::default();
+        let defaults = read_styles(DEFAULT_STYLES, &theme).unwrap().styles;
+        assert_eq!(
+            defaults,
+            read_styles("<styleSheet/>", &theme).unwrap().styles
+        );
+    }
+
     // Without an override, `indexed=` resolves against the legacy default palette (unchanged).
     #[test]
     fn no_override_keeps_default_palette() {
         let mut archive = archive_of(&styles_xml(""));
-        let styles = load_styles(&mut archive, "xl/styles.xml", &Theme::default()).unwrap();
+        let styles = load_styles(&mut archive, "xl/styles.xml", &Theme::default())
+            .unwrap()
+            .styles;
         assert_eq!(styles.fills[2].color, Color::Rgb("#FFFF00".to_string()));
         assert_eq!(styles.fonts[1].color, Color::Rgb("#FF00FF".to_string()));
     }

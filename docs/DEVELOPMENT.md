@@ -277,6 +277,18 @@ tables, whose calculated columns fill the inserted row:
 .\target\release\zenkai-bench.exe scale-stage rows big.xlsx --formulas
 ```
 
+Where the time and heap of a sort go: it makes a table of ten columns whose first one holds
+different numbers out of order, sorts it by that column, then undoes and redoes the sort.
+`--formulas` makes the last three columns formulas that read their own row. 100,000 rows are
+the 1,000,000 cells a sort takes. Each step prints its time, its heap growth and the peak
+memory of the run so far. Every cell is compared with the expected one after each step, outside
+its time, and the stage fails if one differs:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage sort --rows 100000
+.\target\release\zenkai-bench.exe scale-stage sort --rows 100000 --formulas
+```
+
 Where the time and heap of putting one formula in a whole column go: it opens the file and
 fills the column after the last used one of the first sheet with `=D2*2`, `=D3*2`... with
 Ctrl+D (`down`), the fill handle (`handle`), Ctrl+Enter (`enter`) or one copied cell pasted
@@ -300,6 +312,25 @@ it only on a build that shares the totals:
 
 ```powershell
 .\target\release\zenkai-bench.exe scale-stage totals --shares 100 --running 20000
+```
+
+What formulas that spill cost beside a table they search: it puts `--rows` keys with two values each
+in A:C, fills an XLOOKUP that spills both values down `--lookups` rows, then edits the table, and
+prints the time of both. The lookups share one index of the keys; without it, these are about 500
+million cell reads for each calculation:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage spills --lookups 10000 --rows 100000
+```
+
+What formulas that order a range cost: over `--rows` numbers in column A it times one RANK, one
+MEDIAN and one LARGE alone, then `--formulas` of each filled down in one step, then an edit of one
+number. Formulas over the same range share its order; without it, 10,000 formulas over 100,000 rows
+are 1,000 million cell reads for each function, and 100,000 formulas ten times that, so raise it
+only on a build that shares it:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage ranks --formulas 10000 --rows 100000
 ```
 
 ## CI

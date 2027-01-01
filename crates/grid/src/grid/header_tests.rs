@@ -1,10 +1,15 @@
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use gpui_kit::{
     Bounds, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, TestAppContext, VisualTestContext, point, px, size,
 };
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx};
 
-use super::{Axis, Grid, HEADER_HEIGHT, SheetView};
+use super::edge_drag::Edge;
+use super::{Axis, Grid, GridEvent, HEADER_HEIGHT, SheetView};
 
 fn open(cx: &mut TestAppContext) -> (Entity<Grid>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
@@ -238,6 +243,98 @@ fn a_press_on_a_resize_grip_resizes_and_never_selects(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_click_on_the_edge_of_a_line_below_the_drag_minimum_keeps_its_exact_size(
+    cx: &mut TestAppContext,
+) {
+    let (grid, cx) = open(cx);
+    let resizes = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&resizes);
+    cx.update(|_, cx| {
+        cx.subscribe(&grid, move |_, event: &GridEvent, _| {
+            if matches!(event, GridEvent::LinesResized { .. }) {
+                seen.set(seen.get() + 1);
+            }
+        })
+        .detach();
+    });
+    let (column, row) = (ColIdx::clamped(1), RowIdx::clamped(1));
+    let mut view = SheetView::default();
+    let layout = Arc::make_mut(&mut view.layout);
+    layout.set_col_width(column, 3.0);
+    layout.set_row_height(row, 2.0);
+    grid.update_in(cx, |grid, _, cx| grid.reset(view, cx));
+    // Past the edge, where the line before it is out of reach.
+    let past = 3.0;
+    let column_edge = at(&grid, cx, |grid| {
+        point(
+            px(grid.col_right(column).unwrap() + past),
+            px(HEADER_HEIGHT / 2.0),
+        )
+    });
+    let row_edge = at(&grid, cx, |grid| {
+        point(
+            px(grid.row_header() / 2.0),
+            px(grid.row_bottom(row).unwrap() + past),
+        )
+    });
+    let sizes = |grid: &Grid| {
+        (
+            grid.layout.col_width(column),
+            grid.layout.row_height(row),
+            grid.edge_drag.map(|drag| drag.edge),
+        )
+    };
+    for (edge, line) in [
+        (column_edge, Edge::Column(column)),
+        (row_edge, Edge::Row(row)),
+    ] {
+        for moves in 0..2 {
+            press(&grid, cx, edge, Modifiers::default());
+            for _ in 0..moves {
+                drag_to(&grid, cx, edge);
+            }
+            let held = grid.update_in(cx, |grid, _, _| sizes(grid));
+            assert_eq!(held, (3.0, 2.0, Some(line)), "{moves} moves");
+            release(&grid, cx);
+            let released = grid.update_in(cx, |grid, _, _| sizes(grid));
+            assert_eq!(released, (3.0, 2.0, None), "{moves} moves");
+        }
+    }
+    cx.run_until_parked();
+    assert_eq!(resizes.get(), 0);
+
+    press(&grid, cx, column_edge, Modifiers::default());
+    drag_to(&grid, cx, column_edge + point(px(1.0), px(0.0)));
+    release(&grid, cx);
+    cx.run_until_parked();
+    let dragged = grid.update_in(cx, |grid, _, _| grid.layout.col_width(column));
+    assert_eq!((dragged, resizes.get()), (super::MIN_COLUMN_WIDTH, 1));
+}
+
+#[gpui_kit::test]
+fn a_press_on_a_resize_grip_draws_the_grid_again_to_show_the_size(cx: &mut TestAppContext) {
+    let (grid, cx) = open(cx);
+    let edge = at(&grid, cx, |grid| {
+        let right = grid.col_right(ColIdx::clamped(1)).unwrap();
+        point(px(right), px(HEADER_HEIGHT / 2.0))
+    });
+    // The first press also moves the focus to the grid.
+    press(&grid, cx, edge, Modifiers::default());
+    release(&grid, cx);
+    cx.run_until_parked();
+    let draws = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&draws);
+    cx.update(|_, cx| {
+        cx.observe(&grid, move |_, _| seen.set(seen.get() + 1))
+            .detach();
+    });
+    press(&grid, cx, edge, Modifiers::default());
+    cx.run_until_parked();
+    assert!(grid.update_in(cx, |grid, _, _| grid.edge_drag.is_some()));
+    assert_ne!(draws.get(), 0);
+}
+
+#[gpui_kit::test]
 fn a_header_press_with_the_format_painter_armed_ignores_ctrl_and_paints_one_range(
     cx: &mut TestAppContext,
 ) {
@@ -296,4 +393,30 @@ fn selecting_several_whole_lines_by_range_does_not_scroll_along_their_axis(
         grid.update_in(cx, |grid, _, _| grid.left),
         ColIdx::clamped(5)
     );
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_border_without_movement_leaves_the_layout_shared(cx: &mut TestAppContext) {
+    let (grid, cx) = open(cx);
+    let view = SheetView::default();
+    let shared = Arc::clone(&view.layout);
+    grid.update_in(cx, |grid, _, cx| grid.reset(view, cx));
+    let column_border = at(&grid, cx, |grid| {
+        let col = ColIdx::clamped(1);
+        point(px(grid.col_right(col).unwrap()), px(HEADER_HEIGHT / 2.0))
+    });
+    let row_border = at(&grid, cx, |grid| {
+        let bottom = grid.row_bottom(RowIdx::clamped(1)).unwrap();
+        point(px(grid.row_header() / 2.0), px(bottom))
+    });
+    for border in [column_border, row_border] {
+        press(&grid, cx, border, Modifiers::default());
+        assert!(grid.update_in(cx, |grid, _, _| grid.edge_drag.is_some()));
+        drag_to(&grid, cx, border);
+        release(&grid, cx);
+        grid.update_in(cx, |grid, _, _| {
+            assert!(grid.edge_drag.is_none());
+            assert!(Arc::ptr_eq(&grid.layout, &shared));
+        });
+    }
 }

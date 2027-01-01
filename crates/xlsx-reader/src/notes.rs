@@ -1,12 +1,14 @@
-// The parts a sheet's notes live in, read whole when the sheet's relationships point at
-// nothing else but tables, so a row or column move can write them again with the notes on
-// their new cells. Anything else in the relationships, or a part that cannot be read here,
-// leaves the sheet without them, and a move on it drops its relationships as before.
+// The parts a sheet's notes live in, read whole so a sort or a row or column move can write
+// them again with the notes on their new cells. What else the relationships point at is told
+// beside them, as inserted and deleted rows leave it wrong. A part that cannot be read here
+// leaves the sheet without them.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
+use std::sync::Arc;
 
 use crate::ReadError;
+use crate::base::WORKBOOK_PART;
 use crate::layout::names_in_order;
 use crate::links::{
     MAX_RELATIONSHIPS_BYTES, SheetLink, SheetLinks, normalized_part_name, relationships_part,
@@ -21,6 +23,8 @@ pub const MAX_NOTE_PART_BYTES: usize = 8 * 1024 * 1024;
 // not and relationships included, so a file of many failing parts cannot inflate more; what
 // the notes of all sheets keep in memory while the workbook is open stays bounded too.
 pub const MAX_WORKBOOK_NOTE_BYTES: usize = 4 * MAX_NOTE_PART_BYTES;
+const THREADED_COMMENTS: &str =
+    "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotePart {
@@ -29,19 +33,48 @@ pub struct NotePart {
     pub text: String,
 }
 
+// What the sheet's relationships point at besides its notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BesideNotes {
+    // Tables, which a move shifts on its own, and printer settings, which name no cell.
+    AtMostTables,
+    // Links, drawings or anything else.
+    Others,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VmlDrawing {
+    // Of the relationship to it, which the sheet's legacyDrawing or legacyDrawingHF names.
+    pub id: String,
+    pub part: NotePart,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteParts {
     pub comments: NotePart,
-    pub drawing: NotePart,
-    // The relationship id the sheet's legacyDrawing names.
-    pub drawing_id: String,
+    // One shows the notes and the other the pictures of the page header; only the sheet part
+    // tells which.
+    pub drawing: VmlDrawing,
+    pub other_drawing: Option<VmlDrawing>,
     pub threaded: Option<NotePart>,
+    // The names of who wrote the threaded comments, by person id in lowercase; empty when the
+    // workbook's persons part cannot tell them.
+    pub persons: Arc<HashMap<String, String>>,
     // The ids of the relationships to the parts above, which a save keeps when it leaves out
     // those of a table.
     pub note_ids: Vec<String>,
     // The ids of the table relationships beside the notes, which the sheet's tableParts
     // must list for a move to shift them.
     pub table_ids: Vec<String>,
+    pub beside: BesideNotes,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SheetNotes {
+    Absent,
+    // The sheet has notes, or its relationships cannot tell, and they cannot be moved.
+    Unread,
+    Read(Box<NoteParts>),
 }
 
 // One relationship of a worksheet, with the part it points at inside the package; None for
@@ -83,61 +116,74 @@ fn parsed_relationships(bytes: &[u8], source: &str) -> Option<Vec<Relationship>>
     Some(found)
 }
 
+fn point_at_notes(found: &[Relationship]) -> bool {
+    found
+        .iter()
+        .any(|relationship| matches!(relationship.kind.as_str(), "comments" | "threadedComment"))
+}
+
 struct Targets {
     comments: String,
-    drawing: String,
-    drawing_id: String,
+    // The id of the relationship and the part.
+    drawing: (String, String),
+    other_drawing: Option<(String, String)>,
     threaded: Option<String>,
     note_ids: Vec<String>,
     table_ids: Vec<String>,
+    beside: BesideNotes,
 }
 
-// The note parts a sheet's relationships point at; None when they point at anything but
-// one comments part, one VML drawing, at most one threaded comments part, tables, which a
-// move shifts on its own, and printer settings, which name no cell. A save picks the
-// relationships to keep by their ids, so each must have one of its own.
+// The note parts a sheet's relationships point at; None when they are not one comments part,
+// one or two VML drawings and at most one threaded comments part. A save picks the relationships to
+// keep by their ids, so each must have one of its own.
 fn note_targets(found: &[Relationship]) -> Option<Targets> {
     let mut comments = Vec::new();
     let mut drawings = Vec::new();
     let mut threaded = Vec::new();
     let mut note_ids = Vec::new();
     let mut table_ids = Vec::new();
+    let mut beside = BesideNotes::AtMostTables;
     let mut ids = HashSet::new();
     for relationship in found {
-        let part = relationship.part.clone()?;
+        let part = relationship.part.clone();
         let id = relationship.id.clone()?;
         if !ids.insert(id.clone()) {
             return None;
         }
         match relationship.kind.as_str() {
             "comments" => {
-                comments.push(part);
+                comments.push(part?);
                 note_ids.push(id);
             }
             "vmlDrawing" => {
-                drawings.push((part, id.clone()));
+                drawings.push((id.clone(), part?));
                 note_ids.push(id);
             }
             "threadedComment" => {
-                threaded.push(part);
+                threaded.push(part?);
                 note_ids.push(id);
             }
-            "table" => table_ids.push(id),
+            "table" if part.is_some() => table_ids.push(id),
             "printerSettings" => {}
-            _ => return None,
+            _ => beside = BesideNotes::Others,
         }
     }
-    if comments.len() != 1 || drawings.len() != 1 || threaded.len() > 1 {
+    if comments.len() != 1 || drawings.len() > 2 || threaded.len() > 1 {
         return None;
     }
-    let (drawing, drawing_id) = drawings.pop()?;
+    let drawing = drawings.pop()?;
+    let other_drawing = drawings.pop();
+    if other_drawing.is_some() {
+        beside = BesideNotes::Others;
+    }
     Some(Targets {
         comments: comments.pop()?,
         drawing,
-        drawing_id,
+        other_drawing,
         threaded: threaded.pop(),
         note_ids,
         table_ids,
+        beside,
     })
 }
 
@@ -208,12 +254,23 @@ impl<R: Read + Seek> Reader<'_, R> {
         Ok(Some(NotePart { name, text }))
     }
 
+    fn drawing(&mut self, (id, name): (String, String)) -> Result<Option<VmlDrawing>, ReadError> {
+        Ok(self.part(name)?.map(|part| VmlDrawing { id, part }))
+    }
+
     fn sheet(&mut self, targets: Targets) -> Result<Option<NoteParts>, ReadError> {
         let Some(comments) = self.part(targets.comments)? else {
             return Ok(None);
         };
-        let Some(drawing) = self.part(targets.drawing)? else {
+        let Some(drawing) = self.drawing(targets.drawing)? else {
             return Ok(None);
+        };
+        let other_drawing = match targets.other_drawing {
+            Some(other) => match self.drawing(other)? {
+                Some(other) => Some(other),
+                None => return Ok(None),
+            },
+            None => None,
         };
         let threaded = match targets.threaded {
             Some(name) => match self.part(name)? {
@@ -225,43 +282,89 @@ impl<R: Read + Seek> Reader<'_, R> {
         Ok(Some(NoteParts {
             comments,
             drawing,
-            drawing_id: targets.drawing_id,
+            other_drawing,
             threaded,
+            persons: Arc::default(),
             note_ids: targets.note_ids,
             table_ids: targets.table_ids,
+            beside: targets.beside,
         }))
+    }
+
+    // Read after every sheet's notes, so it never takes the budget they need.
+    fn persons(&mut self) -> Result<HashMap<String, String>, ReadError> {
+        let Some(found) = self.relationships(WORKBOOK_PART)? else {
+            return Ok(HashMap::new());
+        };
+        let mut parts = found
+            .into_iter()
+            .filter(|relationship| relationship.kind == "person")
+            .map(|relationship| relationship.part);
+        let (Some(Some(name)), None) = (parts.next(), parts.next()) else {
+            return Ok(HashMap::new());
+        };
+        let Some(text) = self.text(&name, MAX_NOTE_PART_BYTES)? else {
+            return Ok(HashMap::new());
+        };
+        Ok(persons_in(&text))
     }
 }
 
-// By position, as `worksheets`. Only sheets whose relationships are known to point at
-// notes alone, or notes and tables, are read. A note part any other relationship of any
-// sheet points at too is left alone, as a rewrite for one sheet would change what the other
-// points at; so are all of them when a sheet's relationships cannot be read to tell.
+fn persons_in(text: &str) -> HashMap<String, String> {
+    let mut persons = HashMap::new();
+    let Ok(document) = roxmltree::Document::parse(text) else {
+        return persons;
+    };
+    let root = document.root_element();
+    if !root.has_tag_name((THREADED_COMMENTS, "personList")) {
+        return persons;
+    }
+    for person in root
+        .children()
+        .filter(|node| node.has_tag_name((THREADED_COMMENTS, "person")))
+    {
+        if let (Some(id), Some(name)) = (person.attribute("id"), person.attribute("displayName")) {
+            persons
+                .entry(id.to_ascii_lowercase())
+                .or_insert_with(|| name.to_string());
+        }
+    }
+    persons
+}
+
+// Whether nothing a sheet points at, through its own parts or theirs, is wrong once its rows
+// move but notes and tables. The VML of a note counts as a drawing.
+fn at_most_tables(links: &SheetLinks) -> bool {
+    match links {
+        SheetLinks::Known(links) => links.iter().all(|link| {
+            matches!(
+                link,
+                SheetLink::Comments
+                    | SheetLink::Drawing
+                    | SheetLink::PrinterSettings
+                    | SheetLink::Table
+            )
+        }),
+        SheetLinks::Unknown => false,
+    }
+}
+
+// By position, as `worksheets`. A note part any other relationship of any sheet points at
+// too is left unread, as a rewrite for one sheet would change what the other points at; so
+// are all of them when a sheet's relationships cannot be read to tell.
 pub(crate) fn sheet_notes<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     meter: &CompressedMeter,
     budgets: &Budgets,
     worksheets: &[String],
     links: &[SheetLinks],
-) -> Result<Vec<Option<NoteParts>>, ReadError> {
-    let none = vec![None; worksheets.len()];
-    let noted = |links: &SheetLinks| match links {
-        SheetLinks::Known(links) => {
-            links.contains(&SheetLink::Comments)
-                && links.iter().all(|link| {
-                    matches!(
-                        link,
-                        SheetLink::Comments
-                            | SheetLink::Drawing
-                            | SheetLink::PrinterSettings
-                            | SheetLink::Table
-                    )
-                })
-        }
-        SheetLinks::Unknown => false,
+) -> Result<Vec<SheetNotes>, ReadError> {
+    let may_have_notes = |links: &SheetLinks| match links {
+        SheetLinks::Known(links) => links.contains(&SheetLink::Comments),
+        SheetLinks::Unknown => true,
     };
-    if !links.iter().any(noted) {
-        return Ok(none);
+    if !links.iter().any(may_have_notes) {
+        return Ok(vec![SheetNotes::Absent; worksheets.len()]);
     }
     let mut names: HashMap<String, Option<usize>> = HashMap::new();
     for (index, name) in names_in_order(archive)?.into_iter().enumerate() {
@@ -279,28 +382,60 @@ pub(crate) fn sheet_notes<R: Read + Seek>(
     };
     let mut every = Vec::with_capacity(worksheets.len());
     for sheet in worksheets {
-        match reader.relationships(sheet)? {
-            Some(found) => every.push(found),
-            None => return Ok(none),
-        }
+        every.push(reader.relationships(sheet)?);
     }
+    let all_known = every.iter().all(Option::is_some);
     let mut claims: HashMap<&str, usize> = HashMap::new();
-    for part in every.iter().flatten().filter_map(|r| r.part.as_deref()) {
+    for part in every
+        .iter()
+        .flatten()
+        .flatten()
+        .filter_map(|r| r.part.as_deref())
+    {
         *claims.entry(part).or_default() += 1;
     }
     let alone = |targets: &Targets| {
-        [&targets.comments, &targets.drawing]
+        [&targets.comments, &targets.drawing.1]
             .into_iter()
+            .chain(targets.other_drawing.as_ref().map(|(_, part)| part))
             .chain(&targets.threaded)
             .all(|part| claims.get(part.as_str()) == Some(&1))
     };
     let mut all = Vec::with_capacity(worksheets.len());
     for (found, links) in every.iter().zip(links) {
-        let targets = note_targets(found).filter(|targets| noted(links) && alone(targets));
-        all.push(match targets {
+        let Some(found) = found else {
+            all.push(SheetNotes::Unread);
+            continue;
+        };
+        if !point_at_notes(found) {
+            all.push(SheetNotes::Absent);
+            continue;
+        }
+        let read = match note_targets(found).filter(|targets| all_known && alone(targets)) {
             Some(targets) => reader.sheet(targets)?,
             None => None,
+        };
+        all.push(match read {
+            Some(mut parts) => {
+                if !at_most_tables(links) {
+                    parts.beside = BesideNotes::Others;
+                }
+                SheetNotes::Read(Box::new(parts))
+            }
+            None => SheetNotes::Unread,
         });
+    }
+    let threaded =
+        |notes: &SheetNotes| matches!(notes, SheetNotes::Read(parts) if parts.threaded.is_some());
+    if all.iter().any(threaded) {
+        let persons = Arc::new(reader.persons()?);
+        for notes in &mut all {
+            if let SheetNotes::Read(parts) = notes
+                && parts.threaded.is_some()
+            {
+                parts.persons = Arc::clone(&persons);
+            }
+        }
     }
     Ok(all)
 }
@@ -351,7 +486,18 @@ mod tests {
         writer.finish().unwrap().into_inner()
     }
 
+    fn read(notes: SheetNotes) -> Option<NoteParts> {
+        match notes {
+            SheetNotes::Read(parts) => Some(*parts),
+            SheetNotes::Absent | SheetNotes::Unread => None,
+        }
+    }
+
     fn notes_of(entries: &[(&str, String)], links: &[SheetLink]) -> Option<NoteParts> {
+        read(sheet_notes_of(entries, links))
+    }
+
+    fn sheet_notes_of(entries: &[(&str, String)], links: &[SheetLink]) -> SheetNotes {
         let bytes = zipped(entries);
         let meter = CompressedMeter::new();
         let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes))).unwrap();
@@ -384,8 +530,9 @@ mod tests {
         let parts = notes_of(&entries(rels(&noted())), &NOTES).unwrap();
         assert_eq!(parts.comments.name, COMMENTS);
         assert_eq!(parts.comments.text, "<comments/>");
-        assert_eq!(parts.drawing.name, DRAWING.to_ascii_lowercase());
-        assert_eq!(parts.drawing_id, "rId1");
+        assert_eq!(parts.drawing.part.name, DRAWING.to_ascii_lowercase());
+        assert_eq!(parts.drawing.id, "rId1");
+        assert_eq!(parts.other_drawing, None);
         assert_eq!(parts.threaded, None);
 
         let threaded = format!(
@@ -415,9 +562,10 @@ mod tests {
         let mut links = NOTES.to_vec();
         links.push(SheetLink::Table);
         let parts = notes_of(&entries(rels(&with_table)), &links).unwrap();
-        assert_eq!(parts.drawing_id, "rId1");
+        assert_eq!(parts.drawing.id, "rId1");
         assert_eq!(parts.note_ids, ["rId1", "rId2"]);
         assert_eq!(parts.table_ids, ["rId3"]);
+        assert_eq!(parts.beside, BesideNotes::AtMostTables);
     }
 
     #[test]
@@ -432,32 +580,81 @@ mod tests {
     }
 
     #[test]
-    fn notes_beside_anything_but_tables_are_not_read() {
-        let with_chart = format!(
-            "{}{}",
-            noted(),
-            relationship(3, "chart", "../charts/chart1.xml")
+    fn notes_beside_anything_else_are_read_and_say_so() {
+        let link = concat!(
+            r#"<Relationship Id="rId3" Target="https://example.com/a" TargetMode="External" "#,
+            r#"Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"/>"#
         );
-        assert_eq!(notes_of(&entries(rels(&with_chart)), &NOTES), None);
-        let printer = format!(
-            "{}{}",
-            noted(),
-            relationship(
-                3,
-                "printerSettings",
-                "../printerSettings/printerSettings1.bin"
-            )
-        );
-        assert!(notes_of(&entries(rels(&printer)), &NOTES).is_some());
+        for (other, beside) in [
+            (
+                relationship(3, "chart", "../charts/chart1.xml"),
+                BesideNotes::Others,
+            ),
+            (link.to_string(), BesideNotes::Others),
+            (
+                relationship(
+                    3,
+                    "printerSettings",
+                    "../printerSettings/printerSettings1.bin",
+                ),
+                BesideNotes::AtMostTables,
+            ),
+        ] {
+            let with_other = format!("{}{other}", noted());
+            let parts = notes_of(&entries(rels(&with_other)), &NOTES).unwrap();
+            assert_eq!(parts.beside, beside, "{other}");
+            assert_eq!(parts.note_ids, ["rId1", "rId2"]);
+        }
+        // An image only the drawing of the notes points at.
         let mut with_image = NOTES.to_vec();
         with_image.push(SheetLink::Image);
-        assert_eq!(notes_of(&entries(rels(&noted())), &with_image), None);
-        let two_drawings = format!(
-            "{}{}",
-            noted(),
-            relationship(3, "vmlDrawing", "../drawings/vmlDrawing2.vml")
+        let parts = notes_of(&entries(rels(&noted())), &with_image).unwrap();
+        assert_eq!(parts.beside, BesideNotes::Others);
+    }
+
+    #[test]
+    fn two_drawings_are_read_for_the_sheet_to_tell_apart_and_three_are_not() {
+        let drawing = |id: u32| {
+            let target = format!("../drawings/vmlDrawing{id}.vml");
+            relationship(id, "vmlDrawing", &target)
+        };
+        let two = format!("{}{}", noted(), drawing(3));
+        let missing = sheet_notes_of(&entries(rels(&two)), &NOTES);
+        assert_eq!(missing, SheetNotes::Unread);
+        let mut stored = entries(rels(&two));
+        stored.push(("xl/drawings/vmlDrawing3.vml", "<xml>3</xml>".to_string()));
+        let parts = notes_of(&stored, &NOTES).unwrap();
+        let mut texts = vec![(parts.drawing.id, parts.drawing.part.text)];
+        texts.extend(parts.other_drawing.map(|other| (other.id, other.part.text)));
+        texts.sort();
+        assert_eq!(
+            texts,
+            [
+                ("rId1".to_string(), "<xml/>".to_string()),
+                ("rId3".to_string(), "<xml>3</xml>".to_string())
+            ]
         );
-        assert_eq!(notes_of(&entries(rels(&two_drawings)), &NOTES), None);
+        assert_eq!(parts.beside, BesideNotes::Others);
+        stored[1].1 = rels(&format!("{two}{}", drawing(4)));
+        stored.push(("xl/drawings/vmlDrawing4.vml", "<xml/>".to_string()));
+        assert_eq!(sheet_notes_of(&stored, &NOTES), SheetNotes::Unread);
+    }
+
+    #[test]
+    fn a_sheet_with_notes_that_cannot_be_read_is_told_from_one_without() {
+        let outside = noted().replace("../comments1.xml", "http://example.com/comments");
+        let outside = outside.replace("Id=\"rId2\"", "Id=\"rId2\" TargetMode=\"External\"");
+        let read = sheet_notes_of(&entries(rels(&outside)), &NOTES);
+        assert_eq!(read, SheetNotes::Unread);
+        let image = relationship(1, "image", "../media/image1.png");
+        let read = sheet_notes_of(&entries(rels(&image)), &[SheetLink::Image]);
+        assert_eq!(read, SheetNotes::Absent);
+        let mut elsewhere = entries(rels(&noted()));
+        elsewhere[1].0 = "xl/worksheets/../worksheets/_rels/sheet1.xml.rels";
+        assert!(matches!(
+            sheet_notes_of(&elsewhere, &NOTES),
+            SheetNotes::Read(_)
+        ));
     }
 
     #[test]
@@ -512,7 +709,7 @@ mod tests {
         assert!(notes_of(&at_cap, &NOTES).is_some());
     }
 
-    fn notes_of_two(second_rels: &str, second_links: &[SheetLink]) -> Vec<Option<NoteParts>> {
+    fn notes_of_two(second_rels: &str, second_links: &[SheetLink]) -> Vec<SheetNotes> {
         let second = "xl/worksheets/sheet2.xml";
         let mut both = entries(rels(&noted()));
         both.push((second, String::new()));
@@ -536,25 +733,28 @@ mod tests {
 
     #[test]
     fn a_part_another_sheet_points_at_too_is_left_alone() {
-        assert_eq!(notes_of_two(&rels(&noted()), &NOTES), vec![None, None]);
+        assert_eq!(
+            notes_of_two(&rels(&noted()), &NOTES),
+            [SheetNotes::Unread, SheetNotes::Unread]
+        );
         let image_and_comments = format!(
             "{}{}",
             relationship(1, "image", "../media/image1.png"),
             relationship(2, "image", "../comments1.xml")
         );
-        let read = notes_of_two(&rels(&image_and_comments), &[SheetLink::Image]);
-        assert_eq!(read, vec![None, None]);
+        let notes = notes_of_two(&rels(&image_and_comments), &[SheetLink::Image]);
+        assert_eq!(notes, [SheetNotes::Unread, SheetNotes::Absent]);
         let own_table = rels(&relationship(1, "table", "../tables/table1.xml"));
-        let read = notes_of_two(&own_table, &[SheetLink::Table]);
-        assert!(read[0].is_some());
-        assert_eq!(read[1], None);
+        let notes = notes_of_two(&own_table, &[SheetLink::Table]);
+        assert!(matches!(notes[0], SheetNotes::Read(_)));
+        assert_eq!(notes[1], SheetNotes::Absent);
     }
 
     #[test]
     fn relationships_of_another_sheet_that_cannot_be_read_leave_every_note_alone() {
         assert_eq!(
             notes_of_two("<Relationships", &[SheetLink::Table]),
-            vec![None, None]
+            [SheetNotes::Unread, SheetNotes::Unread]
         );
     }
 
@@ -593,7 +793,11 @@ mod tests {
             .map(|n| format!("xl/worksheets/sheet{n}.xml"))
             .collect();
         let links = vec![SheetLinks::Known(NOTES.into_iter().collect()); count];
-        sheet_notes(&mut archive, &meter, budgets, &sheets, &links).unwrap()
+        sheet_notes(&mut archive, &meter, budgets, &sheets, &links)
+            .unwrap()
+            .into_iter()
+            .map(read)
+            .collect()
     }
 
     // A part nested too deep only at its end, so it is read whole before it fails.
@@ -636,5 +840,176 @@ mod tests {
         let read = notes_of_sheets(&entries, 1, &budgets);
         assert!(read[0].is_some());
         budgets.check_usage(Usage::default()).unwrap();
+    }
+
+    const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
+    const PERSONS: &str = "xl/persons/person.xml";
+
+    fn threaded_sheet_rels() -> String {
+        rels(&format!(
+            "{}{}",
+            noted(),
+            relationship(
+                3,
+                "threadedComment",
+                "../threadedComments/threadedComment1.xml"
+            )
+        ))
+    }
+
+    fn person_rel(target: &str) -> String {
+        rels(&format!(
+            r#"<Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2017/10/relationships/person" Target="{target}"/>"#
+        ))
+    }
+
+    fn person_xml(body: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><personList xmlns="{THREADED_COMMENTS}">{body}</personList>"#
+        )
+    }
+
+    #[test]
+    fn persons_are_read_for_threaded_sheets_with_lowercase_ids_and_shared() {
+        let body = person_xml(concat!(
+            r#"<person displayName="Ann" id="{AA-BB}" userId="u1" providerId="None"/>"#,
+            r#"<person displayName="Bob" id="{cc-dd}" userId="u2" providerId="None"/>"#,
+        ));
+        let mut stored = entries(threaded_sheet_rels());
+        stored.push((WORKBOOK_RELS, person_rel("persons/person.xml")));
+        stored.push((PERSONS, body.clone()));
+        let parts = notes_of(&stored, &NOTES).unwrap();
+        assert_eq!(
+            parts.persons.get("{aa-bb}").map(String::as_str),
+            Some("Ann")
+        );
+        assert_eq!(
+            parts.persons.get("{cc-dd}").map(String::as_str),
+            Some("Bob")
+        );
+
+        // Plain sheets never read the persons part.
+        let mut plain = entries(rels(&noted()));
+        plain.push((WORKBOOK_RELS, person_rel("persons/person.xml")));
+        plain.push((PERSONS, body.clone()));
+        let plain_parts = notes_of(&plain, &NOTES).unwrap();
+        assert!(plain_parts.persons.is_empty());
+
+        // Two threaded sheets share one read of the persons part.
+        let mut two = sheets_with_notes(2);
+        for n in 1..=2 {
+            let rels_name = format!("xl/worksheets/_rels/sheet{n}.xml.rels");
+            let slot = two.iter_mut().find(|(name, _)| *name == rels_name).unwrap();
+            let extra = relationship(
+                3,
+                "threadedComment",
+                &format!("../threadedComments/threadedComment{n}.xml"),
+            );
+            slot.1 = slot
+                .1
+                .replace("</Relationships>", &format!("{extra}</Relationships>"));
+            two.push((
+                format!("xl/threadedComments/threadedComment{n}.xml"),
+                "<ThreadedComments/>".to_string(),
+            ));
+        }
+        two.push((WORKBOOK_RELS.to_string(), person_rel("persons/person.xml")));
+        two.push((PERSONS.to_string(), body));
+        let read = notes_of_sheets(&two, 2, &Budgets::production());
+        let first = read[0].as_ref().unwrap();
+        let second = read[1].as_ref().unwrap();
+        assert!(Arc::ptr_eq(&first.persons, &second.persons));
+        assert_eq!(
+            first.persons.get("{aa-bb}").map(String::as_str),
+            Some("Ann")
+        );
+    }
+
+    #[test]
+    fn missing_malformed_or_oversized_persons_keep_the_notes_readable() {
+        // Missing workbook rels.
+        let parts = notes_of(&entries(threaded_sheet_rels()), &NOTES).unwrap();
+        assert!(parts.persons.is_empty());
+
+        // Missing persons part.
+        let mut missing = entries(threaded_sheet_rels());
+        missing.push((WORKBOOK_RELS, person_rel("persons/person.xml")));
+        let parts = notes_of(&missing, &NOTES).unwrap();
+        assert!(parts.persons.is_empty());
+
+        // Malformed XML, wrong root, deep nesting.
+        for bad in [
+            "<personList".to_string(),
+            "<wrongRoot/>".to_string(),
+            format!(
+                "{}{}",
+                "<a>".repeat(crate::nesting::MAX_XML_DEPTH + 1),
+                "</a>".repeat(crate::nesting::MAX_XML_DEPTH + 1)
+            ),
+        ] {
+            let mut stored = entries(threaded_sheet_rels());
+            stored.push((WORKBOOK_RELS, person_rel("persons/person.xml")));
+            stored.push((PERSONS, bad.clone()));
+            let parts = notes_of(&stored, &NOTES).unwrap();
+            assert!(parts.persons.is_empty(), "{bad}");
+        }
+
+        // Over MAX_NOTE_PART_BYTES leaves notes read with unknown persons; at cap reads.
+        let mut over = entries(threaded_sheet_rels());
+        over.push((WORKBOOK_RELS, person_rel("persons/person.xml")));
+        over.push((
+            PERSONS,
+            person_xml(&format!(
+                r#"<person displayName="Ann" id="{{AA}}"/>{}"#,
+                " ".repeat(MAX_NOTE_PART_BYTES)
+            )),
+        ));
+        let parts = notes_of(&over, &NOTES).unwrap();
+        assert!(parts.persons.is_empty());
+
+        let head = person_xml(r#"<person displayName="Ann" id="{AA}"/>"#);
+        let padding = MAX_NOTE_PART_BYTES - head.len();
+        let at_cap_xml = head.replace(
+            "</personList>",
+            &format!("{}</personList>", " ".repeat(padding)),
+        );
+        assert_eq!(at_cap_xml.len(), MAX_NOTE_PART_BYTES);
+        let mut at_cap = entries(threaded_sheet_rels());
+        at_cap.push((WORKBOOK_RELS, person_rel("persons/person.xml")));
+        at_cap.push((PERSONS, at_cap_xml));
+        let parts = notes_of(&at_cap, &NOTES).unwrap();
+        assert_eq!(parts.persons.get("{aa}").map(String::as_str), Some("Ann"));
+    }
+
+    #[test]
+    fn persons_part_matches_different_path_spellings_and_case() {
+        let body = person_xml(r#"<person displayName="Ann" id="{AA}"/>"#);
+        for (rels_path, target, entry_path) in [
+            (
+                "XL/_RELS/Workbook.xml.rels",
+                "/xl/Persons/Person.XML",
+                "XL/PERSONS/person.xml",
+            ),
+            (
+                WORKBOOK_RELS,
+                r"persons\.\person.xml",
+                "xl/persons/PERSON.XML",
+            ),
+            (
+                WORKBOOK_RELS,
+                "../xl/persons/person.xml",
+                "/xl/persons/person.xml",
+            ),
+        ] {
+            let mut stored = entries(threaded_sheet_rels());
+            stored.push((rels_path, person_rel(target)));
+            stored.push((entry_path, body.clone()));
+            let parts = notes_of(&stored, &NOTES).unwrap();
+            assert_eq!(
+                parts.persons.get("{aa}").map(String::as_str),
+                Some("Ann"),
+                "{rels_path} -> {target} ({entry_path})"
+            );
+        }
     }
 }

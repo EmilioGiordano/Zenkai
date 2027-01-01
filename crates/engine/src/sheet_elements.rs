@@ -6,21 +6,32 @@
 // root declares only the main and relationship namespaces, so attributes of any other
 // namespace (such as xr:uid) and extension lists, but for validations, are left out.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
 use std::sync::Arc;
 
 use roxmltree::Node;
-use zenkai_types::{LineAxis, LineOp};
-use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks, with_sheets_renamed_in_xml};
+use zenkai_types::{
+    CellNote, CellPos, GoToTarget, LineAxis, LineOp, NoteEdit, NoteKind, NotesDeleted, Range,
+    parse_go_to,
+};
+use zenkai_xlsx_reader::{
+    BesideNotes, NoteParts, SheetLink, SheetLinks, SheetNotes, with_sheets_renamed_in_xml,
+};
 
 use crate::data_validations::{self, SheetEdit, VALIDATIONS};
+use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::kept_beside::Weight;
 use crate::preflight::element_kind;
+use crate::row_moves::{Landing, RowMoves};
 use crate::saved::Remains;
-use crate::sheet_notes::Notes;
+use crate::sheet_notes::{
+    Notes, delete_shown, edit_shown, empty_notes, ref_value, reorder_shown, shift_shown, spliced,
+    still_held_shown, weigh_shown,
+};
+use crate::sheet_settings;
 
 pub(crate) const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 pub(crate) const RELATIONSHIPS: &str =
@@ -56,11 +67,11 @@ const CARRIED: [(&str, Place); 15] = [
     ("protectedRanges", Place::AfterCellData),
     ("sortState", Place::AfterFilter),
     (VALIDATIONS, Place::BeforePrint),
-    ("hyperlinks", Place::BeforePrint),
+    (HYPERLINKS, Place::BeforePrint),
     ("ignoredErrors", Place::AfterBreaks),
     ("drawing", Place::AfterBreaks),
     ("legacyDrawing", Place::AfterBreaks),
-    ("legacyDrawingHF", Place::AfterBreaks),
+    (HEADER_DRAWING, Place::AfterBreaks),
     ("drawingHF", Place::AfterBreaks),
     ("picture", Place::AfterBreaks),
     ("oleObjects", Place::AfterBreaks),
@@ -68,8 +79,10 @@ const CARRIED: [(&str, Place); 15] = [
     ("tableParts", Place::AfterBreaks),
 ];
 
+const HYPERLINKS: &str = "hyperlinks";
 const TABLE_PARTS: &str = "tableParts";
 const LEGACY_DRAWING: &str = "legacyDrawing";
+const HEADER_DRAWING: &str = "legacyDrawingHF";
 
 // The children of CT_Worksheet written after the rules that `sheet_settings` holds.
 const PRINT_SETTINGS: [&str; 6] = [
@@ -82,7 +95,7 @@ const PRINT_SETTINGS: [&str; 6] = [
 ];
 
 // Those a renamed sheet is named in, besides the validations.
-const LOCATED: [&str; 3] = ["hyperlinks", "oleObjects", "controls"];
+const LOCATED: [&str; 3] = [HYPERLINKS, "oleObjects", "controls"];
 
 // What a save that writes every part writes of these: they need no other part of the file.
 const WRITTEN_WHOLE: [&str; 2] = [VALIDATIONS, "ignoredErrors"];
@@ -99,6 +112,13 @@ enum NotesOnMove {
     // Nothing else the relationships point at is left wrong by the move.
     Shift,
     Drop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotesState {
+    None,
+    Unreadable,
+    Readable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +139,7 @@ pub enum Relationships {
 enum Reach {
     // The last row and column its ranges name.
     Cells { rows: u32, columns: u32 },
-    // Its formulas or link locations may name cells on any sheet.
+    // Its formulas or link locations may name cells on other sheets.
     Workbook,
 }
 
@@ -193,6 +213,11 @@ impl Element {
     pub(crate) fn weigh(&self, weight: &mut Weight) {
         weight.texts(std::iter::once(&self.xml));
     }
+
+    // Whether rows or columns inserted or deleted on `moved`, another sheet, leave it right.
+    fn survives_move_on(&self, moved: &str) -> bool {
+        self.reach != Reach::Workbook || names_no_cell_of(&self.xml, moved)
+    }
 }
 
 // Every save and open hashes a sheet's elements into its print; the text, up to the byte
@@ -221,6 +246,29 @@ enum Pointed {
     OwnSheet,
 }
 
+// Where the page setup points into the relationships.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+enum PrinterLink {
+    #[default]
+    Nowhere,
+    // At this id, not known to lead to printer settings, so a save leaves it out: Excel repairs
+    // a file whose id leads nowhere.
+    Unchecked(Arc<str>),
+    // At printer settings of the file, by this attribute as a save writes it.
+    PrinterSettings {
+        attribute: Arc<str>,
+    },
+}
+
+impl PrinterLink {
+    // `after_rules` is the `holder_after_rules` of the sheet.
+    fn read(after_rules: Node) -> PrinterLink {
+        sheet_settings::page_setup(after_rules)
+            .and_then(|setup| setup.attribute((RELATIONSHIPS, "id")))
+            .map_or(PrinterLink::Nowhere, |id| PrinterLink::Unchecked(id.into()))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 enum Linked {
     // The relationships part goes with the rewritten sheet, and these elements point
@@ -231,6 +279,7 @@ enum Linked {
         // What a save without the part loses and no element names: charts, images, pivot
         // tables and comments.
         kinds: BTreeSet<Unsupported>,
+        printer: PrinterLink,
     },
     // Only <tableParts> stays linked; the relationships part is rewritten to keep its tables.
     TablesOnly {
@@ -252,13 +301,13 @@ enum Linked {
 
 impl Linked {
     // Whether rows or columns inserted or deleted on another sheet leave it right.
-    fn survives_move_elsewhere(&self) -> bool {
+    fn survives_move_on(&self, moved: &str) -> bool {
         match self {
             Linked::Kept {
                 elements,
                 pointed: Pointed::OwnSheet,
                 ..
-            } => elements.iter().all(|e| e.reach != Reach::Workbook),
+            } => elements.iter().all(|e| e.survives_move_on(moved)),
             Linked::Kept {
                 pointed: Pointed::OwnSheetAndTables | Pointed::AnySheet,
                 ..
@@ -267,6 +316,28 @@ impl Linked {
             Linked::WithNotes { elements, .. } => elements.iter().all(|e| e.name != TABLE_PARTS),
             Linked::Dropped => true,
         }
+    }
+
+    // Whether it points at printer settings, which name no cell, and at nothing else but the
+    // tables the sheet lists.
+    fn is_printer_settings_beside_tables(&self) -> bool {
+        let Linked::Kept {
+            elements,
+            pointed,
+            kinds,
+            printer: PrinterLink::PrinterSettings { .. },
+        } = self
+        else {
+            return false;
+        };
+        let only_known = match pointed {
+            Pointed::OwnSheet => elements.is_empty(),
+            Pointed::OwnSheetAndTables => {
+                !elements.is_empty() && elements.iter().all(|e| e.name == TABLE_PARTS)
+            }
+            Pointed::AnySheet => false,
+        };
+        only_known && kinds.is_empty()
     }
 }
 
@@ -284,6 +355,32 @@ fn names_own_sheet_only(link: SheetLink) -> bool {
     }
 }
 
+// The notes only shown, as they were before a move. None when the move left them alone.
+pub(crate) type ShownBefore = Option<Option<Arc<[CellNote]>>>;
+
+pub(crate) enum NotesShown<'a> {
+    NoNotes,
+    // Every note of the sheet is a plain one Zenkai shows.
+    Plain { drawing: Option<&'a str> },
+    NotAll,
+}
+
+// What of a sheet's elements a sort or Remove Duplicates takes along, already moved.
+#[derive(Clone, Debug)]
+pub(crate) struct Followed {
+    notes: Option<Notes>,
+    display_notes: Option<Arc<[CellNote]>>,
+    links: Option<Element>,
+}
+
+// What the workbook's file still has of a sheet as it was read, which a save that writes only
+// some of its rows, or none, copies.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CopiedAround {
+    pub(crate) notes: bool,
+    pub(crate) links: bool,
+}
+
 // What is left of the element bytes a workbook may hold, spent sheet by sheet as they are
 // read.
 pub struct ElementBudget {
@@ -298,16 +395,41 @@ impl ElementBudget {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Elements {
     linked: Linked,
     standalone: Vec<Element>,
-    // The notes the relationships point at, which a move takes to their new cells. Only
-    // while `linked` is `Kept`, and then holds nothing else but the tables beside them, or
-    // `WithNotes`.
+    // The notes the relationships point at, which a sort takes to their new cells, and an
+    // inserted or deleted row too while they are `movable_notes`. Only while `linked` is
+    // `Kept` or `WithNotes`.
     notes: Option<Notes>,
+    // Notes kept for display alone when saves write whole: never written, hashed, reported
+    // as lost, or cleared when relationships drop.
+    display_notes: Option<Arc<[CellNote]>>,
+    // The sheet was read with notes that are not held above. Only the file has them, and a save
+    // that writes the whole sheet leaves them there while `linked` is `Kept`.
+    notes_unread: bool,
+    // The sheet was read with links that are not among the elements above. Only the file has
+    // them.
+    links_unread: bool,
     // The sheet had validations that are not among the elements above any more, or never were.
     validations_lost: bool,
+}
+
+// What was not read is no part of what a save writes, so it never makes one write the sheet.
+impl Hash for Elements {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let Elements {
+            linked,
+            standalone,
+            notes,
+            display_notes: _,
+            notes_unread: _,
+            links_unread: _,
+            validations_lost,
+        } = self;
+        (linked, standalone, notes, validations_lost).hash(state);
+    }
 }
 
 impl Elements {
@@ -315,10 +437,17 @@ impl Elements {
     // `after_rules` its `holder_after_rules`.
     pub fn read(sheet: Node, after_rules: Node, budget: &mut ElementBudget) -> Elements {
         let mut read = Elements::read_kept(sheet, after_rules, budget);
+        let (mut validations, mut links) = (false, false);
         // By name alone, as the scan that reports what a file holds.
-        let mut names = sheet.descendants().filter(Node::is_element);
-        read.validations_lost =
-            !read.holds_validations() && names.any(|n| n.tag_name().name() == VALIDATIONS);
+        for node in sheet.descendants().filter(Node::is_element) {
+            match node.tag_name().name() {
+                VALIDATIONS => validations = true,
+                HYPERLINKS => links = true,
+                _ => {}
+            }
+        }
+        read.validations_lost = validations && !read.holds_validations();
+        read.links_unread = links && read.links().is_none();
         read
     }
 
@@ -326,6 +455,7 @@ impl Elements {
     pub(crate) fn unread(part: &str) -> Elements {
         Elements {
             validations_lost: part.contains(VALIDATIONS),
+            links_unread: part.contains(HYPERLINKS),
             ..Elements::default()
         }
     }
@@ -417,9 +547,13 @@ impl Elements {
                 kinds: drawn_kinds(&elements),
                 elements,
                 pointed: Pointed::AnySheet,
+                printer: PrinterLink::read(after_rules),
             }),
             standalone,
             notes: None,
+            display_notes: None,
+            notes_unread: false,
+            links_unread: false,
             validations_lost: false,
         }
     }
@@ -447,7 +581,28 @@ impl Elements {
 
     pub(crate) fn texts(&self) -> impl Iterator<Item = &Arc<str>> {
         let notes = self.notes.iter().flat_map(Notes::texts);
-        self.all().map(|element| &element.xml).chain(notes)
+        let printer = match &self.linked {
+            Linked::Kept {
+                printer:
+                    PrinterLink::Unchecked(text) | PrinterLink::PrinterSettings { attribute: text },
+                ..
+            } => Some(text),
+            _ => None,
+        };
+        self.all()
+            .map(|element| &element.xml)
+            .chain(printer)
+            .chain(notes)
+    }
+
+    pub(crate) fn still_held(&self, weight: &mut Weight) {
+        weight.still_held(self.texts());
+        if let Some(notes) = &self.notes {
+            notes.still_held(weight);
+        }
+        if let Some(shown) = &self.display_notes {
+            still_held_shown(shown, weight);
+        }
     }
 
     pub(crate) fn weigh(&self, weight: &mut Weight) {
@@ -458,6 +613,9 @@ impl Elements {
         weight.list(&self.standalone);
         if let Some(notes) = &self.notes {
             notes.weigh(weight);
+        }
+        if let Some(shown) = &self.display_notes {
+            weigh_shown(shown, weight);
         }
     }
 
@@ -471,20 +629,55 @@ impl Elements {
     }
 
     pub fn kinds(&self) -> BTreeSet<Unsupported> {
-        self.all().filter_map(|e| element_kind(e.name)).collect()
+        let printer = self.printer_settings_attribute();
+        self.all()
+            .filter_map(|e| element_kind(e.name))
+            .chain(printer.map(|_| Unsupported::PrinterSettings))
+            .collect()
+    }
+
+    // What the page setup is written with while the relationships that hold it are kept.
+    pub(crate) fn printer_settings_attribute(&self) -> Option<&str> {
+        match &self.linked {
+            Linked::Kept {
+                printer: PrinterLink::PrinterSettings { attribute },
+                ..
+            } => Some(attribute),
+            _ => None,
+        }
+    }
+
+    // Whether the page setup was read and points at no printer settings a save could lose.
+    pub(crate) fn points_at_no_printer_settings(&self) -> bool {
+        matches!(
+            &self.linked,
+            Linked::Kept {
+                printer: PrinterLink::Nowhere,
+                ..
+            }
+        )
     }
 
     // What an undo that brings these elements back must report when a save cannot write
     // them: the kinds, and what the relationships point at, which no element names a kind for.
     pub(crate) fn restored_kinds(&self) -> BTreeSet<Unsupported> {
         let mut kinds = self.kinds();
-        if self.notes.is_some() {
+        if self
+            .notes
+            .as_ref()
+            .is_some_and(|notes| !notes.is_new() || !notes.is_empty())
+        {
             kinds.insert(Unsupported::Comments);
         }
         if let Linked::Kept { kinds: linked, .. } | Linked::WithNotes { kinds: linked, .. } =
             &self.linked
         {
-            kinds.extend(linked);
+            let drawn_by_notes = self.notes.as_ref().is_some_and(Notes::own_the_only_drawing);
+            kinds.extend(
+                linked
+                    .iter()
+                    .filter(|kind| !(drawn_by_notes && **kind == Unsupported::Images)),
+            );
         }
         kinds
     }
@@ -627,11 +820,19 @@ impl Elements {
         self.validations_lost |= held && !self.holds_validations();
     }
 
+    fn standalone_lost_to_move_on(&self, moved: &str) -> Vec<&'static str> {
+        self.standalone
+            .iter()
+            .filter(|element| !element.survives_move_on(moved))
+            .map(|element| element.name)
+            .collect()
+    }
+
     pub(crate) fn bytes(&self) -> usize {
         self.all().map(Element::bytes).sum()
     }
 
-    // A sheet the elements may name was renamed or deleted. Returns those that change as they
+    // A sheet the elements may name was renamed, deleted or moved. Returns those that change as they
     // were. Longer names can take them past the caps, whose rest for the workbook is `left`;
     // they go then, and the next save says so.
     pub(crate) fn sheet_changed(
@@ -695,8 +896,7 @@ impl Elements {
         let standalone = self.standalone.len();
         self.standalone.retain(|element| element.name != name);
         if self.standalone.len() == standalone {
-            self.linked = Linked::Dropped;
-            self.notes = None;
+            self.link(Linked::Dropped);
         }
     }
 
@@ -714,7 +914,7 @@ impl Elements {
                 let changed = Element {
                     digest: match change {
                         SheetEdit::Renamed { .. } => element.digest,
-                        SheetEdit::Deleted { .. } => digest(&xml),
+                        SheetEdit::Taken { .. } => digest(&xml),
                     },
                     xml: xml.into(),
                     ..element.clone()
@@ -781,7 +981,7 @@ impl Elements {
     // What stays linked once only the tables of `rel_ids` do: them, and the notes beside them.
     fn linked_to(&self, rel_ids: &[String]) -> Linked {
         let table_parts = table_parts_element(rel_ids);
-        match (&self.linked, &self.notes) {
+        match (&self.linked, self.movable_notes()) {
             (
                 Linked::Kept {
                     elements, kinds, ..
@@ -803,10 +1003,69 @@ impl Elements {
         }
     }
 
+    fn relinked(&self, linked: Linked) -> Elements {
+        let mut relinked = self.clone();
+        relinked.link(linked);
+        relinked
+    }
+
+    // `linked` is of `linked_to`, which leaves out notes beside anything but tables.
+    fn link(&mut self, linked: Linked) {
+        // The save after this writes the whole sheet, without what was not read of it. With
+        // nothing linked before nothing changes, and a save may still copy it from the file.
+        if self.linked != Linked::Dropped {
+            self.notes_unread = false;
+            self.links_unread = false;
+        }
+        if !matches!(linked, Linked::WithNotes { .. })
+            && !self.notes.as_ref().is_some_and(Notes::is_new)
+        {
+            self.notes = None;
+        }
+        self.linked = linked;
+    }
+
+    fn snapshot_without_display(&self) -> Elements {
+        let mut snapshot = self.clone();
+        snapshot.display_notes = None;
+        snapshot
+    }
+
+    pub(crate) fn clear_display_notes(&mut self) {
+        self.display_notes = None;
+    }
+
+    pub(crate) fn take_display_notes(&mut self) -> Option<Arc<[CellNote]>> {
+        self.display_notes.take()
+    }
+
+    pub(crate) fn set_display_notes(&mut self, notes: Option<Arc<[CellNote]>>) {
+        self.display_notes = notes;
+    }
+
+    pub(crate) fn replace_display_notes(
+        &mut self,
+        notes: Option<Arc<[CellNote]>>,
+    ) -> Option<Arc<[CellNote]>> {
+        std::mem::replace(&mut self.display_notes, notes)
+    }
+
     // What a save may write into a file that holds `remains` of the sheet.
     pub(crate) fn left_in(&self, remains: Remains) -> Elements {
+        let new_notes = || {
+            self.notes
+                .as_ref()
+                .filter(|notes| notes.is_new() && !notes.is_empty())
+                .cloned()
+        };
+        let whole_notes = || {
+            self.notes
+                .as_ref()
+                .filter(|notes| notes.can_write_whole() && !notes.is_empty())
+                .cloned()
+        };
         match remains {
-            Remains::All => self.clone(),
+            Remains::All => self.snapshot_without_display(),
             Remains::TablesOnly => Elements {
                 linked: match &self.linked {
                     Linked::TablesOnly { table_parts } => Linked::TablesOnly {
@@ -822,21 +1081,34 @@ impl Elements {
                     Linked::Dropped => Linked::Dropped,
                 },
                 standalone: self.standalone.clone(),
-                notes: None,
+                notes: new_notes(),
+                display_notes: None,
+                notes_unread: false,
+                links_unread: false,
                 validations_lost: self.validations_lost,
             },
-            Remains::NotesOnly => Elements {
-                linked: self.linked_to(&[]),
-                ..self.clone()
+            Remains::Relinked => Elements {
+                notes: whole_notes(),
+                ..self.left_in(Remains::TablesOnly)
             },
-            Remains::NotesAndTables => Elements {
-                linked: self.linked_to(&self.table_part_rel_ids()),
-                ..self.clone()
-            },
-            Remains::Unlinked => Elements {
+            Remains::NotesOnly => {
+                let mut kept = self.relinked(self.linked_to(&[]));
+                kept.display_notes = None;
+                kept
+            }
+            Remains::NotesAndTables => {
+                let mut kept = self.relinked(self.linked_to(&self.table_part_rel_ids()));
+                kept.display_notes = None;
+                kept
+            }
+            // The notes an undo brought back go into parts of their own.
+            Remains::Unlinked | Remains::Unmatched => Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
-                notes: None,
+                notes: whole_notes(),
+                display_notes: None,
+                notes_unread: false,
+                links_unread: false,
                 validations_lost: self.validations_lost,
             },
             // Zenkai keeps these in step with the model, so a whole save writes them too.
@@ -848,8 +1120,15 @@ impl Elements {
                     .filter(|element| WRITTEN_WHOLE.contains(&element.name))
                     .cloned()
                     .collect(),
-                notes: None,
+                notes: whole_notes(),
+                display_notes: None,
+                notes_unread: false,
+                links_unread: false,
                 validations_lost: self.validations_lost,
+            },
+            Remains::TablesAlone => Elements {
+                linked: self.left_in(Remains::TablesOnly).linked,
+                ..self.left_in(Remains::Nothing)
             },
         }
     }
@@ -869,11 +1148,12 @@ impl Elements {
         if kept.len() == existing.len() {
             return (self.clone(), false);
         }
-        let elements = Elements {
-            linked: self.linked_to(&kept),
-            ..self.clone()
-        };
-        (elements, true)
+        let mut left = self.relinked(self.linked_to(&kept));
+        // Notes that are not linked beside the tables are written on their own.
+        if matches!(self.linked, Linked::TablesOnly { .. }) {
+            left.notes = self.notes.clone();
+        }
+        (left, true)
     }
 
     // The file's relationships for this sheet point at `links`, as the package was read.
@@ -902,8 +1182,29 @@ impl Elements {
         }
     }
 
+    // `ids` are those that lead to printer settings the file holds.
+    pub(crate) fn printer_settings_read(&mut self, ids: &BTreeSet<String>) {
+        let Linked::Kept { printer, .. } = &mut self.linked else {
+            return;
+        };
+        let PrinterLink::Unchecked(id) = printer else {
+            return;
+        };
+        if !ids.contains(&**id) {
+            tracing::debug!("a page setup points at no printer settings of the file");
+            return;
+        }
+        let mut attribute = String::from(" r:id=\"");
+        if push_escaped(&mut attribute, id, attribute_entity, MAX_ELEMENT_BYTES).is_ok() {
+            attribute.push('"');
+            *printer = PrinterLink::PrinterSettings {
+                attribute: attribute.into(),
+            };
+        }
+    }
+
     // What the relationships may point at, as the first save that leaves them out tells it.
-    // `Carried` follows the tables on their own, and an undo brings no printer settings back.
+    // `Carried` follows the tables on their own, and the page setup tells its printer settings.
     pub(crate) fn linked_kinds_read(&mut self, held: &BTreeSet<Unsupported>) {
         if let Linked::Kept { kinds, .. } = &mut self.linked {
             kinds.extend(held.iter().copied().filter(|kind| {
@@ -912,30 +1213,350 @@ impl Elements {
         }
     }
 
-    // The note parts the relationships point at, as the package was read. Kept only when
-    // nothing else points into the relationships but the legacyDrawing that shows them and
-    // the tables tableParts lists: a table the relationships hold beside them is loaded too,
-    // and only listed tables shift with a move.
-    pub fn notes_read(&mut self, parts: &NoteParts) {
-        let Linked::Kept { elements, .. } = &self.linked else {
-            return;
+    fn linked_has_comments(&self) -> bool {
+        match &self.linked {
+            Linked::Kept { kinds, .. } | Linked::WithNotes { kinds, .. } => {
+                kinds.contains(&Unsupported::Comments)
+            }
+            Linked::TablesOnly { .. } | Linked::Dropped => false,
+        }
+    }
+
+    // The note parts the relationships point at, as the package was read.
+    pub fn notes_read(&mut self, notes: &SheetNotes) {
+        self.notes = match notes {
+            SheetNotes::Read(parts) => self.shown_notes(parts),
+            SheetNotes::Absent | SheetNotes::Unread => None,
         };
-        let drawing = match elements.as_slice() {
-            [drawing] => drawing,
-            [drawing, tables] if tables.name == TABLE_PARTS => drawing,
-            _ => return,
-        };
-        if drawing.name != LEGACY_DRAWING
-            || relationship_id(&drawing.xml).as_deref() != Some(parts.drawing_id.as_str())
-            || !same_ids(&self.table_part_rel_ids(), &parts.table_ids)
+        self.notes_unread =
+            self.notes.is_none() && (*notes != SheetNotes::Absent || self.linked_has_comments());
+    }
+
+    // For workbooks whose saves write whole: shows readable notes without refusing sorts.
+    pub(crate) fn notes_read_if_understood(&mut self, notes: &SheetNotes) {
+        match notes {
+            SheetNotes::Read(parts) => match self.shown_notes(parts) {
+                Some(read) => {
+                    let shown = read.shown();
+                    self.display_notes = (!shown.is_empty()).then_some(shown);
+                    self.notes_unread = false;
+                }
+                None => {
+                    self.display_notes = None;
+                    self.notes_unread = true;
+                }
+            },
+            SheetNotes::Absent => {
+                self.display_notes = None;
+                self.notes_unread = false;
+            }
+            SheetNotes::Unread => {
+                self.display_notes = None;
+                self.notes_unread = true;
+            }
+        }
+    }
+
+    pub(crate) fn mark_notes_unread(&mut self) {
+        self.notes_unread = true;
+    }
+
+    pub(crate) fn notes_state(&self) -> NotesState {
+        if self.notes_unread {
+            NotesState::Unreadable
+        } else if self.notes.as_ref().is_some_and(|notes| !notes.is_empty())
+            || self
+                .display_notes
+                .as_deref()
+                .is_some_and(|shown| !shown.is_empty())
         {
+            NotesState::Readable
+        } else {
+            NotesState::None
+        }
+    }
+
+    // Returns the elements or display notes as they were before the deletion, only when at
+    // least one note was deleted.
+    pub(crate) fn delete_notes(
+        &mut self,
+        areas: &[Range],
+        merges: &[Range],
+        skipped: Option<&HashSet<u32>>,
+    ) -> Result<(NotesDeleted, Option<Elements>, ShownBefore), EngineError> {
+        if self.notes_unread {
+            return Err(EngineError::NotesUnreadable);
+        }
+        if let Some(notes) = &self.notes {
+            let (outcome, next) = delete_shown(notes.shown_slice(), areas, merges, skipped);
+            let Some(next) = next else {
+                return Ok((outcome, None, None));
+            };
+            let before = self.snapshot_without_display();
+            if let Some(notes) = &mut self.notes {
+                notes.apply_deleted(&outcome.deleted, next);
+            }
+            return Ok((outcome, Some(before), None));
+        }
+        if let Some(shown) = self.display_notes.as_deref() {
+            let (outcome, next) = delete_shown(shown, areas, merges, skipped);
+            let taken = next.map(|next| {
+                let replacement = (!next.is_empty()).then_some(next);
+                std::mem::replace(&mut self.display_notes, replacement)
+            });
+            return Ok((outcome, None, taken));
+        }
+        Ok((NotesDeleted::default(), None, None))
+    }
+
+    pub(crate) fn saves_notes(&self) -> bool {
+        self.notes.is_some()
+    }
+
+    pub(crate) fn set_note_text(
+        &mut self,
+        at: CellPos,
+        text: &str,
+    ) -> Result<(NoteEdit, Option<Elements>), EngineError> {
+        if self.notes_unread {
+            return Err(EngineError::NotesUnreadable);
+        }
+        let Some(notes) = &self.notes else {
+            return Err(EngineError::NotesNotSaved);
+        };
+        let author_utf16 = notes.author_utf16_at(at);
+        let (edit, next) = edit_shown(notes.shown_slice(), at, text, author_utf16)?;
+        let Some(next) = next else {
+            return Ok((edit, None));
+        };
+        let before = self.snapshot_without_display();
+        if let Some(notes) = &mut self.notes {
+            notes.apply_edited(at, next);
+        }
+        Ok((edit, Some(before)))
+    }
+
+    pub(crate) fn takes_new_notes(&self) -> Result<(), EngineError> {
+        if self.notes_unread {
+            return Err(EngineError::NotesUnreadable);
+        }
+        if self.display_notes.is_some() {
+            return Err(EngineError::NotesNotSaved);
+        }
+        if self.notes.is_none() && self.has_legacy_drawing() {
+            return Err(EngineError::NotesBesideControls);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_note(
+        &mut self,
+        at: CellPos,
+        author: Option<&str>,
+        text: &str,
+    ) -> Result<Elements, EngineError> {
+        self.takes_new_notes()?;
+        if let Some(notes) = &self.notes
+            && notes.has_note_at(at)
+        {
+            return Err(EngineError::NoteExists);
+        }
+        if text.is_empty() {
+            return Err(EngineError::Rejected("a note cannot be empty".to_string()));
+        }
+        let before = self.snapshot_without_display();
+        self.notes
+            .get_or_insert_with(Notes::new_empty)
+            .add(at, author, text)?;
+        Ok(before)
+    }
+
+    pub(crate) fn with_legacy_drawing(&mut self, rel_id: &str) {
+        if self.has_legacy_drawing() {
             return;
         }
-        self.notes = Notes::read(parts);
+        let Some(order) = CARRIED.iter().position(|(name, _)| *name == LEGACY_DRAWING) else {
+            return;
+        };
+        let mut xml = String::from("<legacyDrawing r:id=\"");
+        if push_escaped(&mut xml, rel_id, attribute_entity, MAX_ELEMENT_BYTES).is_err() {
+            return;
+        }
+        xml.push_str("\"/>");
+        self.standalone.push(Element {
+            order,
+            name: LEGACY_DRAWING,
+            place: Place::AfterBreaks,
+            digest: digest(&xml),
+            reach: Reach::SHEET,
+            xml: xml.into(),
+        });
+    }
+
+    pub(crate) fn has_legacy_drawing(&self) -> bool {
+        self.all().any(|element| element.name == LEGACY_DRAWING)
+    }
+
+    pub(crate) fn cell_notes(&self) -> Arc<[CellNote]> {
+        if let Some(notes) = &self.notes {
+            notes.shown()
+        } else if let Some(shown) = &self.display_notes {
+            Arc::clone(shown)
+        } else {
+            empty_notes()
+        }
+    }
+
+    pub(crate) fn shift_display_notes(&mut self, op: LineOp) -> ShownBefore {
+        let shifted = shift_shown(self.display_notes.as_deref()?, op)?;
+        let next = (!shifted.is_empty()).then_some(shifted);
+        Some(std::mem::replace(&mut self.display_notes, next))
+    }
+
+    // None unless the sheet's legacyDrawing shows them and its tableParts lists the tables
+    // beside them: a table the relationships hold is loaded too, and only listed tables shift
+    // with a move.
+    fn shown_notes(&self, parts: &NoteParts) -> Option<Notes> {
+        let Linked::Kept { elements, .. } = &self.linked else {
+            return None;
+        };
+        let named_by = |name: &str| {
+            let element = elements.iter().find(|e| e.name == name)?;
+            relationship_id(&element.xml)
+        };
+        let shown_by = named_by(LEGACY_DRAWING)?;
+        let (drawing, other) = match &parts.other_drawing {
+            Some(other) if other.id == shown_by => (other, Some(&parts.drawing)),
+            other => (&parts.drawing, other.as_ref()),
+        };
+        // A second one that is not the page header's may show the notes too.
+        let other_is_known =
+            other.is_none_or(|other| named_by(HEADER_DRAWING).as_ref() == Some(&other.id));
+        if drawing.id != shown_by
+            || !other_is_known
+            || !same_ids(&self.table_part_rel_ids(), &parts.table_ids)
+        {
+            return None;
+        }
+        let alone = elements
+            .iter()
+            .all(|e| [LEGACY_DRAWING, TABLE_PARTS].contains(&e.name));
+        let mut notes = Notes::read(parts, &drawing.part)?;
+        if !alone {
+            notes.beside = BesideNotes::Others;
+        }
+        Some(notes)
     }
 
     pub(crate) fn notes(&self) -> Option<&Notes> {
         self.notes.as_ref()
+    }
+
+    pub(crate) fn notes_shown(&self) -> NotesShown<'_> {
+        if self.notes_unread {
+            return NotesShown::NotAll;
+        }
+        let shown = self.cell_notes();
+        if shown.iter().any(|note| note.kind != NoteKind::Note) {
+            return NotesShown::NotAll;
+        }
+        match &self.notes {
+            Some(notes) if notes.is_new() && notes.is_empty() => NotesShown::NoNotes,
+            Some(notes) => NotesShown::Plain {
+                drawing: notes.drawing_of_notes_alone(),
+            },
+            None if shown.is_empty() => NotesShown::NoNotes,
+            // Read from a file whose notes a save drops.
+            None => NotesShown::NotAll,
+        }
+    }
+
+    // Those an inserted or deleted row or column takes along: anything but tables beside them
+    // would be left wrong, so its relationships go, and the notes with them.
+    fn movable_notes(&self) -> Option<&Notes> {
+        self.notes
+            .as_ref()
+            .filter(|notes| !notes.is_new() && notes.beside == BesideNotes::AtMostTables)
+    }
+
+    // Whether a move on the sheet leaves right all the relationships point at, once the notes
+    // and the tables went with their cells.
+    fn linked_follows_a_move(&self) -> bool {
+        self.movable_notes().is_some() || self.linked.is_printer_settings_beside_tables()
+    }
+
+    fn links(&self) -> Option<&Element> {
+        self.all()
+            .find(|element| element.name == HYPERLINKS && !element.xml.is_empty())
+    }
+
+    pub(crate) fn links_unread(&self) -> bool {
+        self.links_unread
+    }
+
+    // Whether the sheet has anything on its cells that goes with them.
+    pub(crate) fn may_follow_rows(&self) -> bool {
+        self.notes.is_some()
+            || self.display_notes.is_some()
+            || self.notes_unread
+            || self.links_unread
+            || self.links().is_some()
+    }
+
+    // What follows `moves`; None when nothing here is on a row that moves. Refused while
+    // something would be left beside another row, which may be anything not read: nothing tells
+    // which cells that is on.
+    pub(crate) fn following_rows(
+        &self,
+        moves: &RowMoves,
+        copied: CopiedAround,
+    ) -> Result<Option<Followed>, EngineError> {
+        if moves.is_empty() {
+            return Ok(None);
+        }
+        if self.notes_unread && copied.notes {
+            return Err(EngineError::NotesCannotMove);
+        }
+        if self.links_unread && copied.links {
+            return Err(EngineError::LinksCannotMove);
+        }
+        let followed = Followed {
+            notes: self
+                .notes
+                .as_ref()
+                .and_then(|notes| notes.with_rows_moved(moves)),
+            display_notes: self
+                .display_notes
+                .as_deref()
+                .and_then(|shown| reorder_shown(shown, moves)),
+            links: match self.links() {
+                Some(links) => links_moved(links, moves)?,
+                None => None,
+            },
+        };
+        let moved = followed.notes.is_some()
+            || followed.display_notes.is_some()
+            || followed.links.is_some();
+        Ok(moved.then_some(followed))
+    }
+
+    // Returns the elements and display notes as they were, each only when it changed.
+    pub(crate) fn follow_rows(&mut self, followed: Followed) -> (Option<Elements>, ShownBefore) {
+        let elements = (followed.notes.is_some() || followed.links.is_some())
+            .then(|| self.snapshot_without_display());
+        if let Some(notes) = followed.notes {
+            self.notes = Some(notes);
+        }
+        if let Some(links) = followed.links
+            && let Some(own) = self.all_mut().find(|element| element.name == HYPERLINKS)
+        {
+            *own = links;
+        }
+        let display_notes = followed.display_notes.map(|shown| {
+            let next = (!shown.is_empty()).then_some(shown);
+            std::mem::replace(&mut self.display_notes, next)
+        });
+        (elements, display_notes)
     }
 
     // Rows or columns were inserted or deleted on this sheet. The parts the relationships
@@ -959,33 +1580,37 @@ impl Elements {
         // 1-based, the first row or column that moved.
         let from = op.at.saturating_add(1);
         self.set_number_text_ignores(None);
-        let changed = self.linked != Linked::Dropped
+        let mut changed = self.linked != Linked::Dropped
             || self
                 .standalone
                 .iter()
                 .any(|e| !e.reach.survives(axis, from));
-        let before = changed.then(|| self.clone());
-        match (&mut self.notes, notes) {
-            (Some(notes), NotesOnMove::Shift) => notes.shift(op),
-            _ => {
-                self.linked = Linked::Dropped;
-                self.notes = None;
+        let needs_snapshot = changed || self.notes.as_ref().is_some_and(Notes::is_new);
+        let before = needs_snapshot.then(|| self.snapshot_without_display());
+        if self.linked_follows_a_move() && notes == NotesOnMove::Shift {
+            if let Some(notes) = &mut self.notes {
+                notes.shift(op);
+            }
+        } else {
+            self.link(Linked::Dropped);
+            if let Some(new_notes) = self.notes.as_mut().filter(|notes| notes.is_new()) {
+                changed |= new_notes.shift(op);
             }
         }
         self.keep_standalone(|e| e.reach.survives(axis, from));
-        before
+        changed.then_some(before).flatten()
     }
 
     // Same as `moved`, except that the tables named by `rel_ids` shifted cleanly and stay
     // linked while every other linked element on the sheet is dropped, but for notes beside
-    // the tables, which move with their cells. They keep the relationships whole while every
-    // table the sheet points at shifted.
+    // the tables, which move with their cells. They and printer settings keep the
+    // relationships whole while every table the sheet points at shifted.
     pub(crate) fn moved_keeping_tables(
         &mut self,
         op: LineOp,
         rel_ids: &[String],
     ) -> Option<Elements> {
-        if self.notes.is_some() && same_ids(rel_ids, &self.table_part_rel_ids()) {
+        if self.linked_follows_a_move() && same_ids(rel_ids, &self.table_part_rel_ids()) {
             return self.moved_carrying_notes(op, NotesOnMove::Shift);
         }
         let next_linked = self.linked_to(rel_ids);
@@ -999,43 +1624,46 @@ impl Elements {
         // 1-based, the first row or column that moved.
         let from = op.at.saturating_add(1);
         self.set_number_text_ignores(None);
-        let changed = self.linked != next_linked
+        let mut changed = self.linked != next_linked
             || self
                 .standalone
                 .iter()
                 .any(|e| !e.reach.survives(axis, from));
-        let before = changed.then(|| self.clone());
-        self.linked = next_linked;
+        let needs_snapshot = changed || self.notes.is_some();
+        let before = needs_snapshot.then(|| self.snapshot_without_display());
+        self.link(next_linked);
         if let Some(notes) = &mut self.notes {
-            notes.shift(op);
+            changed |= notes.shift(op);
         }
         self.keep_standalone(|e| e.reach.survives(axis, from));
-        before
+        changed.then_some(before).flatten()
     }
 
-    // Rows or columns were inserted or deleted on another sheet. Unless the parts the
+    // Rows or columns were inserted or deleted on `moved`, another sheet. Unless the parts the
     // relationships point at are known to name only this sheet's cells, they may name
     // cells there (chart series, table formulas, pivot tables), so they all go.
-    pub fn moved_elsewhere(&mut self) -> Option<Elements> {
-        let linked_stays = self.linked.survives_move_elsewhere();
-        let changed = !linked_stays || self.standalone.iter().any(|e| e.reach == Reach::Workbook);
-        let before = changed.then(|| self.clone());
+    pub fn moved_elsewhere(&mut self, moved: &str) -> Option<Elements> {
+        let linked_stays = self.linked.survives_move_on(moved);
+        let lost = self.standalone_lost_to_move_on(moved);
+        let changed = !linked_stays || !lost.is_empty();
+        let before = changed.then(|| self.snapshot_without_display());
         if !linked_stays {
-            self.linked = Linked::Dropped;
-            self.notes = None;
+            self.link(Linked::Dropped);
         }
-        self.keep_standalone(|e| e.reach != Reach::Workbook);
+        self.keep_standalone(|e| !lost.contains(&e.name));
         before
     }
 
     // Same as `moved_elsewhere`, when this sheet's tables were updated by the carried layer.
     pub(crate) fn moved_elsewhere_with_tables(
         &mut self,
+        moved: &str,
         all_survived: bool,
         rel_ids: &[String],
     ) -> Option<Elements> {
-        if self.linked == Linked::Dropped || (rel_ids.is_empty() && self.notes.is_none()) {
-            return self.moved_elsewhere();
+        if self.linked == Linked::Dropped || (rel_ids.is_empty() && self.movable_notes().is_none())
+        {
+            return self.moved_elsewhere(moved);
         }
         let linked_stays = all_survived
             && match &self.linked {
@@ -1043,20 +1671,74 @@ impl Elements {
                     elements, pointed, ..
                 } => {
                     *pointed != Pointed::AnySheet
-                        && elements.iter().all(|e| e.reach != Reach::Workbook)
+                        && elements.iter().all(|e| e.survives_move_on(moved))
                 }
                 Linked::TablesOnly { .. } | Linked::WithNotes { .. } | Linked::Dropped => true,
             };
         let next_linked = (!linked_stays).then(|| self.linked_to(rel_ids));
-        let changed =
-            next_linked.is_some() || self.standalone.iter().any(|e| e.reach == Reach::Workbook);
-        let before = changed.then(|| self.clone());
+        let lost = self.standalone_lost_to_move_on(moved);
+        let changed = next_linked.is_some() || !lost.is_empty();
+        let before = changed.then(|| self.snapshot_without_display());
         if let Some(next_linked) = next_linked {
-            self.linked = next_linked;
+            self.link(next_linked);
         }
-        self.keep_standalone(|e| e.reach != Reach::Workbook);
+        self.keep_standalone(|e| !lost.contains(&e.name));
         before
     }
+}
+
+// The links on the cells they moved to; None when none moved.
+fn links_moved(links: &Element, moves: &RowMoves) -> Result<Option<Element>, EngineError> {
+    let head = format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">"#);
+    let tail = "</worksheet>";
+    let declared = format!("{head}{}{tail}", links.xml);
+    let document =
+        roxmltree::Document::parse(&declared).map_err(|_| EngineError::LinksCannotMove)?;
+    let list = document
+        .root_element()
+        .children()
+        .find(Node::is_element)
+        .ok_or(EngineError::LinksCannotMove)?;
+    let mut edits = Vec::new();
+    let mut left = 0usize;
+    for link in list.children().filter(Node::is_element) {
+        let range = link
+            .attribute("ref")
+            .and_then(Range::parse_a1)
+            .ok_or(EngineError::LinksCannotMove)?;
+        match moves.range(range) {
+            Landing::Split => return Err(EngineError::LinkWouldSplit(range)),
+            Landing::Removed => edits.push((link.range(), String::new())),
+            Landing::On(landed) => {
+                left += 1;
+                if landed != range {
+                    let place = ref_value(&declared, link).ok_or(EngineError::LinksCannotMove)?;
+                    edits.push((place, landed.to_string()));
+                }
+            }
+        }
+    }
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    // With its last link the element would be invalid. It stays without text, as a sheet that
+    // lost the element itself would be reported to have lost its links.
+    let xml = match left {
+        0 => String::new(),
+        _ => {
+            let moved = spliced(&declared, edits);
+            moved[head.len()..moved.len() - tail.len()].to_string()
+        }
+    };
+    Ok(Some(Element {
+        digest: digest(&xml),
+        reach: match left {
+            0 => Reach::NONE,
+            _ => written_reach(&xml),
+        },
+        xml: xml.into(),
+        ..links.clone()
+    }))
 }
 
 // Until `linked_kinds_read` tells what the relationships point at, these elements alone do.
@@ -1188,16 +1870,7 @@ fn written_reach(xml: &str) -> Reach {
 fn reach(node: Node) -> Reach {
     let mut reach = Reach::NONE;
     for n in node.descendants().filter(|n| n.is_element() && in_main(*n)) {
-        let named = match n.tag_name().name() {
-            "formula" | "formula1" | "formula2" => {
-                Some(n.text().unwrap_or_default()).filter(|text| !is_literal(text))
-            }
-            "hyperlink" => n
-                .attribute("location")
-                .filter(|location| !location.is_empty()),
-            _ => None,
-        };
-        if let Some(named) = named {
+        if let Some(named) = named_cells(n) {
             reach = reach.and(match is_plain_range(named) {
                 true => Reach::SHEET,
                 false => Reach::Workbook,
@@ -1208,6 +1881,62 @@ fn reach(node: Node) -> Reach {
         }
     }
     reach
+}
+
+// The formula or link location of an element, unless it names no cell.
+fn named_cells<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    match node.tag_name().name() {
+        "formula" | "formula1" | "formula2" => {
+            Some(node.text().unwrap_or_default()).filter(|text| !is_literal(text))
+        }
+        "hyperlink" => node
+            .attribute("location")
+            .filter(|location| !location.is_empty()),
+        _ => None,
+    }
+}
+
+// Whether each formula and link location of an element names cells of its own sheet or of one
+// that is not `sheet`.
+fn names_no_cell_of(xml: &str, sheet: &str) -> bool {
+    let declared =
+        format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">{xml}</worksheet>"#);
+    let Ok(document) = roxmltree::Document::parse(&declared) else {
+        return false;
+    };
+    let own_or_other = |named: &str| {
+        is_plain_range(named)
+            || sheet_named(named).is_some_and(|name| name.to_uppercase() != sheet.to_uppercase())
+    };
+    document
+        .descendants()
+        .filter(|n| n.is_element() && in_main(*n))
+        .filter_map(named_cells)
+        .all(own_or_other)
+}
+
+// The sheet of a reference such as `Lists!$A$1:$A$5`. None for anything else, such as a formula
+// that starts with a name, another workbook or a range of sheets.
+fn sheet_named(text: &str) -> Option<String> {
+    let text = text.trim_ascii();
+    let text = text.strip_prefix('=').unwrap_or(text);
+    // The rename of a sheet does not reach a name after such a space.
+    if text.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let GoToTarget::Cells {
+        sheet: Some(sheet), ..
+    } = parse_go_to(text)?
+    else {
+        return None;
+    };
+    let is_one = match text.starts_with('\'') {
+        true => !sheet.contains([':', '[', ']']),
+        false => sheet
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.')),
+    };
+    is_one.then_some(sheet)
 }
 
 // Only a plain cell or range is known to name cells of its own sheet alone; a defined
@@ -1400,18 +2129,23 @@ mod tests {
     use std::hash::{DefaultHasher, Hash, Hasher};
     use std::sync::Arc;
 
-    use zenkai_types::{LineAxis, LineChange, LineOp};
-    use zenkai_xlsx_reader::{NotePart, NoteParts, SheetLink, SheetLinks};
+    use zenkai_types::{LineAxis, LineChange, LineOp, Range};
+    use zenkai_xlsx_reader::{
+        BesideNotes, NotePart, NoteParts, SheetLink, SheetLinks, SheetNotes, VmlDrawing,
+    };
 
     use super::{
-        ElementBudget, Elements, MAX_ELEMENT_BYTES, MAX_WORKBOOK_ELEMENT_BYTES, Place,
-        Relationships, Unbuildable, attribute_entity, cell_position, is_literal, push_escaped,
+        CopiedAround, ElementBudget, Elements, MAX_ELEMENT_BYTES, MAX_WORKBOOK_ELEMENT_BYTES,
+        Place, Relationships, Unbuildable, attribute_entity, cell_position, is_literal,
+        push_escaped, sheet_named,
     };
     use crate::data_validations::{
         ChangedElement, SheetChange, SheetChangeHistory, SheetEdit, VALIDATIONS,
     };
+    use crate::error::EngineError;
     use crate::file::Unsupported;
     use crate::model::HistoryStep;
+    use crate::row_moves::RowMoves;
     use crate::saved::Remains;
 
     const ROOT: &str = concat!(
@@ -1543,7 +2277,7 @@ mod tests {
                 r#"<dataValidations count="2"><dataValidation sqref="A1"/>{joined}</dataValidations>"#
             )
         );
-        alone.moved_elsewhere();
+        alone.moved_elsewhere("Other");
         assert!(alone.kinds().is_empty());
     }
 
@@ -1673,7 +2407,7 @@ mod tests {
         assert!(extended(OWN_LIST, "<x14:other/>").validations_lost());
         assert!(!list("Other!A1").validations_lost());
         let mut moved = list("Other!A1");
-        let before = moved.moved_elsewhere().unwrap();
+        let before = moved.moved_elsewhere("Other").unwrap();
         assert!(moved.validations_lost());
         assert!(!before.validations_lost());
         let mut moved = list("$A$1");
@@ -1948,19 +2682,77 @@ mod tests {
         };
         let mut literal = validation(r#""yes""#);
         literal.moved(rows_from(3));
-        literal.moved_elsewhere();
+        literal.moved_elsewhere("Moved");
         assert_eq!(
             literal.kinds(),
             BTreeSet::from([Unsupported::DataValidation])
         );
         let mut same_sheet = validation("$A$1:$A$5");
-        same_sheet.moved_elsewhere();
+        same_sheet.moved_elsewhere("Moved");
         assert_eq!(same_sheet.kinds().len(), 1);
         same_sheet.moved(rows_from(1_000_000));
         assert!(same_sheet.kinds().is_empty());
         let mut other_sheet = validation("Lists!$A$1:$A$5");
-        other_sheet.moved_elsewhere();
+        other_sheet.moved_elsewhere("Moved");
+        assert_eq!(other_sheet.kinds().len(), 1);
+        other_sheet.moved_elsewhere("Lists");
         assert!(other_sheet.kinds().is_empty());
+    }
+
+    #[test]
+    fn a_reference_names_one_sheet_only_when_it_is_nothing_but_that() {
+        for (text, sheet) in [
+            ("Lists!$A$1:$A$5", Some("Lists")),
+            ("=Lists!A1", Some("Lists")),
+            ("Lists!$A:$A", Some("Lists")),
+            ("'It''s here'!$A$1", Some("It's here")),
+            ("Año_1.b!B2", Some("Año_1.b")),
+            ("$A$1:$A$5", None),
+            ("Options", None),
+            ("Lists!Options", None),
+            ("Table1[Name]", None),
+            ("A1+Lists!B2", None),
+            ("Lists!A1+B2", None),
+            ("Lists!A1,Moved!A1", None),
+            ("INDIRECT(\"Lists!A1\")", None),
+            ("First:Last!A1", None),
+            ("'First:Last'!A1", None),
+            ("[1]Lists!A1", None),
+            ("'[1]Lists'!A1", None),
+            ("#REF!A1", None),
+            ("\u{a0}Lists!A1", None),
+            ("=\u{a0}Lists!A1", None),
+        ] {
+            assert_eq!(sheet_named(text).as_deref(), sheet, "{text}");
+        }
+    }
+
+    #[test]
+    fn one_reference_that_may_name_the_moved_sheet_is_enough() {
+        let list = |first: &str, second: &str| {
+            let rule = |formula: &str| {
+                format!(
+                    r#"<dataValidation sqref="B2"><formula1>{formula}</formula1></dataValidation>"#
+                )
+            };
+            elements(&format!(
+                r#"<dataValidations count="2">{}{}</dataValidations>"#,
+                rule(first),
+                rule(second)
+            ))
+        };
+        for (second, kept) in [
+            ("Other!$A$1", 1),
+            ("$C$1:$C$3", 1),
+            ("moved!$A$1", 0),
+            ("'Moved'!$A$1", 0),
+            ("Options", 0),
+            ("OFFSET(Other!$A$1,1,0)", 0),
+        ] {
+            let mut sheet = list("Lists!$A$1:$A$5", second);
+            sheet.moved_elsewhere("Moved");
+            assert_eq!(sheet.kinds().len(), kept, "{second}");
+        }
     }
 
     #[test]
@@ -1971,10 +2763,12 @@ mod tests {
             ))
         };
         let mut other_sheet = link("Other!A5");
-        other_sheet.moved_elsewhere();
+        other_sheet.moved_elsewhere("Moved");
+        assert_eq!(other_sheet.kinds().len(), 1);
+        other_sheet.moved_elsewhere("Other");
         assert!(other_sheet.kinds().is_empty());
         let mut same_sheet = link("A5");
-        same_sheet.moved_elsewhere();
+        same_sheet.moved_elsewhere("Moved");
         assert_eq!(same_sheet.kinds().len(), 1);
         same_sheet.moved(rows_from(1_000_000));
         assert!(same_sheet.kinds().is_empty());
@@ -1989,7 +2783,7 @@ mod tests {
         ] {
             let mut sheet = elements(&format!(r#"{linked}<sheetProtection sheet="1"/>"#));
             assert_eq!(sheet.relationships(), Relationships::Kept);
-            sheet.moved_elsewhere();
+            sheet.moved_elsewhere("Moved");
             assert_eq!(sheet.relationships(), Relationships::Dropped, "{linked}");
             assert_eq!(
                 sheet.kinds(),
@@ -2000,7 +2794,7 @@ mod tests {
         // Pivot tables are reached through the relationships part alone.
         let mut unpointed = elements(r#"<sheetProtection sheet="1"/>"#);
         assert_eq!(unpointed.relationships(), Relationships::Kept);
-        unpointed.moved_elsewhere();
+        unpointed.moved_elsewhere("Moved");
         assert_eq!(unpointed.relationships(), Relationships::Dropped);
         assert_eq!(unpointed.kinds().len(), 1);
     }
@@ -2014,7 +2808,7 @@ mod tests {
         let mut sheet = elements(r#"<sheetProtection sheet="1"/>"#);
         sheet.links_read(&known(&[]));
         let before = sheet.clone();
-        sheet.moved_elsewhere();
+        sheet.moved_elsewhere("Moved");
         assert_eq!(sheet, before);
         assert_eq!(sheet.relationships(), Relationships::Kept);
         sheet.moved(rows_from(1));
@@ -2022,7 +2816,7 @@ mod tests {
         // An element pointing into the relationships part means the sheet does link.
         let mut linked = elements(r#"<drawing r:id="rId1"/>"#);
         linked.links_read(&known(&[]));
-        linked.moved_elsewhere();
+        linked.moved_elsewhere("Moved");
         assert_eq!(linked.relationships(), Relationships::Dropped);
     }
 
@@ -2042,7 +2836,7 @@ mod tests {
         let mut sheet = elements(NOTES_IMAGE_AND_LINK);
         sheet.links_read(&known(&OWN_SHEET));
         let before = sheet.clone();
-        assert_eq!(sheet.moved_elsewhere(), None);
+        assert_eq!(sheet.moved_elsewhere("Moved"), None);
         assert_eq!(sheet, before);
         assert_eq!(sheet.relationships(), Relationships::Kept);
         assert_eq!(sheet.kinds(), BTreeSet::from([Unsupported::Hyperlinks]));
@@ -2057,8 +2851,56 @@ mod tests {
         let mut links = OWN_SHEET.to_vec();
         links.push(SheetLink::PrinterSettings);
         sheet.links_read(&known(&links));
-        assert_eq!(sheet.moved_elsewhere(), None);
+        assert_eq!(sheet.moved_elsewhere("Moved"), None);
         assert_eq!(sheet.relationships(), Relationships::Kept);
+    }
+
+    #[test]
+    fn a_move_here_leaves_printer_settings_alone_or_beside_tables() {
+        const SETUP: &str = r#"<pageSetup r:id="rId9"/>"#;
+        const TABLES: &str = r#"<tableParts count="1"><tablePart r:id="rId1"/></tableParts>"#;
+        let read = |body: &str, links: &[SheetLink], held: &[Unsupported]| {
+            let mut sheet = elements(body);
+            sheet.links_read(&known(links));
+            sheet.linked_kinds_read(&held.iter().copied().collect());
+            sheet.printer_settings_read(&BTreeSet::from(["rId9".to_string()]));
+            sheet
+        };
+        let after = |mut sheet: Elements, tables: &[&str]| {
+            sheet.moved_keeping_tables(rows_from(1), &table_ids(tables));
+            (
+                sheet.relationships(),
+                sheet.printer_settings_attribute().is_some(),
+            )
+        };
+        let kept = (Relationships::Kept, true);
+        let dropped = (Relationships::Dropped, false);
+        let printer = SheetLink::PrinterSettings;
+        let tabled = format!("{SETUP}{TABLES}");
+
+        assert_eq!(after(read(SETUP, &[printer], &[]), &[]), kept);
+        let beside = read(&tabled, &[printer, SheetLink::Table], &[]);
+        assert_eq!(after(beside.clone(), &["rId1"]), kept);
+        assert_eq!(after(beside.clone(), &[]), dropped);
+        let mut untracked = beside;
+        untracked.moved(rows_from(1));
+        assert_eq!(untracked.relationships(), Relationships::Dropped);
+
+        // A table the sheet does not list stays where it was.
+        let hidden = read(SETUP, &[printer, SheetLink::Table], &[]);
+        assert_eq!(after(hidden, &[]), dropped);
+        for (link, kind) in [
+            (SheetLink::Hyperlink, Unsupported::Hyperlinks),
+            (SheetLink::Drawing, Unsupported::Images),
+            (SheetLink::PivotTable, Unsupported::PivotTables),
+        ] {
+            let sheet = read(SETUP, &[printer, link], &[kind]);
+            assert_eq!(after(sheet, &[]), dropped, "{link:?}");
+        }
+        let mut unknown = elements(SETUP);
+        unknown.links_read(&SheetLinks::Unknown);
+        unknown.printer_settings_read(&BTreeSet::from(["rId9".to_string()]));
+        assert_eq!(after(unknown, &[]), dropped);
     }
 
     #[test]
@@ -2072,28 +2914,30 @@ mod tests {
             let mut sheet = elements(NOTES_IMAGE_AND_LINK);
             sheet.links_read(&known(&[SheetLink::Drawing, SheetLink::Image, named]));
             let before = sheet.clone();
-            assert_eq!(sheet.moved_elsewhere(), Some(before), "{named:?}");
+            assert_eq!(sheet.moved_elsewhere("Moved"), Some(before), "{named:?}");
             assert_eq!(sheet.relationships(), Relationships::Dropped, "{named:?}");
         }
         let mut unknown = elements(NOTES_IMAGE_AND_LINK);
         unknown.links_read(&SheetLinks::Unknown);
-        unknown.moved_elsewhere();
+        unknown.moved_elsewhere("Moved");
         assert_eq!(unknown.relationships(), Relationships::Dropped);
         // Never told what the relationships point at, as the IronCalc reader leaves it.
         let mut unread = elements(NOTES_IMAGE_AND_LINK);
-        unread.moved_elsewhere();
+        unread.moved_elsewhere("Moved");
         assert_eq!(unread.relationships(), Relationships::Dropped);
     }
 
     #[test]
-    fn a_linked_element_naming_another_sheet_drops_every_linked_one() {
+    fn a_linked_element_naming_the_moved_sheet_drops_every_linked_one() {
         let mut sheet = elements(concat!(
             r#"<hyperlinks><hyperlink ref="A7" r:id="rId1"/>"#,
             r#"<hyperlink ref="A8" location="Other!A5"/></hyperlinks><drawing r:id="rId2"/>"#,
             r#"<sheetProtection sheet="1"/>"#
         ));
         sheet.links_read(&known(&OWN_SHEET));
-        sheet.moved_elsewhere();
+        assert_eq!(sheet.moved_elsewhere("Moved"), None);
+        assert_eq!(sheet.relationships(), Relationships::Kept);
+        sheet.moved_elsewhere("Other");
         assert_eq!(sheet.relationships(), Relationships::Dropped);
         assert_eq!(
             sheet.kinds(),
@@ -2110,7 +2954,7 @@ mod tests {
         };
         for own in ["A5", "$A$1:$A$5", " =B2 "] {
             let mut kept = validation(own);
-            kept.moved_elsewhere();
+            kept.moved_elsewhere("Moved");
             assert_eq!(kept.kinds().len(), 1, "{own}");
         }
         for named in [
@@ -2124,12 +2968,12 @@ mod tests {
             "",
         ] {
             let mut dropped = validation(named);
-            dropped.moved_elsewhere();
+            dropped.moved_elsewhere("Moved");
             assert!(dropped.kinds().is_empty(), "{named}");
         }
         let mut named_link =
             elements(r#"<hyperlinks><hyperlink ref="B2" location="Target"/></hyperlinks>"#);
-        named_link.moved_elsewhere();
+        named_link.moved_elsewhere("Moved");
         assert!(named_link.kinds().is_empty());
     }
 
@@ -2179,7 +3023,11 @@ mod tests {
         };
         let at_budget = links(MAX_ELEMENT_BYTES - frame);
         assert_eq!(at(&at_budget, Place::BeforePrint).len(), MAX_ELEMENT_BYTES);
-        assert_eq!(links(MAX_ELEMENT_BYTES - frame + 1), Elements::default());
+        let over = Elements {
+            links_unread: true,
+            ..Elements::default()
+        };
+        assert_eq!(links(MAX_ELEMENT_BYTES - frame + 1), over);
     }
 
     #[test]
@@ -2256,12 +3104,12 @@ mod tests {
         }
     }
 
-    fn note_parts(drawing_id: &str, table_ids: &[&str]) -> NoteParts {
+    fn note_parts(drawing_id: &str, table_ids: &[&str]) -> SheetNotes {
         let part = |name: &str, text: &str| NotePart {
             name: name.to_string(),
             text: text.to_string(),
         };
-        NoteParts {
+        SheetNotes::Read(Box::new(NoteParts {
             comments: part(
                 "xl/comments1.xml",
                 concat!(
@@ -2270,22 +3118,27 @@ mod tests {
                     r#"</commentList></comments>"#
                 ),
             ),
-            drawing: part(
-                "xl/drawings/vmldrawing1.vml",
-                concat!(
-                    r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" "#,
-                    r#"xmlns:o="urn:schemas-microsoft-com:office:office" "#,
-                    r#"xmlns:x="urn:schemas-microsoft-com:office:excel">"#,
-                    r#"<o:shapelayout><o:idmap data="1"/></o:shapelayout>"#,
-                    r#"<v:shape id="_x0000_s1025"><x:ClientData ObjectType="Note">"#,
-                    r#"<x:Row>1</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>"#
+            drawing: VmlDrawing {
+                id: drawing_id.to_string(),
+                part: part(
+                    "xl/drawings/vmldrawing1.vml",
+                    concat!(
+                        r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" "#,
+                        r#"xmlns:o="urn:schemas-microsoft-com:office:office" "#,
+                        r#"xmlns:x="urn:schemas-microsoft-com:office:excel">"#,
+                        r#"<o:shapelayout><o:idmap data="1"/></o:shapelayout>"#,
+                        r#"<v:shape id="_x0000_s1025"><x:ClientData ObjectType="Note">"#,
+                        r#"<x:Row>1</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>"#
+                    ),
                 ),
-            ),
-            drawing_id: drawing_id.to_string(),
+            },
+            other_drawing: None,
             threaded: None,
+            persons: Arc::default(),
             note_ids: vec![drawing_id.to_string(), "rId9".to_string()],
             table_ids: table_ids.iter().map(|id| id.to_string()).collect(),
-        }
+            beside: BesideNotes::AtMostTables,
+        }))
     }
 
     fn noted(body: &str, drawing_id: &str) -> Elements {
@@ -2303,10 +3156,11 @@ mod tests {
         assert_eq!(sheet.relationships(), Relationships::Kept);
         assert_eq!(before.notes().unwrap().print(), read);
         assert_ne!(sheet.notes().unwrap().print(), read);
-        assert_eq!(sheet.moved_elsewhere(), None);
+        assert_eq!(sheet.moved_elsewhere("Moved"), None);
         assert!(sheet.notes().is_some());
-        assert_eq!(sheet.left_in(Remains::Unlinked).notes(), None);
-        assert_eq!(sheet.left_in(Remains::Nothing).notes(), None);
+        assert_eq!(sheet.left_in(Remains::TablesOnly).notes(), None);
+        assert!(sheet.left_in(Remains::Unlinked).notes().is_some());
+        assert!(sheet.left_in(Remains::Nothing).notes().is_some());
     }
 
     #[test]
@@ -2315,13 +3169,52 @@ mod tests {
             r#"<drawing r:id="rId2"/><legacyDrawing r:id="rId1"/>"#,
             "rId1",
         );
-        assert_eq!(beside.notes(), None);
+        assert!(beside.notes().is_some());
         beside.moved(rows_from(1));
         assert_eq!(beside.relationships(), Relationships::Dropped);
+        assert_eq!(beside.notes(), None);
         let other_id = noted(r#"<legacyDrawing r:id="rId2"/>"#, "rId1");
         assert_eq!(other_id.notes(), None);
         let header = noted(r#"<legacyDrawingHF r:id="rId1"/>"#, "rId1");
         assert_eq!(header.notes(), None);
+    }
+
+    #[test]
+    fn the_sheet_tells_the_drawing_of_its_notes_from_the_one_of_its_header() {
+        let read = |body: &str, first: &str, second: &str| {
+            let SheetNotes::Read(mut parts) = note_parts(first, &[]) else {
+                unreachable!();
+            };
+            let mut other = parts.drawing.clone();
+            other.id = second.to_string();
+            let header = "<xml/>".to_string();
+            if second == "rId1" {
+                parts.drawing.part.text = header;
+            } else {
+                other.part.text = header;
+            }
+            parts.other_drawing = Some(other);
+            let mut sheet = elements(body);
+            sheet.notes_read(&SheetNotes::Read(parts));
+            sheet
+        };
+        let both = r#"<legacyDrawing r:id="rId1"/><legacyDrawingHF r:id="rId7"/>"#;
+        for (first, second) in [("rId1", "rId7"), ("rId7", "rId1")] {
+            let mut sheet = read(both, first, second);
+            assert!(sheet.notes().is_some());
+            sheet.moved(rows_from(1));
+            assert_eq!(sheet.relationships(), Relationships::Dropped);
+        }
+        for body in [
+            r#"<legacyDrawing r:id="rId1"/>"#,
+            r#"<legacyDrawing r:id="rId1"/><legacyDrawingHF r:id="rId8"/>"#,
+            r#"<legacyDrawing r:id="rId8"/><legacyDrawingHF r:id="rId7"/>"#,
+            r#"<legacyDrawingHF r:id="rId7"/>"#,
+        ] {
+            let sheet = read(body, "rId1", "rId7");
+            assert!(sheet.notes().is_none(), "{body}");
+            assert!(sheet.may_follow_rows(), "{body}");
+        }
     }
 
     const NOTES_AND_TABLES: &str = concat!(
@@ -2356,7 +3249,7 @@ mod tests {
         assert_ne!(sheet.notes().unwrap().print(), read);
         assert_eq!(written(&sheet), NOTES_AND_TABLES);
         assert_eq!(
-            sheet.moved_elsewhere_with_tables(true, &table_ids(&["rId2", "rId3"])),
+            sheet.moved_elsewhere_with_tables("Moved", true, &table_ids(&["rId2", "rId3"])),
             None
         );
         assert!(sheet.notes().is_some());
@@ -2379,7 +3272,7 @@ mod tests {
         let alone = one_left.notes().unwrap().print();
         one_left.moved(rows_from(1));
         assert_ne!(one_left.notes().unwrap().print(), alone);
-        assert_eq!(one_left.moved_elsewhere(), None);
+        assert_eq!(one_left.moved_elsewhere("Moved"), None);
 
         // A move on another sheet drops a table and moves no note.
         for (left, body) in [
@@ -2389,7 +3282,7 @@ mod tests {
             let mut elsewhere = noted_beside_tables();
             let before = elsewhere.clone();
             assert_eq!(
-                elsewhere.moved_elsewhere_with_tables(false, &left),
+                elsewhere.moved_elsewhere_with_tables("Moved", false, &left),
                 Some(before)
             );
             assert_eq!(written(&elsewhere), body);
@@ -2400,6 +3293,192 @@ mod tests {
         unmanaged.moved(rows_from(1));
         assert_eq!(unmanaged.relationships(), Relationships::Dropped);
         assert_eq!(unmanaged.notes(), None);
+    }
+
+    fn followed(sheet: &mut Elements, moves: &RowMoves) -> Elements {
+        let followed = sheet
+            .following_rows(moves, CopiedAround::default())
+            .unwrap()
+            .unwrap();
+        sheet.follow_rows(followed).0.unwrap()
+    }
+
+    // Rows 1 and 3 change places in columns A and B.
+    fn swapped_rows() -> RowMoves {
+        RowMoves::sorted(Range::parse_a1("A1:B3").unwrap(), &[(1, 3), (2, 2), (3, 1)])
+    }
+
+    #[test]
+    fn links_and_notes_beside_each_other_follow_a_sort() {
+        let body = |web: &str, place: &str| {
+            format!(
+                concat!(
+                    r#"<hyperlinks><hyperlink ref="{}" r:id="rId4"/><hyperlink ref="{}" "#,
+                    r#"location="A1"/></hyperlinks><drawing r:id="rId2"/><legacyDrawing r:id="rId1"/>"#
+                ),
+                web, place
+            )
+        };
+        let mut sheet = noted(&body("A1:B1", "C3"), "rId1");
+        let read = sheet.notes().unwrap().print();
+        let original = sheet.clone();
+        assert!(sheet.may_follow_rows());
+        let before = followed(&mut sheet, &swapped_rows());
+        assert_eq!(before, original);
+        assert_eq!(written(&sheet), body("A3:B3", "C3"));
+        // The note is on row 2, which stays.
+        assert_eq!(sheet.notes().unwrap().print(), read);
+        assert_eq!(sheet.relationships(), Relationships::Kept);
+
+        let removed = RowMoves::removed(Range::parse_a1("A1:B5").unwrap(), &[1]);
+        followed(&mut sheet, &removed);
+        assert_eq!(written(&sheet), body("A2:B2", "C3"));
+        assert_ne!(sheet.notes().unwrap().print(), read);
+    }
+
+    #[test]
+    fn a_sheet_whose_last_link_went_still_accounts_for_its_links() {
+        let mut sheet = elements(r#"<hyperlinks><hyperlink ref="A1" location="A9"/></hyperlinks>"#);
+        let removed = RowMoves::removed(Range::parse_a1("A1:A2").unwrap(), &[1]);
+        followed(&mut sheet, &removed);
+        assert_eq!(written(&sheet), "");
+        assert!(sheet.kinds().contains(&Unsupported::Hyperlinks));
+        assert!(!sheet.may_follow_rows());
+    }
+
+    #[test]
+    fn what_cannot_follow_a_sort_refuses_it() {
+        let moves = swapped_rows();
+        let links = |reference: &str| {
+            elements(&format!(
+                r#"<hyperlinks><hyperlink ref="{reference}" location="A9"/></hyperlinks>"#
+            ))
+        };
+        for reference in ["A1:A2", "B3:C3", "A2:B9"] {
+            assert!(
+                matches!(
+                    links(reference).following_rows(&moves, CopiedAround::default()),
+                    Err(EngineError::LinkWouldSplit(range)) if range.to_string() == reference
+                ),
+                "{reference}"
+            );
+        }
+        for reference in ["A2:C2", "A4:B9", "C1:C9"] {
+            let followed = links(reference)
+                .following_rows(&moves, CopiedAround::default())
+                .unwrap();
+            assert!(followed.is_none(), "{reference}");
+        }
+        for reference in ["A:A", "", "A1 B3"] {
+            assert!(
+                matches!(
+                    links(reference).following_rows(&moves, CopiedAround::default()),
+                    Err(EngineError::LinksCannotMove)
+                ),
+                "{reference}"
+            );
+        }
+        let mut unread = elements(r#"<legacyDrawing r:id="rId1"/>"#);
+        unread.notes_read(&SheetNotes::Unread);
+        let in_file = CopiedAround {
+            notes: true,
+            links: false,
+        };
+        assert!(matches!(
+            unread.following_rows(&moves, in_file),
+            Err(EngineError::NotesCannotMove)
+        ));
+        // A save left them out of the file.
+        let left_out = unread.following_rows(&moves, CopiedAround::default());
+        assert!(left_out.unwrap().is_none());
+        let nothing = RowMoves::removed(Range::parse_a1("A1:B3").unwrap(), &[]);
+        let followed = unread.following_rows(&nothing, in_file);
+        assert!(followed.unwrap().is_none());
+        // A move that dropped the relationships took the notes with them.
+        unread.moved(rows_from(1));
+        assert!(!unread.may_follow_rows());
+    }
+
+    #[test]
+    fn what_only_the_file_has_refuses_a_sort_while_a_save_copies_it() {
+        const FOREIGN: &str = r#"<f:other xmlns:f="urn:f"/>"#;
+        let copies = |notes: bool, links: bool| CopiedAround { notes, links };
+        let refusal = |sheet: &Elements, copied: CopiedAround| {
+            sheet.following_rows(&swapped_rows(), copied).err()
+        };
+        let read = |body: &str, notes: &SheetNotes| {
+            let mut sheet = elements(body);
+            sheet.notes_read(notes);
+            sheet
+        };
+        let unread_links = |attribute: &str| {
+            format!(r#"<hyperlinks><hyperlink ref="A1" {attribute}/>{FOREIGN}</hyperlinks>"#)
+        };
+        let beside_notes = format!(
+            r#"{}<legacyDrawing r:id="rId1"/>"#,
+            unread_links(r#"r:id="rId4""#)
+        );
+        let sheet = read(&beside_notes, &note_parts("rId1", &[]));
+        assert_eq!(sheet.relationships(), Relationships::Dropped);
+        assert!(matches!(
+            refusal(&sheet, copies(true, true)),
+            Some(EngineError::NotesCannotMove)
+        ));
+        assert!(matches!(
+            refusal(&sheet, copies(false, true)),
+            Some(EngineError::LinksCannotMove)
+        ));
+        assert!(refusal(&sheet, copies(false, false)).is_none());
+
+        let place = read(&unread_links(r#"location="A9""#), &SheetNotes::Absent);
+        assert_eq!(place.relationships(), Relationships::Kept);
+        assert!(matches!(
+            refusal(&place, copies(true, true)),
+            Some(EngineError::LinksCannotMove)
+        ));
+        assert!(refusal(&place, copies(true, false)).is_none());
+
+        // Neither notes nor links among what is not read.
+        let drawing = format!(r#"<drawing r:id="rId2">{FOREIGN}</drawing>"#);
+        let neither = read(&drawing, &SheetNotes::Absent);
+        assert_eq!(neither.relationships(), Relationships::Dropped);
+        assert!(!neither.may_follow_rows());
+        assert!(refusal(&neither, copies(true, true)).is_none());
+    }
+
+    #[test]
+    fn a_moved_sheet_and_its_undo_still_tell_what_was_not_read() {
+        let place = r#"<hyperlinks><hyperlink ref="A1" location="A9"/><f:other xmlns:f="urn:f"/></hyperlinks>"#;
+        let drawing = r#"<legacyDrawing r:id="rId1"><f:other xmlns:f="urn:f"/></legacyDrawing>"#;
+        let mut dropped = elements(&format!("{place}{drawing}"));
+        dropped.notes_read(&note_parts("rId1", &[]));
+        assert_eq!(dropped.relationships(), Relationships::Dropped);
+        let read = dropped.clone();
+        for op in [rows_from(1), columns_from(1)] {
+            assert_eq!(dropped.moved(op), None);
+            assert_eq!(dropped.moved_keeping_tables(op, &[]), None);
+        }
+        assert_eq!(dropped.moved_elsewhere("Moved"), None);
+        let elsewhere = dropped.moved_elsewhere_with_tables("Moved", true, &table_ids(&["rId2"]));
+        assert_eq!(elsewhere, None);
+        assert_eq!(dropped, read);
+
+        // What was linked goes, and the undo gives it back with the marks.
+        let mut kept = elements(place);
+        kept.notes_read(&SheetNotes::Unread);
+        assert_eq!(kept.relationships(), Relationships::Kept);
+        let read = kept.clone();
+        assert_eq!(kept.moved(rows_from(1)), Some(read.clone()));
+        assert!(!kept.may_follow_rows());
+        let mut kept = read.clone();
+        assert_eq!(kept.moved_elsewhere("Moved"), Some(read));
+        assert!(!kept.may_follow_rows());
+    }
+
+    #[test]
+    fn a_sheet_that_cannot_be_parsed_tells_that_it_mentions_links() {
+        assert!(Elements::unread("<worksheet><a:b/><hyperlinks/>").links_unread());
+        assert!(!Elements::unread("<worksheet><a:b/>").may_follow_rows());
     }
 
     // The file lost a table, and an undo gave it back to the workbook alone.
@@ -2451,8 +3530,39 @@ mod tests {
         let mut sheet = elements(r#"<legacyDrawing r:id="rId1"/>"#);
         sheet.notes_read(&note_parts("rId1", &[]));
         assert!(sheet.notes().is_some());
-        sheet.moved_elsewhere();
+        sheet.moved_elsewhere("Moved");
         assert_eq!(sheet.relationships(), Relationships::Dropped);
         assert_eq!(sheet.notes(), None);
+    }
+
+    #[test]
+    fn display_notes_survive_dropped_relationships_and_never_affect_hash_or_restored_kinds() {
+        let plain = elements(r#"<drawing r:id="rId2"/><legacyDrawing r:id="rId1"/>"#);
+        let mut with_display = plain.clone();
+        with_display.notes_read_if_understood(&note_parts("rId1", &[]));
+        assert!(with_display.notes().is_none());
+        assert_eq!(with_display.cell_notes().len(), 1);
+        assert_eq!(hashed(&with_display), hashed(&plain));
+        assert_eq!(with_display.kinds(), plain.kinds());
+        assert_eq!(with_display.restored_kinds(), plain.restored_kinds());
+        assert!(
+            !with_display
+                .restored_kinds()
+                .contains(&Unsupported::Comments)
+        );
+        assert_eq!(with_display.left_in(Remains::All), plain);
+        assert_eq!(
+            with_display.left_in(Remains::Nothing),
+            plain.left_in(Remains::Nothing)
+        );
+
+        let before = with_display.moved_elsewhere("Sheet2").unwrap();
+        assert_eq!(before, plain);
+        assert_eq!(with_display.relationships(), Relationships::Dropped);
+        assert_eq!(with_display.cell_notes().len(), 1);
+
+        let prev = with_display.shift_display_notes(rows_from(1)).unwrap();
+        assert_eq!(prev.as_deref().unwrap().len(), 1);
+        assert_eq!(with_display.cell_notes()[0].at.to_string(), "A3");
     }
 }

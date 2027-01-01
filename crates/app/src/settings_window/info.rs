@@ -60,7 +60,7 @@ pub fn held_banner(held: &HeldChange, window: &mut Window, cx: &mut App) -> Div 
     let calm = Calm::of(cx);
     let (apply, keep) = held_buttons(
         t!("settings.held_keep"),
-        (ButtonLook::Standard, ButtonLook::Primary),
+        (ButtonLook::Standard, ButtonLook::PrimaryOnWash),
         window,
         cx,
     );

@@ -3,7 +3,7 @@
 use std::io::{Cursor, Read};
 
 use ironcalc::base::cf_types::{CfRuleInput, Cfvo, ColorScaleThreshold};
-use ironcalc::base::types::Color;
+use ironcalc::base::types::{BorderItem, BorderStyle, Color, Dxf, DxfBorder, DxfBorderSide};
 use ironcalc::base::{Model, UserModel};
 use proptest::prelude::*;
 use rust_xlsxwriter::{
@@ -253,6 +253,114 @@ fn a_rules_border_is_not_replaced_by_a_darker_neighbour_side() {
     .unwrap();
     let shown = book.shown_style(SHEET, pos("A1")).unwrap();
     assert_eq!(shown.border_colors.right, Some(Rgb(0x9C_00_06)));
+}
+
+#[test]
+fn a_side_a_rule_leaves_alone_shows_as_it_did() {
+    let mut book = column_a(&["1"]);
+    for (cell, color) in [("A1", "#808080"), ("B1", "#000000")] {
+        let line: ironcalc::base::BorderArea = serde_json::from_value(serde_json::json!({
+            "item": { "style": "thin", "color": color },
+            "type": "All",
+        }))
+        .unwrap();
+        book.model
+            .set_area_with_border(
+                &crate::workbook::area(SHEET, Range::single(pos(cell))),
+                &line,
+            )
+            .unwrap();
+    }
+    let before = book.shown_style(SHEET, pos("A1")).unwrap().border_colors;
+    let red_left = Dxf {
+        border: Some(DxfBorder {
+            left: Some(DxfBorderSide::Line(BorderItem {
+                style: BorderStyle::Thin,
+                color: Color::Rgb("#FF0000".to_string()),
+            })),
+            ..DxfBorder::default()
+        }),
+        ..Dxf::default()
+    };
+    let rule = CfRuleInput::Formula {
+        formula: "A1=1".to_string(),
+        format: red_left,
+        stop_if_true: false,
+    };
+    book.model
+        .add_conditional_formatting(SHEET.0, "A1", rule)
+        .unwrap();
+    let shown = book.shown_style(SHEET, pos("A1")).unwrap().border_colors;
+    assert_eq!(shown.left, Some(Rgb(0xFF_00_00)));
+    assert_eq!(
+        [shown.right, shown.top, shown.bottom],
+        [before.right, before.top, before.bottom]
+    );
+}
+
+// B2 has the value 1 and a green box, and nothing else does.
+fn green_box_with_rule(format: DxfBorder) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, pos("B2"), "1").unwrap();
+    let green: ironcalc::base::BorderArea = serde_json::from_value(serde_json::json!({
+        "item": { "style": "thin", "color": "#00FF00" },
+        "type": "All",
+    }))
+    .unwrap();
+    let cell = crate::workbook::area(SHEET, Range::single(pos("B2")));
+    book.model.set_area_with_border(&cell, &green).unwrap();
+    let rule = CfRuleInput::Formula {
+        formula: "B2=1".to_string(),
+        format: Dxf {
+            border: Some(format),
+            ..Dxf::default()
+        },
+        stop_if_true: false,
+    };
+    book.model
+        .add_conditional_formatting(SHEET.0, "B2", rule)
+        .unwrap();
+    book
+}
+
+// The left, right, top and bottom of B2, as it shows them and as the cells around it do.
+fn sides_of_b2(book: &Workbook) -> [[Option<Rgb>; 4]; 2] {
+    let of = |cell: &str| book.shown_style(SHEET, pos(cell)).unwrap().border_colors;
+    let own = of("B2");
+    [
+        [own.left, own.right, own.top, own.bottom],
+        [of("A2").right, of("C2").left, of("B1").bottom, of("B3").top],
+    ]
+}
+
+#[test]
+fn a_side_a_rule_takes_away_is_not_shown_by_the_next_cell() {
+    let green = Some(Rgb(0x00_FF_00));
+    let empty = Some(DxfBorderSide::Empty);
+    let mut book = green_box_with_rule(DxfBorder {
+        left: empty.clone(),
+        right: empty.clone(),
+        top: empty.clone(),
+        bottom: empty,
+    });
+    assert_eq!(sides_of_b2(&book), [[None; 4]; 2]);
+    book.set_input(SHEET, pos("B2"), "2").unwrap();
+    assert_eq!(sides_of_b2(&book), [[green; 4]; 2]);
+}
+
+#[test]
+fn a_side_a_rule_sets_is_shown_by_the_next_cell_too() {
+    let green = Some(Rgb(0x00_FF_00));
+    let red = Some(Rgb(0xFF_00_00));
+    let book = green_box_with_rule(DxfBorder {
+        left: Some(DxfBorderSide::Line(BorderItem {
+            style: BorderStyle::Thin,
+            color: Color::Rgb("#FF0000".to_string()),
+        })),
+        right: Some(DxfBorderSide::Empty),
+        ..DxfBorder::default()
+    });
+    assert_eq!(sides_of_b2(&book), [[red, None, green, green]; 2]);
 }
 
 #[test]

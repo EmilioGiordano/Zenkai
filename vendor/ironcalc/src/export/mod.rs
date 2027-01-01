@@ -4,7 +4,7 @@ mod _rels;
 pub(crate) mod auto_filter;
 mod conditional_formatting;
 mod doc_props;
-mod dxfs_styles;
+pub(crate) mod dxfs_styles;
 mod error_codes;
 mod escape;
 mod number_text;
@@ -36,6 +36,7 @@ use ironcalc_base::{get_milliseconds_since_epoch, Model};
 pub use self::auto_filter::get_filter_database_xml;
 pub use self::conditional_formatting::get_rules_for_excel;
 pub use self::error_codes::excel_code;
+pub use self::escape::escape_xml;
 pub use self::number_text::NumberText;
 pub use self::shared_formulas::names_a_sheet;
 pub use self::shared_strings::get_shared_string_item_xml;
@@ -105,17 +106,19 @@ fn get_selected_sheet(workbook: &Workbook) -> u32 {
 pub enum LoadCalculation {
     /// What the calculation settings of the workbook say.
     AsSet,
-    /// To calculate everything, as some cell is written with a 0 for its circular error.
+    /// To calculate everything, as when some cell is written with a 0 for its circular error.
     Full,
 }
 
 /// Every part of the xlsx package but the worksheets, as (path in the zip, content), in
 /// the order `save_xlsx_to_writer` writes them. The worksheets come from
 /// `write_worksheet_xml`. `load` is [LoadCalculation::Full] when one of them has a cell that
-/// [shows a circular error](ironcalc_base::types::Cell::shows_circular_error).
+/// [shows a circular error](ironcalc_base::types::Cell::shows_circular_error). A defined name
+/// reads by its name a table `keeps_table` accepts, whose part the caller writes.
 pub fn get_package_parts(
     model: &Model,
     load: LoadCalculation,
+    keeps_table: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<(String, String)>, XlsxError> {
     let workbook = &model.workbook;
     let milliseconds = get_milliseconds_since_epoch();
@@ -148,6 +151,7 @@ pub fn get_package_parts(
                 model.parser_tables(),
                 get_selected_sheet(workbook),
                 load,
+                keeps_table,
             ),
         ),
         (
@@ -207,7 +211,7 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
         true => LoadCalculation::Full,
         false => LoadCalculation::AsSet,
     };
-    for (name, content) in get_package_parts(model, load)? {
+    for (name, content) in get_package_parts(model, load, &|_| false)? {
         if let Some((directory, _)) = name.rsplit_once('/') {
             if !directories.iter().any(|d| d == directory) {
                 zip.add_directory(directory, options)?;

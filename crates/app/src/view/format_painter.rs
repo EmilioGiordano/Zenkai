@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::*;
-use zenkai_engine::{Engine, EngineError};
+use zenkai_engine::{Engine, EngineError, FormulaTooBig};
 use zenkai_grid::PainterMode;
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId, WorkbookId};
@@ -268,8 +268,17 @@ impl Workspace {
                 let target = target.unwrap_or(painted);
                 let outcome = Arc::new(Mutex::new(PaintOutcome::Pending));
                 let job_outcome = Arc::clone(&outcome);
+                let Some((from, to)) = self
+                    .documents
+                    .get(doc_id)
+                    .map(|document| (document.place_of(source.sheet), document.place_of(sheet)))
+                else {
+                    return;
+                };
                 let queued = self.edit_keeping_format_painter(window, cx, move |wb| {
-                    let result = wb.paint_format(source.sheet, source.range, sheet, target);
+                    let places = from.now(wb).and_then(|from| Ok((from, to.now(wb)?)));
+                    let result = places
+                        .and_then(|(from, to)| wb.paint_format(from, source.range, to, target));
                     let mut slot = job_outcome.lock().unwrap_or_else(PoisonError::into_inner);
                     *slot = match result {
                         Ok(actual) => PaintOutcome::Succeeded(actual),
@@ -337,6 +346,10 @@ impl Workspace {
     }
 }
 
+pub(super) fn edit_error_text(error: &EngineError) -> String {
+    warning_notice(error).map_or_else(|| error.to_string(), str::to_string)
+}
+
 fn warning_notice(error: &EngineError) -> Option<&'static str> {
     match error {
         EngineError::PastSheetEdge => Some(t!("notice.format_painter_past_sheet_edge")),
@@ -347,8 +360,30 @@ fn warning_notice(error: &EngineError) -> Option<&'static str> {
         EngineError::FillTooManyCells => Some(t!("notice.fill_too_many_cells")),
         EngineError::StyleTooManyCells => Some(t!("notice.style_too_many_cells")),
         EngineError::SortTooManyCells => Some(t!("notice.sort_too_many_cells")),
+        EngineError::NotesCannotMove => Some(t!("notice.notes_cannot_move")),
+        EngineError::NotesUnreadable => Some(t!("note.unreadable")),
+        EngineError::NotesNotSaved => Some(t!("note.not_saved")),
+        EngineError::NotesBesideControls => Some(t!("note.beside_controls")),
+        EngineError::NoteExists => Some(t!("note.exists")),
+        EngineError::NoteGone => Some(t!("note.cell_gone")),
+        EngineError::LinksCannotMove => Some(t!("notice.links_cannot_move")),
+        EngineError::LinkWouldSplit(_) => Some(t!("notice.link_would_split")),
         EngineError::FilteredPaste => Some(t!("filter.paste_refused")),
+        EngineError::UnknownSheet(_) => Some(t!("notice.edit_sheet_gone")),
         EngineError::PartOfArray => Some(t!("notice.part_of_array")),
+        EngineError::ArrayCellsKept => Some(t!("notice.array_cells_kept")),
+        EngineError::DataTableFunction => Some(t!("notice.data_table_function")),
+        EngineError::MergedCells(_) => Some(t!("notice.merged_cells")),
+        EngineError::CellsPastEnd => Some(t!("notice.insert_past_end")),
+        EngineError::InsertCopiesTooMuch => Some(t!("notice.insert_copies_too_much")),
+        EngineError::ClearKeepsTooMuch => Some(t!("notice.clear_keeps_too_much")),
+        EngineError::BadSheetName => Some(t!("notice.bad_sheet_name")),
+        EngineError::SheetNameTaken => Some(t!("notice.sheet_name_taken")),
+        EngineError::FormatCodeTooLong => Some(t!("notice.format_code_too_long")),
+        EngineError::BadFormatCode(_) => Some(t!("notice.invalid_number_format")),
+        EngineError::TooManyRuleAreas => Some(t!("condfmt.too_many_areas")),
+        EngineError::FormulaTooBig(FormulaTooBig::Long(_)) => Some(t!("notice.formula_too_long")),
+        EngineError::FormulaTooBig(FormulaTooBig::Deep(_)) => Some(t!("notice.formula_too_deep")),
         EngineError::TooManyIgnoredErrors => Some(t!("error_checking.too_many_ignored")),
         _ => None,
     }
@@ -399,9 +434,9 @@ fn resolve_pending_paint(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use zenkai_engine::EngineError;
+    use zenkai_engine::{EngineError, FormulaTooBig};
     use zenkai_i18n::t;
-    use zenkai_types::{Range, SheetId, WorkbookId};
+    use zenkai_types::{CellPos, Range, SheetId, WorkbookId};
 
     use super::{PaintOutcome, PendingPaint, Resolution, resolve_pending_paint, warning_notice};
     use crate::format_painter::{FormatPainter, Source};
@@ -600,8 +635,56 @@ mod tests {
                 EngineError::SortTooManyCells,
                 t!("notice.sort_too_many_cells"),
             ),
+            (EngineError::NotesCannotMove, t!("notice.notes_cannot_move")),
+            (EngineError::NotesUnreadable, t!("note.unreadable")),
+            (EngineError::NotesNotSaved, t!("note.not_saved")),
+            (EngineError::NotesBesideControls, t!("note.beside_controls")),
+            (EngineError::NoteExists, t!("note.exists")),
+            (EngineError::NoteGone, t!("note.cell_gone")),
+            (EngineError::LinksCannotMove, t!("notice.links_cannot_move")),
+            (
+                EngineError::LinkWouldSplit(range("A1:A2")),
+                t!("notice.link_would_split"),
+            ),
             (EngineError::FilteredPaste, t!("filter.paste_refused")),
             (EngineError::PartOfArray, t!("notice.part_of_array")),
+            (EngineError::ArrayCellsKept, t!("notice.array_cells_kept")),
+            (
+                EngineError::DataTableFunction,
+                t!("notice.data_table_function"),
+            ),
+            (
+                EngineError::ClearKeepsTooMuch,
+                t!("notice.clear_keeps_too_much"),
+            ),
+            (
+                EngineError::MergedCells(Range::single(CellPos::default())),
+                t!("notice.merged_cells"),
+            ),
+            (EngineError::CellsPastEnd, t!("notice.insert_past_end")),
+            (
+                EngineError::InsertCopiesTooMuch,
+                t!("notice.insert_copies_too_much"),
+            ),
+            (EngineError::BadSheetName, t!("notice.bad_sheet_name")),
+            (EngineError::SheetNameTaken, t!("notice.sheet_name_taken")),
+            (
+                EngineError::FormatCodeTooLong,
+                t!("notice.format_code_too_long"),
+            ),
+            (
+                EngineError::BadFormatCode(String::new()),
+                t!("notice.invalid_number_format"),
+            ),
+            (EngineError::TooManyRuleAreas, t!("condfmt.too_many_areas")),
+            (
+                EngineError::FormulaTooBig(FormulaTooBig::Long(9_000)),
+                t!("notice.formula_too_long"),
+            ),
+            (
+                EngineError::FormulaTooBig(FormulaTooBig::Deep(300)),
+                t!("notice.formula_too_deep"),
+            ),
         ];
         for (error, notice) in cases {
             let shown = warning_notice(&error).unwrap();

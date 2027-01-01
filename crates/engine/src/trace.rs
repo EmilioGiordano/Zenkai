@@ -1,3 +1,4 @@
+use ironcalc::base::with_large_stack;
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 use crate::workbook::{Workbook, col_i32, row_i32};
@@ -29,9 +30,8 @@ impl Workbook {
     }
 
     pub(crate) fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> DirectDependents {
-        let found =
-            self.model
-                .direct_dependents_on_sheet(sheet.0, row_i32(pos.row), col_i32(pos.col));
+        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
+        let found = with_large_stack(|| self.model.direct_dependents_on_sheet(sheet.0, row, col));
         DirectDependents {
             cells: found
                 .cells

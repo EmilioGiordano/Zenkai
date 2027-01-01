@@ -9,6 +9,7 @@ use ironcalc::base::{Model, UserModel};
 use zenkai_types::{CellPos, SheetId};
 
 use crate::error::EngineError;
+use crate::preflight::run_with_engine_stack;
 use crate::workbook::{Engine, LANGUAGE, Workbook, col_i32, row_i32};
 
 pub use search::{MAX_ITERATIONS, TOLERANCE};
@@ -77,6 +78,14 @@ impl Workbook {
     // ends, so the workbook itself, its undo history, its autosaves and its saves never see
     // one. The caller writes the final value as an ordinary edit if the user keeps it.
     pub fn goal_seek(
+        &self,
+        request: GoalSeek,
+        cancelled: &AtomicBool,
+    ) -> Result<GoalSeekEnd, EngineError> {
+        run_with_engine_stack(|| self.search_goal(request, cancelled))
+    }
+
+    fn search_goal(
         &self,
         request: GoalSeek,
         cancelled: &AtomicBool,

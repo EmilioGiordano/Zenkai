@@ -8,6 +8,7 @@ use zenkai_i18n::t;
 use zenkai_types::{Range, WorkbookId};
 
 use super::fill_series::{FilledStats, RunOutcome, Running, Session};
+use super::format_painter::edit_error_text;
 use super::{Severity, Workspace};
 use crate::document::Document;
 use crate::fill_series::{FocusTarget, busy_text, expanded_corner, result_text};
@@ -73,7 +74,7 @@ impl Workspace {
         let left = Arc::clone(&outcome);
         let stop = Arc::clone(&cancel);
         let watch = Arc::clone(&progress);
-        let queued = self.edit(window, cx, move |workbook| {
+        let queued = self.edit_on(sheet, window, cx, move |workbook, sheet| {
             let settled = match workbook.fill_series(sheet, request, &stop, &watch) {
                 Ok(plan) => match (plan.written(), plan.reach()) {
                     (Some(written), Some(reach)) => RunOutcome::Filled(FilledStats {
@@ -84,7 +85,7 @@ impl Workspace {
                     _ => RunOutcome::Unchanged,
                 },
                 Err(EngineError::Cancelled) => RunOutcome::Cancelled,
-                Err(error) => RunOutcome::Failed(error.to_string()),
+                Err(error) => RunOutcome::Failed(edit_error_text(&error)),
             };
             *left.lock().unwrap_or_else(PoisonError::into_inner) = settled;
             Ok(())

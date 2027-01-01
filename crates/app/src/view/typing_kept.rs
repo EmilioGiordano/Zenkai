@@ -45,13 +45,15 @@ impl Workspace {
     }
 
     fn keep_typing_on_its_sheet(&mut self, cx: &mut Context<Self>) {
-        if let Some(sheet) = self.active_sheet()
-            && let Some(bar) = &mut self.formula_bar
-        {
-            bar.sheet = sheet;
+        if let Some(sheet) = self.active_sheet() {
+            if let Some(bar) = &mut self.formula_bar {
+                bar.sheet = sheet;
+            }
+            self.note_editor_sheet_moved(sheet);
         }
-        let view = self.shown_sheet_view();
+        let view = self.shown_sheet_view(cx);
         self.grid.update(cx, |grid, cx| grid.update_view(view, cx));
+        self.sync_active_note_description(cx);
         self.sync_format_painter_grid(cx);
         self.sync_pending_highlight(cx);
         self.sync_review_marks(cx);
@@ -60,6 +62,7 @@ impl Workspace {
 
     // The formula bar would enter its text in the sheet that took the place of its own.
     fn drop_typed_text(&mut self, cx: &mut Context<Self>) {
+        self.note_editor_cell_gone(cx);
         let in_cell = self.grid.update(cx, |grid, cx| grid.take_edit(cx));
         let bar = self.formula_bar.take();
         self.refocus_grid |= bar.is_some();

@@ -3,6 +3,7 @@
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
+use ironcalc::base::UserModel;
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ValueKind};
 use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
 
@@ -703,7 +704,7 @@ fn fallback_header_mismatch_checks_shifted_position_and_not_stale_position() {
     // Editing a header before a move triggers fallback during the move.
     let mut book = open_xlsx(&path).unwrap().workbook;
     let sheet = SheetId(0);
-    book.set_input(sheet, pos("B2"), "Renamed").unwrap();
+    lose_header(&mut book, sheet, pos("B2"));
     book.insert_rows(sheet, RowIdx::new(0).unwrap(), 1).unwrap();
     let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
     assert!(snap.dropped().contains(&Unsupported::Tables));
@@ -718,7 +719,7 @@ fn fallback_header_mismatch_checks_shifted_position_and_not_stale_position() {
     assert!(snap.dropped().is_empty(), "{:?}", snap.dropped());
     save_xlsx(snap).unwrap();
 
-    book.set_input(sheet, pos("B4"), "BrokenHeader").unwrap();
+    lose_header(&mut book, sheet, pos("B4"));
     let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
     assert!(snap.dropped().contains(&Unsupported::Tables));
     save_xlsx(snap).unwrap();
@@ -1052,29 +1053,18 @@ fn deleting_a_table_sheet_keeps_the_table_of_a_sheet_left() {
     let mut book = open_with_tables(&path, &[(0, "Costs"), (1, "Sales")]);
     book.delete_sheet(SheetId(1)).unwrap();
 
-    // A save as another kind of file writes every part, and no table part among them.
+    // A save as another kind of file writes every part, the one of the table among them.
     let other = dir.path().join("two_tables.xlsm");
     let whole = book.save_snapshot(&other, SaveTarget::Copy).unwrap();
-    assert!(
-        whole.dropped().contains(&Unsupported::Tables),
-        "{:?}",
-        whole.dropped()
-    );
-
-    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
-    assert!(snapshot.dropped().is_empty(), "{:?}", snapshot.dropped());
-    save_xlsx(snapshot).unwrap();
-    let names: Vec<String> = open_xlsx(&path)
-        .unwrap()
-        .workbook
-        .model
-        .get_model()
-        .workbook
-        .tables
-        .keys()
-        .cloned()
-        .collect();
-    assert_eq!(names, ["Costs"]);
+    let document = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    for (snapshot, saved) in [(whole, &other), (document, &path)] {
+        assert!(snapshot.dropped().is_empty(), "{:?}", snapshot.dropped());
+        save_xlsx(snapshot).unwrap();
+        let reopened = open_xlsx(saved).unwrap().workbook;
+        let tables = &reopened.model.get_model().workbook.tables;
+        let names: Vec<&String> = tables.keys().collect();
+        assert_eq!(names, ["Costs"]);
+    }
 }
 
 #[test]
@@ -1315,7 +1305,7 @@ fn a_table_dropped_after_a_row_edit_leaves_the_range_it_grew_to() {
     build_sample_book(&path, false);
     let mut book = open_xlsx(&path).unwrap().workbook;
     let sheet = SheetId(0);
-    book.set_input(sheet, pos("B2"), "Renamed").unwrap();
+    lose_header(&mut book, sheet, pos("B2"));
     book.set_input(sheet, pos("F1"), "=SUM(Sales[Price])")
         .unwrap();
 
@@ -1472,9 +1462,13 @@ fn a_history_with_structured_references_leaves_what_a_full_evaluation_gives() {
             }
             let model = book.model.get_model();
             let was_incremental = model.full_evaluations() == before;
-            let mut full = ironcalc::base::Model::from_bytes(&model.to_bytes(), "en").unwrap();
+            // As a workbook wakes: a file opened with the columns it had would keep the values of
+            // the formulas that name a column typed since.
+            let dump = book.model.to_bytes_with_history().unwrap();
+            let mut full = UserModel::from_bytes_with_history(&dump, "en").unwrap();
             full.set_parser_tables(model.parser_tables().clone());
             full.evaluate();
+            let full = full.get_model();
             let sheets = model.workbook.worksheets.iter();
             for (sheet, (kept, full)) in (0..).zip(sheets.zip(&full.workbook.worksheets)) {
                 for (row, column, cell) in full.sheet_data.iter() {
@@ -1504,4 +1498,19 @@ fn a_history_with_structured_references_leaves_what_a_full_evaluation_gives() {
     .unwrap();
     assert!(incremental > 500, "{incremental} incremental");
     assert!(named > 2_000, "{named} structured references");
+}
+
+// Nothing in the header of a table names its column then, so the save leaves the table out.
+pub(crate) fn lose_header(
+    book: &mut Workbook,
+    sheet: zenkai_types::SheetId,
+    header: zenkai_types::CellPos,
+) {
+    let beside = zenkai_types::CellPos::parse_a1("XFD9000").unwrap();
+    book.set_input(sheet, beside, "=1/0").unwrap();
+    let copied = book
+        .copy(sheet, zenkai_types::Range::new(beside, beside))
+        .unwrap();
+    book.undo().unwrap();
+    book.paste(sheet, header, &copied, false).unwrap();
 }

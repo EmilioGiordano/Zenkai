@@ -132,6 +132,21 @@ fn with_replaced_part(bytes: Vec<u8>, name: &str, body: &[u8]) -> Vec<u8> {
     out.finish().unwrap().into_inner()
 }
 
+// Copies a workbook with one entry under another name, leaving the rest untouched.
+fn with_renamed_part(bytes: Vec<u8>, from: &str, to: &str) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::FileOptions::default();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().to_string();
+        let name = if name == from { to } else { name.as_str() };
+        out.start_file(name, options).unwrap();
+        std::io::copy(&mut entry, &mut out).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
 // Copies a workbook and appends one more entry, leaving the rest untouched.
 fn with_extra_part(bytes: Vec<u8>, name: &str, body: &str) -> Vec<u8> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
@@ -455,7 +470,13 @@ fn a_part_spelled_through_a_skipped_folder_is_still_checked() {
     };
     let with_theme =
         with_replaced_part(base.clone(), "xl/_rels/workbook.xml.rels", rels.as_bytes());
+    let styles = "xl/media/../styles.xml";
     let cases = [
+        with_replaced_part(
+            with_renamed_part(base.clone(), "xl/styles.xml", styles),
+            styles,
+            deep("styleSheet").as_bytes(),
+        ),
         with_extra_part(with_theme, "xl/media/../theme/theme1.xml", &deep("theme")),
         with_extra_part(
             base,
@@ -1080,6 +1101,18 @@ fn whole_sheet_ranges_turned_into_arrays_open_as_value_errors() {
     ];
     let texts = texts_on_open(&cells.concat(), &["A1", "B1", "C1"]);
     assert_eq!(texts, ["#VALUE!", "#VALUE!", "1048576"]);
+}
+
+// EXPAND and WRAPROWS take the size of their result from their arguments, so it is limited too.
+#[test]
+fn arrays_of_an_impossible_size_open_as_value_errors() {
+    let cells = [
+        dynamic_formula("A1", "EXPAND(1,1E+18,1E+18)"),
+        dynamic_formula("B1", "WRAPROWS(1,1E+18)"),
+        dynamic_formula("C1", "SUM(EXPAND(1,3,2,1))"),
+    ];
+    let texts = texts_on_open(&cells.concat(), &["A1", "B1", "C1"]);
+    assert_eq!(texts, ["#VALUE!", "#VALUE!", "6"]);
 }
 
 // A dynamic array formula, so no argument is narrowed to one value as in a legacy formula.

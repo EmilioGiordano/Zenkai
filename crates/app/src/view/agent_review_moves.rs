@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use gpui_kit::{ClipboardItem, Context, TestAppContext, Window};
+use gpui_kit::{Action, ClipboardItem, Context, TestAppContext, Window};
 use zenkai_agent::tools::{self, ToolCall, ToolRequest, WriteCells, WriteRequest, plan_write};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
@@ -21,8 +21,9 @@ use super::{Severity, Workspace};
 use crate::actions::{
     ApplyFillSeries, ApplyGoalSeek, ApplyPasteSpecial, ApplyRemoveDuplicates, CloseGoalSeek,
     ConfirmFillSeries, Copy, Cut, DeleteRows, DeleteSheet, DuplicateSheet, FillDown, FillSeries,
-    GoalSeek, InsertColumns, InsertRows, MoveSheetRight, NewSheet, Paste, PasteSpecial, Redo,
-    RejectAllAgentChanges, RemoveDuplicates, RenameSheet, SortDescending, TextToColumnsFinish,
+    GoalSeek, InsertColumns, InsertRows, KeepAgentChange, MoveSheetRight, NewSheet,
+    NextAgentChange, Paste, PasteSpecial, Redo, RejectAgentChange, RejectAllAgentChanges,
+    RemoveDuplicates, RenameSheet, SortDescending, TextToColumnsFinish,
 };
 use crate::agent_review::Review;
 
@@ -77,7 +78,13 @@ pub(super) fn agent_writes(
     app.click_center("agent-allow");
 }
 
-fn agent_asks(app: &mut Harness<'_>, call: ToolCall, sheet: &str, start: &str, cells: &[&str]) {
+pub(super) fn agent_asks(
+    app: &mut Harness<'_>,
+    call: ToolCall,
+    sheet: &str,
+    start: &str,
+    cells: &[&str],
+) {
     let (sheet, start, rows) = (sheet.to_string(), start.to_string(), column(cells));
     app.update_in(|workspace, window, cx| {
         let document = workspace.documents.active().expect("a workbook is open");
@@ -89,8 +96,10 @@ fn agent_asks(app: &mut Harness<'_>, call: ToolCall, sheet: &str, start: &str, c
             rows,
         });
         let plan = plan_write(&request, &document.sheets).expect("a valid write");
+        let place = document.place_of(plan.sheet());
         let change = Change::Write {
             plan,
+            place,
             id,
             generation,
         };
@@ -512,6 +521,57 @@ fn a_reject_while_a_cell_is_edited_keeps_the_review_and_says_why(cx: &mut TestAp
     assert_eq!(app.input("C1"), "draft");
     app.click_center("review-reject-all");
     assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+}
+
+#[gpui_kit::test]
+fn keeping_a_formula_keeps_what_it_spills_when_the_rest_is_rejected(cx: &mut TestAppContext) {
+    let (mut app, mut calls) = opened(cx, one_two_three(), 1);
+    let written = ["=SEQUENCE(3,1,5)", "", "", "x"];
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &written);
+    assert_eq!(marked(&mut app), ["A1", "A2", "A3", "A4"]);
+    app.select("A1");
+    app.dispatch(KeepAgentChange);
+    assert_eq!(marked(&mut app), ["A4"]);
+    app.dispatch(RejectAllAgentChanges);
+    let shown = ["A1", "A2", "A3", "A4"]
+        .map(|a1| app.with_workbook(|book, _| book.cell(SHEET, at(a1)).text));
+    assert_eq!(shown, ["5", "6", "7", ""]);
+    assert!(marked(&mut app).is_empty());
+}
+
+fn assert_the_next_change_follows_the_group(cx: &mut TestAppContext, leave: impl Action) {
+    let (mut app, mut calls) = opened(cx, one_two_three(), 1);
+    let written = ["=SEQUENCE(3,1,5)", "", "", "x", "y", "z"];
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &written);
+    app.select("A3");
+    app.dispatch(leave);
+    assert_eq!(marked(&mut app), ["A4", "A5", "A6"]);
+    app.dispatch(NextAgentChange);
+    let active = app.update(|workspace, cx| workspace.grid.read(cx).selection().active);
+    assert_eq!(active, at("A4"));
+}
+
+#[gpui_kit::test]
+fn after_a_formula_is_kept_the_next_change_is_the_one_below_its_cells(cx: &mut TestAppContext) {
+    assert_the_next_change_follows_the_group(cx, KeepAgentChange);
+}
+
+#[gpui_kit::test]
+fn after_a_formula_is_rejected_the_next_change_is_the_one_below_its_cells(cx: &mut TestAppContext) {
+    assert_the_next_change_follows_the_group(cx, RejectAgentChange);
+}
+
+#[gpui_kit::test]
+fn rejecting_a_cell_under_a_spill_rejects_its_formula(cx: &mut TestAppContext) {
+    let (mut app, mut calls) = opened(cx, one_two_three(), 1);
+    let written = ["=SEQUENCE(3,1,5)", "", ""];
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A1", &written);
+    app.select("A2");
+    app.dispatch(RejectAgentChange);
+    assert_eq!(inputs(&mut app, ["A1", "A2", "A3"]), ["1", "2", "3"]);
+    assert!(marked(&mut app).is_empty());
+    app.undo();
+    assert_eq!(app.input("A1"), "=SEQUENCE(3,1,5)");
 }
 
 #[gpui_kit::test]

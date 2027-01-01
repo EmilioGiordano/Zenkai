@@ -2,17 +2,14 @@ use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::types::CellReferenceIndex;
 use crate::lookup_indexes::{SearchFrom, Vector, Wildcards};
 use crate::{
-    calc_result::CalcResult,
-    expressions::parser::{ArrayNode, Node},
-    expressions::token::Error,
-    model::Model,
+    calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
     reference_operand::ReadArgument,
 };
 
 use super::{
     binary_search::{
         binary_search_descending_or_greater, binary_search_descending_or_smaller,
-        binary_search_or_greater, binary_search_or_smaller,
+        binary_search_or_greater, binary_search_or_smaller, SearchedCells,
     },
     lookup_and_reference::LookupTable,
     util::{compare_neighbours, exact_matcher, neighbour_in_whole, wildcard_matcher},
@@ -168,19 +165,29 @@ impl<'a> Model<'a> {
                 }
             }
             LookupTable::Array(array) => {
-                let elements: Vec<Vec<ArrayNode>> = if is_row_vector {
-                    vec![array[row as usize].clone()]
+                let lines = if is_row_vector {
+                    &array[row as usize..=row as usize]
                 } else {
-                    array
-                        .iter()
-                        .map(|line| vec![line[column as usize].clone()])
-                        .collect()
+                    array.as_slice()
                 };
-                if elements.len() == 1 && elements[0].len() == 1 {
-                    returned.get(self, row, column, cell)
-                } else {
-                    CalcResult::Array(elements)
+                let columns = if is_row_vector { lines[0].len() } else { 1 };
+                if lines.len() == 1 && columns == 1 {
+                    return returned.get(self, row, column, cell);
                 }
+                let mut room = match self.room_for_array(lines.len(), columns, cell) {
+                    Ok(room) => room,
+                    Err(error) => return error,
+                };
+                let first = column as usize;
+                let mut elements = Vec::with_capacity(lines.len());
+                for line in lines {
+                    let picked = &line[first..first + columns];
+                    if !picked.iter().all(|node| room.fits(node)) {
+                        return self.array_too_large(cell);
+                    }
+                    elements.push(picked.to_vec());
+                }
+                CalcResult::Array(elements)
             }
         }
     }
@@ -225,35 +232,38 @@ impl<'a> Model<'a> {
         let array = values.as_slice();
         if let Some(from) = from {
             let found = linear_search(lookup_value, array, search_mode, match_mode);
-            let found = match match_mode {
-                MatchMode::ExactMatchSmaller | MatchMode::ExactMatchLarger => {
-                    let is_larger = match_mode == MatchMode::ExactMatchLarger;
-                    neighbour_in_whole(lookup_value, array, found, searched.whole, from, is_larger)
-                }
-                MatchMode::ExactMatch | MatchMode::WildcardMatch => found,
-            };
+            let is_larger = match_mode == MatchMode::ExactMatchLarger;
+            let found =
+                neighbour_in_whole(lookup_value, array, found, searched.whole, from, is_larger);
             return Ok(found.map(|index| index as i32));
         }
-        let found = match (search_mode, match_mode) {
-            (SearchMode::BinarySearchAscending, MatchMode::ExactMatchLarger) => {
-                binary_search_or_greater(lookup_value, array)
-            }
-            (SearchMode::BinarySearchDescending, MatchMode::ExactMatchLarger) => {
-                binary_search_descending_or_greater(lookup_value, array)
-            }
-            (SearchMode::BinarySearchDescending, _) => {
-                binary_search_descending_or_smaller(lookup_value, array)
-            }
-            _ => binary_search_or_smaller(lookup_value, array),
-        };
-        match (found, match_mode) {
-            (Some(_), MatchMode::WildcardMatch) => Err(CalcResult::new_error(
+        if match_mode == MatchMode::WildcardMatch {
+            return Err(CalcResult::new_error(
                 Error::VALUE,
                 cell,
                 "Cannot use wildcard in binary search".to_string(),
-            )),
+            ));
+        }
+        let cells = SearchedCells {
+            read: array,
+            blank: CalcResult::EmptyCell,
+            whole: searched.whole,
+        };
+        let found = match (search_mode, match_mode) {
+            (SearchMode::BinarySearchAscending, MatchMode::ExactMatchLarger) => {
+                binary_search_or_greater(lookup_value, &cells)
+            }
+            (SearchMode::BinarySearchDescending, MatchMode::ExactMatchLarger) => {
+                binary_search_descending_or_greater(lookup_value, &cells)
+            }
+            (SearchMode::BinarySearchDescending, _) => {
+                binary_search_descending_or_smaller(lookup_value, &cells)
+            }
+            _ => binary_search_or_smaller(lookup_value, &cells),
+        };
+        match (found, match_mode) {
             (Some(index), MatchMode::ExactMatch) => {
-                let is_equal = exact_matcher(lookup_value)(&array[index as usize]);
+                let is_equal = exact_matcher(lookup_value)(cells.at(index as usize));
                 Ok(is_equal.then_some(index))
             }
             (found, _) => Ok(found),
@@ -329,7 +339,7 @@ impl<'a> Model<'a> {
         if args.len() < 3 || args.len() > 6 {
             return CalcResult::new_args_number_error(cell);
         }
-        let lookup_value = self.evaluate_lookup_value(&args[0], cell);
+        let lookup_value = self.evaluate_sought_value(&args[0], cell);
         if lookup_value.is_error() {
             return lookup_value;
         }

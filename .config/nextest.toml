@@ -7,6 +7,7 @@ fail-fast = false
 [[profile.default.overrides]]
 filter = """
     binary(hostile_files) |
+    test(~a_quadratic_scan_is_told_from_a_linear_one) |
     test(~long_hostile_input_is_scanned_in_linear_time) |
     test(~a_sheet_ending_at_the_last_row_exports_every_row_quickly) |
     test(~adversarial_notes_of_the_size_limit_are_parsed_in_reasonable_time) |
@@ -36,3 +37,15 @@ filter = """
     test(~a_first_row_past_the_cap_goes_to_ironcalc)
 """
 threads-required = "num-test-threads"
+
+# CI runs them on optimized code (.github/optimized-tests.toml), about ten times faster, so the
+# 60 seconds that most of them allow would no longer tell a quadratic scan from a linear one.
+[[profile.ci.overrides]]
+filter = """
+    binary(hostile_files) |
+    test(~linear) |
+    test(~reasonable_time) |
+    test(~bounded_time) |
+    test(~not_a_hang)
+"""
+slow-timeout = { period = "20s", terminate-after = 1 }

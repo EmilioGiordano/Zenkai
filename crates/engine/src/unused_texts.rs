@@ -1,6 +1,6 @@
 // The model's list of texts only grows, as an undo may name any of them. No save adds to a file
-// one that no cell holds. Those a copied file has are left out only when a sheet was deleted:
-// finding them reads every cell.
+// one that no cell holds. Finding those a copied file has reads every cell, so only a save of the
+// document that writes cells, or without a sheet of the file, leaves them out.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -69,20 +69,39 @@ pub(crate) fn fits(items: &str, other_bytes: u64, limit: u64) -> bool {
 }
 
 // `numbers` are in order.
-pub(crate) fn named_among<'s>(
+pub(crate) fn used_among<'s>(
     sheets: impl Iterator<Item = &'s Worksheet>,
     numbers: &[usize],
+    texts: &[String],
 ) -> BTreeSet<usize> {
     if numbers.is_empty() {
         return BTreeSet::new();
     }
-    cells_of(sheets)
-        .filter_map(text_named_by)
-        .filter(|number| numbers.binary_search(number).is_ok())
-        .collect()
+    let mut shown = HashSet::new();
+    let mut used = BTreeSet::new();
+    for cell in cells_of(sheets) {
+        if let Some(text) = text_shown_by(cell) {
+            shown.insert(text);
+        }
+        if let Some(number) = text_named_by(cell)
+            && numbers.binary_search(&number).is_ok()
+        {
+            used.insert(number);
+        }
+    }
+    if !shown.is_empty() {
+        let shown_too = |number: &usize| {
+            texts
+                .get(*number)
+                .is_some_and(|text| shown.contains(text.as_str()))
+        };
+        used.extend(numbers.iter().copied().filter(shown_too));
+    }
+    used
 }
 
-// The numbers of `texts`, whose first is number `first`, that no cell of `sheets` uses, in order.
+// The numbers of `texts`, whose first is number `first`, whose text no cell of `sheets` uses, in
+// order.
 pub(crate) fn unused_in<'s>(
     texts: &[String],
     first: usize,
@@ -100,11 +119,36 @@ pub(crate) fn unused_in<'s>(
         }
     }
     let shown_too = |text: &String| !shown.is_empty() && shown.contains(text.as_str());
-    (first..)
-        .zip(used.iter().zip(texts))
-        .filter(|&(_, (used, text))| !*used && !shown_too(text))
-        .map(|(number, _)| number)
-        .collect()
+    let mut unused: Vec<usize> = (0..texts.len())
+        .filter(|&place| !used[place] && !shown_too(&texts[place]))
+        .collect();
+    if !unused.is_empty() {
+        let candidates: HashSet<&str> = unused.iter().map(|&place| texts[place].as_str()).collect();
+        // A string with fonts and the plain one equal to it stay together, so the letters leave the
+        // file only when no cell holds either.
+        let held: HashSet<&str> = used
+            .iter()
+            .zip(texts)
+            .filter(|(used, text)| **used && candidates.contains(text.as_str()))
+            .map(|(_, text)| text.as_str())
+            .collect();
+        unused.retain(|&place| !held.contains(texts[place].as_str()));
+    }
+    unused.into_iter().map(|place| first + place).collect()
+}
+
+// `numbers` and the others of `emptied` whose text is one of theirs, which left the file together.
+pub(crate) fn with_equal_texts(
+    mut numbers: BTreeSet<usize>,
+    emptied: &[usize],
+    texts: &[String],
+) -> BTreeSet<usize> {
+    let named: HashSet<&String> = numbers.iter().filter_map(|&n| texts.get(n)).collect();
+    if !named.is_empty() {
+        let equal = |number: &usize| texts.get(*number).is_some_and(|text| named.contains(text));
+        numbers.extend(emptied.iter().copied().filter(equal));
+    }
+    numbers
 }
 
 // For a part that holds `texts`, those numbered in `emptied` as empty ones.
@@ -161,6 +205,8 @@ fn text_named_by(cell: &Cell) -> Option<usize> {
 mod tests {
     use std::io::{Cursor, Write};
 
+    use ironcalc::base::Model;
+
     use super::*;
     use crate::error::EngineError;
     use crate::save_parts::PartWriter;
@@ -213,5 +259,24 @@ mod tests {
         let (written, emptied) = without_unused(items, &texts, 5, std::iter::empty());
         assert_eq!(written, format!("<sst>{EMPTY_ITEM}{EMPTY_ITEM}</sst>"));
         assert_eq!(emptied, [6]);
+    }
+
+    #[test]
+    fn an_unused_text_equal_to_a_used_one_is_not_left_out() {
+        let mut model = Model::new_empty("texts", "en", "UTC", "en").unwrap();
+        let sheet = &mut model.workbook.worksheets[0];
+        let cell = Cell::SharedString { si: 5, s: 0 };
+        sheet.sheet_data.insert(1, 1, cell);
+        let texts = ["bold", "gone", "bold", "gone"].map(String::from);
+        assert_eq!(unused_in(&texts, 5, std::iter::once(&*sheet)), [6, 8]);
+    }
+
+    #[test]
+    fn a_text_comes_back_with_the_others_equal_to_it() {
+        let texts = ["a", "b", "a", "a"].map(String::from);
+        let back = with_equal_texts(BTreeSet::from([0]), &[0, 1, 2], &texts);
+        assert_eq!(back, BTreeSet::from([0, 2]));
+        let none = with_equal_texts(BTreeSet::new(), &[0, 1, 2], &texts);
+        assert!(none.is_empty());
     }
 }

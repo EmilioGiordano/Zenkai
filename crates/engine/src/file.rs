@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::error::EngineError;
 use crate::preflight;
 use crate::saved::{FileOnDisk, KnownFile, Stamp};
+use crate::stale_temps::remove_stale_temps;
 use crate::workbook::Workbook;
 use crate::xlsx_read::{self, XlsxReader};
 
@@ -41,6 +42,10 @@ pub enum Unsupported {
     ErrorValues,
     UnknownExtensions,
     ExcessConditionalFormats,
+    FormControls,
+    EmbeddedObjects,
+    OtherSheetContent,
+    DialogSheets,
 }
 
 impl Unsupported {
@@ -49,7 +54,7 @@ impl Unsupported {
             Unsupported::Charts => "charts",
             Unsupported::Images => "images and shapes",
             Unsupported::PivotTables => "pivot tables",
-            Unsupported::Macros => "macros (VBA)",
+            Unsupported::Macros => "macros",
             Unsupported::Comments => "comments",
             Unsupported::Tables => "Excel tables",
             Unsupported::Hyperlinks => "hyperlinks",
@@ -75,6 +80,10 @@ impl Unsupported {
             Unsupported::ErrorValues => "error values a file cannot hold",
             Unsupported::UnknownExtensions => "extension data Zenkai does not know",
             Unsupported::ExcessConditionalFormats => "conditional formatting rules past the limit",
+            Unsupported::FormControls => "form controls",
+            Unsupported::EmbeddedObjects => "embedded objects",
+            Unsupported::OtherSheetContent => "other sheet content Zenkai does not keep",
+            Unsupported::DialogSheets => "dialog sheets",
         }
     }
 }
@@ -196,6 +205,8 @@ pub(crate) fn part_unsupported(name: &str, part: &[u8]) -> Result<Vec<Unsupporte
         ("xl/pivotcache/", Unsupported::PivotTables),
         ("xl/pivottables/", Unsupported::PivotTables),
         ("xl/vbaproject", Unsupported::Macros),
+        ("xl/macrosheets/", Unsupported::Macros),
+        ("xl/dialogsheets/", Unsupported::DialogSheets),
         ("xl/comments", Unsupported::Comments),
         ("xl/threadedcomments/", Unsupported::Comments),
         ("xl/externallinks/", Unsupported::ExternalLinks),
@@ -245,13 +256,18 @@ pub fn write_atomic(
         remove_temp(&temp);
         return Err(error);
     }
-    if let Err(source) = fs::rename(&temp, path) {
-        remove_temp(&temp);
+    replace_with(&temp, path)
+}
+
+pub(crate) fn replace_with(temp: &Path, path: &Path) -> Result<(), EngineError> {
+    if let Err(source) = fs::rename(temp, path) {
+        remove_temp(temp);
         return Err(EngineError::Write {
             path: path.to_path_buf(),
             source,
         });
     }
+    remove_stale_temps(path);
     Ok(())
 }
 
@@ -291,7 +307,7 @@ thread_local! {
 
 // A killed save leaves its temp file behind. Every attempt takes a fresh name and
 // `create_new` still refuses a file we did not create, so a leftover is skipped, never
-// reused or deleted.
+// reused. `remove_stale_temps` removes it once it is old.
 pub(crate) fn create_temp(path: &Path) -> Result<(fs::File, PathBuf), EngineError> {
     #[cfg(not(test))]
     return create_temp_counting(path, &TEMP_COUNTER);
@@ -1274,6 +1290,34 @@ line 2"
         assert_eq!(reopened.input(SheetId(1), CellPos::default()), "hola");
         let sizes = reopened.sizes(SheetId(1));
         assert!(sizes.rows.iter().any(|(r, h)| *r == row && *h == 40.0));
+    }
+
+    #[test]
+    fn clearing_the_formats_of_a_sheet_does_not_fill_its_formatted_rows() {
+        use zenkai_types::StyleChange;
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        let b5 = CellPos::parse_a1("B5").unwrap();
+        let c5 = CellPos::parse_a1("C5").unwrap();
+        book.set_input(sheet, b5, "5").unwrap();
+        let row = Range::parse_a1("A5:XFD5").unwrap();
+        book.apply_style(sheet, row, StyleChange::Bold(true))
+            .unwrap();
+        assert!(book.cell(sheet, c5).style.bold);
+        let used = book.used_end(sheet);
+
+        book.clear_formats(sheet, Range::parse_a1("A1:XFD1048576").unwrap())
+            .unwrap();
+        assert_eq!(book.used_end(sheet), used);
+        let reopened = Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "b").unwrap();
+        for book in [&book, &reopened] {
+            assert!(!book.cell(sheet, b5).style.bold);
+            assert!(!book.cell(sheet, c5).style.bold);
+            assert_eq!(book.input(sheet, b5), "5");
+        }
+        book.undo().unwrap();
+        assert!(book.cell(sheet, b5).style.bold);
+        assert!(book.cell(sheet, c5).style.bold);
     }
 
     #[test]

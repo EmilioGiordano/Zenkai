@@ -65,3 +65,22 @@ fn other_brackets_stay_brackets() {
         }
     }
 }
+
+#[test]
+fn a_sheet_called_as_a_column_starts_a_reference_over_several_sheets() {
+    for first in ["Jan", "c", "XFD"] {
+        for last in ["Dec", "Sheet_3.b", "Año"] {
+            let formula = format!("{first}:{last}!B2*2");
+            let read = tokens(&formula, LexerMode::A1);
+            assert_eq!(read[..2], [Ident(first.to_string()), Colon], "{formula}");
+            assert!(
+                matches!(&read[2], Reference { sheet: Some(name), .. } if name == last),
+                "{formula}"
+            );
+        }
+    }
+    for columns in ["Jan:Dec", "A:B", "Jan:Dec*Sheet1!A1"] {
+        let read = tokens(columns, LexerMode::A1);
+        assert!(matches!(read[0], Range { sheet: None, .. }), "{columns}");
+    }
+}

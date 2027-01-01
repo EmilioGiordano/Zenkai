@@ -7,7 +7,7 @@ use std::io::Write;
 
 use ironcalc::base::cell::CellValue;
 use ironcalc::base::cf_types::{
-    CfRuleInput, Cfvo, ColorScaleThreshold, TextOperator, ValueOperator,
+    CfRuleInput, Cfvo, CfvoFormulaType, ColorScaleThreshold, TextOperator, ValueOperator,
 };
 use ironcalc::base::expressions::types::Area;
 use ironcalc::base::types::{
@@ -24,7 +24,7 @@ const COLUMNS: i32 = 4;
 // Inserted lines push contents away, so the comparison looks past the edited grid.
 const COMPARED_ROWS: i32 = ROWS + 4;
 const COMPARED_COLUMNS: i32 = COLUMNS + 4;
-const RULE_KINDS: u8 = 20;
+const RULE_KINDS: u8 = 23;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -593,6 +593,18 @@ fn red_format() -> Dxf {
     }
 }
 
+fn scale_between(thresholds: [(CfvoFormulaType, &str); 2]) -> CfRuleInput {
+    let thresholds = thresholds
+        .into_iter()
+        .zip(["#FF0000", "#00FF00"])
+        .map(|((kind, formula), color)| ColorScaleThreshold {
+            cfvo: Cfvo::Formula(kind, formula.to_string()),
+            color: Color::Rgb(color.to_string()),
+        })
+        .collect();
+    CfRuleInput::ColorScale { thresholds }
+}
+
 // Rules of the kinds that differ in what they read: the cell alone, the whole range, a
 // formula over the grid, and thresholds read from cells.
 fn rule(kind: u8) -> (&'static str, CfRuleInput) {
@@ -733,6 +745,28 @@ fn rule(kind: u8) -> (&'static str, CfRuleInput) {
         19 => (
             "B1:D6",
             cell_is(ValueOperator::GreaterThan, "=SUM(Sheet2!$A:$A)/4", None),
+        ),
+        20 => (
+            "A1:D6",
+            scale_between([
+                (CfvoFormulaType::Number, "=$E$1"),
+                (CfvoFormulaType::Percentile, "=Sheet2!$E$2*10"),
+            ]),
+        ),
+        21 => (
+            "B1:C6",
+            scale_between([
+                (CfvoFormulaType::Percent, "=Sheet1!$A$1"),
+                (CfvoFormulaType::Formula, "=$D$2"),
+            ]),
+        ),
+        // Volatile, and a range of one cell.
+        22 => (
+            "A1:D6",
+            scale_between([
+                (CfvoFormulaType::Number, "=OFFSET($D$1,1,0)"),
+                (CfvoFormulaType::Percent, "=INDIRECT(\"Sheet2!A2\")"),
+            ]),
         ),
         _ => (
             "A1:D6",
@@ -1068,6 +1102,7 @@ fn two_sheets_with_links(date_system: DateSystem) -> UserModel<'static> {
         name: "linked".to_string(),
         formula: "'[2]My Sheet'!$A$1:$A$3".to_string(),
         sheet_id: None,
+        attributes: Vec::new(),
     });
     for (sheet, row, column, formula, value) in [
         (0, 1, 1, "=[1]Sheet1!A1", 1.5),

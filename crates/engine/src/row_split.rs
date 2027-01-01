@@ -6,6 +6,7 @@ use std::num::NonZeroUsize;
 use ironcalc::base::cell_store::CellStore;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
+use ironcalc::base::tell_stack_size;
 
 use crate::error::EngineError;
 use crate::preflight::ENGINE_STACK_BYTES;
@@ -75,7 +76,10 @@ pub(crate) fn over_listed_rows<T: Send>(
             .map(|rows| {
                 std::thread::Builder::new()
                     .stack_size(ENGINE_STACK_BYTES)
-                    .spawn_scoped(scope, move || share(rows))
+                    .spawn_scoped(scope, move || {
+                        tell_stack_size(ENGINE_STACK_BYTES);
+                        share(rows)
+                    })
                     .map_err(|_| rows)
             })
             .collect();
@@ -119,7 +123,10 @@ pub(crate) fn over_formulas<T: Send>(
             .map(|(index, formulas)| {
                 std::thread::Builder::new()
                     .stack_size(ENGINE_STACK_BYTES)
-                    .spawn_scoped(scope, move || share(index * per_thread, formulas))
+                    .spawn_scoped(scope, move || {
+                        tell_stack_size(ENGINE_STACK_BYTES);
+                        share(index * per_thread, formulas)
+                    })
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| EngineError::Rejected(format!("could not start a thread: {e}")))?;

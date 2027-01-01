@@ -1,7 +1,8 @@
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
 use zenkai_agent::protected_view::FileOrigin;
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, Stamp, Workbook};
 use zenkai_types::{CellPos, SheetId, SheetZoom, WorkbookId};
 
 use super::test_support::*;
@@ -101,13 +102,39 @@ fn unsaved_work_leaves_memory_as_a_link_and_comes_back_with_its_history() {
     });
     let document = documents.get_mut(id).unwrap();
     assert!(document.dirty);
-    assert!(!document.restored);
+    assert_eq!(document.restored, None);
     assert!(document.recovery_is_current());
     assert!(document.has_recovery_copy());
     let mut workbook = document.workbook_mut().unwrap();
     assert_eq!(cell(&workbook), "42");
     workbook.undo().unwrap();
     assert_eq!(cell(&workbook), "");
+}
+
+#[test]
+fn a_workbook_that_wakes_remembers_whether_it_told_its_open_warnings() {
+    for announced in [false, true] {
+        let (mut documents, id, dir) = with_unsaved_work();
+        let document = documents.get_mut(id).unwrap();
+        document.announced = announced;
+        document.rules_left_out_told = !announced;
+        let (dumped, dump) = dump_of(&mut documents, id, &dir).unwrap();
+        let woken = Workbook::wake(&dump, &dumped.kept).unwrap();
+        assert!(documents.finish_hibernation(id, dumped));
+        documents.start_loading(id);
+        documents.install(Loaded {
+            id,
+            workbook: woken,
+            unsupported: Vec::new(),
+            read_only: false,
+            origin: FileOrigin::Local,
+            provenance: Provenance::Dump,
+            csv: None,
+        });
+        let document = documents.get(id).unwrap();
+        assert_eq!(document.announced, announced);
+        assert_eq!(document.rules_left_out_told, !announced);
+    }
 }
 
 #[test]
@@ -420,4 +447,58 @@ fn a_workbook_that_dropped_steps_rests_and_wakes_at_the_same_place_in_its_histor
     assert_eq!(cell(&recovered), "42");
     woken.redo().unwrap();
     assert_eq!(cell(&woken), "43");
+}
+
+// Its strings are in a form a save cannot add to, so a save never copies from it.
+fn write_a_file_no_save_copies_from(path: &Path) {
+    let mut book = blank();
+    book.set_input(SheetId(0), CellPos::default(), "text")
+        .unwrap();
+    let plain = path.with_file_name("plain.xlsx");
+    zenkai_engine::save_xlsx(
+        book.save_snapshot(&plain, zenkai_engine::SaveTarget::Copy)
+            .unwrap(),
+    )
+    .unwrap();
+    let mut from = zip::ZipArchive::new(std::fs::File::open(&plain).unwrap()).unwrap();
+    let mut to = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let mut replaced = 0;
+    for index in 0..from.len() {
+        let mut part = from.by_index(index).unwrap();
+        let name = part.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        part.read_to_end(&mut bytes).unwrap();
+        if name == "xl/sharedStrings.xml" {
+            let xml = String::from_utf8(bytes).unwrap();
+            replaced += xml.matches(">text<").count();
+            bytes = xml.replace(">text<", "><![CDATA[text]]><").into_bytes();
+        }
+        to.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        to.write_all(&bytes).unwrap();
+    }
+    to.finish().unwrap();
+    assert_eq!(replaced, 1);
+}
+
+#[test]
+fn a_rested_workbook_knows_its_file_also_when_no_save_can_copy_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.xlsx");
+    write_a_file_no_save_copies_from(&path);
+    let opened = zenkai_engine::open_xlsx(&path).unwrap();
+    assert_eq!(cell(&opened.workbook), "text");
+    let mut documents = busy();
+    let id = documents.open(opened.workbook, Some(path.clone()), opened.unsupported);
+    open_file(&mut documents, "b.xlsx");
+    let (dumped, _) = dump_of(&mut documents, id, &dir).unwrap();
+    assert!(documents.finish_hibernation(id, dumped));
+    let Some(Entry::Link(link)) = documents.entry(id) else {
+        panic!("expected a link");
+    };
+    let file = link.rested.as_ref().unwrap().file;
+    assert!(!file.changed(Stamp::of(&path).unwrap()));
+
+    std::fs::write(&path, b"other").unwrap();
+    assert!(file.changed(Stamp::of(&path).unwrap()));
 }

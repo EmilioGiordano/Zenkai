@@ -29,7 +29,9 @@
 //! # bookViews
 //!
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ironcalc_base::expressions::parser::{
     new_parser_english, stringify::to_excel_string, structured_reference::forget_tables_in_name,
@@ -39,24 +41,70 @@ use ironcalc_base::types::{
     CalculationMode, CalculationSettings, DateSystem, DefinedName, ReferenceStyle, SheetState,
     Table, Workbook,
 };
+use ironcalc_base::{with_sheet_lost, with_sheets_renamed};
 
 use super::auto_filter::{get_filter_database_xml, is_filter_database};
-use super::escape::escape_xml;
+use super::escape::{escape_text_of_file, escape_xml};
 use super::number_text::NumberText;
 use super::xml_constants::XML_DECLARATION;
 use super::LoadCalculation;
+
+// Which macro a name is. An export writes no macros, so the name goes as a plain one.
+const MACRO_ATTRIBUTES: [&str; 5] = [
+    "function",
+    "vbProcedure",
+    "xlm",
+    "functionGroupId",
+    "shortcutKey",
+];
 
 /// The text of the `<definedName>` element of each of `names`, escaped. Formulas are stored in
 /// IronCalc's internal English form (`LAMBDA(x,x+1)`); Excel expects future-function and
 /// lambda-parameter prefixes (`_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)`), so they are parsed and
 /// re-stringified. A structured reference to a table `keeps_table` refuses is written as the
-/// range it reads.
+/// range it reads. A sheet the workbook lacks stays, as the file the names go into may have it.
 pub fn get_defined_name_formulas(
     workbook: &Workbook,
     names: &[&DefinedName],
     keeps_table: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
-    defined_name_formulas(workbook, &workbook.tables, names, keeps_table)
+    defined_name_formulas(
+        workbook,
+        &workbook.tables,
+        names,
+        keeps_table,
+        MissingSheets::Kept,
+    )
+}
+
+// What is written of a name that reads a sheet the workbook lacks.
+#[derive(Clone, Copy)]
+enum MissingSheets {
+    // The file the names go into may list it, as a macro sheet.
+    Kept,
+    // `#REF!`, as of a deleted sheet.
+    Lost,
+}
+
+// Each once and in upper case, as `present` holds them. Those of other workbooks are not read.
+fn missing_sheets_in(formula: &str, present: &HashSet<String>) -> BTreeSet<String> {
+    let missing = RefCell::new(BTreeSet::new());
+    with_sheets_renamed(formula, |sheet| {
+        let sheet = sheet.to_uppercase();
+        if !present.contains(&sheet) {
+            missing.borrow_mut().insert(sheet);
+        }
+        None
+    });
+    missing.into_inner()
+}
+
+fn without_missing_sheets(formula: &str, present: &HashSet<String>) -> String {
+    missing_sheets_in(formula, present)
+        .iter()
+        .fold(formula.to_string(), |left, sheet| {
+            with_sheet_lost(&left, sheet).unwrap_or(left)
+        })
 }
 
 // `tables` may cover other cells than those of the workbook, once a row or column edit moved them.
@@ -65,6 +113,7 @@ fn defined_name_formulas(
     tables: &HashMap<String, Table>,
     names: &[&DefinedName],
     keeps_table: &dyn Fn(&str) -> bool,
+    missing_sheets: MissingSheets,
 ) -> Vec<String> {
     if names.is_empty() {
         return Vec::new();
@@ -84,12 +133,20 @@ fn defined_name_formulas(
         row: 1,
         column: 1,
     };
+    let present: HashSet<String> = worksheet_names
+        .iter()
+        .map(|name| name.to_uppercase())
+        .collect();
     names
         .iter()
         .map(|name| {
             // A formula that fails to parse stringifies back to itself unchanged.
             let formula_body = name.formula.strip_prefix('=').unwrap_or(&name.formula);
-            let mut node = parser.parse(formula_body, &parse_context);
+            let formula_body = match missing_sheets {
+                MissingSheets::Kept => Cow::Borrowed(formula_body),
+                MissingSheets::Lost => Cow::Owned(without_missing_sheets(formula_body, &present)),
+            };
+            let mut node = parser.parse(&formula_body, &parse_context);
             forget_tables_in_name(&mut node, &worksheet_names, keeps_table);
             escape_xml(&to_excel_string(&node, &parse_context)).to_string()
         })
@@ -157,6 +214,7 @@ pub(crate) fn get_workbook_xml(
     tables: &HashMap<String, Table>,
     selected_sheet: u32,
     load: LoadCalculation,
+    keeps_table: &dyn Fn(&str) -> bool,
 ) -> String {
     // sheets
     // <sheet name="Sheet1" sheetId="1" r:id="rId1"/>
@@ -211,11 +269,23 @@ pub(crate) fn get_workbook_xml(
         } else {
             "".to_string()
         };
-        name_attributes.push(format!("name=\"{name}\"{local_sheet_id}"));
+        let others: String = defined_name
+            .attributes
+            .iter()
+            .filter(|(name, _)| !MACRO_ATTRIBUTES.contains(&name.as_str()))
+            .map(|(name, value)| format!(" {name}=\"{}\"", escape_text_of_file(value)))
+            .collect();
+        name_attributes.push(format!("name=\"{name}\"{local_sheet_id}{others}"));
         written_names.push(defined_name);
     }
-    // This part goes with no table parts, so a name reads the range a table gave it.
-    let formulas = defined_name_formulas(workbook, tables, &written_names, &|_| false);
+    // A name reads the range a table gave it, unless the part of the table goes with this one.
+    let formulas = defined_name_formulas(
+        workbook,
+        tables,
+        &written_names,
+        keeps_table,
+        MissingSheets::Lost,
+    );
     let mut defined_names_str: Vec<String> = name_attributes
         .iter()
         .zip(formulas)
@@ -243,4 +313,24 @@ pub(crate) fn get_workbook_xml(
       </definedNames>\
       {calculation}\
     </workbook>")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_sheet_read_many_times_is_taken_out_once() {
+        let present = HashSet::from(["SHEET1".to_string()]);
+        let formula = "SUM(Macro1!$A$1,MACRO1!$B$1,Sheet1!$A$1,Macro1!$C$1,'My Macros'!$A$1)";
+        let missing = missing_sheets_in(formula, &present);
+        assert_eq!(
+            missing.into_iter().collect::<Vec<_>>(),
+            ["MACRO1", "MY MACROS"]
+        );
+        assert_eq!(
+            without_missing_sheets(formula, &present),
+            "SUM(#REF!,#REF!,Sheet1!$A$1,#REF!,#REF!)"
+        );
+    }
 }

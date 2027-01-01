@@ -8,7 +8,7 @@ use crate::{
         },
         types::{Area, CellReferenceRC},
     },
-    formula_styles::FormulaStyles,
+    formula_styles::{FormulaStyles, UnquotedStyles},
     model::{Model, StoredFormula},
     types::{ArrayKind, Cell, FormulaValue},
     user_model::history::{Diff, FilledStyle, HeldCells},
@@ -101,7 +101,7 @@ fn is_stored_unchanged_over(node: &Node, area: &Area) -> bool {
     .all(|(row, column)| is_stored_unchanged_at(node, *row, *column))
 }
 
-fn is_in_sheet(area: &Area) -> bool {
+pub(super) fn is_in_sheet(area: &Area) -> bool {
     area.width > 0
         && area.height > 0
         && area.row >= 1
@@ -110,7 +110,7 @@ fn is_in_sheet(area: &Area) -> bool {
         && area.column.saturating_add(area.width - 1) <= LAST_COLUMN
 }
 
-fn formula_cell(formula: StoredFormula, style: i32) -> Cell {
+pub(super) fn formula_cell(formula: StoredFormula, style: i32) -> Cell {
     let StoredFormula { index, is_dynamic } = formula;
     if is_dynamic {
         Cell::new_array_formula(
@@ -139,7 +139,7 @@ impl Model<'_> {
     }
 
     // Until it is evaluated, a dynamic formula is not known to give the single value it should.
-    fn is_unevaluated_array(&self, sheet: u32, (row, column): (i32, i32)) -> bool {
+    pub(super) fn is_unevaluated_array(&self, sheet: u32, (row, column): (i32, i32)) -> bool {
         self.workbook
             .worksheet(sheet)
             .ok()
@@ -151,7 +151,7 @@ impl Model<'_> {
     }
 
     // The formula of the cell at `source` when every cell of `target` can hold it as is.
-    fn shareable_formula(
+    pub(super) fn formula_held_as_is(
         &self,
         sheet: u32,
         source: (i32, i32),
@@ -168,9 +168,7 @@ impl Model<'_> {
                 is_dynamic: false,
             },
             Cell::ArrayFormula(array)
-                if array.kind == ArrayKind::Dynamic
-                    && !cell.is_cached_value()
-                    && !self.may_spill(sheet, cell) =>
+                if array.kind == ArrayKind::Dynamic && !cell.is_cached_value() =>
             {
                 StoredFormula {
                     index: array.f,
@@ -210,14 +208,14 @@ impl Model<'_> {
 }
 
 // The cells of an area as each is taken away, row by row; no memory while all are missing.
-struct Holding {
+pub(super) struct Holding {
     places: usize,
     missing: usize,
     cells: Vec<Option<Cell>>,
 }
 
 impl Holding {
-    fn new(area: &Area) -> Holding {
+    pub(super) fn new(area: &Area) -> Holding {
         Holding {
             places: area.width as usize * area.height as usize,
             missing: 0,
@@ -225,7 +223,7 @@ impl Holding {
         }
     }
 
-    fn push(&mut self, cell: Option<Cell>) {
+    pub(super) fn push(&mut self, cell: Option<Cell>) {
         if self.cells.is_empty() {
             if cell.is_none() {
                 self.missing += 1;
@@ -237,7 +235,7 @@ impl Holding {
         self.cells.push(cell);
     }
 
-    fn held(self) -> HeldCells {
+    pub(super) fn held(self) -> HeldCells {
         if self.cells.is_empty() {
             HeldCells::Nothing
         } else {
@@ -272,6 +270,16 @@ impl UserModel<'_> {
             .model
             .get_cell_style_index(target.sheet, source.0, source.1)?;
         self.fill_formula_with(source, target, FilledStyle::Whole(style))
+    }
+
+    /// [UserModel::fill_formula], but each cell keeps its own format, without the number
+    /// format it would take from the cells the formula reads. Only a quote prefix goes.
+    pub fn fill_formula_keeping_styles(
+        &mut self,
+        source: (i32, i32),
+        target: &Area,
+    ) -> Result<bool, String> {
+        self.fill_formula_with(source, target, FilledStyle::Kept)
     }
 
     fn fill_formula_with(
@@ -328,7 +336,7 @@ impl UserModel<'_> {
             && !self.has_array_or_spill(target)?)
     }
 
-    fn has_array_or_spill(&self, area: &Area) -> Result<bool, String> {
+    pub(super) fn has_array_or_spill(&self, area: &Area) -> Result<bool, String> {
         let worksheet = self.model.workbook.worksheet(area.sheet)?;
         Ok(places(area).any(|(row, column)| {
             self.model
@@ -338,6 +346,16 @@ impl UserModel<'_> {
 
     // The formula every cell of `target` would get, before its cells are looked at.
     fn shared_formula(&self, source: (i32, i32), target: &Area) -> Option<StoredFormula> {
+        let worksheet = self.model.workbook.worksheet(target.sheet).ok()?;
+        let cell = worksheet.cell(source.0, source.1)?;
+        if self.model.may_spill(target.sheet, cell) {
+            return None;
+        }
+        self.formula_to_fill(source, target)
+    }
+
+    // As `shared_formula`, whatever the formula gives now.
+    fn formula_to_fill(&self, source: (i32, i32), target: &Area) -> Option<StoredFormula> {
         if !is_in_sheet(target) {
             return None;
         }
@@ -346,7 +364,7 @@ impl UserModel<'_> {
         if source_inside {
             return None;
         }
-        self.model.shareable_formula(target.sheet, source, target)
+        self.model.formula_held_as_is(target.sheet, source, target)
     }
 
     // The cells of `target` as they were, or None when they cannot be filled by sharing.
@@ -356,26 +374,76 @@ impl UserModel<'_> {
         target: &Area,
         style: FilledStyle,
     ) -> Result<Option<HeldCells>, String> {
-        let sheet = target.sheet;
         let Some(formula) = self.shared_formula(source, target) else {
             return Ok(None);
         };
         if self.has_array_or_spill(target)? {
             return Ok(None);
         }
+        self.write_formula_over(target, formula, style).map(Some)
+    }
+
+    // Redoes a fill. What was entered is as it was then, but the cells an array covers and what
+    // the source gives follow from the evaluations there were, so neither refuses it now: an array
+    // gives up its cells as when something is typed over them.
+    pub(super) fn fill_formula_again(
+        &mut self,
+        source: (i32, i32),
+        target: &Area,
+        style: FilledStyle,
+    ) -> Result<(), String> {
+        let Some(formula) = self.formula_to_fill(source, target) else {
+            return Err("Cannot fill the formula again".to_string());
+        };
+        self.release_arrays(target)?;
+        self.write_formula_over(target, formula, style)?;
+        Ok(())
+    }
+
+    // Takes the cells of `target` from the arrays and spills that have them.
+    pub(super) fn release_arrays(&mut self, target: &Area) -> Result<(), String> {
+        let worksheet = self.model.workbook.worksheet(target.sheet)?;
+        let covered: Vec<(i32, i32)> = places(target)
+            .filter(|(row, column)| {
+                let cell = worksheet.cell(*row, *column);
+                self.model.blocks_sharing(target.sheet, cell)
+            })
+            .collect();
+        for (row, column) in &covered {
+            self.model
+                .structure_to_write_over(target.sheet, *row, *column)?;
+        }
+        for (row, column) in covered {
+            self.model
+                .prepare_cell_for_user_input(target.sheet, row, column)?;
+        }
+        Ok(())
+    }
+
+    // Returns the cells of `target` as they were.
+    fn write_formula_over(
+        &mut self,
+        target: &Area,
+        formula: StoredFormula,
+        style: FilledStyle,
+    ) -> Result<HeldCells, String> {
+        let sheet = target.sheet;
         let mut styles = FormulaStyles::new(&self.model, sheet, formula.index);
+        let mut unquoted = UnquotedStyles::default();
         let last_column = target.column + target.width - 1;
         let mut holding = Holding::new(target);
         for (row, column) in places(target) {
             let style = match style {
-                FilledStyle::Whole(style) => style,
-                FilledStyle::OfEachCell => match styles.style_at(&mut self.model, row, column) {
-                    Ok(style) => style,
-                    Err(error) => {
-                        self.take_back_fill(target, (row, column), holding)?;
-                        return Err(error);
-                    }
-                },
+                FilledStyle::Whole(style) => Ok(style),
+                FilledStyle::OfEachCell => styles.style_at(&mut self.model, row, column),
+                FilledStyle::Kept => unquoted.style_at(&mut self.model, sheet, row, column),
+            };
+            let style = match style {
+                Ok(style) => style,
+                Err(error) => {
+                    self.take_back_fill(target, (row, column), holding)?;
+                    return Err(error);
+                }
             };
             let old = self
                 .model
@@ -390,7 +458,7 @@ impl UserModel<'_> {
                 );
             holding.push(old);
         }
-        Ok(Some(holding.held()))
+        Ok(holding.held())
     }
 
     // `holding` has what the places of `target` before `reached` held; the rest still hold it.

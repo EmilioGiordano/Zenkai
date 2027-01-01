@@ -1,11 +1,16 @@
 use super::structured_reference::StructuredReference;
-use super::{super::utils::quote_name, unknown_function_name, ArrayNode, Node, Reference};
+use super::{
+    super::utils::{quote_name, quote_sheets},
+    unknown_function_name, ArrayNode, Node, Reference,
+};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::static_analysis::remove_redundant_implicit_intersection;
 use crate::expressions::token::{OpSum, OpUnary, TableSpecifier};
+use crate::expressions::utils::is_valid_row;
 use crate::functions::Function;
 use crate::language::{get_language, Language};
 use crate::locale::{get_locale, Locale};
+use crate::stack_room::with_room;
 use crate::{expressions::types::CellReferenceRC, number_format::to_excel_precision_str};
 
 pub enum DisplaceData {
@@ -130,6 +135,10 @@ fn to_excel_string_as_is(mut node: Node, context: &CellReferenceRC) -> String {
 /// evaluation time) are left alone. Matching is case-sensitive, mirroring
 /// evaluation (see `assign_variable_ids`).
 fn prefix_bound_variables(node: &mut Node, bound: &mut Vec<String>) {
+    with_room(|| prefix_bound_variables_here(node, bound));
+}
+
+fn prefix_bound_variables_here(node: &mut Node, bound: &mut Vec<String>) {
     match node {
         Node::NamedVariableKind { name, .. } => {
             if bound.iter().any(|n| n == name) {
@@ -250,6 +259,14 @@ pub fn to_string_displaced(
     language: &Language,
 ) -> String {
     stringify(node, Some(context), displace_data, false, locale, language)
+}
+
+// Excel keeps no half of a range that loses one of its corners.
+fn range_of_corners(first: &str, last: &str) -> String {
+    if first == "#REF!" || last == "#REF!" {
+        return "#REF!".to_string();
+    }
+    format!("{first}:{last}")
 }
 
 /// Converts a local reference to a string applying some displacement if needed.
@@ -400,7 +417,7 @@ pub(crate) fn stringify_reference(
                 }
                 DisplaceData::None => {}
             }
-            if row < 1 {
+            if !is_valid_row(row) {
                 return "#REF!".to_string();
             }
             let mut row_abs = if absolute_row {
@@ -425,7 +442,7 @@ pub(crate) fn stringify_reference(
             }
             match &sheet_name {
                 Some(name) => {
-                    format!("{}!{}{}", quote_name(name), col_abs, row_abs)
+                    format!("{}!{}{}", quoted_sheet(name), col_abs, row_abs)
                 }
                 None => {
                     format!("{col_abs}{row_abs}")
@@ -445,13 +462,22 @@ pub(crate) fn stringify_reference(
             };
             match &sheet_name {
                 Some(name) => {
-                    format!("{}!{}{}", quote_name(name), row_abs, col_abs)
+                    format!("{}!{}{}", quoted_sheet(name), row_abs, col_abs)
                 }
                 None => {
                     format!("{row_abs}{col_abs}")
                 }
             }
         }
+    }
+}
+
+// The sheet of a reference is two in one over several. Those of another workbook, as
+// `[1]Jan:Mar`, take quotes as one name.
+fn quoted_sheet(name: &str) -> String {
+    match name.split_once(':') {
+        Some((first, last)) if !name.contains('[') => quote_sheets(first, last),
+        _ => quote_name(name),
     }
 }
 
@@ -591,6 +617,26 @@ fn stringify(
     locale: &Locale,
     language: &Language,
 ) -> String {
+    with_room(|| {
+        stringify_here(
+            node,
+            context,
+            displace_data,
+            export_to_excel,
+            locale,
+            language,
+        )
+    })
+}
+
+fn stringify_here(
+    node: &Node,
+    context: Option<&CellReferenceRC>,
+    displace_data: &DisplaceData,
+    export_to_excel: bool,
+    locale: &Locale,
+    language: &Language,
+) -> String {
     use self::Node::*;
     // Files and the internal form keep the brackets of `Sales[]`, which Excel never shows.
     let named = |structured: &StructuredReference| {
@@ -714,7 +760,7 @@ fn stringify(
                     full_row,
                     full_column,
                 );
-                format!("{s1}:{s2}")
+                range_of_corners(&s1, &s2)
             })
         }
         WrongRangeKind {
@@ -768,7 +814,7 @@ fn stringify(
                 full_row,
                 full_column,
             );
-            format!("{s1}:{s2}")
+            range_of_corners(&s1, &s2)
         }
         OpRangeKind { left, right } => {
             let write = |node: &Node| {
@@ -937,6 +983,8 @@ fn stringify(
                 | TableNameKind(_)
                 | NamedVariableKind { .. }
                 | ParenthesesKind { .. }
+                // `2^3^2` is read from left to right.
+                | OpPowerKind { .. }
                 | WrongRangeKind { .. } => stringify(
                     left,
                     context,
@@ -948,7 +996,6 @@ fn stringify(
                 OpRangeKind { .. }
                 | OpConcatenateKind { .. }
                 | OpProductKind { .. }
-                | OpPowerKind { .. }
                 | FunctionKind { .. }
                 | NamedFunctionKind { .. }
                 | LambdaDefKind { .. }
