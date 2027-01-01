@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use zenkai_i18n::t;
-use zenkai_types::{CellNote, CellPos, NoteKind};
+use zenkai_types::{CellNote, CellPos, NoteKind, Range};
 
 const HOVER_DELAY: Duration = Duration::from_millis(300);
 const LEAVE_DELAY: Duration = Duration::from_millis(150);
@@ -21,6 +21,7 @@ pub const PADDING_X: f32 = 12.0;
 pub const PADDING_Y: f32 = 9.0;
 pub const BORDER: f32 = 1.0;
 pub const RADIUS: f32 = 8.0;
+pub const MAX_DESCRIPTION_CHARS: usize = 1_000;
 
 pub fn find_note(notes: &[CellNote], pos: CellPos) -> Option<&CellNote> {
     notes
@@ -29,20 +30,54 @@ pub fn find_note(notes: &[CellNote], pos: CellPos) -> Option<&CellNote> {
         .map(|index| &notes[index])
 }
 
-pub fn note_description(note: &CellNote) -> String {
-    match note.kind {
-        NoteKind::Threaded => t!("note.threaded").to_string(),
-        NoteKind::Note => match note.author.as_deref() {
-            Some(author) if !author.is_empty() => {
-                t!(
-                    "note.cell_description_by",
-                    author = author,
-                    text = note.text
-                )
-            }
-            _ => t!("note.cell_description", text = note.text),
-        },
+pub fn find_note_in_range(notes: &[CellNote], range: Range) -> Option<&CellNote> {
+    if let Some(first) = find_note(notes, range.start) {
+        return Some(first);
     }
+    let start = notes
+        .partition_point(|note| (note.at.row, note.at.col) < (range.start.row, range.start.col));
+    notes[start..]
+        .iter()
+        .take_while(|note| note.at.row <= range.end.row)
+        .find(|note| range.contains(note.at))
+}
+
+fn prefix_chars(text: &str, max_chars: usize) -> &str {
+    match text.char_indices().nth(max_chars) {
+        Some((cut, _)) => &text[..cut],
+        None => text,
+    }
+}
+
+fn cut_with_ellipsis(text: String, max_chars: usize) -> String {
+    if text.chars().nth(max_chars).is_none() {
+        return text;
+    }
+    let keep = max_chars.saturating_sub(1);
+    let cut = text
+        .char_indices()
+        .nth(keep)
+        .map_or(text.len(), |(index, _)| index);
+    let mut out = String::with_capacity(cut + '…'.len_utf8());
+    out.push_str(&text[..cut]);
+    out.push('…');
+    out
+}
+
+pub fn note_description(note: &CellNote) -> String {
+    let description = match note.kind {
+        NoteKind::Threaded => return t!("note.threaded").to_string(),
+        NoteKind::Note => {
+            let text = prefix_chars(&note.text, MAX_DESCRIPTION_CHARS + 1);
+            match note.author.as_deref() {
+                Some(author) if !author.is_empty() => {
+                    t!("note.cell_description_by", author = author, text = text)
+                }
+                _ => t!("note.cell_description", text = text),
+            }
+        }
+    };
+    cut_with_ellipsis(description, MAX_DESCRIPTION_CHARS)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -335,16 +370,15 @@ impl NoteHover {
     }
 
     // Returns true when a shown card was hidden so Esc stops there; false leaves Esc to its
-    // usual command.
+    // usual command and leaves any pending hover wait untouched.
     pub fn escape(&mut self) -> bool {
-        if let Some(cell) = self.shown_cell() {
-            self.dismissed = Some(cell);
-            self.phase = Phase::Idle;
-            self.on_card = false;
-            return true;
-        }
+        let Some(cell) = self.shown_cell() else {
+            return false;
+        };
+        self.dismissed = Some(cell);
         self.phase = Phase::Idle;
-        false
+        self.on_card = false;
+        true
     }
 
     pub fn hide_for_interaction(&mut self) {
@@ -418,13 +452,14 @@ impl NoteHover {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use zenkai_types::{CellNote, CellPos, NoteKind};
+    use zenkai_types::{CellNote, CellPos, NoteKind, Range};
 
     use super::{
-        CardPlacement, EDGE, FADE_IN, GAP, HOVER_DELAY, LEAVE_DELAY, NoteHover, Rect, Side,
-        find_note, note_description, place,
+        CardPlacement, EDGE, FADE_IN, GAP, HOVER_DELAY, LEAVE_DELAY, MAX_DESCRIPTION_CHARS,
+        NoteHover, Rect, Side, find_note, find_note_in_range, note_description, place,
     };
 
     fn pos(a1: &str) -> CellPos {
@@ -572,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn escape_hides_a_shown_card_and_is_not_consumed_when_none_shows() {
+    fn escape_hides_a_shown_card_and_leaves_a_pending_wait_alone() {
         let t0 = Instant::now();
         let mut hover = NoteHover::default();
         assert!(!hover.escape());
@@ -580,18 +615,13 @@ mod tests {
         hover.pointer_cell(Some(pos("B4")), t0);
         assert!(!hover.escape());
         hover.advance(t0 + HOVER_DELAY);
-        assert_eq!(hover.shown_cell(), None);
-
-        hover.pointer_cell(None, after(t0, 350));
-        hover.pointer_cell(Some(pos("B4")), after(t0, 400));
-        hover.advance(after(t0, 700));
         assert_eq!(hover.shown_cell(), Some(pos("B4")));
 
         assert!(hover.escape());
         assert_eq!(hover.shown_cell(), None);
         // Resting on the dismissed cell does not re-open it until the pointer leaves.
-        hover.pointer_cell(Some(pos("B4")), after(t0, 750));
-        hover.advance(after(t0, 1100));
+        hover.pointer_cell(Some(pos("B4")), after(t0, 350));
+        hover.advance(after(t0, 700));
         assert_eq!(hover.shown_cell(), None);
         assert!(!hover.escape());
     }
@@ -645,24 +675,30 @@ mod tests {
     }
 
     #[test]
-    fn accessible_description_formats_plain_authored_and_threaded_notes() {
+    fn accessible_description_formats_plain_authored_threaded_and_long_notes() {
         let plain = CellNote {
             at: pos("F9"),
             author: None,
-            text: "Missing PO".to_string(),
+            text: Arc::from("Missing PO"),
             kind: NoteKind::Note,
         };
         let authored = CellNote {
             at: pos("B4"),
-            author: Some("Marta".to_string()),
-            text: "Confirm by phone".to_string(),
+            author: Some(Arc::from("Marta")),
+            text: Arc::from("Confirm by phone"),
             kind: NoteKind::Note,
         };
         let threaded = CellNote {
             at: pos("C16"),
             author: None,
-            text: String::new(),
+            text: Arc::from(""),
             kind: NoteKind::Threaded,
+        };
+        let long = CellNote {
+            at: pos("D2"),
+            author: None,
+            text: Arc::from("ñ".repeat(2_000)),
+            kind: NoteKind::Note,
         };
         assert_eq!(note_description(&plain), "Note: Missing PO");
         assert_eq!(
@@ -670,8 +706,20 @@ mod tests {
             "Note by Marta: Confirm by phone"
         );
         assert_eq!(note_description(&threaded), "Excel 365 comment, read-only");
-        let sorted = [authored, plain, threaded];
+        let cut = note_description(&long);
+        assert_eq!(cut.chars().count(), MAX_DESCRIPTION_CHARS);
+        assert!(cut.ends_with('…'));
+
+        let sorted = [long, authored, plain, threaded];
         assert_eq!(find_note(&sorted, pos("F9")).map(|n| n.at), Some(pos("F9")));
         assert_eq!(find_note(&sorted, pos("A1")), None);
+        assert_eq!(
+            find_note_in_range(&sorted, Range::parse_a1("A1:D4").unwrap()).map(|n| n.at),
+            Some(pos("D2"))
+        );
+        assert_eq!(
+            find_note_in_range(&sorted, Range::parse_a1("B4:F9").unwrap()).map(|n| n.at),
+            Some(pos("B4"))
+        );
     }
 }

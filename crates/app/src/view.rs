@@ -146,6 +146,8 @@ mod multi_area_paths;
 #[cfg(test)]
 mod name_box_paths;
 mod note_card;
+#[cfg(test)]
+mod note_card_paths;
 mod notice_card;
 mod notices;
 #[cfg(test)]

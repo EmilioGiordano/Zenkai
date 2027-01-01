@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use crate::calm::Calm;
 use crate::note_card::{
     AUTHOR_FONT_SIZE, AUTHOR_LINE_HEIGHT, BORDER, EDGE, FONT_SIZE, LINE_HEIGHT, MAX_BODY_HEIGHT,
     MAX_WIDTH, MIN_WIDTH, NoteHover, PADDING_X, PADDING_Y, RADIUS, Rect, Side, find_note,
-    note_description, place,
+    find_note_in_range, note_description, place,
 };
 use crate::scroll_thumb;
 
@@ -22,9 +22,53 @@ const SCROLL_GUTTER: f32 = 8.0;
 const SCROLL_THUMB_WIDTH: f32 = 4.0;
 const MAX_MEASURED_BYTES: usize = 2_000;
 
+struct ShownCard {
+    cell: CellPos,
+    author: Option<SharedString>,
+    body: SharedString,
+    measured: RefCell<Option<(SharedString, MeasuredCard)>>,
+}
+
+impl ShownCard {
+    fn of(note: &CellNote) -> ShownCard {
+        let (author, body) = match note.kind {
+            NoteKind::Threaded => (None, SharedString::from(t!("note.threaded"))),
+            NoteKind::Note => (
+                note.author
+                    .as_deref()
+                    .filter(|author| !author.is_empty())
+                    .map(|author| SharedString::from(author.to_string())),
+                SharedString::from(note.text.to_string()),
+            ),
+        };
+        ShownCard {
+            cell: note.at,
+            author,
+            body,
+            measured: RefCell::new(None),
+        }
+    }
+
+    fn measure(&self, window: &Window, cx: &App) -> MeasuredCard {
+        let family = &cx.theme().font_family;
+        let cached = self
+            .measured
+            .borrow()
+            .as_ref()
+            .and_then(|(cached_family, measured)| (cached_family == family).then_some(*measured));
+        if let Some(measured) = cached {
+            return measured;
+        }
+        let measured = measure_card(self.author.as_ref(), &self.body, window, cx);
+        *self.measured.borrow_mut() = Some((family.clone(), measured));
+        measured
+    }
+}
+
 pub(super) struct NoteCardState {
     notes: Arc<[CellNote]>,
     hover: NoteHover,
+    shown: Option<ShownCard>,
     timer_generation: u64,
     scroll: ScrollHandle,
     scrolled_cell: Option<CellPos>,
@@ -36,6 +80,7 @@ impl Default for NoteCardState {
         NoteCardState {
             notes: Arc::default(),
             hover: NoteHover::default(),
+            shown: None,
             timer_generation: 0,
             scroll: ScrollHandle::new(),
             scrolled_cell: None,
@@ -44,6 +89,7 @@ impl Default for NoteCardState {
     }
 }
 
+#[derive(Clone, Copy)]
 struct MeasuredCard {
     width: f32,
     height: f32,
@@ -51,20 +97,17 @@ struct MeasuredCard {
     body_height: f32,
 }
 
-fn measure_card(note: &CellNote, window: &Window, cx: &App) -> MeasuredCard {
+fn measure_card(
+    author: Option<&SharedString>,
+    text: &SharedString,
+    window: &Window,
+    cx: &App,
+) -> MeasuredCard {
     let chrome_x = 2.0 * (PADDING_X + BORDER);
     let chrome_y = 2.0 * (PADDING_Y + BORDER);
     let max_text_w = (MAX_WIDTH - chrome_x).max(1.0);
     let family = cx.theme().font_family.clone();
     let color = cx.theme().foreground;
-
-    let (author, text) = match note.kind {
-        NoteKind::Threaded => (None, t!("note.threaded")),
-        NoteKind::Note => (
-            note.author.as_deref().filter(|author| !author.is_empty()),
-            note.text.as_str(),
-        ),
-    };
 
     let (author_w, author_h) = match author {
         Some(author) => {
@@ -78,12 +121,10 @@ fn measure_card(note: &CellNote, window: &Window, cx: &App) -> MeasuredCard {
                 underline: None,
                 strikethrough: None,
             };
-            let line = window.text_system().shape_line(
-                SharedString::from(author.to_string()),
-                px(AUTHOR_FONT_SIZE),
-                &[run],
-                None,
-            );
+            let line =
+                window
+                    .text_system()
+                    .shape_line(author.clone(), px(AUTHOR_FONT_SIZE), &[run], None);
             (f32::from(line.width).min(max_text_w), AUTHOR_LINE_HEIGHT)
         }
         None => (0.0, 0.0),
@@ -103,7 +144,7 @@ fn measure_card(note: &CellNote, window: &Window, cx: &App) -> MeasuredCard {
             strikethrough: None,
         };
         match window.text_system().shape_text(
-            SharedString::from(text.to_string()),
+            text.clone(),
             px(FONT_SIZE),
             &[run],
             Some(px(max_text_w)),
@@ -146,6 +187,7 @@ impl Workspace {
         if same {
             return;
         }
+        self.note_card.shown = None;
         let marks: HashSet<CellPos> = self.note_card.notes.iter().map(|note| note.at).collect();
         self.grid
             .update(cx, |grid, cx| grid.set_note_marks(marks, cx));
@@ -194,14 +236,14 @@ impl Workspace {
     }
 
     pub(super) fn dismiss_note_card_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        let consumed = self.note_card.hover.escape();
+        if !self.note_card.hover.escape() {
+            return false;
+        }
         self.note_card.timer_generation += 1;
         self.note_card.fade_scheduled.set(false);
         self.sync_note_outline(cx);
-        if consumed {
-            cx.notify();
-        }
-        consumed
+        cx.notify();
+        true
     }
 
     pub(super) fn dismiss_note_hover_if_blocked(&mut self, cx: &mut Context<Self>) {
@@ -215,8 +257,11 @@ impl Workspace {
     pub(super) fn sync_active_note_description(&mut self, cx: &mut Context<Self>) {
         let grid = self.grid.read(cx);
         let active = grid.selection().active;
-        let anchor = grid.merge_at(active).map_or(active, |merge| merge.start);
-        let description: SharedString = find_note(&self.note_card.notes, anchor)
+        let note = match grid.merge_at(active) {
+            Some(merge) => find_note_in_range(&self.note_card.notes, merge),
+            None => find_note(&self.note_card.notes, active),
+        };
+        let description: SharedString = note
             .map(note_description)
             .map(SharedString::from)
             .unwrap_or_default();
@@ -289,7 +334,24 @@ impl Workspace {
         .detach();
     }
 
+    fn sync_shown_card(&mut self) {
+        let Some(cell) = self.note_card.hover.shown_cell() else {
+            self.note_card.shown = None;
+            return;
+        };
+        if self
+            .note_card
+            .shown
+            .as_ref()
+            .is_some_and(|card| card.cell == cell)
+        {
+            return;
+        }
+        self.note_card.shown = find_note(&self.note_card.notes, cell).map(ShownCard::of);
+    }
+
     fn sync_note_outline(&mut self, cx: &mut Context<Self>) {
+        self.sync_shown_card();
         let shown = self.note_card.hover.shown_cell();
         self.grid
             .update(cx, |grid, cx| grid.set_note_outline(shown, cx));
@@ -357,11 +419,15 @@ impl Workspace {
             return None;
         }
         let (cell, _) = self.note_card.hover.shown()?;
-        let note = find_note(&self.note_card.notes, cell)?;
+        let shown = self
+            .note_card
+            .shown
+            .as_ref()
+            .filter(|card| card.cell == cell)?;
         let grid = self.grid.read(cx);
         let (left, top, right, bottom) = grid.note_cell_rect(cell)?;
         let (grid_w, grid_h) = grid.grid_size();
-        let measured = measure_card(note, window, cx);
+        let measured = shown.measure(window, cx);
         let placed = place(
             Rect {
                 left,
@@ -438,16 +504,8 @@ impl Workspace {
                 .bottom(px((grid_h - (placed.y + placed.max_height)).max(EDGE))),
         };
 
-        let (author, body_text): (Option<String>, SharedString) = match note.kind {
-            NoteKind::Threaded => (None, t!("note.threaded").into()),
-            NoteKind::Note => (
-                note.author
-                    .as_deref()
-                    .filter(|author| !author.is_empty())
-                    .map(str::to_string),
-                note.text.clone().into(),
-            ),
-        };
+        let author = shown.author.clone();
+        let body_text = shown.body.clone();
 
         let body_scroll = div()
             .id("note-card-body")
