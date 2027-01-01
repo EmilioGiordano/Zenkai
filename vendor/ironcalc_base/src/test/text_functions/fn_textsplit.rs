@@ -148,3 +148,16 @@ fn test_textsplit_array_col_delim_case_insensitive() {
     assert_eq!(model._get_text("B1"), "b");
     assert_eq!(model._get_text("C1"), "c");
 }
+
+#[test]
+fn a_letter_that_takes_other_bytes_in_lower_case_moves_no_split() {
+    let mut model = new_empty_model();
+    model._set("A1", "=TEXTSPLIT(\"ȺİaXbX\",\"x\",,FALSE,1)");
+    model._set("A2", "=TEXTSPLIT(\"aȺb\",\"Ⱥ\",,FALSE,1)");
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), "Ⱥİa");
+    assert_eq!(model._get_text("B1"), "b");
+    assert_eq!(model._get_text("C1"), "");
+    assert_eq!(model._get_text("A2"), "a");
+    assert_eq!(model._get_text("B2"), "b");
+}
