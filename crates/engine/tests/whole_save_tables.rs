@@ -353,16 +353,14 @@ fn a_note_stays_beside_a_table_that_is_left_out() {
     });
     let mut book = opened(&book);
     let path = dir.path().join("whole.xlsm");
-    for cell in ["J8", "J9", "J10"] {
+    for text in ["beside", "changed", "again"] {
+        book.set_note_text(DATA, at("H1"), text).unwrap();
         let dropped = save(&book, &path);
         assert!(!dropped.contains(&Unsupported::Comments), "{dropped:?}");
         assert_linked(&path, &[ALL[0], ALL[2]]);
         let notes = opened(&path).cell_notes(DATA).unwrap();
         let notes: Vec<_> = notes.iter().map(|note| (note.at, &*note.text)).collect();
-        assert_eq!(notes, [(at("H1"), "beside")], "{cell}");
-        book.set_input(DATA, at(cell), "1").unwrap();
-        let row = RowIdx::new(20).unwrap();
-        book.insert_rows(DATA, row, 1).unwrap();
+        assert_eq!(notes, [(at("H1"), text)]);
     }
 }
 
