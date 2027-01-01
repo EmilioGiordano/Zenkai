@@ -92,6 +92,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Editing
 
+- New notes on cells, with `Shift+F2`, `New note` in the cell menu or the command palette. Settings has a name and a switch to sign them; a signed note can still be left without the name, and the notes that exist never change.
+  ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
 - Notes on cells can be deleted from the cell menu, the command palette or Clear all, with undo, redo and saving back to the file; Excel 365 threaded comments are kept.
   ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
 - Notes on cells can be edited in their card with `Shift+F2`, the cell menu or the command palette, with undo, redo and saving back to the file. Opening a workbook no longer lists them among the content Zenkai cannot show.
