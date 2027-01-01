@@ -49,3 +49,23 @@ fn a_delimiter_of_more_bytes_than_the_text_is_not_longer_than_it() {
         assert_eq!(model._get_text(&format!("B{row}")), *"#VALUE!");
     }
 }
+
+#[test]
+fn a_letter_that_takes_other_bytes_in_lower_case_moves_no_match() {
+    let mut model = new_empty_model();
+    for (cell, formula, text) in [
+        ("A1", "=TEXTAFTER(\"ȺaXbX\",\"x\",1,1)", "bX"),
+        ("A2", "=TEXTBEFORE(\"ȺaXbX\",\"x\",1,1)", "Ⱥa"),
+        ("A3", "=TEXTAFTER(\"İİİ\",\"İ\",3,1)", ""),
+        ("A4", "=TEXTBEFORE(\"İİİ\",\"İ\",-1,1)", "İİ"),
+        (
+            "A5",
+            "=TEXTAFTER(\"aXb\",\"x\",-10000000000,1,0,\"none\")",
+            "none",
+        ),
+    ] {
+        model._set(cell, formula);
+        model.evaluate();
+        assert_eq!(model._get_text(cell), *text, "{formula}");
+    }
+}
