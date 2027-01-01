@@ -369,11 +369,12 @@ fn a_note_stays_beside_the_one_table_that_goes_back() {
     for _ in 0..2 {
         book.undo().unwrap();
     }
-    for cell in ["J8", "J9"] {
+    save(&book, &path);
+    for text in ["changed", "again"] {
+        book.set_note_text(DATA, at("H1"), text).unwrap();
         save(&book, &path);
         let data = part(&path, DATA_PART);
         assert_eq!(data.matches("<tablePart ").count(), 1, "{data}");
-        assert_note(&path, "H1", "beside");
-        book.set_input(DATA, at(cell), "1").unwrap();
+        assert_note(&path, "H1", text);
     }
 }
