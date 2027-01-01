@@ -13,7 +13,8 @@ use ironcalc::base::types::{
     HorizontalAlignment, SpillValue, Style, Styles, VerticalAlignment,
 };
 use ironcalc::base::{
-    BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, SheetTaken, UserModel,
+    BorderArea, ClipboardData, LeftToExcel, Model, PaintFormatError, Recalculation, SheetTaken,
+    UserModel,
 };
 use ironcalc::import::{LoadedWorkbook, load_from_xlsx_bytes_reporting};
 
@@ -2384,6 +2385,13 @@ impl Workbook {
         self.save_snapshot_within(path, target, TextLimits::OF_AN_OPEN)
     }
 
+    fn left_to_excel(&self) -> LeftToExcel {
+        match self.model.has_cell_edits() {
+            true => self.model.get_model().left_to_excel(),
+            false => LeftToExcel::Nothing,
+        }
+    }
+
     pub(crate) fn save_snapshot_within(
         &self,
         path: &std::path::Path,
@@ -2401,6 +2409,7 @@ impl Workbook {
                 target,
                 history,
                 text_limits,
+                left: self.left_to_excel(),
             },
             model,
             &self.carried,
@@ -4671,7 +4680,8 @@ impl Engine for Workbook {
     }
 
     fn to_xlsx(&self) -> Result<Vec<u8>, EngineError> {
-        let plan = crate::save::full_plan(self.model.get_model(), &self.carried)?;
+        let left = self.left_to_excel();
+        let plan = crate::save::full_plan(self.model.get_model(), left, &self.carried)?;
         let (xlsx, _) = crate::save::write_full(plan, Cursor::new(Vec::new()))?;
         Ok(xlsx.into_inner())
     }

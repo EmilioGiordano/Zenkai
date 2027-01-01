@@ -41,7 +41,7 @@ use crate::user_model::history::{
 };
 
 use super::border_utils::is_max_border;
-use super::recalculation::{Edits, PendingRecalculation};
+use super::recalculation::{changes_cells, Edits, PendingRecalculation};
 use super::set_inputs::entered_height;
 
 #[derive(Serialize, Deserialize)]
@@ -798,6 +798,13 @@ impl<'a> UserModel<'a> {
     /// after others are dropped, so changes kept outside the history stay in their place.
     pub fn undo_depth(&self) -> usize {
         self.history.dropped() + self.history.undo_stack.len()
+    }
+
+    /// Whether some step that is not undone may have changed what a cell holds or gives. Those
+    /// that [UserModel::limit_history] dropped count as such.
+    pub fn has_cell_edits(&self) -> bool {
+        let mut steps = self.history.undo_stack.iter();
+        self.history.dropped() > 0 || steps.any(|step| changes_cells(&step.diffs))
     }
 
     /// Returns how many steps [UserModel::limit_history] dropped, the [UserModel::undo_depth]

@@ -12,6 +12,7 @@ use zenkai_xlsx_reader::{
 };
 
 use crate::error::EngineError;
+use crate::excel_request::PivotTables;
 use crate::external_links::names_unlisted;
 use crate::file::Unsupported;
 use crate::fingerprint::{
@@ -261,6 +262,7 @@ pub(crate) struct Contents {
     // `AsSet` for a file just read, whose settings hold what it asks for, unless it asks because
     // of its circles (`SavedSlot::asks_for_circles`).
     pub(crate) load: LoadCalculation,
+    pub(crate) pivot_tables: PivotTables,
 }
 
 impl Contents {
@@ -972,6 +974,7 @@ pub(crate) fn opened(
                 zooms: sheet_zooms(data.book, carried),
                 selected: selected_sheet(data.book),
                 metadata: Metadata::Unknown,
+                pivot_tables: PivotTables::of(&held),
                 held,
                 losses_through: carried.losses(),
                 deletion: carried.deletion(),
