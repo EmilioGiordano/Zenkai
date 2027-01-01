@@ -381,6 +381,32 @@ fn paste_special_of_whole_columns_over_whole_columns_lands_once_at_their_start(
     );
 }
 
+// Measured in Excel: the blank cells of a whole column clear too, and the formats stay.
+#[gpui_kit::test]
+fn the_values_of_a_whole_column_clear_what_is_below_them(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    app.select("F3:F8");
+    app.dispatch(actions::ClearContents);
+    for from_the_dialog in [false, true] {
+        app.select(&columns("F", "F"));
+        app.press("ctrl-c");
+        app.select("B1:B1");
+        let depth = undo_depth(&mut app);
+        if from_the_dialog {
+            paste_special(&mut app, Content::Values, Operation::None);
+        } else {
+            app.press("ctrl-shift-v");
+        }
+        assert_eq!(
+            ["B1", "B2", "B3", "B8", "A8", "C8"].map(|a1| app.input(a1)),
+            ["f1", "f2", "", "", "a8", "c8"]
+        );
+        assert_eq!(undo_depth(&mut app), depth + 1);
+        app.undo();
+        assert_eq!(app.input("B8"), "b8");
+    }
+}
+
 fn assert_refused_keeping_the_copy(app: &mut Harness<'_>, depth: usize, what: &str) {
     assert!(
         app.notice_texts()

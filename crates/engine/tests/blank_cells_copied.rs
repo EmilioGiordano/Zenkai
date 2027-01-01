@@ -294,3 +294,153 @@ fn a_whole_column_clears_what_is_below_its_data() {
         assert_eq!(texts(&book, "A6:C6"), ["a6", "", "c6"]);
     }
 }
+
+fn is_italic(book: &Workbook, cell: &str) -> bool {
+    book.cell(DATA, at(cell)).style.italic
+}
+
+// The book above, with the whole column F in italics.
+fn book_with_an_italic_column() -> Workbook {
+    let mut book = book();
+    book.apply_style(DATA, range("F1:F1048576"), StyleChange::Italic(true))
+        .unwrap();
+    book
+}
+
+// Measured in Excel, as the tests below.
+#[test]
+fn blank_cells_bring_the_format_of_their_column() {
+    for cut in [false, true] {
+        let mut book = book_with_an_italic_column();
+        in_one_step(&mut book, |book| {
+            let copied = book.copy(DATA, range("F5:F8")).unwrap();
+            book.paste(DATA, at("B1"), &copied, cut).unwrap();
+        });
+        assert_eq!(texts(&book, "B1:B5"), ["5", "6", "", "", "b5"]);
+        for cell in ["B3", "B4"] {
+            assert!(is_italic(&book, cell) && !is_bold(&book, cell), "{cell}");
+        }
+        assert!(!is_italic(&book, "B5") && is_bold(&book, "B5"));
+    }
+}
+
+#[test]
+fn blank_cells_bring_the_format_of_their_row() {
+    let mut book = book();
+    book.apply_style(DATA, range("A8:XFD8"), StyleChange::Italic(true))
+        .unwrap();
+    let copied = book.copy(DATA, range("J7:J8")).unwrap();
+    book.paste(DATA, at("B1"), &copied, false).unwrap();
+    assert!(!is_italic(&book, "B1") && !is_bold(&book, "B1"));
+    assert!(is_italic(&book, "B2") && !is_bold(&book, "B2"));
+}
+
+#[test]
+fn blank_cells_lose_the_format_of_the_column_they_land_on() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(DATA, at("F1"), "1").unwrap();
+    book.apply_style(DATA, range("A1:A1048576"), StyleChange::Bold(true))
+        .unwrap();
+    let copied = book.copy(DATA, range("F1:F4")).unwrap();
+    book.paste(DATA, at("A1"), &copied, false).unwrap();
+    assert!(!is_bold(&book, "A4"));
+    assert!(is_bold(&book, "A5"));
+}
+
+#[test]
+fn a_copy_keeps_its_blank_formats_after_a_paste_over_it() {
+    let mut book = book_with_an_italic_column();
+    let copied = book.copy(DATA, range("F5:F8")).unwrap();
+    book.set_input(DATA, at("J1"), "j1").unwrap();
+    let plain = book.copy(DATA, range("J5:J8")).unwrap();
+    book.paste(DATA, at("F5"), &plain, false).unwrap();
+    assert!(!is_italic(&book, "F8"));
+    book.paste(DATA, at("B1"), &copied, false).unwrap();
+    assert!(is_italic(&book, "B3") && is_italic(&book, "B4"));
+}
+
+#[test]
+fn turned_over_blank_cells_and_formats_alone_bring_them_too() {
+    let (all, formats) = (PasteContent::All, PasteContent::Formats);
+    for content in [all, formats] {
+        for (orientation, target, last) in [
+            (Orientation::AsCopied, "B1", "B4"),
+            (Orientation::Transposed, "A2", "D2"),
+        ] {
+            let mut book = book_with_an_italic_column();
+            special(
+                &mut book,
+                "F5:F8",
+                target,
+                content,
+                orientation,
+                Blanks::Paste,
+            );
+            assert!(is_italic(&book, last) && !is_bold(&book, last), "{target}");
+            let kept = !book.cell(DATA, at(last)).text.is_empty();
+            assert_eq!(kept, content == formats, "{target}");
+        }
+    }
+}
+
+#[test]
+fn a_block_over_a_selection_brings_its_blank_formats_to_every_repetition() {
+    let mut book = book_with_an_italic_column();
+    in_one_step(&mut book, |book| {
+        let as_copied = Orientation::AsCopied;
+        special(
+            book,
+            "F6:F7",
+            "A1:B4",
+            PasteContent::All,
+            as_copied,
+            Blanks::Paste,
+        );
+    });
+    for (cell, text) in [("A1", "6"), ("A2", ""), ("B3", "6"), ("B4", "")] {
+        assert_eq!(book.cell(DATA, at(cell)).text, text);
+        assert!(is_italic(&book, cell), "{cell}");
+    }
+}
+
+#[test]
+fn a_whole_column_pasted_brings_its_format_to_the_end() {
+    for from_the_dialog in [false, true] {
+        let mut book = book_with_an_italic_column();
+        in_one_step(&mut book, |book| {
+            let column = "F1:F1048576";
+            if from_the_dialog {
+                let (all, as_copied) = (PasteContent::All, Orientation::AsCopied);
+                special(book, column, "B1", all, as_copied, Blanks::Paste);
+            } else {
+                let copied = book.copy(DATA, range(column)).unwrap();
+                book.paste(DATA, at("B1"), &copied, false).unwrap();
+            }
+        });
+        assert_eq!(texts(&book, "B1:B6"), ["", "", "", "", "5", "6"]);
+        for cell in ["B1", "B6", "B7", "B1048576"] {
+            assert!(is_italic(&book, cell) && !is_bold(&book, cell), "{cell}");
+        }
+        assert!(!is_italic(&book, "A7") && !is_italic(&book, "C7"));
+    }
+}
+
+#[test]
+fn the_formulas_of_a_whole_column_clear_to_the_end_and_leave_the_formats() {
+    let mut book = book();
+    let other = book.add_sheet().unwrap();
+    book.set_input(other, at("C1"), "one").unwrap();
+    let copied = book.copy(other, range("C1:C1048576")).unwrap();
+    let (content, as_copied) = (PasteContent::Formulas, Orientation::AsCopied);
+    book.paste_special(
+        DATA,
+        range("B1"),
+        &copied,
+        content,
+        as_copied,
+        Blanks::Paste,
+    )
+    .unwrap();
+    assert_eq!(texts(&book, "B1:B6"), ["one", "", "", "", "", ""]);
+    assert!(is_bold(&book, "B1") && is_bold(&book, "B6"));
+}
