@@ -244,7 +244,7 @@ impl Workbook {
 
     // A formula is never replaced by its value, so only AutoFill continues one.
     fn seed(&self, sheet: SheetId, pos: CellPos, kind: SeriesType) -> Result<Seed, EngineError> {
-        let input = self.input(sheet, pos);
+        let input = self.copied_input(sheet, pos);
         let view = self.cell(sheet, pos);
         let auto_fill = kind == SeriesType::AutoFill;
         let refusal = if input.is_empty() && view.kind == ValueKind::Empty {

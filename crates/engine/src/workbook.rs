@@ -1187,6 +1187,14 @@ impl Workbook {
             .any(|&style| style_is_beyond_text_format(styles, style))
     }
 
+    // What a fill takes of a cell: as `input`, but the value of a cell of a data table.
+    pub(crate) fn copied_input(&self, sheet: SheetId, pos: CellPos) -> String {
+        self.model
+            .get_model()
+            .get_copied_cell_content(sheet.0, row_i32(pos.row), col_i32(pos.col))
+            .unwrap_or_default()
+    }
+
     // Whether each line shares its source formula is settled here and every other line's
     // texts are built, all before a fill opens its undo step, so a cancel seen by `watch`
     // leaves nothing written.
@@ -1588,7 +1596,7 @@ impl Workbook {
             return None;
         }
         let cells: Vec<(String, CellView)> = line
-            .map(|pos| (self.input(sheet, pos), self.cell(sheet, pos)))
+            .map(|pos| (self.copied_input(sheet, pos), self.cell(sheet, pos)))
             .collect();
         if cells.iter().any(|(input, _)| input.starts_with('=')) {
             return None;
