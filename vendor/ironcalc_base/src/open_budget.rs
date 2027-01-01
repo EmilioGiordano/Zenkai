@@ -39,6 +39,10 @@ pub const SST_BYTES_PER_XML_BYTE: u64 = 2;
 
 pub const RAM_SHARE_PERCENT: u64 = 60;
 pub const FALLBACK_BUDGET_MB: u64 = 4096;
+// What the conditional formatting rules give may take this part of the budget whatever the file
+// took of it. The budget is a share of the memory, so a file that fills it still has room to be
+// shown with its colors, and one that opens does not lose them for its size alone.
+pub const LEAST_RULES_SHARE_PERCENT: u64 = 25;
 pub const BUDGET_VARIABLE: &str = "ZENKAI_MEMORY_BUDGET_MB";
 pub const BUDGET_REFUSAL_PREFIX: &str = "this file needs about ";
 // Start of the importer's two array-formula cap refusals, so the engine maps them as refusals.
@@ -224,6 +228,11 @@ impl OpenAllowance {
     // What the budget leaves once the workbook is charged, without the 1.2x margin.
     pub(crate) fn left_bytes(self) -> u64 {
         without_margin(self.budget_bytes.saturating_sub(needed_bytes(self.cost)))
+    }
+
+    // Charged at the same margin as what is left.
+    pub(crate) fn least_bytes_for_rules(self) -> u64 {
+        without_margin(self.budget_bytes / 100 * LEAST_RULES_SHARE_PERCENT)
     }
 
     // Headroom buys text at the 1.2x margin; the text cells already hold used its share of
@@ -456,8 +465,8 @@ mod tests {
         );
     }
 
-    // The same column beside another of numbers that a rule formats.
-    fn long_text_book_with_rule(cached: bool) -> Workbook {
+    // The same column beside another of numbers that every one of the rules formats.
+    fn long_text_book_with_rules(cached: bool, rules: usize) -> Workbook {
         let book = long_text_book(cached);
         let mut model = Model::from_workbook_within(book, "en", u64::MAX).unwrap();
         for row in 1..=ROWS {
@@ -470,16 +479,18 @@ mod tests {
             format: Dxf::default(),
             stop_if_true: false,
         };
-        model
-            .add_conditional_formatting(0, &format!("B1:B{ROWS}"), rule)
-            .unwrap();
+        for _ in 0..rules {
+            model
+                .add_conditional_formatting(0, &format!("B1:B{ROWS}"), rule.clone())
+                .unwrap();
+        }
         model.workbook
     }
 
     #[test]
     fn what_rules_give_takes_what_the_open_budget_leaves_after_the_result_text() {
         for cached in [true, false] {
-            let book = long_text_book_with_rule(cached);
+            let book = long_text_book_with_rules(cached, 32);
             let mut model = Model::from_workbook_within(book.clone(), "en", u64::MAX).unwrap();
             model.evaluate_opened().unwrap();
             let rules = (model.cf_room.used() * 6).div_ceil(5);
@@ -487,6 +498,7 @@ mod tests {
                 true => needed_bytes(open_cost(&book)),
                 false => fitting_budget(&book, results_text_bytes()),
             };
+            assert!(3 * rules > others, "the rules take more than their least");
             for (missing, left_out) in [(0, 0), (10, 1)] {
                 let budget = others + rules - missing;
                 let mut model = Model::from_workbook_within(book.clone(), "en", budget).unwrap();
@@ -499,6 +511,27 @@ mod tests {
                     left_out,
                     "cached: {cached}, {missing} bytes missing"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_that_fills_the_budget_keeps_its_rules_within_a_share_of_it() {
+        for cached in [true, false] {
+            for (rules, are_all_shown) in [(1, true), (8, false)] {
+                let book = long_text_book_with_rules(cached, rules);
+                let budget = match cached {
+                    true => needed_bytes(open_cost(&book)),
+                    false => fitting_budget(&book, results_text_bytes()),
+                };
+                let mut model = Model::from_workbook_within(book, "en", budget).unwrap();
+                model.evaluate_opened().unwrap();
+                model.evaluate();
+                let left_out = model.conditional_formatting_rules_left_out();
+                assert_eq!(left_out == 0, are_all_shown, "cached: {cached}");
+                assert!(left_out < rules, "cached: {cached}");
+                let share = without_margin(budget / 100 * LEAST_RULES_SHARE_PERCENT);
+                assert!(model.cf_room.used() <= share, "cached: {cached}");
             }
         }
     }

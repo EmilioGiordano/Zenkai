@@ -667,7 +667,7 @@ impl Model<'_> {
         }
         // The results of the formulas were the first to take from the same budget.
         if let ResultText::Left(left) = self.result_text {
-            self.cf_room.lower_limit(left);
+            self.cf_room.lower_limit_to_what_is_left(left);
         }
     }
 

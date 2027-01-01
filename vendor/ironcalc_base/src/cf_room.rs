@@ -6,13 +6,16 @@ use crate::cf_results::{CfResults, Given};
 pub(crate) struct CfRoom {
     // None until the first rule of a workbook that was not opened with a budget.
     limit: Option<u64>,
+    // What an opened workbook leaves of its budget never lowers the limit below this.
+    least: u64,
     used: u64,
 }
 
 impl CfRoom {
-    pub(crate) fn within(limit: u64) -> CfRoom {
+    pub(crate) fn within(left: u64, least: u64) -> CfRoom {
         CfRoom {
-            limit: Some(limit),
+            limit: Some(left.max(least)),
+            least,
             used: 0,
         }
     }
@@ -23,6 +26,10 @@ impl CfRoom {
 
     pub(crate) fn lower_limit(&mut self, limit: u64) {
         self.limit = Some(self.limit.map_or(limit, |held| held.min(limit)));
+    }
+
+    pub(crate) fn lower_limit_to_what_is_left(&mut self, left: u64) {
+        self.lower_limit(left.max(self.least));
     }
 
     pub(crate) fn start(&mut self) {
