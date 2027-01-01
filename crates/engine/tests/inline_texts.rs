@@ -308,8 +308,16 @@ fn a_file_the_part_does_not_fit_in_is_written_whole_by_the_next_save() {
         "{refused:?}"
     );
     assert_eq!(parts(&path), before);
-    assert!(dropped_by_saving(&book, &path).contains(&Unsupported::Comments));
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    assert_written_whole(&path);
     assert_reads_the_same(&book, &path);
+}
+
+// A save that copies parts keeps the content types it was given.
+fn assert_written_whole(path: &Path) {
+    let types = text(&parts(path), TYPES_PART);
+    let given = r#"PartName="/xl/sharedStrings.xml" ContentType="application/xml""#;
+    assert!(!types.contains(given), "{types}");
 }
 
 const BOLD_WORD: &str = concat!(
@@ -561,7 +569,8 @@ fn a_word_in_bold_stays_in_a_file_written_whole() {
         matches!(refused, Err(EngineError::SheetListNotCopied { .. })),
         "{refused:?}"
     );
-    assert!(dropped_by_saving(&book, &path).contains(&Unsupported::Comments));
+    assert_eq!(dropped_by_saving(&book, &path), []);
+    assert_written_whole(&path);
     let saved = parts(&path);
     let bold = format!("<si>{BOLD_WORD}</si>");
     assert_eq!(shared_item(&saved, EDITED_PART, "A3"), bold);

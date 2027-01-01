@@ -22,17 +22,21 @@ use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts, decoded_xlsx_chars};
 
 use crate::error::EngineError;
 use crate::kept_beside::Weight;
+use crate::new_notes::{
+    CreatedNote, ShapeBlocks, blocks_of, empty_comments_text, empty_vml_text, normalize_new_note,
+    splice_added_comments, splice_added_shapes, vml_has_relationships, with_shape_block,
+};
 use crate::note_drawing::{Replaced, is, only_child, shapes};
 use crate::row_moves::RowMoves;
 use crate::save::rejected;
 
-const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+pub(crate) const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const THREADED: &str = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
 // Excel's limit for the text of one note.
 const MAX_NOTE_CHARS: usize = 32_767;
 // Excel counts its 32,767-unit limit in UTF-16 code units, author line included.
-const MAX_NOTE_UTF16: usize = 32_767;
-const MAX_AUTHOR_CHARS: usize = 255;
+pub(crate) const MAX_NOTE_UTF16: usize = 32_767;
+pub(crate) const MAX_AUTHOR_CHARS: usize = 255;
 
 pub(crate) fn empty_notes() -> Arc<[CellNote]> {
     static EMPTY: OnceLock<Arc<[CellNote]>> = OnceLock::new();
@@ -63,9 +67,27 @@ pub(crate) fn weigh_shown(shown: &Arc<[CellNote]>, weight: &mut Weight) {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Note {
+enum NoteSource {
     // Where the comments part read with the workbook puts it.
-    read_at: CellPos,
+    Read(CellPos),
+    Created { author: Option<Arc<str>> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum NotesStorage {
+    InFile,
+    New,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum DrawingLinks {
+    SelfContained,
+    HasRelationships,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Note {
+    source: NoteSource,
     // None once a deleted row or column took its cell.
     at: Option<CellPos>,
     rewritten: Option<Arc<str>>,
@@ -98,7 +120,9 @@ pub(crate) struct Notes {
     // In the relationships of the sheet or in the drawing.
     pub(crate) beside: BesideNotes,
     has_controls: bool,
-    // In the order of the comments part.
+    storage: NotesStorage,
+    drawing_links: DrawingLinks,
+    // Read notes in the order of the comments part, followed by created notes.
     notes: Vec<Note>,
     // Live notes sorted by row then column, for display.
     shown: Arc<[CellNote]>,
@@ -110,17 +134,75 @@ pub(crate) struct Notes {
 // read, and its digest stands for it.
 impl Hash for Notes {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        (self.digest, &self.notes).hash(state);
+        (self.storage, self.digest, &self.notes).hash(state);
     }
 }
 
 impl Notes {
+    pub(crate) fn new_empty() -> Notes {
+        let comments = Part {
+            name: empty_text(),
+            text: empty_comments_text(),
+        };
+        let drawing = Part {
+            name: empty_text(),
+            text: empty_vml_text(),
+        };
+        let mut hasher = DefaultHasher::new();
+        (&comments.text, &drawing.text).hash(&mut hasher);
+        Notes {
+            comments,
+            threaded: None,
+            drawing,
+            rel_ids: Vec::new(),
+            beside: BesideNotes::AtMostTables,
+            has_controls: false,
+            storage: NotesStorage::New,
+            drawing_links: DrawingLinks::SelfContained,
+            notes: Vec::new(),
+            shown: empty_notes(),
+            digest: hasher.finish(),
+        }
+    }
+
+    pub(crate) fn is_new(&self) -> bool {
+        self.storage == NotesStorage::New
+    }
+
+    pub(crate) fn storage(&self) -> NotesStorage {
+        self.storage
+    }
+
+    // No other drawing was read beside theirs, which counts as an image.
+    pub(crate) fn own_the_only_drawing(&self) -> bool {
+        self.storage == NotesStorage::InFile && self.beside == BesideNotes::AtMostTables
+    }
+
+    // Some note was written or changed since the file was read.
+    pub(crate) fn holds_written_text(&self) -> bool {
+        self.notes
+            .iter()
+            .any(|note| note.at.is_some() && note.rewritten.is_some())
+    }
+
+    pub(crate) fn can_write_whole(&self) -> bool {
+        self.threaded.is_none()
+            && !self.has_controls
+            && self.drawing_links == DrawingLinks::SelfContained
+    }
+
     pub(crate) fn texts(&self) -> impl Iterator<Item = &Arc<str>> {
         [&self.comments, &self.drawing]
             .into_iter()
             .chain(&self.threaded)
             .flat_map(|part| [&part.name, &part.text])
-            .chain(self.notes.iter().filter_map(|note| note.rewritten.as_ref()))
+            .chain(self.notes.iter().flat_map(|note| {
+                let author = match &note.source {
+                    NoteSource::Read(_) => None,
+                    NoteSource::Created { author } => author.as_ref(),
+                };
+                note.rewritten.iter().chain(author)
+            }))
     }
 
     // Beside its texts.
@@ -148,12 +230,57 @@ impl Notes {
         self.shown.is_empty()
     }
 
+    pub(crate) fn has_note_at(&self, at: CellPos) -> bool {
+        self.shown
+            .binary_search_by_key(&(at.row, at.col), |note| (note.at.row, note.at.col))
+            .is_ok()
+    }
+
     pub(crate) fn drawing_of_notes_alone(&self) -> Option<&str> {
-        (!self.has_controls).then_some(self.drawing.name.as_ref())
+        (!self.has_controls && self.storage == NotesStorage::InFile)
+            .then_some(self.drawing.name.as_ref())
     }
 
     pub(crate) fn rel_ids(&self) -> &[String] {
         &self.rel_ids
+    }
+
+    pub(crate) fn add(
+        &mut self,
+        at: CellPos,
+        author: Option<&str>,
+        text: &str,
+    ) -> Result<(), EngineError> {
+        if text.is_empty() {
+            return Err(EngineError::Rejected("a note cannot be empty".to_string()));
+        }
+        let Err(insert_at) = self
+            .shown
+            .binary_search_by_key(&(at.row, at.col), |note| (note.at.row, note.at.col))
+        else {
+            return Err(EngineError::NoteExists);
+        };
+        let (author, body, author_utf16) = normalize_new_note(author, text);
+        self.notes.push(Note {
+            source: NoteSource::Created {
+                author: author.clone(),
+            },
+            at: Some(at),
+            rewritten: Some(Arc::clone(&body)),
+            author_utf16,
+        });
+        let mut updated = Vec::with_capacity(self.shown.len() + 1);
+        updated.extend_from_slice(&self.shown[..insert_at]);
+        updated.push(CellNote {
+            at,
+            author,
+            text: body,
+            kind: NoteKind::Note,
+            styled: false,
+        });
+        updated.extend_from_slice(&self.shown[insert_at..]);
+        self.shown = Arc::from(updated);
+        Ok(())
     }
 
     // None when the parts hold anything a rewrite could get wrong: a comment whose cell is
@@ -209,7 +336,7 @@ impl Notes {
                     styled: false,
                 });
                 notes.push(Note {
-                    read_at: at,
+                    source: NoteSource::Read(at),
                     at: Some(at),
                     rewritten: None,
                     author_utf16: 0,
@@ -226,7 +353,7 @@ impl Notes {
                     styled,
                 });
                 notes.push(Note {
-                    read_at: at,
+                    source: NoteSource::Read(at),
                     at: Some(at),
                     rewritten: None,
                     author_utf16,
@@ -246,6 +373,10 @@ impl Notes {
         {
             (&part.name, &part.text).hash(&mut hasher);
         }
+        let drawing_links = match vml_has_relationships(&drawing.text) {
+            true => DrawingLinks::HasRelationships,
+            false => DrawingLinks::SelfContained,
+        };
         Some(Notes {
             comments: Part::of(&parts.comments),
             threaded: parts.threaded.as_ref().map(Part::of),
@@ -256,13 +387,15 @@ impl Notes {
                 false => parts.beside,
             },
             has_controls: in_drawing.holds_controls,
+            storage: NotesStorage::InFile,
+            drawing_links,
             notes,
             shown,
             digest: hasher.finish(),
         })
     }
 
-    pub(crate) fn shift(&mut self, op: LineOp) {
+    pub(crate) fn shift(&mut self, op: LineOp) -> bool {
         let mut changed = false;
         for note in &mut self.notes {
             let next = note.at.and_then(|at| moved(at, op));
@@ -275,8 +408,11 @@ impl Notes {
             }
         }
         if changed {
+            self.notes
+                .retain(|note| matches!(note.source, NoteSource::Read(_)) || note.at.is_some());
             self.shown = moved_shown(&self.shown, |at| moved(at, op));
         }
+        changed
     }
 
     // None when no note is on a row that moved.
@@ -288,6 +424,9 @@ impl Notes {
                 note.rewritten = None;
             }
         }
+        moved
+            .notes
+            .retain(|note| matches!(note.source, NoteSource::Read(_)) || note.at.is_some());
         if moved.notes == self.notes {
             return None;
         }
@@ -306,6 +445,8 @@ impl Notes {
                 note.rewritten = None;
             }
         }
+        self.notes
+            .retain(|note| matches!(note.source, NoteSource::Read(_)) || note.at.is_some());
         self.shown = shown;
     }
 
@@ -327,6 +468,8 @@ impl Notes {
             }
             note.rewritten = text;
         }
+        self.notes
+            .retain(|note| matches!(note.source, NoteSource::Read(_)) || note.at.is_some());
         self.shown = shown;
     }
 
@@ -341,20 +484,69 @@ impl Notes {
     // it, lowercase. Only fails on parts that no longer read as they did when the workbook
     // was opened.
     pub(crate) fn parts(&self) -> Result<Vec<(String, Vec<u8>)>, EngineError> {
+        self.render_parts(&self.comments.name, &self.drawing.name, None)
+    }
+
+    pub(crate) fn parts_as(
+        &self,
+        comments_name: &str,
+        drawing_name: &str,
+        shape_block: u32,
+    ) -> Result<Vec<(String, Vec<u8>)>, EngineError> {
+        self.render_parts(comments_name, drawing_name, Some(shape_block))
+    }
+
+    // Those read keep the blocks of their drawing wherever they are written.
+    pub(crate) fn take_read_blocks(&self, blocks: &mut ShapeBlocks) {
+        if !self.is_new() {
+            blocks.take_those_of(&self.drawing.text);
+        }
+    }
+
+    pub(crate) fn shape_block(&self, blocks: &mut ShapeBlocks) -> u32 {
+        let read = match self.is_new() {
+            true => None,
+            false => blocks_of(&self.drawing.text).next(),
+        };
+        read.unwrap_or_else(|| blocks.take_free())
+    }
+
+    fn render_parts(
+        &self,
+        comments_name: &str,
+        drawing_name: &str,
+        new_shape_block: Option<u32>,
+    ) -> Result<Vec<(String, Vec<u8>)>, EngineError> {
         let changed = || rejected("a notes part no longer reads as it did");
+        let mut read_notes = Vec::new();
+        let mut created_notes = Vec::new();
+        for note in &self.notes {
+            match &note.source {
+                NoteSource::Read(read_at) => read_notes.push((*read_at, note)),
+                NoteSource::Created { author } => {
+                    if let (Some(at), Some(text)) = (note.at, note.rewritten.as_deref()) {
+                        created_notes.push(CreatedNote {
+                            at,
+                            author: author.as_deref(),
+                            text,
+                        });
+                    }
+                }
+            }
+        }
+        created_notes.sort_by_key(|note| (note.at.row, note.at.col));
         let mut parts = Vec::with_capacity(3);
         let comments = Document::parse(&self.comments.text).map_err(|_| changed())?;
         let nodes = comment_nodes(&comments).ok_or_else(changed)?;
-        if nodes.len() != self.notes.len() {
+        if nodes.len() != read_notes.len() {
             return Err(changed());
         }
-        let authors = self
-            .notes
+        let authors = read_notes
             .iter()
-            .any(|note| note.at.is_some() && note.rewritten.is_some())
+            .any(|(_, note)| note.at.is_some() && note.rewritten.is_some())
             .then(|| authors_of(&comments));
         let mut edits = Vec::with_capacity(nodes.len());
-        for (node, note) in nodes.into_iter().zip(&self.notes) {
+        for (node, (_, note)) in nodes.into_iter().zip(&read_notes) {
             let Some(at) = note.at else {
                 edits.push((node.range(), String::new()));
                 continue;
@@ -371,14 +563,15 @@ impl Notes {
                 );
             }
         }
-        parts.push((
-            self.comments.name.to_string(),
-            spliced(&self.comments.text, edits).into_bytes(),
-        ));
-        let now: HashMap<CellPos, Option<CellPos>> = self
-            .notes
+        let mut comments_xml = spliced(&self.comments.text, edits);
+        if !created_notes.is_empty() {
+            comments_xml =
+                splice_added_comments(&comments_xml, &created_notes).ok_or_else(changed)?;
+        }
+        parts.push((comments_name.to_string(), comments_xml.into_bytes()));
+        let now: HashMap<CellPos, Option<CellPos>> = read_notes
             .iter()
-            .map(|note| (note.read_at, note.at))
+            .map(|(read_at, note)| (*read_at, note.at))
             .collect();
         if let Some(threaded) = &self.threaded {
             let document = Document::parse(&threaded.text).map_err(|_| changed())?;
@@ -407,10 +600,14 @@ impl Notes {
             })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(changed)?;
-        parts.push((
-            self.drawing.name.to_string(),
-            spliced(&self.drawing.text, edits.concat()).into_bytes(),
-        ));
+        let mut drawing_xml = spliced(&self.drawing.text, edits.concat());
+        if let Some(block) = new_shape_block.filter(|_| self.is_new()) {
+            drawing_xml = with_shape_block(&drawing_xml, block);
+        }
+        if !created_notes.is_empty() {
+            drawing_xml = splice_added_shapes(&drawing_xml, &created_notes).ok_or_else(changed)?;
+        }
+        parts.push((drawing_name.to_string(), drawing_xml.into_bytes()));
         Ok(parts)
     }
 }
@@ -508,7 +705,7 @@ pub(crate) fn edit_shown(
     Ok((NoteEdit::Written, Some(Arc::from(updated))))
 }
 
-fn normalize_and_cut(text: &str, max_utf16: usize) -> String {
+pub(crate) fn normalize_and_cut(text: &str, max_utf16: usize) -> String {
     let mut out = String::with_capacity(text.len().min(max_utf16.saturating_mul(4)));
     let mut utf16 = 0;
     let mut pending_cr = false;
@@ -836,7 +1033,7 @@ fn note_is_styled(comment: Node, mut skip_chars: usize) -> bool {
     false
 }
 
-fn element_prefix<'a>(xml: &'a str, node: Node) -> &'a str {
+pub(crate) fn element_prefix<'a>(xml: &'a str, node: Node) -> &'a str {
     let tag = xml.get(node.range()).unwrap_or_default();
     let after_lt = tag.strip_prefix('<').unwrap_or_default();
     let name_end = after_lt
@@ -867,7 +1064,7 @@ fn needs_space_preserve(text: &str) -> bool {
         || text.contains('\n')
 }
 
-fn write_t(out: &mut String, prefix: &str, text: &str) {
+pub(crate) fn write_t(out: &mut String, prefix: &str, text: &str) {
     out.push('<');
     out.push_str(prefix);
     out.push('t');

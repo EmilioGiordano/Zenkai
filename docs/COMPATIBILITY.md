@@ -51,7 +51,7 @@ Content of a kind Zenkai does not detect is never warned about and may be droppe
 | issues.xls | - | - | - | - |
 | layout-print-protection.xlsx | writer version (not content), sheet protection | - | - | - |
 | merges-freeze-sizes.xlsx | writer version (not content) | - | - | - |
-| notes.xlsx | drawings, comments, writer version (not content) | - | - | - |
+| notes.xlsx | writer version (not content) | - | - | - |
 | page-layout-outline.xlsx | writer version (not content) | - | page breaks, row and column grouping | - |
 | sheet-edges.xlsx | writer version (not content) | - | edit rejected: the insert would push cells in use off the end of the sheet | - |
 | table.xlsx | tables, writer version (not content) | - | - | - |
