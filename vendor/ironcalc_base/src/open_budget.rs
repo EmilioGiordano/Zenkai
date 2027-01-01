@@ -1,7 +1,12 @@
 #![forbid(unsafe_code)]
 
+use std::mem::size_of;
+
+use crate::cf_results::{list_bytes, table_bytes, BLOCK_BYTES};
 use crate::circles::MAX_EVALUATED_AGAIN;
-use crate::types::{CachedValue, Cell, ErrorValue, FormulaValue, SpillValue, Workbook};
+use crate::types::{
+    CachedValue, Cell, ErrorValue, FormulaValue, Row, SpillCellValue, SpillValue, Workbook,
+};
 use crate::Model;
 
 // Streaming-route costs, fitted on 2026-10-14 to `measure_open --app` (release, allocator
@@ -36,6 +41,12 @@ pub const IMPORTER_BYTES_PER_ROW: u64 = 128;
 pub const DOM_BYTES_PER_XML_BYTE: u64 = 16;
 // The shared string table inflates about twice: its text plus the string list.
 pub const SST_BYTES_PER_XML_BYTE: u64 = 2;
+
+// What a formula cell and a formula shape take once the file is open, over their cells and text.
+// Only these are estimated, as the rest is counted: with it they reach the committed peak of every
+// workbook with formulas that the costs above were fitted to.
+const HELD_BYTES_PER_FORMULA: u64 = 180;
+const HELD_BYTES_PER_SHAPE: u64 = 550;
 
 pub const RAM_SHARE_PERCENT: u64 = 60;
 pub const FALLBACK_BUDGET_MB: u64 = 4096;
@@ -77,7 +88,12 @@ pub struct OpenCost {
 }
 
 pub fn open_cost(book: &Workbook) -> OpenCost {
+    cost_and_spilled_cells(book).0
+}
+
+fn cost_and_spilled_cells(book: &Workbook) -> (OpenCost, usize) {
     let mut cost = OpenCost::default();
+    let mut spilled = 0;
     for sheet in &book.worksheets {
         cost.rows += sheet.sheet_data.row_count() as u64;
         for (_, _, cell) in sheet.sheet_data.iter() {
@@ -86,6 +102,7 @@ pub fn open_cost(book: &Workbook) -> OpenCost {
             if matches!(cell, Cell::CellFormula { .. } | Cell::ArrayFormula { .. }) {
                 cost.formulas += 1;
             }
+            spilled += usize::from(matches!(cell, Cell::SpillCell(_)));
         }
         cost.shapes += sheet.shared_formulas.len() as u64;
         for formula in &sheet.shared_formulas {
@@ -95,7 +112,35 @@ pub fn open_cost(book: &Workbook) -> OpenCost {
     for string in &book.shared_strings {
         cost.bytes += string.len() as u64 + BYTES_PER_UNIQUE_STRING;
     }
-    cost
+    (cost, spilled)
+}
+
+// What an open workbook keeps, without what reading it took besides, which is free again by the
+// time its conditional formatting rules are evaluated.
+fn held_bytes(book: &Workbook, cost: OpenCost, spilled_cells: usize) -> u64 {
+    let sheets = book.worksheets.iter().map(|sheet| {
+        let formulas = sheet.shared_formulas.iter().map(String::len);
+        sheet.sheet_data.bytes()
+            + list_bytes::<Row>(sheet.rows.capacity())
+            + formulas.sum::<usize>()
+    });
+    // A string is in the list of the workbook and in the table that finds it.
+    let strings = book.shared_strings.iter();
+    let texts =
+        strings.map(|text| list_bytes::<u8>(text.capacity()) + list_bytes::<u8>(text.len()));
+    let counted = sheets.sum::<usize>()
+        + list_bytes::<String>(book.shared_strings.capacity())
+        + table_bytes::<String, usize>(book.shared_strings.len())
+        + texts.sum::<usize>()
+        + spilled_cells * (size_of::<SpillCellValue>() + BLOCK_BYTES);
+    (counted as u64)
+        .saturating_add(formulas_held_bytes(cost))
+        .saturating_add(cost.result_text)
+}
+
+fn formulas_held_bytes(cost: OpenCost) -> u64 {
+    let formulas = cost.formulas.saturating_mul(HELD_BYTES_PER_FORMULA);
+    formulas.saturating_add(cost.shapes.saturating_mul(HELD_BYTES_PER_SHAPE))
 }
 
 pub fn needed_bytes(cost: OpenCost) -> u64 {
@@ -215,14 +260,19 @@ pub(crate) fn without_margin(bytes: u64) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OpenAllowance {
     cost: OpenCost,
+    held_bytes: u64,
     budget_bytes: u64,
 }
 
 impl OpenAllowance {
     pub(crate) fn checked(book: &Workbook, budget_bytes: u64) -> Result<OpenAllowance, String> {
-        let cost = open_cost(book);
+        let (cost, spilled_cells) = cost_and_spilled_cells(book);
         check_cost(cost, budget_bytes)?;
-        Ok(OpenAllowance { cost, budget_bytes })
+        Ok(OpenAllowance {
+            cost,
+            held_bytes: held_bytes(book, cost, spilled_cells),
+            budget_bytes,
+        })
     }
 
     // What the budget leaves once the workbook is charged, without the 1.2x margin.
@@ -930,6 +980,37 @@ mod tests {
                 charged * 10 >= peak * mebibyte * 12,
                 "{cells} cells: {charged}"
             );
+        }
+    }
+
+    // The same measurements of workbooks with formulas, whose text is 20 bytes a shape and 60 a
+    // string. A row takes 84 bytes and each cell 36 more.
+    #[test]
+    fn what_formulas_hold_reaches_every_measured_peak() {
+        let mebibyte = 1024 * 1024;
+        // (cells, formulas, formula shapes, rows, strings, result text, committed peak in MiB).
+        let measured = [
+            (3_000_000, 859_659, 628_902, 200_000, 0, 0, 605),
+            (3_000_000, 859_071, 13, 200_000, 0, 0, 206),
+            (599_997, 420_144, 163, 22_334, 9_735, 0, 89),
+            (1_478_987, 1_050_144, 163, 52_334, 16_869, 0, 233),
+            (5_873_740, 4_200_144, 163, 202_334, 50_057, 0, 916),
+            (11_733_601, 8_400_144, 163, 402_334, 92_439, 0, 1_808),
+            (29_312_838, 21_000_143, 163, 1_002_334, 213_068, 0, 3_782),
+            (400_000, 200_000, 1, 200_000, 0, 200 * 200_000, 94),
+            (2_000_000, 1_000_000, 1, 1_000_000, 0, 200 * 1_000_000, 504),
+        ];
+        for (cells, formulas, shapes, rows, strings, result_text, peak) in measured {
+            let formulas = formulas_held_bytes(OpenCost {
+                formulas,
+                shapes,
+                ..OpenCost::default()
+            });
+            let of_strings = strings * (size_of::<String>() + 2 * list_bytes::<u8>(60))
+                + table_bytes::<String, usize>(strings);
+            let texts = result_text + 20 * shapes + of_strings as u64;
+            let held = formulas + texts + 36 * cells + 84 * rows;
+            assert!(held >= peak * mebibyte, "{cells} cells: {held}");
         }
     }
 

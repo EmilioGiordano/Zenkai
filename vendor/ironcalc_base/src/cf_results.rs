@@ -5,7 +5,7 @@ use crate::cf_types::CfCellResult;
 use crate::types::Color;
 
 // What the allocator adds to a block and rounds it up to.
-const BLOCK_BYTES: usize = 16;
+pub(crate) const BLOCK_BYTES: usize = 16;
 
 /// A result, and whether its rule stops those before it.
 pub(crate) type Given = (CfCellResult, bool);
@@ -19,8 +19,8 @@ fn table_places(entries: usize) -> usize {
     }
 }
 
-// Each place takes a byte besides its entry.
-fn table_bytes<K, V>(entries: usize) -> usize {
+/// What a hash table of `entries` takes: each place, a byte besides its entry.
+pub(crate) fn table_bytes<K, V>(entries: usize) -> usize {
     table_places(entries) * (size_of::<(K, V)>() + 1)
 }
 
