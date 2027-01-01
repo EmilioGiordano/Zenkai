@@ -24,7 +24,7 @@ const COLUMNS: i32 = 4;
 // Inserted lines push contents away, so the comparison looks past the edited grid.
 const COMPARED_ROWS: i32 = ROWS + 4;
 const COMPARED_COLUMNS: i32 = COLUMNS + 4;
-const RULE_KINDS: u8 = 22;
+const RULE_KINDS: u8 = 23;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -758,6 +758,14 @@ fn rule(kind: u8) -> (&'static str, CfRuleInput) {
             scale_between([
                 (CfvoFormulaType::Percent, "=Sheet1!$A$1"),
                 (CfvoFormulaType::Formula, "=$D$2"),
+            ]),
+        ),
+        // Volatile, and a range of one cell.
+        22 => (
+            "A1:D6",
+            scale_between([
+                (CfvoFormulaType::Number, "=OFFSET($D$1,1,0)"),
+                (CfvoFormulaType::Percent, "=INDIRECT(\"Sheet2!A2\")"),
             ]),
         ),
         _ => (

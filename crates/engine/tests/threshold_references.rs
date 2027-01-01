@@ -189,6 +189,66 @@ fn a_percent_and_a_percentile_are_taken_from_their_cells() {
     }
 }
 
+// Measured in Excel 2021 with the icons (#1212).
+#[test]
+fn a_percent_is_not_cut_at_0_nor_at_100() {
+    let (mut book, _file) = book_with(&scale("percent", ["$C$3", "$C$4"]), XlsxReader::Fast);
+    for (cell, input) in [("C3", "-20"), ("C4", "150")] {
+        book.set_input(SHEET, at(cell), input).unwrap();
+    }
+    assert_eq!(shades(&book), between(-0.8, 14.5));
+}
+
+// These give a range, also for one cell.
+#[test]
+fn a_formula_that_gives_a_reference_to_a_cell_is_read_from_that_cell() {
+    for (kind, [low, high], values, painted) in [
+        (
+            "num",
+            ["C1", "C2"],
+            ["5", ""],
+            [(3.0, 8.0), (5.0, 8.0), (0.0, 8.0)],
+        ),
+        (
+            "formula",
+            ["C1", "C2"],
+            ["5", ""],
+            [(3.0, 8.0), (5.0, 8.0), (0.0, 8.0)],
+        ),
+        (
+            "percent",
+            ["C3", "C4"],
+            ["50", ""],
+            [(3.7, 8.2), (5.5, 8.2), (1.0, 8.2)],
+        ),
+        (
+            "percentile",
+            ["C3", "C4"],
+            ["50", ""],
+            [(3.0, 8.0), (5.0, 8.0), (1.0, 8.0)],
+        ),
+    ] {
+        let offset = |cell: &str| format!("OFFSET(${}${},0,0)", &cell[..1], &cell[1..]);
+        let indirect = |cell: &str| format!("INDIRECT(&quot;{cell}&quot;)");
+        for thresholds in [[offset(low), offset(high)], [indirect(low), indirect(high)]] {
+            let rule = scale(kind, [&thresholds[0], &thresholds[1]]);
+            let (mut book, _file) = book_with(&rule, XlsxReader::Fast);
+            let [as_read, edited, emptied] = painted.map(|(low, high)| between(low, high));
+            assert_eq!(shades(&book), as_read, "{kind}, {thresholds:?}");
+            for (value, painted) in values.into_iter().zip([edited, emptied]) {
+                book.set_input(SHEET, at(low), value).unwrap();
+                assert_eq!(shades(&book), painted, "{kind}, {thresholds:?}, {value:?}");
+            }
+            book.set_input(SHEET, at(low), "abc").unwrap();
+            assert_eq!(shades(&book), unpainted(), "{kind}, {thresholds:?}");
+            book.undo().unwrap();
+            book.undo().unwrap();
+            book.undo().unwrap();
+            assert_eq!(shades(&book), as_read, "{kind}, {thresholds:?}");
+        }
+    }
+}
+
 #[test]
 fn a_threshold_follows_its_cell_when_lines_and_sheets_change() {
     for reader in READERS {

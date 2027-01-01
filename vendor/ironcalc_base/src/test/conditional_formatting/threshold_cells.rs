@@ -150,9 +150,47 @@ fn icons_are_looked_for_from_the_last_one_down() {
             assert_eq!(icon_colors(&model), in_order(expected), "{cells:?}");
         }
     }
-    let model = model_with(icons(CfvoFormulaType::Percent), ["30", "80"]);
-    let expected = in_order([(3, RED), (5, YELLOW), (2, GREEN)]);
-    assert_eq!(icon_colors(&model), expected);
+}
+
+#[test]
+fn a_percent_for_icons_is_not_cut_at_0_nor_at_100() {
+    for (cells, expected) in [
+        (["30", "80"], [(3, RED), (5, YELLOW), (2, GREEN)]),
+        (["30", "150"], [(3, RED), (7, YELLOW), (0, GREEN)]),
+        (["-20", "80"], [(0, RED), (8, YELLOW), (2, GREEN)]),
+        (["-20", "150"], [(0, RED), (10, YELLOW), (0, GREEN)]),
+        (["30", "-20"], [(0, RED), (0, YELLOW), (10, GREEN)]),
+        (["150", "-20"], [(0, RED), (0, YELLOW), (10, GREEN)]),
+        (["150", "80"], [(8, RED), (0, YELLOW), (2, GREEN)]),
+        (["0", "100"], [(0, RED), (9, YELLOW), (1, GREEN)]),
+        (["100", "0"], [(0, RED), (0, YELLOW), (10, GREEN)]),
+    ] {
+        let model = model_with(icons(CfvoFormulaType::Percent), cells);
+        assert_eq!(icon_colors(&model), in_order(expected), "{cells:?}");
+    }
+}
+
+#[test]
+fn a_formula_that_gives_a_reference_to_a_cell_is_read_from_that_cell() {
+    for kind in TYPES {
+        for (low, high) in [
+            ("=OFFSET($C$1,0,0)", "=OFFSET($C$1,1,0)"),
+            ("=INDIRECT(\"C1\")", "=INDIRECT(\"C2\")"),
+        ] {
+            let thresholds = [(low, RED), (high, GREEN)]
+                .map(|(formula, rgb)| ColorScaleThreshold {
+                    cfvo: Cfvo::Formula(kind, formula.to_string()),
+                    color: color(rgb),
+                })
+                .into();
+            let rule = CfRuleInput::ColorScale { thresholds };
+            for cells in [["3", "8"], ["", "8"], ["abc", "8"]] {
+                let by_cell = fills(&model_with(scale(kind), cells));
+                let model = model_with(rule.clone(), cells);
+                assert_eq!(fills(&model), by_cell, "{low}, {cells:?}");
+            }
+        }
+    }
 }
 
 #[test]
