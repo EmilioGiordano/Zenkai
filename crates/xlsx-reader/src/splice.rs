@@ -16,7 +16,9 @@ mod sheet_names;
 mod views;
 
 pub(crate) use sheet_names::{Renamed, attributes, escaped, is_utf8_after, names_renamed_sheet};
-pub use sheet_names::{RowFormulas, SheetRenames, with_sheets_renamed_in_xml};
+pub use sheet_names::{
+    RowFormulas, SheetRenames, reads_several_sheets, with_sheets_renamed_in_xml,
+};
 pub use views::{TabMark, ViewEdit, ViewZoom};
 pub(crate) use views::{check_views, copy_other_sheet_with_views, copy_with_views, tab_by_window};
 
