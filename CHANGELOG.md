@@ -94,6 +94,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Notes on cells can be deleted from the cell menu, the command palette or Clear all, with undo, redo and saving back to the file; Excel 365 threaded comments are kept.
   ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
+- Notes on cells can be edited in their card with `Shift+F2`, the cell menu or the command palette, with undo, redo and saving back to the file. Opening a workbook no longer lists them among the content Zenkai cannot show.
+  ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
 - Cutting a whole column or row takes with it the formulas and names that read all of it: after cutting column A to D, `=SUM(A:A)` becomes `=SUM(D:D)`, as in Excel. Before, it stayed on the empty column and gave 0.
   ([#721](https://github.com/EmilioGiordano/Zenkai/issues/721))
 - Paste Special closes when another sheet is shown, so it no longer pastes into a sheet it was not opened on.

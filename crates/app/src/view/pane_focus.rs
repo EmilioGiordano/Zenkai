@@ -8,7 +8,7 @@ use super::{Severity, Workspace, display};
 use crate::pane_cycle::{self, Pane, Shown, Step};
 use crate::tab_wrap;
 
-const OVERLAY_CONTEXTS: [&str; 20] = [
+const OVERLAY_CONTEXTS: [&str; 21] = [
     "Palette",
     "FindBar",
     "RenameBar",
@@ -29,6 +29,7 @@ const OVERLAY_CONTEXTS: [&str; 20] = [
     "NameBox",
     "FilterList",
     "ChartOpen",
+    "NoteDialog",
 ];
 
 pub(super) struct PaneFocus {
@@ -100,7 +101,9 @@ impl Workspace {
     // None while the focus is inside an overlay, a dialog, a menu or a rename: the cycle
     // leaves those alone.
     pub(super) fn focused_pane(&self, window: &Window, cx: &App) -> Option<Pane> {
-        if self.grid.focus_handle(cx).contains_focused(window, cx) {
+        if self.grid.focus_handle(cx).contains_focused(window, cx)
+            || self.note_editor_holds_focus(window, cx)
+        {
             return Some(Pane::Grid);
         }
         if TitleBarFocus::is_inside(window) {
@@ -205,6 +208,9 @@ impl Workspace {
     // The cell being typed in is entered as Enter would, without moving. When the workbook
     // would refuse it the draft stays in the cell, the focus stays, and this says false.
     fn commit_grid_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.close_note_editor(window, cx) {
+            return false;
+        }
         if self.grid.read(cx).editor().is_none() {
             return true;
         }

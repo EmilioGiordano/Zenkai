@@ -81,6 +81,7 @@ impl Workspace {
     // formula bar ends its own a frame later.
     pub(super) fn keeps_refused_text(&self, cx: &App) -> bool {
         self.grid.read(cx).editor().is_some()
+            || self.note_editor.is_some()
             || self.formula_bar.as_ref().is_some_and(|bar| {
                 let text = bar.input.read(cx).value();
                 text != bar.original

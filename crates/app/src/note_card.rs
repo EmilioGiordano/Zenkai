@@ -1,5 +1,7 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use zenkai_engine::Unfollowed;
 use zenkai_i18n::t;
 use zenkai_types::{CellNote, CellPos, NoteKind, Range};
 
@@ -15,13 +17,95 @@ pub const FONT_SIZE: f32 = 13.0;
 pub const LINE_HEIGHT: f32 = 19.0;
 const MAX_LINES: usize = 12;
 pub const MAX_BODY_HEIGHT: f32 = LINE_HEIGHT * MAX_LINES as f32;
+pub const MAX_EDITOR_LINES: usize = MAX_LINES;
 pub const AUTHOR_FONT_SIZE: f32 = 12.0;
 pub const AUTHOR_LINE_HEIGHT: f32 = 18.0;
+pub const HINT_FONT_SIZE: f32 = 11.0;
+pub const HINT_LINE_HEIGHT: f32 = 16.0;
+pub const HINT_GAP: f32 = 4.0;
 pub const PADDING_X: f32 = 12.0;
 pub const PADDING_Y: f32 = 9.0;
 pub const BORDER: f32 = 1.0;
 pub const RADIUS: f32 = 8.0;
 pub const MAX_DESCRIPTION_CHARS: usize = 1_000;
+pub const MAX_NOTE_UTF16: usize = 32_767;
+
+pub fn find_active_note(
+    notes: &[CellNote],
+    active: CellPos,
+    merge: Option<Range>,
+) -> Option<&CellNote> {
+    match merge {
+        Some(range) => find_note_in_range(notes, range),
+        None => find_note(notes, active),
+    }
+}
+
+pub fn cut_to_utf16_limit(text: &str, max_utf16: usize) -> Option<String> {
+    let mut utf16 = 0;
+    let mut cut_at = None;
+    for (index, ch) in text.char_indices() {
+        let units = ch.len_utf16();
+        if utf16 + units > max_utf16 {
+            cut_at = Some(index);
+            break;
+        }
+        utf16 += units;
+    }
+    cut_at.map(|index| text[..index].to_string())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteFollow {
+    At(CellPos),
+    ChangedMeanwhile {
+        at: CellPos,
+        text: Arc<str>,
+        author: Option<Arc<str>>,
+        styled: bool,
+    },
+    Gone,
+}
+
+fn note_author(note: &CellNote) -> Option<&str> {
+    note.author.as_deref().filter(|author| !author.is_empty())
+}
+
+fn matches_original(note: &CellNote, author: Option<&str>, text: &str) -> bool {
+    note.kind == NoteKind::Note && note.text.as_ref() == text && note_author(note) == author
+}
+
+// `place` is where the moves since say its cell is now. When they cannot tell, as after a sort,
+// only a note like no other on the sheet is taken for it.
+pub fn relocate_note(
+    notes: &[CellNote],
+    place: Result<CellPos, Unfollowed>,
+    original_author: Option<&str>,
+    original_text: &str,
+) -> NoteFollow {
+    let is_original = |note: &&CellNote| matches_original(note, original_author, original_text);
+    let at = match place {
+        Ok(at) => at,
+        Err(Unfollowed::Gone) => return NoteFollow::Gone,
+        Err(Unfollowed::Lost) => {
+            let mut alike = notes.iter().filter(is_original);
+            return match (alike.next(), alike.next()) {
+                (Some(note), None) => NoteFollow::At(note.at),
+                _ => NoteFollow::Gone,
+            };
+        }
+    };
+    match find_note(notes, at).filter(|note| note.kind == NoteKind::Note) {
+        None => NoteFollow::Gone,
+        Some(note) if is_original(&note) => NoteFollow::At(at),
+        Some(note) => NoteFollow::ChangedMeanwhile {
+            at,
+            text: Arc::clone(&note.text),
+            author: note.author.clone(),
+            styled: note.styled,
+        },
+    }
+}
 
 pub fn find_note(notes: &[CellNote], pos: CellPos) -> Option<&CellNote> {
     notes
@@ -455,11 +539,13 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use zenkai_engine::Unfollowed;
     use zenkai_types::{CellNote, CellPos, NoteKind, Range};
 
     use super::{
         CardPlacement, EDGE, FADE_IN, GAP, HOVER_DELAY, LEAVE_DELAY, MAX_DESCRIPTION_CHARS,
-        NoteHover, Rect, Side, find_note, find_note_in_range, note_description, place,
+        NoteFollow, NoteHover, Rect, Side, cut_to_utf16_limit, find_note, find_note_in_range,
+        note_description, place, relocate_note,
     };
 
     fn pos(a1: &str) -> CellPos {
@@ -681,24 +767,28 @@ mod tests {
             author: None,
             text: Arc::from("Missing PO"),
             kind: NoteKind::Note,
+            styled: false,
         };
         let authored = CellNote {
             at: pos("B4"),
             author: Some(Arc::from("Marta")),
             text: Arc::from("Confirm by phone"),
             kind: NoteKind::Note,
+            styled: false,
         };
         let threaded = CellNote {
             at: pos("C16"),
             author: None,
             text: Arc::from(""),
             kind: NoteKind::Threaded,
+            styled: false,
         };
         let long = CellNote {
             at: pos("D2"),
             author: None,
             text: Arc::from("ñ".repeat(2_000)),
             kind: NoteKind::Note,
+            styled: false,
         };
         assert_eq!(note_description(&plain), "Note: Missing PO");
         assert_eq!(
@@ -720,6 +810,45 @@ mod tests {
         assert_eq!(
             find_note_in_range(&sorted, Range::parse_a1("B4:F9").unwrap()).map(|n| n.at),
             Some(pos("B4"))
+        );
+    }
+
+    #[test]
+    fn utf16_limit_cuts_without_splitting_surrogate_pairs() {
+        assert_eq!(cut_to_utf16_limit("abc", 3), None);
+        assert_eq!(cut_to_utf16_limit("abcd", 3), Some("abc".to_string()));
+        // A 4-byte emoji takes 2 UTF-16 code units.
+        assert_eq!(cut_to_utf16_limit("a😀b", 3), Some("a😀".to_string()));
+        assert_eq!(cut_to_utf16_limit("a😀b", 2), Some("a".to_string()));
+    }
+
+    #[test]
+    fn relocate_note_follows_its_cell_and_never_takes_a_twin() {
+        let make = |a1: &str, text: &str| CellNote {
+            at: pos(a1),
+            author: Some(Arc::from("Alice")),
+            text: Arc::from(text),
+            kind: NoteKind::Note,
+            styled: false,
+        };
+        let follow = |notes: &[CellNote], place| relocate_note(notes, place, Some("Alice"), "old");
+        let twins = [make("B2", "old"), make("B4", "old")];
+        assert_eq!(follow(&twins, Ok(pos("B4"))), NoteFollow::At(pos("B4")));
+        assert_eq!(follow(&twins, Err(Unfollowed::Gone)), NoteFollow::Gone);
+        assert_eq!(follow(&twins, Err(Unfollowed::Lost)), NoteFollow::Gone);
+        assert_eq!(
+            follow(&twins[1..], Err(Unfollowed::Lost)),
+            NoteFollow::At(pos("B4"))
+        );
+        assert_eq!(follow(&[], Ok(pos("B2"))), NoteFollow::Gone);
+        assert_eq!(
+            follow(&[make("B2", "theirs")], Ok(pos("B2"))),
+            NoteFollow::ChangedMeanwhile {
+                at: pos("B2"),
+                text: Arc::from("theirs"),
+                author: Some(Arc::from("Alice")),
+                styled: false,
+            }
         );
     }
 }

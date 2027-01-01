@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::Cursor;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -46,7 +46,7 @@ use crate::row_moves::RowMoves;
 use crate::save::{Asked, History, ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::shared_copies::FilledFormat;
-use crate::sheet_elements::{Followed, NotesState, Relationships};
+use crate::sheet_elements::{Followed, NotesShown, NotesState, Relationships};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
@@ -60,9 +60,9 @@ use crate::xlsx_read::ReadBeside;
 use zenkai_types::{
     BorderColors, BorderPreset, CellNote, CellPos, CellStyle, CellView, ColIdx, ColumnSpan,
     ContentSpan, Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, Language,
-    LineAxis, LineChange, LineOp, LineSize, MAX_ROW_POINTS, NotesDeleted, Range, Rgb, Rotation,
-    RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes, SheetVisibility, SheetZoom, ShownValues,
-    StyleChange, VAlign, ValueKind,
+    LineAxis, LineChange, LineOp, LineSize, MAX_ROW_POINTS, NoteEdit, NotesDeleted, Range, Rgb,
+    Rotation, RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes, SheetVisibility, SheetZoom,
+    ShownValues, StyleChange, VAlign, ValueKind,
 };
 
 const LOCALE: &str = "en";
@@ -364,6 +364,12 @@ pub trait Engine: Send {
         sheet: SheetId,
         areas: &[Range],
     ) -> Result<NotesDeleted, EngineError>;
+    fn set_note_text(
+        &mut self,
+        sheet: SheetId,
+        at: CellPos,
+        text: &str,
+    ) -> Result<NoteEdit, EngineError>;
     fn used_end(&self, sheet: SheetId) -> CellPos;
     fn defined_names(&self) -> Vec<DefinedName>;
     fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)>;
@@ -1958,6 +1964,45 @@ impl Workbook {
         self.last_sheet_change
     }
 
+    // Notes read from a file whose notes a save drops are only shown.
+    pub fn saves_notes(&self, sheet: SheetId) -> bool {
+        self.sheet_key(sheet)
+            .is_some_and(|id| self.carried.saves_notes(id))
+    }
+
+    // What the opening notice lists: notes that are shown, and their drawing when nothing
+    // else counts as an image, are not among what Zenkai cannot show.
+    pub fn unshown_unsupported(&self, kinds: &[Unsupported]) -> Vec<Unsupported> {
+        let mut hide_comments = false;
+        let mut drawings = BTreeSet::new();
+        for sheet in &self.model.get_model().workbook.worksheets {
+            let Some(settings) = self.carried.get(sheet.sheet_id) else {
+                continue;
+            };
+            match settings.elements.notes_shown() {
+                NotesShown::NoNotes => {}
+                NotesShown::Plain { drawing } => {
+                    hide_comments = true;
+                    drawings.extend(drawing.map(str::to_ascii_lowercase));
+                }
+                NotesShown::NotAll => return kinds.to_vec(),
+            }
+        }
+        let hide_images = hide_comments
+            && self
+                .saved
+                .current()
+                .is_some_and(|file| file.contents.held.images_only_in(&drawings));
+        kinds
+            .iter()
+            .copied()
+            .filter(|kind| {
+                !(hide_comments && *kind == Unsupported::Comments)
+                    && !(hide_images && *kind == Unsupported::Images)
+            })
+            .collect()
+    }
+
     pub(crate) fn sheet_states(&self) -> Vec<SheetSnapshot> {
         self.model
             .get_model()
@@ -2705,7 +2750,7 @@ impl Workbook {
             self.model
                 .edit_keeping_cells(|model| model.push_empty_step());
             let depth = self.depth_before_last_edit();
-            self.carried.record_notes_deleted(id, taken, depth);
+            self.carried.record_notes_change(id, taken, depth);
             self.settle_step();
         }
         Ok(outcome)
@@ -4049,6 +4094,31 @@ impl Engine for Workbook {
         areas: &[Range],
     ) -> Result<NotesDeleted, EngineError> {
         self.delete_notes_matching(sheet, areas, None)
+    }
+
+    fn set_note_text(
+        &mut self,
+        sheet: SheetId,
+        at: CellPos,
+        text: &str,
+    ) -> Result<NoteEdit, EngineError> {
+        let id = self
+            .sheet_key(sheet)
+            .ok_or(EngineError::UnknownSheet(sheet))?;
+        match self.carried.notes_state(id) {
+            NotesState::None => return Err(EngineError::NoteGone),
+            NotesState::Unreadable => return Err(EngineError::NotesUnreadable),
+            NotesState::Readable => {}
+        }
+        let (edit, taken) = self.carried.set_note_text(id, at, text)?;
+        if let Some(taken) = taken {
+            self.model
+                .edit_keeping_cells(|model| model.push_empty_step());
+            let depth = self.depth_before_last_edit();
+            self.carried.record_notes_change(id, taken, depth);
+            self.settle_step();
+        }
+        Ok(edit)
     }
 
     fn number_text_flag(&self, sheet: SheetId, pos: CellPos) -> bool {

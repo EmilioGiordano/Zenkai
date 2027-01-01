@@ -14,7 +14,9 @@ use ironcalc::base::types::{Color, DefaultSizes, Table, Workbook};
 use ironcalc::base::{ColumnRenames, LostColumns};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
-use zenkai_types::{CellNote, CellPos, Language, LineAxis, LineOp, NotesDeleted, Range, SheetZoom};
+use zenkai_types::{
+    CellNote, CellPos, Language, LineAxis, LineOp, NoteEdit, NotesDeleted, Range, SheetZoom,
+};
 use zenkai_xlsx_reader::{DocumentDetails, ReadError, SheetRenames};
 
 use crate::carried_moves::{
@@ -1167,6 +1169,12 @@ impl Carried {
         });
     }
 
+    pub(crate) fn saves_notes(&self, sheet_id: u32) -> bool {
+        self.sheets
+            .get(&sheet_id)
+            .is_some_and(|settings| settings.elements.saves_notes())
+    }
+
     pub(crate) fn notes_state(&self, sheet_id: u32) -> NotesState {
         self.get(sheet_id)
             .map_or(NotesState::None, |settings| settings.elements.notes_state())
@@ -1192,7 +1200,24 @@ impl Carried {
         Ok((outcome, (!taken.is_empty()).then_some(taken)))
     }
 
-    pub(crate) fn record_notes_deleted(&mut self, sheet_id: u32, taken: Taken, model_depth: usize) {
+    pub(crate) fn set_note_text(
+        &mut self,
+        sheet_id: u32,
+        at: CellPos,
+        text: &str,
+    ) -> Result<(NoteEdit, Option<Taken>), EngineError> {
+        let Some(settings) = self.sheets.get_mut(&sheet_id) else {
+            return Err(EngineError::NoteGone);
+        };
+        let (edit, elements) = settings.elements.set_note_text(at, text)?;
+        let taken = Taken {
+            elements,
+            ..Taken::default()
+        };
+        Ok((edit, (!taken.is_empty()).then_some(taken)))
+    }
+
+    pub(crate) fn record_notes_change(&mut self, sheet_id: u32, taken: Taken, model_depth: usize) {
         self.taken.push(MoveTaken {
             from: model_depth,
             sheets: vec![(sheet_id, taken)],
