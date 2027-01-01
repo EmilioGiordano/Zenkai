@@ -2,17 +2,31 @@
 
 use std::ops::ControlFlow;
 
+use ironcalc::base::cell_store::CellStore;
 use ironcalc::base::types::Cell;
 use zenkai_types::{CellPos, ColIdx, Range, SheetId};
 
 use crate::auto_filter::worksheet;
 use crate::error::EngineError;
 use crate::model::{for_each_within, position, walk_within};
-use crate::workbook::{Engine, Workbook};
+use crate::workbook::{Engine, Workbook, area, rejected};
 
-// The cells a sort may hold, formatted blanks included. Each takes 104 bytes while its row moves,
+// The cells a sort may hold, formatted blanks included, those it has to write too. Each takes 104 bytes while its row moves,
 // 40 of them kept for the undo: about 104 MB at most.
 pub const MAX_SORT_CELLS: u64 = 1_000_000;
+
+fn holds_more_than(sheet_data: &CellStore, range: Range, most: u64) -> bool {
+    let mut cells: u64 = 0;
+    walk_within(sheet_data, range, false, |_, _, _| {
+        cells += 1;
+        if cells > most {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    cells > most
+}
 
 impl Workbook {
     // `range` down to its last row with contents, None without any. The rows below are blank in
@@ -47,18 +61,31 @@ impl Workbook {
         };
         let end = CellPos::new(position(last_row, 1).row, range.end.col);
         let sorted = Range::new(range.start, end);
-        let mut cells: u64 = 0;
-        walk_within(sheet_data, sorted, false, |_, _, _| {
-            cells += 1;
-            if cells > MAX_SORT_CELLS {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        });
-        if cells > MAX_SORT_CELLS {
+        if holds_more_than(sheet_data, sorted, MAX_SORT_CELLS) {
             return Err(EngineError::SortTooManyCells);
         }
         Ok(Some(sorted))
+    }
+
+    // Row formats stay in place, so a blank slot that moves to a row with another one becomes a
+    // cell. Only slots of `range` do, so a range of no more slots than the limit always fits.
+    pub(crate) fn check_restyled_cells(
+        &self,
+        sheet: SheetId,
+        range: Range,
+        moves: &[(i32, i32)],
+    ) -> Result<(), EngineError> {
+        let restyled = self
+            .model
+            .cells_reordering_restyles(&area(sheet, range), moves)
+            .map_err(rejected)?;
+        if restyled == 0 {
+            return Ok(());
+        }
+        let sheet_data = &worksheet(self.model.get_model(), sheet)?.sheet_data;
+        match MAX_SORT_CELLS.checked_sub(restyled) {
+            Some(most) if !holds_more_than(sheet_data, range, most) => Ok(()),
+            _ => Err(EngineError::SortTooManyCells),
+        }
     }
 }
