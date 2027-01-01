@@ -74,7 +74,7 @@ enum NoteSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum NotesStorage {
+pub(crate) enum NotesStorage {
     InFile,
     New,
 }
@@ -167,6 +167,22 @@ impl Notes {
 
     pub(crate) fn is_new(&self) -> bool {
         self.storage == NotesStorage::New
+    }
+
+    pub(crate) fn storage(&self) -> NotesStorage {
+        self.storage
+    }
+
+    // No other drawing was read beside theirs, which counts as an image.
+    pub(crate) fn own_the_only_drawing(&self) -> bool {
+        self.storage == NotesStorage::InFile && self.beside == BesideNotes::AtMostTables
+    }
+
+    // Some note was written or changed since the file was read.
+    pub(crate) fn holds_written_text(&self) -> bool {
+        self.notes
+            .iter()
+            .any(|note| note.at.is_some() && note.rewritten.is_some())
     }
 
     pub(crate) fn can_write_whole(&self) -> bool {
@@ -568,6 +584,9 @@ impl Notes {
             .collect::<Option<Vec<_>>>()
             .ok_or_else(changed)?;
         let mut drawing_xml = spliced(&self.drawing.text, edits.concat());
+        if self.is_new() {
+            drawing_xml = with_shape_ids_of(&drawing_xml, drawing_name);
+        }
         if !created_notes.is_empty() {
             drawing_xml = splice_added_shapes(&drawing_xml, &created_notes).ok_or_else(changed)?;
         }
@@ -584,9 +603,6 @@ pub(crate) fn reorder_shown(shown: &[CellNote], moves: &RowMoves) -> Option<Arc<
     moved_shown_if_changed(shown, |at| moves.cell(at))
 }
 
-        if self.is_new() {
-            drawing_xml = with_shape_ids_of(&drawing_xml, drawing_name);
-        }
 pub(crate) fn delete_shown(
     shown: &[CellNote],
     areas: &[zenkai_types::Range],

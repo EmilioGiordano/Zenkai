@@ -37,7 +37,7 @@ use crate::saved::{
     selected_sheet, sheet_ids, sheet_names, sheet_states,
 };
 use crate::sheet_elements::{Elements, Relationships};
-use crate::sheet_notes::Notes;
+use crate::sheet_notes::{Notes, NotesStorage};
 use crate::sheet_settings::{Carried, SheetSettings};
 use crate::sheet_zoom::{sheet_zooms, zoom_edit};
 use crate::table_cells::TablesAsCells;
@@ -532,6 +532,7 @@ pub(crate) fn patch_plan(
     let mut held = saved.held.clone();
     let mut remains = saved.remains.clone();
     let mut kept_table_rels = saved.kept_table_rels.clone();
+    let mut allocated_notes = saved.allocated_notes.clone();
     let mut table_digests = saved.table_digests.clone();
     let mut dropped = BTreeSet::new();
     let mut kept_rels: Vec<(String, Vec<String>)> = Vec::new();
@@ -641,12 +642,29 @@ pub(crate) fn patch_plan(
                 (Some(_), Relationships::TablesOnly) => Relationships::NotesAndTables,
                 (_, other) => other,
             };
+            let in_model = data
+                .book
+                .worksheets
+                .get(index)
+                .and_then(|sheet| carried.get(sheet.sheet_id))
+                .and_then(|settings| settings.elements.notes());
+            if sheet_notes.is_none() && in_model.is_some_and(Notes::holds_written_text) {
+                dropped.insert(Unsupported::Comments);
+            }
+            let mut read_notes_rewritten = false;
             if let Some(alloc) = alloc {
                 job.settings
                     .get_or_insert_with(SheetSettings::default)
                     .elements
                     .with_legacy_drawing(&alloc.drawing_rel_id);
                 if prints[index].notes_moved_since(&saved.sheets[index]) {
+                    let storage = in_model.map_or(NotesStorage::New, Notes::storage);
+                    if alloc.storage == NotesStorage::InFile && storage == NotesStorage::New {
+                        dropped.insert(Unsupported::Comments);
+                    }
+                    if let Some(Some(parts)) = allocated_notes.get_mut(index) {
+                        parts.storage = storage;
+                    }
                     match sheet_notes.as_ref().filter(|notes| !notes.is_empty()) {
                         Some(sheet_notes) => {
                             note_parts
@@ -659,15 +677,29 @@ pub(crate) fn patch_plan(
                     }
                 }
             } else if let Some(sheet_notes) = sheet_notes {
-                if sheet_notes.is_new() {
-                    if !sheet_notes.is_empty() {
-                        new_notes.push((job.part.clone(), sheet_notes));
+                // Once a save took the sheet's own note parts out of the file, their names may
+                // be those of another sheet's.
+                let in_own_parts = !sheet_notes.is_new()
+                    && match relationships {
+                        Relationships::Kept
+                        | Relationships::NotesOnly
+                        | Relationships::NotesAndTables => true,
+                        Relationships::TablesOnly | Relationships::Dropped => false,
+                    };
+                if in_own_parts {
+                    if prints[index].notes_moved_since(&saved.sheets[index]) {
+                        notes.push(sheet_notes);
                     }
-                } else if prints[index].notes_moved_since(&saved.sheets[index]) {
-                    notes.push(sheet_notes);
+                } else if !sheet_notes.is_empty() {
+                    read_notes_rewritten = !sheet_notes.is_new();
+                    new_notes.push((job.part.clone(), sheet_notes));
                 }
             }
-            dropped.extend(held.rewrite(index, written, relationships)?);
+            let mut lost = held.rewrite(index, written, relationships)?;
+            if read_notes_rewritten {
+                lost.remove(&Unsupported::Comments);
+            }
+            dropped.extend(lost);
             if let Some(sheet) = data.book.worksheets.get(index) {
                 dropped.extend(carried.unwritable_restored(sheet, in_file));
             }
@@ -917,7 +949,7 @@ pub(crate) fn patch_plan(
         sheet_states: sheet_states(data.book),
         table_digests,
         kept_table_rels,
-        allocated_notes: saved.allocated_notes.clone(),
+        allocated_notes,
         losses_through: carried.losses(),
         deletion: carried.deletion(),
         taken_out: Vec::new(),
@@ -1672,6 +1704,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
                     drawing: drawing_part,
                     drawing_rel_id,
                     comments_rel_id,
+                    storage: sheet_notes.storage(),
                 },
             ));
         }

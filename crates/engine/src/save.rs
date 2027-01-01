@@ -40,6 +40,7 @@ use crate::saved::{
 };
 use crate::sheet_copy::{CopiedSheet, copied_sheet};
 use crate::sheet_elements::{NotesShown, Relationships};
+use crate::sheet_notes::{Notes, NotesStorage};
 use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
 use crate::style_growth::StylesBase;
@@ -166,6 +167,11 @@ impl Fate {
 
     fn keep(&mut self, kind: Unsupported) {
         self.dropped.retain(|dropped| *dropped != kind);
+        self.also_hold(kind);
+    }
+
+    // The file holds some of the kind, whatever else of it was lost.
+    fn also_hold(&mut self, kind: Unsupported) {
         self.kept.push(kind);
         self.kept.sort();
         self.kept.dedup();
@@ -436,6 +442,7 @@ fn package_plan(
             drawing: drawing_part,
             drawing_rel_id,
             comments_rel_id,
+            storage: notes.storage(),
         });
     }
     if !added_types.is_empty() {
@@ -609,13 +616,15 @@ fn choose(
         if let Some(file) = &source {
             let mut written_with_notes = written.clone();
             for (kinds, job) in written_with_notes.iter_mut().zip(sheets) {
-                if job
+                let notes = job
                     .settings
                     .as_ref()
-                    .and_then(|settings| settings.elements.notes())
-                    .is_some_and(|notes| !notes.is_empty())
-                {
+                    .and_then(|settings| settings.elements.notes());
+                if let Some(notes) = notes.filter(|notes| !notes.is_empty()) {
                     kinds.insert(Unsupported::Comments);
+                    if notes.own_the_only_drawing() {
+                        kinds.insert(Unsupported::Images);
+                    }
                 }
             }
             lost.extend(
@@ -625,48 +634,43 @@ fn choose(
         }
         let mut notes_lost = false;
         let mut drawings = BTreeSet::new();
-        let file_held_comments = |sheet_id: u32| {
+        // Besides the notes written since the sheet was read, which an undo takes away.
+        let file_held_read_notes = |sheet_id: u32| {
             source.as_ref().is_some_and(|file| {
-                file.contents
-                    .sheet_ids
-                    .iter()
-                    .position(|id| *id == sheet_id)
-                    .is_some_and(|place| {
-                        !carried.deleted_since(sheet_id, file.contents.deletion)
-                            && file.contents.held.links_to(place, Unsupported::Comments)
-                    })
+                let contents = &file.contents;
+                let place = contents.sheet_ids.iter().position(|id| *id == sheet_id);
+                place.is_some_and(|place| {
+                    !carried.deleted_since(sheet_id, contents.deletion)
+                        && contents.held.links_to(place, Unsupported::Comments)
+                        && contents
+                            .allocated_notes
+                            .get(place)
+                            .and_then(Option::as_ref)
+                            .is_none_or(|parts| parts.storage == NotesStorage::InFile)
+                })
             })
         };
         for sheet in &data.book.worksheets {
             let Some(settings) = carried.get(sheet.sheet_id) else {
-                if file_held_comments(sheet.sheet_id) {
-                    notes_lost = true;
-                    break;
-                }
+                notes_lost |= file_held_read_notes(sheet.sheet_id);
                 continue;
             };
-            match settings.elements.notes_shown() {
-                NotesShown::NotAll => {
-                    notes_lost = true;
-                    break;
+            let notes = settings.elements.notes();
+            if notes.is_some_and(|notes| !notes.can_write_whole()) {
+                notes_lost = true;
+                if notes.is_some_and(Notes::holds_written_text) {
+                    lost.insert(Unsupported::Comments);
                 }
+            }
+            if notes.is_none_or(Notes::is_new) && file_held_read_notes(sheet.sheet_id) {
+                notes_lost = true;
+            }
+            match settings.elements.notes_shown() {
+                NotesShown::NotAll => notes_lost = true,
                 NotesShown::Plain { drawing } => {
-                    if settings
-                        .elements
-                        .notes()
-                        .is_some_and(|notes| !notes.can_write_whole())
-                    {
-                        notes_lost = true;
-                        break;
-                    }
                     drawings.extend(drawing.map(str::to_ascii_lowercase));
                 }
-                NotesShown::NoNotes => {
-                    if settings.elements.notes().is_none() && file_held_comments(sheet.sheet_id) {
-                        notes_lost = true;
-                        break;
-                    }
-                }
+                NotesShown::NoNotes => {}
             }
         }
         if let Some(file) = &source {
@@ -690,8 +694,8 @@ fn choose(
                 .and_then(|settings| settings.elements.notes())
                 .is_some_and(|notes| !notes.is_empty())
         });
-        if wrote_notes && !notes_lost {
-            fate.keep(Unsupported::Comments);
+        if wrote_notes {
+            fate.also_hold(Unsupported::Comments);
         }
         if carried.links().kept() {
             fate.keep(Unsupported::ExternalLinks);
@@ -749,7 +753,7 @@ fn choose(
                 kept: contents.held.all().into_iter().collect(),
             };
             if plan.writes_new_notes() {
-                fate.keep(Unsupported::Comments);
+                fate.also_hold(Unsupported::Comments);
             }
             plan.moved_links = read_from
                 .as_deref()

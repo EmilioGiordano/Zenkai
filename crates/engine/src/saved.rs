@@ -22,6 +22,7 @@ use crate::held::Held;
 use crate::replaced_errors::{ReplacedErrors, StoredErrors};
 use crate::save::ModelData;
 use crate::sheet_elements::{CopiedAround, Relationships};
+use crate::sheet_notes::NotesStorage;
 use crate::sheet_settings::{Carried, CopySource};
 use crate::sheet_zoom::sheet_zooms;
 use crate::style_growth::StylesBase;
@@ -169,6 +170,8 @@ pub(crate) struct AllocatedNotes {
     pub(crate) drawing: String,
     pub(crate) drawing_rel_id: String,
     pub(crate) comments_rel_id: String,
+    // Of the notes they hold: an undo takes away those created, never those read.
+    pub(crate) storage: NotesStorage,
 }
 
 // What a save knows about the file it writes before the rename gives it a stamp.

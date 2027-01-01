@@ -22,7 +22,7 @@ const VML_NS: &str = "urn:schemas-microsoft-com:vml";
 const OFFICE_NS: &str = "urn:schemas-microsoft-com:office:office";
 const EXCEL_NS: &str = "urn:schemas-microsoft-com:office:excel";
 
-const THREADED_B3: &str = concat!(
+pub(crate) const THREADED_B3: &str = concat!(
     r#"<ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">"#,
     r#"<threadedComment ref="B3" id="{AA}"><text>reply</text></threadedComment>"#,
     r#"</ThreadedComments>"#,
@@ -80,7 +80,7 @@ fn resolve_target(owner: &str, target: &str) -> String {
     segments.join("/").to_ascii_lowercase()
 }
 
-fn assert_valid_note_package(path: &Path) {
+pub(crate) fn assert_valid_note_package(path: &Path) {
     let bytes = std::fs::read(path).unwrap();
     assert_valid_note_package_bytes(&bytes);
 }
@@ -363,7 +363,7 @@ fn assert_valid_note_package_bytes(bytes: &[u8]) {
     }
 }
 
-fn plain_xlsx(path: &Path, sheets: usize) {
+pub(crate) fn plain_xlsx(path: &Path, sheets: usize) {
     let mut source = rust_xlsxwriter::Workbook::new();
     for index in 0..sheets {
         let sheet = source.add_worksheet();

@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(test)]
+mod add_notes_loss_tests;
+#[cfg(test)]
 mod add_notes_tests;
 mod alignment;
 mod auto_filter;

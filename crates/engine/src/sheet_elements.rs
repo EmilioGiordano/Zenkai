@@ -587,7 +587,12 @@ impl Elements {
         if let Linked::Kept { kinds: linked, .. } | Linked::WithNotes { kinds: linked, .. } =
             &self.linked
         {
-            kinds.extend(linked);
+            let drawn_by_notes = self.notes.as_ref().is_some_and(Notes::own_the_only_drawing);
+            kinds.extend(
+                linked
+                    .iter()
+                    .filter(|kind| !(drawn_by_notes && **kind == Unsupported::Images)),
+            );
         }
         kinds
     }
@@ -968,6 +973,12 @@ impl Elements {
                 .filter(|notes| notes.is_new() && !notes.is_empty())
                 .cloned()
         };
+        let whole_notes = || {
+            self.notes
+                .as_ref()
+                .filter(|notes| notes.can_write_whole() && !notes.is_empty())
+                .cloned()
+        };
         match remains {
             Remains::All => self.snapshot_without_display(),
             Remains::TablesOnly => Elements {
@@ -1001,10 +1012,11 @@ impl Elements {
                 kept.display_notes = None;
                 kept
             }
+            // The notes an undo brought back go into parts of their own.
             Remains::Unlinked => Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
-                notes: new_notes(),
+                notes: whole_notes(),
                 display_notes: None,
                 notes_unread: false,
                 links_unread: false,
@@ -1019,11 +1031,7 @@ impl Elements {
                     .filter(|element| WRITTEN_WHOLE.contains(&element.name))
                     .cloned()
                     .collect(),
-                notes: self
-                    .notes
-                    .as_ref()
-                    .filter(|notes| notes.can_write_whole() && !notes.is_empty())
-                    .cloned(),
+                notes: whole_notes(),
                 display_notes: None,
                 notes_unread: false,
                 links_unread: false,
@@ -2975,7 +2983,8 @@ mod tests {
         assert_ne!(sheet.notes().unwrap().print(), read);
         assert_eq!(sheet.moved_elsewhere("Moved"), None);
         assert!(sheet.notes().is_some());
-        assert_eq!(sheet.left_in(Remains::Unlinked).notes(), None);
+        assert_eq!(sheet.left_in(Remains::TablesOnly).notes(), None);
+        assert!(sheet.left_in(Remains::Unlinked).notes().is_some());
         assert!(sheet.left_in(Remains::Nothing).notes().is_some());
     }
 
