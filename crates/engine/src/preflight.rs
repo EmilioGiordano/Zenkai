@@ -21,7 +21,7 @@ fn reject(reason: String) -> EngineError {
 
 // The part is parsed only for these: formulas are checked against the limits, and where an
 // extension rule sits decides what it holds.
-const PARSED_ELEMENTS: [&str; 7] = [
+const PARSED_ELEMENTS: &[&str] = &[
     "f",
     "cfvo",
     "formula",
@@ -32,7 +32,7 @@ const PARSED_ELEMENTS: [&str; 7] = [
 ];
 
 // What a sheet's extension lists can hold that is read, or reported by its own name.
-const KNOWN_EXTENSIONS: [&str; 6] = [
+const KNOWN_EXTENSIONS: &[&str] = &[
     "conditionalFormattings",
     "dataValidations",
     "id",

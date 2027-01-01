@@ -45,6 +45,7 @@ pub enum Unsupported {
     FormControls,
     EmbeddedObjects,
     OtherSheetContent,
+    DialogSheets,
 }
 
 impl Unsupported {
@@ -53,7 +54,7 @@ impl Unsupported {
             Unsupported::Charts => "charts",
             Unsupported::Images => "images and shapes",
             Unsupported::PivotTables => "pivot tables",
-            Unsupported::Macros => "macros (VBA)",
+            Unsupported::Macros => "macros",
             Unsupported::Comments => "comments",
             Unsupported::Tables => "Excel tables",
             Unsupported::Hyperlinks => "hyperlinks",
@@ -82,6 +83,7 @@ impl Unsupported {
             Unsupported::FormControls => "form controls",
             Unsupported::EmbeddedObjects => "embedded objects",
             Unsupported::OtherSheetContent => "other sheet content Zenkai does not keep",
+            Unsupported::DialogSheets => "dialog sheets",
         }
     }
 }
@@ -203,6 +205,8 @@ pub(crate) fn part_unsupported(name: &str, part: &[u8]) -> Result<Vec<Unsupporte
         ("xl/pivotcache/", Unsupported::PivotTables),
         ("xl/pivottables/", Unsupported::PivotTables),
         ("xl/vbaproject", Unsupported::Macros),
+        ("xl/macrosheets/", Unsupported::Macros),
+        ("xl/dialogsheets/", Unsupported::DialogSheets),
         ("xl/comments", Unsupported::Comments),
         ("xl/threadedcomments/", Unsupported::Comments),
         ("xl/externallinks/", Unsupported::ExternalLinks),

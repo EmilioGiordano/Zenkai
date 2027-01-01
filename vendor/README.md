@@ -352,6 +352,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   chart sheet of the file, instead of panicking (`src/export/workbook.rs`). Stands on its own.
   Test: `a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out` in
   `src/export/test/test_export.rs`.
+- A name that reads a sheet the exported workbook lacks, such as a macro sheet of the file, is
+  written with `#REF!` in its place, as a deleted sheet leaves it, instead of naming a sheet the file
+  does not list (`without_missing_sheets` in `src/export/workbook.rs`). `get_defined_name_formulas`
+  still keeps it, for a caller that writes into a file with other sheets. Needs `with_sheet_lost` and
+  `with_sheets_renamed` of `ironcalc_base`. Tests:
+  `a_name_reads_no_sheet_the_exported_workbook_lacks` in `src/export/test/test_export.rs` and
+  `a_missing_sheet_read_many_times_is_taken_out_once` in `src/export/workbook.rs`.
 - The export doubles a quote in the text of every text rule's formula (contains, does not
   contain, begins with, ends with), as it already did for equals, so a text such as
   `say "hi"` writes a formula Excel parses instead of one it repairs
@@ -484,6 +491,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `a_column_name_is_read_without_its_escapes` in `src/import/tables.rs`,
   `a_name_the_formula_escapes_as_a_file_does_is_found` in `src/line_edit/renamed_columns.rs` and
   `crates/engine/tests/escaped_table_columns.rs`.
+- The import decodes the `_xHHHH_` escapes in the texts and the column names of the formulas of
+  cells, defined names and conditional formats, which the export already wrote: a text like
+  `_x0041_` in a formula gained a `_x005F_` in each save (`src/import/worksheets.rs`,
+  `src/import/workbook.rs`, `src/import/conditional_formatting.rs`). Needs `decode_formula_escapes`
+  in `src/expressions/utils/mod.rs` of `ironcalc_base`. Tests: `formula_escape_tests` there and
+  `crates/engine/tests/formula_text_escapes.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -1621,6 +1634,27 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/unknown_functions.rs`,
   `the_ends_of_a_reference_over_several_sheets_take_their_new_names` in
   `src/line_edit/name_text.rs` and `crates/engine/tests/several_sheet_references.rs`.
+- A first sheet called as a column, as in `Jan:Dec!A1`, is read and written without quotes, as Excel
+  writes it: in A1 mode a column followed by `:`, a word and `!` is a name and no range of columns
+  (`Lexer::is_before_last_sheet` in `src/expressions/lexer/mod.rs`, `quote_sheets` in
+  `src/expressions/utils/mod.rs`). Depends on the references over several sheets above. Tests:
+  `src/expressions/lexer/test/test_links.rs`, `src/expressions/utils/mod.rs`.
+- Deleting or moving a sheet follows in the references over several sheets that start or end at it,
+  in the formulas, the names and the conditional formats: as in Excel, the next sheet inside takes
+  the place of an end that is deleted or that goes past the other one, the last one left is an
+  ordinary reference, and with none it is `#REF!` (`SheetTaken` in `src/line_edit/sheet_taken.rs`,
+  `delete_sheet_and_references` and `move_sheet_and_references` in `src/sheet_references.rs`).
+  `Diff::MoveSheet` holds what it wrote over, as `Diff::DeleteSheet` does, and undo gives it back.
+  `SheetTaken::in_formula` and `ends_over_several_sheets` are public, for what the model does not
+  hold. Depends on the rename above. Tests: `src/line_edit/sheet_taken.rs`,
+  `src/unknown_functions.rs`.
+- A cell that keeps the value of its file because its formula reads several sheets leaves it to the
+  evaluation when deleting or moving a sheet rewrites the formula, or a name it reads: no value is
+  known for what is left (`cells_with_outdated_values` in `src/unknown_functions.rs`,
+  `release_values_of_taken_sheet` in `src/user_model/common.rs`). One whose text stays keeps it, as
+  after an edit of a cell it reads. The dump with the history tells whether the workbook kept any,
+  as undo may bring one back that no formula there tells of. Depends on the patch before. Tests:
+  `src/unknown_functions.rs`.
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
   `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.

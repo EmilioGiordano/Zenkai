@@ -4,7 +4,7 @@ use proptest::prelude::*;
 
 use super::{
     MAX_FORMULA_BYTES, Place, Renamed, RowFormulas, SheetRenames, names_renamed_sheet,
-    percent_encoded, with_sheets_renamed_in_xml,
+    percent_encoded, reads_several_sheets, with_sheets_renamed_in_xml,
 };
 use crate::is_cannot_splice;
 use crate::stream::CHUNK_BYTES;
@@ -51,6 +51,84 @@ fn every_place_that_names_a_sheet_gets_the_new_name_escaped() {
         ),
     ] {
         assert_renamed(before, &after);
+    }
+}
+
+#[test]
+fn only_sheets_that_went_past_each_other_keep_a_part_from_a_copy() {
+    let in_file = [(1, "Data"), (2, "My Sheet"), (3, "Q&A's"), (4, "Año")];
+    // `Data` went past `My Sheet` alone.
+    let moved = SheetRenames::moved(in_file, &[2, 1, 3, 4]);
+    for (formula, passed) in [
+        ("'Data:My Sheet'!$A$1", true),
+        ("'my sheet:DATA'!$A$1", true),
+        ("'Data:Q&A''s'!$A$1", false),
+        ("Data:Año!$A$1", false),
+        ("Data!$A$1:$A$3", false),
+        // The quote left open keeps these from being read.
+        ("'Data:My Sheet'!$A$1&\"", true),
+        ("SUM('Data':'My Sheet'!$A$1)&\"", true),
+        ("SUM(data:'my sheet'!$A$1)&\"", true),
+        ("'Data:Q&A''s'!$A$1&\"", false),
+        ("'Q&A''s:Año'!$A$1&\"", false),
+        ("Data!$A$1:$A$3,'My Sheet'!$A$1&\"", false),
+        ("Data!$A$1:'My Sheet'!$B$2&\"", false),
+        (": Data, My Sheet!&\"", false),
+        ("Data:My Sheet&\"", false),
+    ] {
+        let part = format!("<c><f>{}</f></c>", super::escaped(formula));
+        let named = names_renamed_sheet(part.as_bytes(), &moved, RowFormulas::OfThePart);
+        assert_eq!(named.unwrap(), passed, "{formula}");
+    }
+}
+
+#[test]
+fn of_two_sheets_alike_in_upper_case_the_one_spelled_so_is_meant() {
+    let in_file = [(1, "Straße"), (2, "Data"), (3, "STRASSE")];
+    // `Straße` went past `Data`, and `STRASSE` stayed.
+    let moved = SheetRenames::moved(in_file, &[2, 1, 3]);
+    for (formula, passed) in [
+        ("Straße:Data!A1", true),
+        ("strasse:Data!A1", true),
+        ("Data:STRASSE!A1", false),
+        ("'Straße':Data!A1&\"", true),
+        ("Data:'STRASSE'!A1&\"", false),
+    ] {
+        let part = format!("<c><f>{}</f></c>", super::escaped(formula));
+        let named = names_renamed_sheet(part.as_bytes(), &moved, RowFormulas::OfThePart);
+        assert_eq!(named.unwrap(), passed, "{formula}");
+    }
+}
+
+#[test]
+fn a_worksheet_tells_whether_it_reads_several_sheets_outside_its_rows() {
+    for (held, several) in [
+        (
+            "<sheetData><row><c><f>SUM(Data:Plots!A1)</f></c></row></sheetData>",
+            false,
+        ),
+        (
+            "<hyperlinks><hyperlink location=\"Data!A1:B2\"/></hyperlinks>",
+            false,
+        ),
+        (
+            "<dataValidations><dataValidation prompt=\"Data:Plots!A1\"/></dataValidations>",
+            false,
+        ),
+        ("<extLst><xm:f>Data!A2:A4</xm:f></extLst>", false),
+        ("<extLst><xm:f>Data:Plots!A2:A4</xm:f></extLst>", true),
+        (
+            "<extLst><xm:f>&apos;Data:My Plots&apos;&#33;A2</xm:f></extLst>",
+            true,
+        ),
+        (
+            "<controls><controlPr linkedCell=\"Data:Plots!A1\"/></controls>",
+            true,
+        ),
+        ("<extLst><xm:f>Data:<!-- -->Plots!A2</xm:f></extLst>", true),
+    ] {
+        let worksheet = format!("<worksheet>{held}</worksheet>");
+        assert_eq!(reads_several_sheets(&worksheet), several, "{held}");
     }
 }
 

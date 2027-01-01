@@ -13,7 +13,7 @@ use crate::nesting::NestingCheck;
 
 pub(crate) const CHUNK_BYTES: usize = 64 * 1024;
 
-const CHECKED_ELEMENTS: [&[u8]; 21] = [
+const CHECKED_ELEMENTS: &[&[u8]] = &[
     b"f",
     b"cfvo",
     b"formula",
@@ -98,7 +98,7 @@ pub(crate) struct Prefilter {
 
 impl Prefilter {
     pub(crate) fn new() -> Prefilter {
-        Prefilter::watching(&CHECKED_ELEMENTS)
+        Prefilter::watching(CHECKED_ELEMENTS)
     }
 
     fn watching(names: &'static [&'static [u8]]) -> Prefilter {

@@ -11,6 +11,7 @@ use roxmltree::Node;
 
 use crate::error::XlsxError;
 
+use ironcalc_base::expressions::utils::decode_formula_escapes;
 use ironcalc_base::types::{Color, Dxf, Theme};
 
 use super::rule_formats::RuleFormats;
@@ -117,7 +118,7 @@ pub(super) struct LoadedRules {
 fn number_or_formula(value: &str, number: fn(f64) -> Cfvo, formula_type: CfvoFormulaType) -> Cfvo {
     match value.trim().parse::<f64>() {
         Ok(parsed) if parsed.is_finite() => number(parsed),
-        _ => Cfvo::Formula(formula_type, value.to_string()),
+        _ => Cfvo::Formula(formula_type, decode_formula_escapes(value)),
     }
 }
 
@@ -140,7 +141,10 @@ fn threshold(name: &str, value: &str) -> Option<Cfvo> {
             Cfvo::Percentile,
             CfvoFormulaType::Percentile,
         )),
-        "formula" => Some(Cfvo::Formula(CfvoFormulaType::Formula, value.to_string())),
+        "formula" => Some(Cfvo::Formula(
+            CfvoFormulaType::Formula,
+            decode_formula_escapes(value),
+        )),
         _ => None,
     }
 }
@@ -529,8 +533,8 @@ fn parse_x14_expression_rule(
         .children()
         .find(|n| n.has_tag_name("f"))
         .and_then(|n| n.text())
-        .unwrap_or("")
-        .to_string();
+        .map(decode_formula_escapes)
+        .unwrap_or_default();
     let stop_if_true = rule.attribute("stopIfTrue") == Some("1");
     let dxf = match rule.children().find(|n| n.has_tag_name("dxf")) {
         Some(dxf_node) => parse_dxf(dxf_node, theme, None)?,
@@ -666,7 +670,7 @@ pub(super) fn load_conditional_formatting(
                     let formulas: Vec<String> = cf_rule
                         .children()
                         .filter(|n| n.has_tag_name("formula"))
-                        .filter_map(|n| n.text().map(|s| s.to_string()))
+                        .filter_map(|n| n.text().map(decode_formula_escapes))
                         .collect();
                     let formula = formulas.first().cloned().unwrap_or_default();
                     let formula2 = formulas.get(1).cloned();
@@ -687,8 +691,8 @@ pub(super) fn load_conditional_formatting(
                         .children()
                         .find(|n| n.has_tag_name("formula"))
                         .and_then(|n| n.text())
-                        .unwrap_or("")
-                        .to_string();
+                        .map(decode_formula_escapes)
+                        .unwrap_or_default();
                     CfRule::Formula {
                         formula: format!("={}", formula),
                         dxf_id: dxf_id(),
@@ -876,7 +880,8 @@ pub(super) fn load_conditional_formatting(
                     let formula = cf_rule
                         .children()
                         .find(|n| n.has_tag_name("formula"))
-                        .and_then(|n| n.text());
+                        .and_then(|n| n.text())
+                        .map(decode_formula_escapes);
                     match (cf_rule.attribute("text"), formula) {
                         // An empty text would match every cell, and the formula says the rule.
                         (None, Some(formula)) => CfRule::Formula {

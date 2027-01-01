@@ -13,7 +13,7 @@ use ironcalc::base::types::{
     HorizontalAlignment, SpillValue, Style, Styles, VerticalAlignment,
 };
 use ironcalc::base::{
-    BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
+    BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, SheetTaken, UserModel,
 };
 use ironcalc::import::{LoadedWorkbook, load_from_xlsx_bytes_reporting};
 
@@ -2775,7 +2775,7 @@ impl Workbook {
 
     // One undo step for every area, or nothing when one of them is refused.
     pub fn clear_all_areas(&mut self, sheet: SheetId, areas: &[Range]) -> Result<(), EngineError> {
-        self.naming_headers(sheet, areas, |book| {
+        self.naming_cleared_headers(sheet, areas, |book| {
             book.as_one_undo_step_or_nothing(|book| {
                 let mut skipped = HashSet::new();
                 for &range in areas {
@@ -3299,32 +3299,35 @@ impl Engine for Workbook {
                 cut,
             )
         };
-        let pasted = if cut {
-            write(&mut self.model).map_err(rejected)
-        } else {
-            self.naming_headers(sheet, &[target], |book| {
-                book.model
-                    .write_within(sheet, target, write)
-                    .map_err(rejected)
-            })
-        };
-        let pasted = pasted.inspect(|()| {
+        let paste = |book: &mut Workbook| -> Result<(), EngineError> {
+            let pasted = if cut {
+                write(&mut book.model)
+            } else {
+                book.model.write_within(sheet, target, write)
+            };
+            pasted.map_err(rejected)?;
             if copied.styled {
-                self.model.count_copy_edit();
+                book.model.count_copy_edit();
             }
             // The formats and sizes of whole lines, and the rules over the cells, came too.
             if lines.is_some() || brings_rules {
-                self.model.count_style_edit();
+                book.model.count_style_edit();
             }
             // Other cells' formulas that pointed into the cut range were rewritten too,
             // and none of them is logged.
             if cut {
-                self.model.record_unknown();
-                self.log_move(SheetId(source_sheet), CellMove::Mixed(source));
-                self.log_overwritten(sheet, [target]);
-                self.log_move(sheet, CellMove::Cut);
+                book.model.record_unknown();
+                book.log_move(SheetId(source_sheet), CellMove::Mixed(source));
+                book.log_overwritten(sheet, [target]);
+                book.log_move(sheet, CellMove::Cut);
             }
-        });
+            Ok(())
+        };
+        let pasted = if cut {
+            self.naming_cut_headers((SheetId(source_sheet), source), (sheet, target), paste)
+        } else {
+            self.naming_headers(sheet, &[target], paste)
+        };
         self.settled(pasted)
     }
 
@@ -3493,7 +3496,7 @@ impl Engine for Workbook {
     }
 
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.naming_headers(sheet, &[range], |book| book.clear_contents(sheet, range))
+        self.naming_cleared_headers(sheet, &[range], |book| book.clear_contents(sheet, range))
     }
 
     fn apply_style(
@@ -4537,7 +4540,7 @@ impl Engine for Workbook {
             ));
         }
         let id = self.sheet_key(sheet);
-        let name = self.sheet_name(sheet);
+        let names = self.model.get_model().workbook.get_worksheet_names();
         let tables = self.table_names(sheet);
         let before = self.sheet_states();
         let depth = self.model.undo_depth();
@@ -4550,13 +4553,11 @@ impl Engine for Workbook {
             }
             self.carried.sheet_deleted(id, depth);
         }
-        if let Some(name) = name {
-            let change = SheetEdit::Deleted {
-                name: &name,
-                tables: &tables,
-            };
-            self.carried.sheet_changed(change, depth);
-        }
+        let change = SheetEdit::Taken {
+            sheet: &SheetTaken::deleted(&names, sheet.0 as usize),
+            tables: &tables,
+        };
+        self.carried.sheet_changed(change, depth);
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.
         self.model.record_unknown();
@@ -4568,9 +4569,17 @@ impl Engine for Workbook {
     }
 
     fn move_sheet(&mut self, sheet: SheetId, to: u32) -> Result<(), EngineError> {
+        let names = self.model.get_model().workbook.get_worksheet_names();
+        let depth = self.model.undo_depth();
         self.model.move_sheet(sheet.0, to).map_err(rejected)?;
         if sheet.0 != to {
+            let change = SheetEdit::Taken {
+                sheet: &SheetTaken::moved(&names, sheet.0 as usize, to as usize),
+                tables: &[],
+            };
+            self.carried.sheet_changed(change, depth);
             self.last_sheet_change = SheetChangeCause::Command;
+            self.settle_step();
         }
         Ok(())
     }
