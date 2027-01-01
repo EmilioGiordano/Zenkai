@@ -12,7 +12,9 @@ use std::process::Command;
 
 use ironcalc::base::open_budget::BUDGET_VARIABLE;
 use rust_xlsxwriter::{ConditionalFormatFormula, Format, Image, Workbook as Source};
-use zenkai_engine::{Engine, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx};
+use zenkai_engine::{
+    Engine, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx_with, save_xlsx,
+};
 use zenkai_types::{CellPos, RowIdx, SheetId};
 
 mod support;
@@ -67,9 +69,9 @@ fn assert_shows(book: &Workbook, shown: Shown, what: &str) {
     }
 }
 
-fn save(book: &Workbook, path: &Path) {
+fn save(book: &Workbook, path: &Path, lost: &[Unsupported]) {
     let snapshot = book.save_snapshot(path, SaveTarget::Document).unwrap();
-    assert!(snapshot.dropped().is_empty(), "{:?}", snapshot.dropped());
+    assert_eq!(snapshot.dropped(), lost);
     save_xlsx(snapshot).unwrap();
 }
 
@@ -80,6 +82,14 @@ fn edit(book: &mut Workbook, row: i64) {
         book.set_input(SHEET, cell, value).unwrap();
     }
     book.insert_rows(SHEET, RowIdx::clamped(row), 1).unwrap();
+}
+
+// IronCalc's reader leaves no file to copy from, so its first save writes every part.
+fn lost_by_the_first_save(reader: XlsxReader) -> &'static [Unsupported] {
+    match reader {
+        XlsxReader::IronCalc => &[Unsupported::Images],
+        XlsxReader::Fast | XlsxReader::Shadow => &[],
+    }
 }
 
 // The file as it was after each of the two saves.
@@ -97,7 +107,7 @@ fn edit_and_save(folder: &Path, reader: XlsxReader, shown: Shown) {
     assert_shows(&book, shown, "opened");
     edit(&mut book, 9);
     assert_shows(&book, shown, "edited");
-    save(&book, &path);
+    save(&book, &path, lost_by_the_first_save(reader));
     std::fs::copy(&path, first).unwrap();
 
     let dump = path.with_extension("dump");
@@ -106,7 +116,7 @@ fn edit_and_save(folder: &Path, reader: XlsxReader, shown: Shown) {
     let mut woken = Workbook::wake(&dump, &kept).unwrap();
     assert_shows(&woken, shown, "woken");
     edit(&mut woken, 19);
-    save(&woken, &path);
+    save(&woken, &path, &[]);
     std::fs::copy(&path, second).unwrap();
 }
 
@@ -158,7 +168,8 @@ fn a_file_opened_without_some_rules_is_edited_and_saved_with_all_of_them() {
             assert_eq!(sheet.matches("<cfRule").count(), RULES as usize, "{what}");
             let area = format!(r#"sqref="A1:A{}""#, ROWS as usize + 1 + step);
             assert!(sheet.contains(&area), "{what}: {area}");
-            assert!(some.contains_key("xl/media/image1.png"), "{what}");
+            let copied = lost_by_the_first_save(reader).is_empty();
+            assert_eq!(some.contains_key("xl/media/image1.png"), copied, "{what}");
             assert!(some == every, "{what}: the files differ");
         }
     }
