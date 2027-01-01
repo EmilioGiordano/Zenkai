@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Firma en las notas de Zenkai</title>
+<meta name="claude:search" content="Interactive mockup of signed cell notes in the Zenkai spreadsheet. A settings window has a name field and a switch to sign new notes; a small sheet beside it shows a new note with the signature, existing notes that stay as they were, and two commands that remove or add names in the whole workbook. Dark and light desktop app look.">
+<style>
+:root{color-scheme:light dark;
+--page:light-dark(#dcdce0,#050505);--ink:light-dark(#1a1b1e,#f2f2f4);--soft:light-dark(#4a4c52,#a3a3a3);
+--bg:light-dark(#fff,#0a0a0a);--fg:light-dark(#0a0a0a,#fafafa);--muted:light-dark(#636363,#a3a3a3);--line:light-dark(#e0e0e0,#262626);
+--chrome:light-dark(#f8f8f8,#171717);--on:light-dark(#e5e5e5,#262626);--grid:light-dark(#e9e9e9,#1f1f1f);--acc:light-dark(#217346,#4caf7a);
+--hair:light-dark(#c9c9c9,#353535);--focus:light-dark(#535353,#a3a3a3);--halo:light-dark(#53535329,#a3a3a338);--red:light-dark(#b91c1c,#f87171);
+--lift:0 18px 40px -12px light-dark(#0a0a0a2e,#000000b8)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:auto;padding:24px 16px 40px}
+h1{font-size:32px;line-height:1.1;font-weight:600;margin:0 0 6px}
+p{margin:0;max-width:68ch;color:var(--soft)}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0}
+:is(button,input):focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.two{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:20px;margin:20px 0 28px}
+.win{position:relative;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:14px;display:flex;flex-direction:column;min-height:500px}
+.bar{background:var(--chrome);border-bottom:1px solid var(--line);padding:7px 14px;font-size:13px;color:var(--muted)}
+.set{display:grid;grid-template-columns:170px minmax(0,1fr);flex:1}
+nav{background:var(--chrome);padding:12px 8px}nav span{display:block;padding:6px 10px;border-radius:6px}nav .on{background:var(--on);font-weight:600}
+.pane{padding:22px 20px}.pane h2{font-size:22px;line-height:1.2;margin:0}.pane>p{color:var(--muted);margin-top:4px}
+h3{font-size:12px;font-weight:600;color:var(--muted);margin:20px 4px 6px}
+.group{background:var(--chrome);border-radius:10px}
+.row{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;padding:14px 16px}
+.row+.row{border-top:1px solid var(--bg)}
+.row div{flex:1 1 190px}.row b{display:block;font-weight:600}.row small{display:block;font-size:13px;line-height:1.4;color:var(--muted);margin-top:3px}
+.row input,.pick{width:190px;height:36px;padding:0 10px;font-size:14px;background:var(--bg);border:1px solid var(--hair);border-radius:6px}
+.pick{display:flex;align-items:center;justify-content:space-between}
+.sw{width:44px;height:26px;border-radius:13px;background:var(--hair);padding:3px;flex:none}
+.sw::before{content:"";display:block;width:20px;height:20px;border-radius:50%;background:var(--bg)}
+.sw[aria-checked=true]{background:var(--fg)}.sw[aria-checked=true]::before{margin-left:18px}.sw:disabled{opacity:.4;cursor:default}
+#sheet{position:relative;flex:1;display:grid;grid-template-columns:34px 1.35fr 1fr 1fr 1fr;grid-auto-rows:28px;align-content:start;overflow:hidden}
+#sheet>button,#sheet>span{border:0 solid var(--grid);border-width:0 1px 1px 0;padding:0 6px;text-align:left;line-height:27px;white-space:nowrap;overflow:hidden;position:relative;border-radius:0}
+#sheet>span{background:var(--chrome);color:var(--muted);text-align:center;font-size:13px}
+#sheet>button.n{text-align:right}#sheet>button.at{outline:2px solid var(--acc);outline-offset:-2px}
+#sheet>button.m::after{content:"";position:absolute;right:0;top:0;border:4px solid;border-color:var(--red) var(--red) transparent transparent}
+#card{position:absolute;z-index:2;width:min(260px,calc(100% - 16px));background:var(--bg);border:1px solid var(--hair);border-radius:8px;padding:9px 12px;box-shadow:var(--lift);white-space:pre-wrap}
+#card.edit{border-color:var(--focus);box-shadow:0 0 0 3px var(--halo),var(--lift)}
+.who{display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:600;color:var(--muted);min-height:22px}
+.who button{width:26px;height:26px;margin:-2px -6px -2px 0;border-radius:5px;font-size:13px}.who button:hover{background:var(--on)}
+.who .back{width:auto;margin:0 0 0 -6px;padding:0 6px;font-weight:400;text-decoration:underline;text-underline-offset:3px}
+textarea{display:block;width:100%;height:64px;resize:none;border:0;padding:0;background:none;outline:0;font-size:14px;line-height:20px}
+.hint{font-size:13px;color:var(--muted);margin-top:4px}
+.foot{border-top:1px solid var(--line);background:var(--chrome);padding:6px 14px;font-size:13px;color:var(--muted);min-height:33px}
+.ask{position:absolute;inset:0;background:#0006;display:grid;place-items:center;z-index:3;padding:16px}
+.ask div{background:var(--bg);border:1px solid var(--hair);border-radius:10px;padding:18px;max-width:340px;box-shadow:var(--lift)}
+.ask b{font-size:16px;display:block;margin-bottom:6px}.ask p{color:var(--muted);font-size:14px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:16px}
+.btn{min-height:36px;padding:6px 14px;border:1px solid var(--hair);border-radius:6px;font-size:14px}.btn.main{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.file{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}.file .btn{min-height:44px;background:var(--bg);color:var(--fg);text-align:left}
+h2.t{font-size:22px;margin:0 0 4px;font-weight:600}
+@media(max-width:900px){.two{grid-template-columns:minmax(0,1fr)}.win{min-height:0}#sheet{min-height:340px}}
+@media(max-width:560px){.set{grid-template-columns:minmax(0,1fr)}nav{display:none}.row input,.pick{width:100%}}
+</style>
+</head>
+<body>
+<main>
+<h1>Firma en las notas</h1>
+<p>Cambia el nombre o apaga la firma: solo cambia la nota que estás escribiendo. Las demás se quedan como están. Los nombres y las notas son de ejemplo.</p>
+<div class="two">
+  <section class="win" aria-label="Ventana de configuración">
+    <div class="bar">Configuración de Zenkai</div>
+    <div class="set">
+      <nav aria-hidden="true"><span class="on">General</span><span>Apariencia</span><span>Teclado</span><span>IA</span><span>Archivos</span><span>Privacidad</span><span>Acerca de</span></nav>
+      <div class="pane">
+        <h2>General</h2><p>Cómo inicia Zenkai, el idioma y el guardado.</p>
+        <h3>IDIOMA</h3>
+        <div class="group"><div class="row"><div><b>Idioma de la interfaz</b><small>Se aplica al reiniciar.</small></div><span class="pick">Español <span aria-hidden="true">⌄</span></span></div></div>
+        <h3>NOTAS</h3>
+        <div class="group">
+          <div class="row"><div><b>Tu nombre</b><small>Se guarda en este equipo. Solo sale de él dentro de las notas que firmas.</small></div><input id="name" aria-label="Tu nombre" value="Lucía Paz" maxlength="54" autocomplete="off" placeholder="Sin nombre"></div>
+          <div class="row"><div><b>Firmar mis notas nuevas</b><small id="why"></small></div><button class="sw" id="sign" role="switch" aria-checked="true" aria-label="Firmar mis notas nuevas"></button></div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section class="win" aria-label="Hoja de cálculo">
+    <div class="bar">facturas-marzo.xlsx</div>
+    <div id="sheet"></div>
+    <div class="foot" id="msg" role="status">Listo</div>
+    <div id="ask"></div>
+  </section>
+</div>
+<h2 class="t">Para todo el libro</h2>
+<p>Dos comandos de la paleta, para más adelante. Cada uno dice antes cuántas notas cambia y se deshace con Ctrl+Z.</p>
+<div class="file"><button class="btn" id="strip">Quitar los nombres de las notas…</button><button class="btn" id="fill">Firmar las notas sin nombre…</button><button class="btn" id="undo">Deshacer</button></div>
+</main>
+<script>
+{
+const $=i=>document.getElementById(i),sheet=$('sheet'),L='ABCD'
+const rows=[['Proveedor','Neto','IVA','Total'],['Aceros del Sur','184.500','38.745','223.245'],['Transportes Vega','42.300','8.883','51.183'],['Papelera Norte','61.750','12.968','74.718'],['Estudio Lamas','95.000','19.950','114.950'],['Energía Central','128.640','27.014','155.654'],['Ferretería Olmos','17.890','3.757','21.647'],['Limpieza Total','38.000','7.980','45.980']]
+let notes={A3:{who:'Marta Ríos',text:'Cambió la cuenta bancaria. Confirmar por teléfono.'},D6:{text:'Falta la orden de compra.'}},past=[],at='B4',open=null
+const esc=s=>s.replace(/[&<>"]/g,c=>'&#'+c.charCodeAt()+';')
+const say=t=>$('msg').textContent=t
+const me=()=>$('name').value.trim(),signs=()=>!!me()&&$('sign').ariaChecked==='true'
+const save=n=>{past.push(notes);notes=n}
+const many=(n,a,b)=>n===1?a:`${n} ${b}`
+
+function cells(){
+  sheet.innerHTML='<span></span>'+[...L].map(c=>`<span>${c}</span>`).join('')+rows.map((r,i)=>`<span>${i+1}</span>`+r.map((t,c)=>{const k=L[c]+(i+1);return `<button data-k="${k}" aria-label="${k}: ${t}${notes[k]?', con nota':''}" class="${c&&i?'n ':''}${notes[k]?'m ':''}${k===at?'at':''}">${t}</button>`}).join('')).join('')
+}
+function card(){
+  $('card')?.remove();if(!open)return
+  const d=document.createElement('div'),b=sheet.querySelector(`[data-k=${at}]`);d.id='card';d.className=open.edit?'edit':''
+  const name=open.fresh?(signs()&&!open.off?me():''):open.who||''
+  const line=name?`<div class="who"><span>${esc(name)}</span>${open.fresh?'<button id="off" title="No firmar esta nota" aria-label="No firmar esta nota">✕</button>':''}</div>`
+    :open.fresh&&signs()?`<div class="who"><button class="back" id="off">Firmar como ${esc(me())}</button></div>`:''
+  d.innerHTML=line+(open.edit?`<textarea id="text" aria-label="Nota de la celda ${at}" placeholder="Escribe una nota…">${esc(open.text)}</textarea><div class="hint">Esc para guardar y cerrar</div>`:esc(open.text))
+  sheet.append(d)
+  d.style.left=Math.max(8,Math.min(b.offsetLeft+b.offsetWidth+6,sheet.clientWidth-d.offsetWidth-8))+'px';d.style.top=b.offsetTop+(b.offsetLeft+b.offsetWidth+6+d.offsetWidth>sheet.clientWidth?32:0)+'px'
+  const t=$('text');if(!t)return
+  t.oninput=()=>open.text=t.value
+  t.onkeydown=e=>{
+    if(e.key==='Escape'){e.preventDefault();close();cells();sheet.querySelector('.at').focus()}
+    else if(e.key==='Backspace'&&!t.selectionStart&&!t.selectionEnd&&open.fresh&&signs()&&!open.off){e.preventDefault();sig()}
+  }
+  const o=$('off');if(o)o.onclick=sig
+}
+function sig(){open.off=!open.off;card();$('text').focus()}
+function close(){
+  if(open?.edit){const old=notes[at],text=open.text.trim(),n={...notes}
+    if(text&&text!==old?.text){n[at]={text,who:open.fresh?(signs()&&!open.off?me():undefined):open.who};save(n);say(`Nota guardada en ${at}`)}
+    else if(!text&&old){delete n[at];save(n);say(`Se eliminó la nota de ${at}`)}}
+  open=null
+}
+function edit(k,focus){at=k;const n=notes[k];open=n?{...n,edit:1}:{text:'',fresh:1,edit:1};cells();card();if(focus)$('text').focus()}
+sheet.onclick=e=>{const k=e.target.dataset.k;if(k){close();edit(k,1)}}
+sheet.onmouseover=e=>{const k=e.target.dataset.k;if(!k||open?.edit)return;if(notes[k]){at=k;open={...notes[k]};cells();card()}else if(open){open=null;card()}}
+
+function settings(){
+  const n=me();$('sign').disabled=!n
+  $('why').textContent=!n?'Escribe antes tu nombre.':signs()?`Las notas que crees llevarán «${n}». Las que ya existen no cambian.`:'Las notas que crees no llevarán nombre. Las que ya existen no cambian.'
+  if(open?.edit)card()
+}
+$('name').oninput=settings
+$('sign').onclick=()=>{$('sign').ariaChecked=String($('sign').ariaChecked!=='true');settings()}
+
+function ask(title,body,yes,run){
+  close();cells()
+  $('ask').innerHTML=`<div class="ask" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div><b>${esc(title)}</b><p>${esc(body)}</p><div class="acts"><button class="btn" id="no">Cancelar</button><button class="btn main" id="yes">${yes}</button></div></div></div>`
+  const shut=()=>$('ask').innerHTML=''
+  $('no').onclick=shut;$('yes').onclick=()=>{shut();run();cells()};$('no').focus()
+  $('ask').onkeydown=e=>{if(e.key==='Escape')shut()}
+}
+const all=f=>Object.fromEntries(Object.entries(notes).map(([k,n])=>[k,f(n)]))
+$('strip').onclick=()=>{const c=Object.values(notes).filter(n=>n.who).length
+  if(!c)return say('Ninguna nota de este libro tiene nombre')
+  ask(`¿Quitar el nombre de ${many(c,'una nota','notas')}?`,'Se quitan también los nombres de otras personas. El texto de las notas no cambia.','Quitar',()=>{save(all(n=>({text:n.text})));say(`Nombre quitado de ${many(c,'una nota','notas')}. Ctrl+Z para deshacer`)})}
+$('fill').onclick=()=>{const c=Object.values(notes).filter(n=>!n.who).length
+  if(!me())return say('Escribe antes tu nombre en Configuración')
+  if(!c)return say('Todas las notas de este libro tienen nombre')
+  ask(`¿Firmar ${many(c,'una nota','notas')} como ${me()}?`,'Solo las que no tienen nombre. Las firmadas por otras personas no cambian.','Firmar',()=>{save(all(n=>n.who?n:{...n,who:me()}));say(`${c===1?'Una nota firmada':c+' notas firmadas'}. Ctrl+Z para deshacer`)})}
+const undo=()=>{if(!past.length)return say('No hay nada que deshacer');open=null;notes=past.pop();cells();say('Listo')}
+$('undo').onclick=undo
+addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='z'&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){e.preventDefault();undo()}})
+addEventListener('resize',card)
+edit('B4');open.text='Pagar antes del viernes para no perder el descuento.';card();settings()
+}
+</script>
+</body>
+</html>

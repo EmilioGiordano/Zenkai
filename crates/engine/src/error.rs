@@ -110,6 +110,10 @@ pub enum EngineError {
     NotesNotSaved,
     #[error("there is no editable note on this cell")]
     NoteGone,
+    #[error("the form controls of this sheet leave no place for its first note")]
+    NotesBesideControls,
+    #[error("this cell already has a note")]
+    NoteExists,
     #[error("the links of the sheet cannot be moved with their cells, so its rows were not moved")]
     LinksCannotMove,
     #[error("the link over {0} cannot be split, so the rows were not moved")]

@@ -71,6 +71,8 @@ pub fn defaults() -> Vec<Binding> {
         bind("escape", CloseNoteEditor, Some("NoteEditor")),
         bind("tab", CloseNoteEditor, Some("NoteEditor")),
         bind("shift-tab", CloseNoteEditor, Some("NoteEditor")),
+        bind("shift-tab", FocusPreviousControl, Some("NoteText")),
+        bind("tab", FocusNextControl, Some("NoteSignature")),
         bind("shift-f2", EditNote, Some("NoteEditor")),
         bind("ctrl-enter", CloseNoteEditor, Some("NoteEditor > Input")),
         bind("escape", CloseNoteDialog, Some("NoteDialog")),

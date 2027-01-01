@@ -371,6 +371,13 @@ pub trait Engine: Send {
         at: CellPos,
         text: &str,
     ) -> Result<NoteEdit, EngineError>;
+    fn add_note(
+        &mut self,
+        sheet: SheetId,
+        at: CellPos,
+        author: Option<&str>,
+        text: &str,
+    ) -> Result<(), EngineError>;
     fn used_end(&self, sheet: SheetId) -> CellPos;
     fn defined_names(&self) -> Vec<DefinedName>;
     fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)>;
@@ -2003,6 +2010,13 @@ impl Workbook {
             .is_some_and(|id| self.carried.saves_notes(id))
     }
 
+    pub fn takes_new_notes(&self, sheet: SheetId) -> Result<(), EngineError> {
+        let id = self
+            .sheet_key(sheet)
+            .ok_or(EngineError::UnknownSheet(sheet))?;
+        self.carried.takes_new_notes(id)
+    }
+
     // What the opening notice lists: notes that are shown, and their drawing when nothing
     // else counts as an image, are not among what Zenkai cannot show.
     pub fn unshown_unsupported(&self, kinds: &[Unsupported]) -> Vec<Unsupported> {
@@ -2022,10 +2036,12 @@ impl Workbook {
             }
         }
         let hide_images = hide_comments
-            && self
-                .saved
-                .current()
-                .is_some_and(|file| file.contents.held.images_only_in(&drawings));
+            && self.saved.current().is_some_and(|file| {
+                for alloc in file.contents.allocated_notes.iter().flatten() {
+                    drawings.insert(alloc.drawing.to_ascii_lowercase());
+                }
+                file.contents.held.images_only_in(&drawings)
+            });
         kinds
             .iter()
             .copied()
@@ -4165,6 +4181,25 @@ impl Engine for Workbook {
             self.settle_step();
         }
         Ok(edit)
+    }
+
+    fn add_note(
+        &mut self,
+        sheet: SheetId,
+        at: CellPos,
+        author: Option<&str>,
+        text: &str,
+    ) -> Result<(), EngineError> {
+        let id = self
+            .sheet_key(sheet)
+            .ok_or(EngineError::UnknownSheet(sheet))?;
+        let taken = self.carried.add_note(id, at, author, text)?;
+        self.model
+            .edit_keeping_cells(|model| model.push_empty_step());
+        let depth = self.depth_before_last_edit();
+        self.carried.record_notes_change(id, taken, depth);
+        self.settle_step();
+        Ok(())
     }
 
     fn number_text_flag(&self, sheet: SheetId, pos: CellPos) -> bool {

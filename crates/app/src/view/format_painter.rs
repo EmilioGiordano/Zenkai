@@ -363,6 +363,8 @@ fn warning_notice(error: &EngineError) -> Option<&'static str> {
         EngineError::NotesCannotMove => Some(t!("notice.notes_cannot_move")),
         EngineError::NotesUnreadable => Some(t!("note.unreadable")),
         EngineError::NotesNotSaved => Some(t!("note.not_saved")),
+        EngineError::NotesBesideControls => Some(t!("note.beside_controls")),
+        EngineError::NoteExists => Some(t!("note.exists")),
         EngineError::NoteGone => Some(t!("note.cell_gone")),
         EngineError::LinksCannotMove => Some(t!("notice.links_cannot_move")),
         EngineError::LinkWouldSplit(_) => Some(t!("notice.link_would_split")),
@@ -636,6 +638,8 @@ mod tests {
             (EngineError::NotesCannotMove, t!("notice.notes_cannot_move")),
             (EngineError::NotesUnreadable, t!("note.unreadable")),
             (EngineError::NotesNotSaved, t!("note.not_saved")),
+            (EngineError::NotesBesideControls, t!("note.beside_controls")),
+            (EngineError::NoteExists, t!("note.exists")),
             (EngineError::NoteGone, t!("note.cell_gone")),
             (EngineError::LinksCannotMove, t!("notice.links_cannot_move")),
             (
