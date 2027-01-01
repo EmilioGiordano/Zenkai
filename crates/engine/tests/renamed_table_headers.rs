@@ -1,0 +1,257 @@
+// Spec: as in Excel, the text typed over the header of a table names its column. The table stays,
+// and what reads the column by its name follows it (#1075).
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failed unwrap in a test is a failed test"
+)]
+
+use std::io::Read;
+use std::path::Path;
+
+use rust_xlsxwriter::{Formula, Table, TableColumn, Workbook as Source};
+use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
+use zenkai_types::{CellPos, SheetId};
+
+const DATA: SheetId = SheetId(0);
+const OTHER: SheetId = SheetId(1);
+const TABLE_PART: &str = "xl/tables/table1.xml";
+
+fn at(text: &str) -> CellPos {
+    CellPos::parse_a1(text).unwrap()
+}
+
+// Data holds Ventas over A1:C4, with 2, 3 and 4 in Qty and its double in Twice, which the table
+// calculates. Data!E1, Other!A1 and the name `sold` sum Qty, and Other!A2 shows its header.
+fn opened(path: &Path) -> Workbook {
+    let mut source = Source::new();
+    let data = source.add_worksheet().set_name("Data").unwrap();
+    let twice = Formula::new("=Ventas[[#This Row],[Qty]]*2");
+    let columns = [
+        TableColumn::new().set_header("Name"),
+        TableColumn::new().set_header("Qty"),
+        TableColumn::new().set_header("Twice").set_formula(twice),
+    ];
+    let table = Table::new().set_name("Ventas").set_columns(&columns);
+    data.add_table(0, 0, 3, 2, &table).unwrap();
+    for (row, value) in [(1, 2.0), (2, 3.0), (3, 4.0)] {
+        data.write_string(row, 0, "x").unwrap();
+        data.write_number(row, 1, value).unwrap();
+    }
+    let sum = || Formula::new("=SUM(Ventas[Qty])").set_result("9");
+    data.write_formula(0, 4, sum()).unwrap();
+    let other = source.add_worksheet().set_name("Other").unwrap();
+    other.write_formula(0, 0, sum()).unwrap();
+    let header = Formula::new("=Ventas[[#Headers],[Qty]]").set_result("Qty");
+    other.write_formula(1, 0, header).unwrap();
+    let of_name = Formula::new("=SUM(sold)").set_result("9");
+    other.write_formula(2, 0, of_name).unwrap();
+    source.define_name("sold", "=Ventas[Qty]").unwrap();
+    source.save(path).unwrap();
+    open_xlsx(path).unwrap().workbook
+}
+
+fn part(path: &Path, name: &str) -> String {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut text = String::new();
+    let mut part = archive.by_name(name).unwrap();
+    part.read_to_string(&mut text).unwrap();
+    text
+}
+
+fn save(book: &Workbook, path: &Path) -> Vec<Unsupported> {
+    let snapshot = book.save_snapshot(path, SaveTarget::Document).unwrap();
+    let dropped = snapshot.dropped().to_vec();
+    save_xlsx(snapshot).unwrap();
+    dropped
+}
+
+// The names of the columns in the saved table.
+fn columns(path: &Path) -> Vec<String> {
+    let xml = part(path, TABLE_PART);
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    doc.descendants()
+        .filter(|node| node.tag_name().name() == "tableColumn")
+        .map(|node| node.attribute("name").unwrap().to_string())
+        .collect()
+}
+
+// Every formula that reads the second column names it as `column` writes it in brackets.
+fn assert_reads(book: &Workbook, header: &str, column: &str) {
+    assert_eq!(book.cell(DATA, at("B1")).text, header);
+    for (sheet, cell, formula, shown) in [
+        (DATA, "C2", format!("=Ventas[[#This Row],{column}]*2"), "4"),
+        (DATA, "C4", format!("=Ventas[[#This Row],{column}]*2"), "8"),
+        (OTHER, "A2", format!("=Ventas[[#Headers],{column}]"), header),
+    ] {
+        assert_eq!(book.input(sheet, at(cell)), formula, "{cell}");
+        assert_eq!(book.cell(sheet, at(cell)).text, shown, "{cell}");
+    }
+    for (sheet, cell) in [(DATA, "E1"), (OTHER, "A1"), (OTHER, "A3")] {
+        assert_eq!(book.cell(sheet, at(cell)).text, "9", "{cell}");
+    }
+}
+
+#[test]
+fn the_text_typed_over_a_header_names_the_column_in_the_saved_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_input(DATA, at("B1"), "Amount").unwrap();
+    assert_reads(&book, "Amount", "[Amount]");
+    assert_eq!(book.input(DATA, at("E1")), "=SUM(Ventas[Amount])");
+
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Name", "Amount", "Twice"]);
+    let table = part(&path, TABLE_PART);
+    let calculated = "<calculatedColumnFormula>Ventas[[#This Row],[Amount]]*2<";
+    assert!(table.contains(calculated), "{table}");
+    for name in [
+        "xl/worksheets/sheet1.xml",
+        "xl/worksheets/sheet2.xml",
+        "xl/workbook.xml",
+    ] {
+        let xml = part(&path, name);
+        assert!(!xml.contains("Qty"), "{name}: {xml}");
+        assert!(xml.contains("[Amount]"), "{name}: {xml}");
+    }
+    let reopened = open_xlsx(&path).unwrap().workbook;
+    assert_reads(&reopened, "Amount", "[Amount]");
+    assert_eq!(save(&reopened, &path), []);
+}
+
+#[test]
+fn undo_and_redo_take_the_name_with_them_before_and_after_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    let depth = book.undo_depth();
+    book.set_input(DATA, at("B1"), "Amount").unwrap();
+    assert_eq!(book.undo_depth(), depth + 1);
+    for _ in 0..2 {
+        book.undo().unwrap();
+        assert_reads(&book, "Qty", "[Qty]");
+        assert_eq!(save(&book, &path), []);
+        assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
+        assert!(part(&path, "xl/workbook.xml").contains("Ventas[Qty]"));
+        book.redo().unwrap();
+        assert_reads(&book, "Amount", "[Amount]");
+        assert_eq!(save(&book, &path), []);
+        assert_eq!(columns(&path), ["Name", "Amount", "Twice"]);
+    }
+}
+
+// What Excel names the column for each, measured.
+#[test]
+fn a_header_is_named_as_excel_names_it() {
+    let long = "x".repeat(300);
+    for (typed, header, column) in [
+        ("qty", "qty", "[qty]"),
+        ("name", "name2", "[name2]"),
+        ("5", "5", "[5]"),
+        ("50%", "50%", "[50%]"),
+        ("TRUE", "TRUE", "[TRUE]"),
+        ("a]b", "a]b", "[a']b]"),
+        ("it's #1 [x]", "it's #1 [x]", "[it''s '#1 '[x']]"),
+        (" a ", " a ", "[ a ]"),
+        ("a<b & \"c\"", "a<b & \"c\"", "[a<b & \"c\"]"),
+        (&long, &long[..255], &format!("[{}]", &long[..255])),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = opened(&path);
+        book.set_input(DATA, at("B1"), typed).unwrap();
+        assert_reads(&book, header, column);
+        assert_eq!(save(&book, &path), [], "{typed}");
+        assert_eq!(columns(&path), ["Name", header, "Twice"]);
+        let reopened = open_xlsx(&path).unwrap().workbook;
+        assert_reads(&reopened, header, column);
+        // The header is a text, so a formula over it does not count a number.
+        let mut reopened = reopened;
+        reopened.set_input(DATA, at("E2"), "=COUNT(B1)").unwrap();
+        assert_eq!(reopened.cell(DATA, at("E2")).text, "0", "{typed}");
+    }
+}
+
+#[test]
+fn the_name_of_a_later_column_stays_where_it_is_typed_and_that_column_gets_a_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_input(DATA, at("E3"), "=SUM(Ventas[Twice])")
+        .unwrap();
+    book.set_input(DATA, at("B1"), "Twice").unwrap();
+    assert_reads(&book, "Twice", "[Twice]");
+    assert_eq!(book.cell(DATA, at("C1")).text, "Twice2");
+    assert_eq!(book.input(DATA, at("E3")), "=SUM(Ventas[Twice2])");
+    assert_eq!(book.cell(DATA, at("E3")).text, "18");
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Name", "Twice", "Twice2"]);
+
+    book.undo().unwrap();
+    assert_reads(&book, "Qty", "[Qty]");
+    assert_eq!(book.cell(DATA, at("C1")).text, "Twice");
+    assert_eq!(book.input(DATA, at("E3")), "=SUM(Ventas[Twice])");
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
+}
+
+#[test]
+fn a_column_named_twice_in_a_row_keeps_the_last_name_and_undoes_one_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_input(DATA, at("B1"), "Amount").unwrap();
+    book.set_input(DATA, at("B1"), "Total").unwrap();
+    assert_reads(&book, "Total", "[Total]");
+    book.undo().unwrap();
+    assert_reads(&book, "Amount", "[Amount]");
+    book.undo().unwrap();
+    assert_reads(&book, "Qty", "[Qty]");
+    book.redo().unwrap();
+    book.redo().unwrap();
+    assert_reads(&book, "Total", "[Total]");
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Name", "Total", "Twice"]);
+}
+
+#[test]
+fn a_command_taken_back_leaves_the_name_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    let failed: Result<(), EngineError> = book.as_one_undo_step_or_nothing(|book| {
+        book.set_input(DATA, at("B1"), "Amount")?;
+        Err(EngineError::Rejected("no".to_string()))
+    });
+    assert!(failed.is_err());
+    assert_reads(&book, "Qty", "[Qty]");
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
+}
+
+// Not followed yet: the save tells that the table goes, as it did before.
+#[test]
+fn a_header_left_blank_or_with_a_formula_still_warns() {
+    for typed in ["", "=1+1", "a\nb"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = opened(&path);
+        book.set_input(DATA, at("B1"), typed).unwrap();
+        assert!(
+            save(&book, &path).contains(&Unsupported::Tables),
+            "{typed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cell_of_the_table_below_its_header_names_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_input(DATA, at("B2"), "5").unwrap();
+    book.set_input(DATA, at("D1"), "Beside").unwrap();
+    assert_eq!(book.cell(DATA, at("E1")).text, "12");
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
+}
