@@ -597,7 +597,7 @@ fn cells_that_move_on_one_of_the_sheets_leave_them_as_they_are() {
                 let mut book = open(&path, reader);
                 let assert_as_opened = |book: &Workbook| {
                     for (cell, formula, value) in TOTALS {
-                        let input = book.input(TOTAL, at(cell));
+                        let input = formula_at(book, TOTAL, cell);
                         assert_eq!(input, format!("={formula}"), "{context}");
                         assert_eq!(book.cell(TOTAL, at(cell)).text, value, "{context} {cell}");
                     }
@@ -635,7 +635,7 @@ fn deleting_a_sheet_between_the_ends_leaves_them_as_they_are() {
         let mut book = open(&path, reader);
         let assert_as_opened = |book: &Workbook, total: SheetId| {
             for (cell, formula, value) in TOTALS {
-                let input = book.input(total, at(cell));
+                let input = formula_at(book, total, cell);
                 assert_eq!(input, format!("={formula}"), "{reader:?}");
                 assert_eq!(book.cell(total, at(cell)).text, value, "{reader:?} {cell}");
             }
