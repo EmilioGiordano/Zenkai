@@ -42,7 +42,14 @@ struct UnreadName {
 
 // Functions that every Excel has had since 2016, that need nothing but the workbook, and that are
 // not known here.
-const LEFT_TO_EXCEL: [&str; 5] = ["AGGREGATE", "BAHTTEXT", "DBCS", "HYPERLINK", "USDOLLAR"];
+const LEFT_TO_EXCEL: [&str; 6] = [
+    "AGGREGATE",
+    "BAHTTEXT",
+    "DBCS",
+    "HYPERLINK",
+    "PHONETIC",
+    "USDOLLAR",
+];
 
 fn is_left_to_excel(function: &str) -> bool {
     let upper = function.to_uppercase();
@@ -1240,6 +1247,7 @@ mod tests {
             "=SUM(Areas)",
             "=AGGREGATE(9,6,B1:B2)",
             "=_xlfn.AGGREGATE(9,6,B1:B2)",
+            "=PHONETIC(B1)",
             "=FORECAST.ETS(3,B1:B2,C1:C2)",
         ] {
             let mut model = opened_with(&[formula, "=B1*2"]);

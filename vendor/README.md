@@ -1550,8 +1550,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `a_kept_value_goes_by_the_text_its_name_has_now` in `src/unknown_functions.rs`.
 - `Model::leaves_formulas_to_excel` tells whether some cell has a formula that Excel calculates and
   the evaluation here does not: over several sheets or areas at once, or with FORECAST.ETS and its
-  kin, AGGREGATE, BAHTTEXT, DBCS, HYPERLINK or USDOLLAR, itself or through names. Not when another
-  cell keeps the value of a function that Excel may not know (`called_functions` in
+  kin, AGGREGATE, BAHTTEXT, DBCS, HYPERLINK, PHONETIC or USDOLLAR, itself or through names. Not
+  when another cell keeps the value of a function that Excel may not know (`called_functions` in
   `src/line_edit/name_text.rs` looks for them in what does not parse). `UserModel::has_cell_edits`
   tells whether a step that is not undone may have changed a cell (`changes_cells` in
   `src/user_model/recalculation.rs`). Zenkai asks for `fullCalcOnLoad` with both. Needs the patches

@@ -165,6 +165,7 @@ fn a_formula_that_only_excel_calculates_asks_after_an_edit() {
             ("AGGREGATE(9,6,J1:J2)+Twice", "25"),
             ("_xlfn.FORECAST.ETS(3,J1:J2,J1:J2)", "4"),
             ("USDOLLAR(J1)", "3"),
+            ("PHONETIC(J1)", "3"),
         ] {
             assert!(
                 asks_after_an_edit(&[formula], reader),
