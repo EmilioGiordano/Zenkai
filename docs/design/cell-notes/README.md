@@ -31,6 +31,7 @@ No direction has a title bar, buttons, resize handles or an arrow line. Card: 28
 | Open to write | Menu or `Shift+F2`: creates or edits the note of the active cell, cursor at the end. Enter is a new line |
 | Close | Esc, Tab, or a click elsewhere, which also does its normal work. **Closing always saves; text is never thrown away.** The hint says so because Esc cancels in a cell. Closed without a change, it writes nothing and the workbook is not marked as modified |
 | Take it back | `Ctrl+Z` on the grid: create, edit and delete are one undo step each |
+| Signature | Only on a new note: the name with a ✕ that leaves it unsigned, as Backspace at the start does; then `Sign as {name}` takes it back. The height does not change. No name or switch off: no line |
 | Empty | A new note left empty is not created. A note emptied is deleted, with the status text. Excel keeps empty notes; Zenkai shows one that a file brings and leaves it in the file |
 | Delete | No question; status bar text with `Ctrl+Z`. On a range, every note in it. `Clear all` deletes notes, `Clear contents` and `Clear formats` do not, as in Excel |
 | Hover | Shows after 300 ms, hides 150 ms after leaving. Esc hides it. The pointer can rest on the card and the wheel scrolls it; a click on it goes to the cell under it. Never while editing, dragging, scrolling or with a menu open. |
@@ -46,6 +47,7 @@ No direction has a title bar, buttons, resize handles or an arrow line. Card: 28
 | Key | English | Español |
 | --- | --- | --- |
 | `menu.new_note` / `menu.edit_note` | `New note` / `Edit note` | `Nueva nota` / `Editar nota` |
+| `note.do_not_sign` / `note.sign_as` | `Do not sign this note` / `Sign as {name}` | `No firmar esta nota` / `Firmar como {name}` |
 | `menu.delete_note` / `menu.show_comment` | `Delete note` / `Show comment` | `Eliminar nota` / `Ver comentario` |
 | `palette.edit_note` | `New or edit note` | `Crear o editar nota` |
 | `palette.delete_note` | `Delete notes of the selected cells` | `Eliminar notas de las celdas seleccionadas` |
@@ -109,7 +111,9 @@ Not colour alone: note and error differ by corner; the mark is also said in the 
 
 ## Decided with the direction
 - Esc, Tab and a click elsewhere save; `Ctrl+Z` takes it back.
-- A new note has no author. The author of a note that comes from Excel is shown small and grey.
+- A new note carries the name in Settings > General > Notes when `Sign my new notes` is on, off by default. Notes that
+  exist never change. The drawing is `Signature.html`; signing or unsigning a whole workbook is #1139.
+- The author of a note that comes from Excel is shown small and grey.
 - Threaded comments of Excel 365 are shown read-only.
 - Notes that Excel keeps always visible show on hover only, and the file keeps the flag.
 - A note with styled text warns that it becomes plain, at the first change and not when it opens. Cancel keeps the original
