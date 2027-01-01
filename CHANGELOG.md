@@ -13,8 +13,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files and saving
 
-- Typing another text over the header of a table names its column, as in Excel, and the saved file keeps the table with its filter and style. Before, the save dropped the table.
-  ([#1075](https://github.com/EmilioGiordano/Zenkai/issues/1075))
 - After a restart with unsaved work, saving over the file asks only about what the recovered copy really lacks. Before, it said that charts, images and links would be lost although they were kept.
   ([#1122](https://github.com/EmilioGiordano/Zenkai/issues/1122))
 - An `.xlsx` without a styles part, as some programs write it, opens for editing instead of read-only.
@@ -208,6 +206,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#1100](https://github.com/EmilioGiordano/Zenkai/issues/1100))
 - In Spanish, the list of a filter shows and searches dates with the month names the cells show, such as `ene` instead of `Jan`.
   ([#637](https://github.com/EmilioGiordano/Zenkai/issues/637))
+
+### Excel tables
+
+- Every command that writes over the header of a table names its column as Excel does, and the saved file keeps the table: clearing it (`Column1`), paste, cut, fill, Clear All, Replace, Text to Columns, a line break, an at sign or a formula. The formulas that read the column follow the new name. Before, the save dropped the table.
+  ([#1075](https://github.com/EmilioGiordano/Zenkai/issues/1075)), ([#1173](https://github.com/EmilioGiordano/Zenkai/issues/1173))
+- A file whose table has a line break in a header keeps the table when it is saved, and the formulas that read that column are calculated again.
+  ([#1163](https://github.com/EmilioGiordano/Zenkai/issues/1163))
+- A table that a save left out because a header did not name its column goes back into the file once the header is right again.
+  ([#1164](https://github.com/EmilioGiordano/Zenkai/issues/1164))
 
 ### Formatting
 
