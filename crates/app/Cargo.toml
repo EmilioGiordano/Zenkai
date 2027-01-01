@@ -19,6 +19,7 @@ async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "=6.0.0"
 gpui-kit = "=0.7.1"
+icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 image = { version = "=0.25.10", default-features = false }
 markdown = "=1.0.0"
 memory-stats = "1"

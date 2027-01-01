@@ -7,6 +7,7 @@ use zenkai_grid::{
     CycleReference, EditCell, InsertLineBreak, ScrollToActive, SelectAll, SelectColumn, SelectRow,
 };
 
+use crate::accents::Query;
 use crate::actions::*;
 use crate::document::StepsLeft;
 
@@ -209,6 +210,7 @@ fn group(label: &'static str, entries: impl IntoIterator<Item = Entry>) -> Group
 pub fn groups(
     recent: &[std::path::PathBuf],
     toggles: Toggles,
+    query: &Query,
     mut cut: impl FnMut(&str, &dyn Action) -> Option<SharedString>,
 ) -> Vec<CommandGroup> {
     let open_recent: [Box<dyn Action>; crate::recent::MAX_RECENT] = [
@@ -221,7 +223,8 @@ pub fn groups(
     let recent_items = recent.iter().zip(open_recent).map(|(path, action)| {
         let name = t!("palette.open_recent", name = crate::recent::label(path));
         let shortened = cut(&name, action.as_ref());
-        named(name, shortened).action(action)
+        let keywords = query.keywords([name.as_str()]);
+        named(name, shortened).keywords(keywords).action(action)
     });
     let recent_group = CommandGroup::new()
         .label(t!("palette.group.recent"))
@@ -230,7 +233,7 @@ pub fn groups(
     for group in table() {
         let items = group.entries.into_iter().map(|entry| {
             let shortened = cut(entry.label, entry.action.as_ref());
-            command_item(entry, shortened, toggles)
+            command_item(entry, shortened, toggles, query)
         });
         groups.push(CommandGroup::new().label(group.label).items(items));
     }
@@ -246,20 +249,32 @@ fn named(name: impl Into<SharedString>, shortened: Option<SharedString>) -> Comm
     }
 }
 
-fn command_item(entry: Entry, shortened: Option<SharedString>, toggles: Toggles) -> CommandItem {
-    let command = named(entry.label, shortened);
-    let command = match entry.keywords {
-        Some(keywords) => command.keywords(keywords.split(',').map(str::trim)),
-        None => command,
+fn keywords_of(entry: &Entry) -> impl Iterator<Item = &'static str> {
+    let of_toggle = match entry.availability {
+        Availability::Toggle(toggle) => Some(toggle.keywords()),
+        _ => None,
     };
+    entry
+        .keywords
+        .into_iter()
+        .chain(of_toggle)
+        .flat_map(|keywords| keywords.split(',').map(str::trim))
+}
+
+fn command_item(
+    entry: Entry,
+    shortened: Option<SharedString>,
+    toggles: Toggles,
+    query: &Query,
+) -> CommandItem {
+    let command = named(entry.label, shortened)
+        .keywords(keywords_of(&entry))
+        .keywords(query.keywords(keywords_of(&entry).chain([entry.label])));
     let enabled = toggles.enabled(entry.availability);
     let command = match entry.availability {
         Availability::Toggle(toggle) => {
             let row = toggles.row(toggle);
-            command
-                .keywords(toggle.keywords().split(',').map(str::trim))
-                .checked(row.checked)
-                .disabled(!enabled)
+            command.checked(row.checked).disabled(!enabled)
         }
         Availability::FormatPainterActive
         | Availability::PasteSpecialRunning
@@ -677,7 +692,8 @@ mod tests {
     use zenkai_i18n::t;
 
     use super::{
-        Applies, Availability, FilterCommands, RotationCommands, StepsLeft, Toggle, Toggles, table,
+        Applies, Availability, Entry, FilterCommands, RotationCommands, StepsLeft, Toggle, Toggles,
+        keywords_of, table,
     };
     use crate::actions::{
         AlignCenterAcrossSelection, AlignRight, AutoSum, AutoSumAverage, AutoSumCountNumbers,
@@ -1096,6 +1112,22 @@ mod tests {
         assert!(found(Toggle::Headings, "row numbers"));
         assert!(found(Toggle::FormulaBar, "hide formula bar"));
         assert!(found(Toggle::FormulaBar, "name box"));
+    }
+
+    #[test]
+    fn a_command_is_found_by_its_own_keywords_and_by_those_of_its_toggle() {
+        let entries: Vec<Entry> = table()
+            .into_iter()
+            .flat_map(|group| group.entries)
+            .collect();
+        let found = |keyword: &str| {
+            entries
+                .iter()
+                .filter(|entry| keywords_of(entry).any(|held| held == keyword))
+                .count()
+        };
+        assert_eq!(found("show gridlines"), 1);
+        assert_eq!(found("dark mode"), 1);
     }
 
     #[test]
