@@ -2826,8 +2826,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/data_table.rs`, `src/user_model/clipboard.rs`, `src/user_model/remove_duplicates.rs`).
   Needs the first of these patches. Tests: `an_edit_that_would_break_a_data_table_changes_nothing`
   and `a_data_table_goes_whole_with_its_header` in `src/test/user_model/test_data_tables.rs`.
-- An edit that deletes an input cell of a data table, writes over it or moves it to another sheet
-  fails, as the table could not be written without it (`src/cut_paste.rs`, `src/line_plan.rs`,
+- An edit that deletes an input cell of a data table, cuts other cells over it or cuts it to another
+  sheet fails, as the table could not be written without it (`src/cut_paste.rs`, `src/line_plan.rs`,
   `src/data_table.rs`). Needs the first of these patches. Tests:
   `an_edit_that_would_break_a_data_table_changes_nothing` and
   `a_data_table_and_its_inputs_move_with_their_lines` in the same file.
