@@ -823,7 +823,8 @@ impl UserModel<'_> {
             .row_columns(row)
             .filter(|column| columns.contains(column))
             .collect();
-        for column in cleared {
+        // From the last one, as each cell removed moves those after it in the row.
+        for column in cleared.into_iter().rev() {
             data.remove(row, column);
         }
         Ok(())
