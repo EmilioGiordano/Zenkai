@@ -333,6 +333,8 @@ mod title_bar_paths;
 #[cfg(test)]
 mod undo_limit_paths;
 #[cfg(test)]
+mod whats_new_paths;
+#[cfg(test)]
 mod whole_line_edit_paths;
 #[cfg(test)]
 mod whole_line_insert_paths;
