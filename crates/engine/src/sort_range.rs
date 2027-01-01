@@ -11,8 +11,8 @@ use crate::error::EngineError;
 use crate::model::{for_each_within, position, walk_within};
 use crate::workbook::{Engine, Workbook, area, rejected};
 
-// The cells a sort may hold, formatted blanks included, those it has to write too. Each takes 104 bytes while its row moves,
-// 40 of them kept for the undo: about 104 MB at most.
+// The cells a sort may hold, formatted blanks included, also those it has to write. Each takes 104
+// bytes while its row moves, 40 of them kept for the undo: about 104 MB at most.
 pub const MAX_SORT_CELLS: u64 = 1_000_000;
 
 fn holds_more_than(sheet_data: &CellStore, range: Range, most: u64) -> bool {
