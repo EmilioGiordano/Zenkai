@@ -9,8 +9,8 @@ use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
-    Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
-    SpillValue, Style, VerticalAlignment,
+    Alignment, BorderItem, Cell, CellType, CellXfs, Color, DefaultSizes, FormulaValue,
+    HorizontalAlignment, SpillValue, Style, Styles, VerticalAlignment,
 };
 use ironcalc::base::{
     BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, SheetTaken, UserModel,
@@ -49,6 +49,7 @@ use crate::shared_copies::FilledFormat;
 use crate::sheet_elements::{Followed, NotesShown, NotesState, Relationships};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
+use crate::sort_key::SortKey;
 use crate::table_headers::tables_on;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::trace::DirectDependents;
@@ -921,9 +922,17 @@ fn same_entry<T: PartialEq>(items: &[T], a: i32, b: i32) -> bool {
         .is_some_and(|(left, right)| left == right)
 }
 
+// Whether a cell of each looks the same, their number formats apart.
+pub(crate) fn same_look(styles: &Styles, one: &CellXfs, two: &CellXfs) -> bool {
+    one.alignment == two.alignment
+        && same_entry(&styles.fonts, one.font_id, two.font_id)
+        && same_entry(&styles.fills, one.fill_id, two.fill_id)
+        && same_entry(&styles.borders, one.border_id, two.border_id)
+}
+
 // The Text format `@` and quote prefix are how a CSV Text column stores its strings, not
 // formatting that saving back to CSV would lose.
-fn style_is_beyond_text_format(styles: &ironcalc::base::types::Styles, style_id: i32) -> bool {
+fn style_is_beyond_text_format(styles: &Styles, style_id: i32) -> bool {
     if style_id == 0 {
         return false;
     }
@@ -936,11 +945,7 @@ fn style_is_beyond_text_format(styles: &ironcalc::base::types::Styles, style_id:
     else {
         return true;
     };
-    if xf.alignment != default_xf.alignment
-        || !same_entry(&styles.fonts, xf.font_id, default_xf.font_id)
-        || !same_entry(&styles.fills, xf.fill_id, default_xf.fill_id)
-        || !same_entry(&styles.borders, xf.border_id, default_xf.border_id)
-    {
+    if !same_look(styles, xf, default_xf) {
         return true;
     }
     if xf.num_fmt_id == default_xf.num_fmt_id {
@@ -1698,21 +1703,6 @@ impl Workbook {
         })
     }
 
-    pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        if range.cell_count() > MAX_FILL_CELLS {
-            return Err(EngineError::SortTooManyCells);
-        }
-        // Excel refuses too: merged areas would stay put while their contents move.
-        match self
-            .merged(sheet)
-            .into_iter()
-            .find(|merge| merge.intersects(&range))
-        {
-            Some(merge) => Err(EngineError::MergedCells(merge)),
-            None => Ok(()),
-        }
-    }
-
     // Pairs of 1-based `(source, target)` rows reordering `rows` (which lie in `range`) by
     // the `key` column with Excel's order: numbers, text (ignoring case), logicals, errors,
     // and blanks always last; ties keep their order. `None` when nothing moves.
@@ -1727,30 +1717,32 @@ impl Workbook {
         if rows.len() < 2 {
             return Ok(None);
         }
+        let workbook = &self.model.get_model().workbook;
+        let sheet_data = &workbook
+            .worksheet(sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(sheet))?
+            .sheet_data;
         let keys: Vec<SortKey> = rows
             .iter()
-            .map(|row| SortKey::of(&self.cell(sheet, CellPos::new(*row, key))))
+            .map(|row| {
+                let cell = sheet_data.get(row_i32(*row), col_i32(key));
+                SortKey::of(cell, &workbook.shared_strings)
+            })
             .collect();
         let mut order: Vec<usize> = (0..rows.len()).collect();
         order.sort_by(|a, b| SortKey::compare(&keys[*a], &keys[*b], descending));
         if order.iter().enumerate().all(|(at, from)| at == *from) {
             return Ok(None);
         }
-        let sheet_data = &self
-            .model
-            .get_model()
-            .workbook
-            .worksheet(sheet.0)
-            .map_err(|_| EngineError::UnknownSheet(sheet))?
-            .sheet_data;
         if holds_fixed_array(sheet_data, range) {
             return Err(EngineError::ArrayCellsKept);
         }
-        let moves = order
+        let moves: Vec<(i32, i32)> = order
             .into_iter()
             .zip(rows)
             .map(|(from, to)| (row_i32(rows[from]), row_i32(*to)))
             .collect();
+        self.check_restyled_cells(sheet, range, &moves)?;
         Ok(Some(moves))
     }
 
@@ -3105,7 +3097,9 @@ impl Engine for Workbook {
         key: ColIdx,
         descending: bool,
     ) -> Result<(), EngineError> {
-        self.check_sort_range(sheet, range)?;
+        let Some(range) = self.sorted_range(sheet, range, key)? else {
+            return Ok(());
+        };
         let (rows, skipped) = self.shown_and_hidden_rows(sheet, range)?;
         let (data_rows, target) = match rows.split_first() {
             Some((top, rest @ [_, ..]))
@@ -4720,58 +4714,6 @@ impl Engine for Workbook {
         descending: bool,
     ) -> Result<(), EngineError> {
         Workbook::sort_filter(self, sheet, col, descending)
-    }
-}
-
-enum SortKey {
-    Number(f64),
-    Text(String),
-    Bool(bool),
-    Error,
-    Blank,
-}
-
-impl SortKey {
-    fn of(view: &CellView) -> SortKey {
-        match view.kind {
-            ValueKind::Number => view.number.map_or(SortKey::Blank, SortKey::Number),
-            ValueKind::Text => SortKey::Text(view.text.to_lowercase()),
-            ValueKind::Bool => SortKey::Bool(view.text.eq_ignore_ascii_case("true")),
-            ValueKind::Error => SortKey::Error,
-            ValueKind::Empty => SortKey::Blank,
-        }
-    }
-
-    fn rank(&self) -> u8 {
-        match self {
-            SortKey::Number(_) => 0,
-            SortKey::Text(_) => 1,
-            SortKey::Bool(_) => 2,
-            SortKey::Error => 3,
-            SortKey::Blank => 4,
-        }
-    }
-
-    fn compare(a: &SortKey, b: &SortKey, descending: bool) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-        // Blanks stay last in both directions, as in Excel.
-        match (a, b) {
-            (SortKey::Blank, SortKey::Blank) => return Ordering::Equal,
-            (SortKey::Blank, _) => return Ordering::Greater,
-            (_, SortKey::Blank) => return Ordering::Less,
-            _ => {}
-        }
-        let ascending = match (a, b) {
-            (SortKey::Number(x), SortKey::Number(y)) => x.total_cmp(y),
-            (SortKey::Text(x), SortKey::Text(y)) => x.cmp(y),
-            (SortKey::Bool(x), SortKey::Bool(y)) => x.cmp(y),
-            _ => a.rank().cmp(&b.rank()),
-        };
-        if descending {
-            ascending.reverse()
-        } else {
-            ascending
-        }
     }
 }
 

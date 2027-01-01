@@ -840,19 +840,26 @@ impl Workbook {
         if filter.data_rows().is_empty() {
             return Ok(());
         }
-        let sorted = Range::new(
+        let data_rows = Range::new(
             CellPos::new(
                 row_index(filter.first_row + 1),
                 col_index(filter.first_column),
             ),
             CellPos::new(row_index(filter.last_row), col_index(filter.last_column)),
         );
-        let (visible, skipped) = self.shown_and_hidden_rows(sheet, sorted)?;
+        let (mut visible, skipped) = self.shown_and_hidden_rows(sheet, data_rows)?;
         if visible.is_empty() {
             return Ok(());
         }
-        self.check_sort_range(sheet, sorted)?;
-        let moved = self.sorted_moves(sheet, sorted, &visible, col, descending)?;
+        let sorted = self.sorted_range(sheet, data_rows, col)?;
+        let moved = match sorted {
+            Some(range) => {
+                visible.retain(|row| *row <= range.end.row);
+                self.sorted_moves(sheet, range, &visible, col, descending)?
+                    .map(|moves| (range, moves))
+            }
+            None => None,
+        };
         let mut remembered = filter.clone();
         remembered.sort_state = Some(SortState {
             first_row: filter.first_row + 1,
@@ -871,8 +878,8 @@ impl Workbook {
             extensions: String::new(),
         });
         self.as_one_undo_step(|book| {
-            if let Some(moves) = moved {
-                book.apply_row_moves(sheet, sorted, &moves, &skipped)?;
+            if let Some((range, moves)) = moved {
+                book.apply_row_moves(sheet, range, &moves, &skipped)?;
             }
             book.model
                 .edit_keeping_cells(|model| model.set_auto_filter(sheet.0, Some(remembered)))

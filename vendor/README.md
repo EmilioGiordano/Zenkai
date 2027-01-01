@@ -1341,6 +1341,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   take other bytes in lower case, as `Ⱥ` does, so a match has its place in the text
   (`src/functions/text/util.rs`, `textsplit.rs`, `common.rs`). Stands on its own. Tests:
   `src/test/text_functions/fn_textbefore.rs`, `src/test/text_functions/fn_textsplit.rs`.
+- TEXTBEFORE and TEXTAFTER with a negative instance look at the first letter of the text too, so
+  `TEXTAFTER("aXb","a",-1)` is `Xb` and not `#N/A` (`text_sensitive_reverse` in
+  `src/functions/text/util.rs`). Stands on its own. Tests: the same file and
+  `src/test/text_functions/fn_textbefore.rs`.
 - BASE returns `#NUM!`, as Excel does, for a minimum length past 255 instead of padding its
   result to whatever length a file asks for
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Tests:
@@ -1946,6 +1950,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/user_model/remove_duplicates.rs`, `src/user_model/history.rs`,
   `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`). Needs the
   `remove_duplicate_rows` patch. Tests: `src/test/user_model/test_reorder_rows.rs`.
+- `UserModel::cells_reordering_restyles` tells at most how many empty cells `reorder_rows` writes to
+  keep the style of the slots it moves, so a caller can hold the sheet to a limit of its own before
+  anything is written (`src/user_model/remove_duplicates.rs`). Needs the `reorder_rows` patch. Test:
+  `the_blank_cells_a_reorder_writes_are_told_before_it` in
+  `src/test/user_model/test_reorder_rows.rs`.
 - `UserModel::duplicate_rows` tells the rows `remove_duplicate_rows` would remove, so a caller
   can move or refuse what it keeps beside the cells before anything is written; the removal
   reads its rows through it (`src/user_model/remove_duplicates.rs`). Needs the
