@@ -1602,6 +1602,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   a line edit does not change (`Names` in `src/unknown_functions.rs`). Needs the patch above.
   Tests: `a_kept_value_goes_when_an_area_of_its_name_is_deleted` and
   `a_kept_value_goes_by_the_text_its_name_has_now` in `src/unknown_functions.rs`.
+- A reference over several sheets, `Sheet1:Sheet3!A1`, keeps its text when rows, columns or cells
+  move on one of the sheets, as the one with quotes already did: the parser holds its cells as those
+  of a sheet that is missing (`held_over_several_sheets` in `src/expressions/parser/mod.rs`). Needs
+  the two patches above that read a sheet first and keep the values. Tests:
+  `a_reference_over_several_sheets_stays_when_cells_of_one_of_them_move` in
+  `src/unknown_functions.rs` and `crates/engine/tests/several_sheet_references.rs`.
+- Renaming a sheet follows in the references over several sheets that start or end at it, in the
+  formulas of cells and names, with quotes around both sheets when one needs them
+  (`rename_sheet_at_ends` in `src/sheet_references.rs`, `with_sheets_renamed_among` in
+  `src/line_edit/name_text.rs`, `quote_sheets` in `src/expressions/utils/mod.rs`). Rules and data
+  validations, which cannot hold them, stay. Needs the patch above. Tests:
+  `a_renamed_sheet_is_followed_by_the_references_over_several_sheets` in
+  `src/unknown_functions.rs`,
+  `the_ends_of_a_reference_over_several_sheets_take_their_new_names` in
+  `src/line_edit/name_text.rs` and `crates/engine/tests/several_sheet_references.rs`.
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
   `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
