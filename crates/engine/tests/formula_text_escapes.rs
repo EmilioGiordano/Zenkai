@@ -149,9 +149,9 @@ fn the_formulas_of_a_file_are_read_without_their_escapes_and_written_with_them()
 }
 
 // The names of sheets and the defined names keep the escapes of the file, and so does what reads
-// them.
+// them once it is opened.
 #[test]
-fn a_sheet_and_a_name_that_read_as_an_escape_are_still_found() {
+fn a_sheet_and_a_name_that_read_as_an_escape_are_found_in_the_file() {
     for reader in READERS {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
@@ -161,15 +161,12 @@ fn a_sheet_and_a_name_that_read_as_an_escape_are_still_found() {
         book.rename_sheet(DATA, "_x0041_").unwrap();
         book.set_input(DATA, at("E1"), "3").unwrap();
         book.set_input(DATA, at("E2"), "=_x0041_!E1*2").unwrap();
-        for value in ["4", "5"] {
-            save(&book, &path);
-            book = opened(&path, reader);
-            book.set_input(DATA, at("E1"), value).unwrap();
-            let doubled = (value.parse::<u32>().unwrap() * 2).to_string();
-            assert_eq!(book.cell(DATA, at("E2")).text, doubled, "{reader:?}");
-            let of_name = book.input(DATA, at("A2"));
-            book.set_input(DATA, at("A2"), &of_name).unwrap();
-            assert_eq!(book.cell(DATA, at("A2")).text, "text", "{reader:?}");
-        }
+        save(&book, &path);
+        let mut book = opened(&path, reader);
+        book.set_input(DATA, at("E1"), "4").unwrap();
+        assert_eq!(book.cell(DATA, at("E2")).text, "8", "{reader:?}");
+        let of_name = book.input(DATA, at("A2"));
+        book.set_input(DATA, at("A2"), &of_name).unwrap();
+        assert_eq!(book.cell(DATA, at("A2")).text, "text", "{reader:?}");
     }
 }

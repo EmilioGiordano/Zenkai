@@ -641,6 +641,15 @@ mod tests {
     }
 
     #[test]
+    fn a_calculated_column_formula_is_read_without_the_escapes_of_its_texts() {
+        let xml = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" ref="A1:B3"><tableColumns count="2"><tableColumn id="1" name="A"/><tableColumn id="2" name="B"><calculatedColumnFormula>T[[#This Row],[A]]&amp;"_x005F_x0041_"</calculatedColumnFormula></tableColumn></tableColumns></table>"#;
+        assert_eq!(
+            calculated_column_formulas(xml),
+            [(1, r#"T[[#This Row],[A]]&"_x0041_""#.to_string())]
+        );
+    }
+
+    #[test]
     fn reads_calculated_column_formulas_but_not_array_or_overlong_ones() {
         assert_eq!(
             calculated_column_formulas(SAMPLE_TABLE),
