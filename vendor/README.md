@@ -2955,7 +2955,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/import/conditional_formatting.rs` and `src/export/conditional_formatting.rs`). An empty cell
   counts as 0 and a threshold that gives a text, a logical or an error leaves its rule without
   effect, as in Excel; it counted as 0 (`Model::evaluate_formula`). Needs the conditional formatting
-  runs patch and the one above. Tests: `src/test/conditional_formatting/threshold_cells.rs`,
+  runs patch, the one above and `decode_formula_escapes`. Tests:
+  `src/test/conditional_formatting/threshold_cells.rs`,
   `a_threshold_read_from_a_cell_keeps_its_type_in_the_file` in `ironcalc`'s
   `src/export/test/test_cf.rs` and `crates/engine/tests/threshold_references.rs`.
 - A cut that makes the formula of a threshold longer than Excel allows is refused, as for the other
@@ -2963,7 +2964,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `a_cut_that_lengthens_a_threshold_past_the_formula_limit_is_refused` in
   `src/test/user_model/test_cut_n_paste.rs`.
 - The import reads a text rule without its `text` attribute from its formula instead of as one that
-  looks for an empty text (`ironcalc`'s `src/import/conditional_formatting.rs`). Stands on its own.
+  looks for an empty text (`ironcalc`'s `src/import/conditional_formatting.rs`). Needs
+  `decode_formula_escapes`.
   Test: `a_text_rule_that_lacks_its_text_is_read_from_its_formula` in the same file.
 - `Model::parse_reference` splits `<sheet>!<cell>` at the last `!` instead of the first, and reads
   the sheet name as text instead of byte by byte, so sheets such as `hey!` and `Año` are found
