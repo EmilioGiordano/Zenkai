@@ -1498,6 +1498,65 @@ mod tests {
         assert_as_opened_from(&user, 1, "undone");
     }
 
+    // Only the name tells that the cell keeps its value, and no longer once it reads one sheet.
+    #[test]
+    fn a_workbook_restored_with_its_history_releases_the_values_undo_gives_back() {
+        type Edit = fn(&mut UserModel) -> Result<(), String>;
+        let several = "SUM(First:Last!$B$9)*2";
+        let edits: [(&str, &str, Edit); 5] = [
+            ("the first deleted", several, |user| user.delete_sheet(1)),
+            ("the first moved", several, |user| user.move_sheet(1, 2)),
+            ("the name changed", several, |user| {
+                user.update_defined_name("Read", None, "Read", None, "=SUM(Last!$B$9)*2")
+            }),
+            ("an area deleted", "Sheet1!$D$1,Last!$B$9", |user| {
+                user.delete_columns(0, 4, 1)
+            }),
+            (
+                "the sheet of an area deleted",
+                "Sheet1!$D$1,First!$B$9",
+                |user| user.delete_sheet(1),
+            ),
+        ];
+        for (told, name, edit) in edits {
+            let mut seed = Model::new_empty("names", "en", "UTC", "en").unwrap();
+            for sheet in ["First", "Last"] {
+                seed.add_sheet(sheet).unwrap();
+            }
+            let formula = if name == several {
+                "=Read"
+            } else {
+                "=INDEX(Read,1,1,2)"
+            };
+            let mut book = with_cached(seed, &[(1, 1, formula, FormulaValue::Number(5.0))]);
+            book.defined_names.push(DefinedName {
+                name: "Read".to_string(),
+                formula: name.to_string(),
+                sheet_id: None,
+            });
+            let mut model = Model::from_workbook(book, "en").unwrap();
+            model.evaluate_opened().unwrap();
+            let mut user = UserModel::from_model(model);
+            edit(&mut user).unwrap();
+            user.evaluate();
+            assert!(!is_cached(user.get_model(), 1, 1), "{told}");
+            let left = user.get_formatted_cell_value(0, 1, 1).unwrap();
+            assert_ne!(left, "5", "{told}");
+
+            let bytes = user.to_bytes_with_history().unwrap();
+            let mut user = UserModel::from_bytes_with_history(&bytes, "en").unwrap();
+            user.undo().unwrap();
+            assert!(is_cached(user.get_model(), 1, 1), "{told}, undone");
+            let kept = user.get_formatted_cell_value(0, 1, 1).unwrap();
+            assert_eq!(kept, "5", "{told}, undone");
+            edit(&mut user).unwrap();
+            user.evaluate();
+            assert!(!is_cached(user.get_model(), 1, 1), "{told}, again");
+            let again = user.get_formatted_cell_value(0, 1, 1).unwrap();
+            assert_eq!(again, left, "{told}, again");
+        }
+    }
+
     #[test]
     fn a_rule_over_several_sheets_leaves_out_an_end_that_is_gone() {
         let mut user = book_over_several_sheets();

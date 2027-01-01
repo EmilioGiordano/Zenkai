@@ -1581,7 +1581,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   evaluation when deleting or moving a sheet rewrites the formula, or a name it reads: no value is
   known for what is left (`cells_with_outdated_values` in `src/unknown_functions.rs`,
   `release_values_of_taken_sheet` in `src/user_model/common.rs`). One whose text stays keeps it, as
-  after an edit of a cell it reads. Depends on the patch before. Tests:
+  after an edit of a cell it reads. The dump with the history tells whether the workbook kept any,
+  as undo may bring one back that no formula there tells of. Depends on the patch before. Tests:
   `src/unknown_functions.rs`.
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and

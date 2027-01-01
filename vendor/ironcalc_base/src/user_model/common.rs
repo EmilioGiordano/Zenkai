@@ -431,7 +431,7 @@ impl<'a> UserModel<'a> {
     /// sections are each part of the workbook (shared strings, names, styles, the
     /// settings and so on, then the number of worksheets and every worksheet on its own),
     /// the undo history with the number of steps dropped before it and whether it may
-    /// give back values of circular references, and the redo history.
+    /// give back values of circular references or of the file, and the redo history.
     /// Each comes as an 8-byte little-endian length
     /// followed by its bytes.
     pub fn write_with_history(
@@ -472,11 +472,12 @@ impl<'a> UserModel<'a> {
         for worksheet in worksheets {
             put(bitcode::encode(worksheet))?;
         }
-        // The history can hold values of circles that no cell does.
+        // The history can hold values of circles and of the file that no cell does.
         let dropped = self.history.dropped() as u64;
         put(bitcode::encode(&(
             dropped,
             self.model.history_keeps_circles,
+            self.model.keeps_file_values,
         )))?;
         put(bitcode::encode(&self.history.undo_stack))?;
         put(bitcode::encode(&self.history.redo_stack))
@@ -521,7 +522,8 @@ impl<'a> UserModel<'a> {
         for _ in 0..count {
             worksheets.push(read_section(reader, limit)?);
         }
-        let (dropped, keeps_circles): (u64, bool) = read_section(reader, limit)?;
+        let (dropped, keeps_circles, keeps_file_values): (u64, bool, bool) =
+            read_section(reader, limit)?;
         // The depth of the steps is counted from it, so it has to leave room for them.
         let dropped = u32::try_from(dropped)
             .map_err(|_| "Error parsing workbook: too many steps dropped".to_string())?;
@@ -560,6 +562,8 @@ impl<'a> UserModel<'a> {
         let mut model = Model::from_workbook_restored(workbook, language_id)?;
         model.keeps_circles = keeps_circles;
         model.history_keeps_circles = keeps_circles;
+        // Undo may bring back a value of the file that no formula here keeps now.
+        model.keeps_file_values |= keeps_file_values;
         Ok(UserModel {
             model,
             history: History::restored(undo_stack, redo_stack, dropped as usize),
