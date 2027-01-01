@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use ironcalc::base::Model;
@@ -148,6 +148,12 @@ struct Plan {
     fits: bool,
 }
 
+impl Plan {
+    fn writes(&self) -> usize {
+        self.sheets.iter().map(|(_, writes)| writes.len()).sum()
+    }
+}
+
 // Every cell of the scope whose text changes; past the budget the cells are only counted.
 fn plan(
     workbook: &Workbook,
@@ -248,8 +254,8 @@ fn stops_at(index: usize, cancelled: &dyn Fn() -> bool) -> bool {
     index.is_multiple_of(scan::CHECK_EVERY) && cancelled()
 }
 
-// Writes the cells of every sheet and evaluates once, at the end. Returns how many cells the
-// engine refused, or `None` once cancelled.
+// Writes the cells of every sheet, without evaluating, and names the columns of the headers of
+// tables among them. Returns how many cells the engine refused, or `None` once cancelled.
 fn write_sheets(
     workbook: &mut Workbook,
     sheets: Vec<(SheetId, Writes)>,
@@ -261,16 +267,22 @@ fn write_sheets(
             if cancelled() {
                 break;
             }
-            refused += write(workbook, sheet, writes, cancelled)?;
+            let rows = workbook.header_rows(sheet);
+            let headers: Vec<Range> = writes
+                .iter()
+                .filter(|(pos, _)| rows.iter().any(|row| row.contains(*pos)))
+                .map(|(pos, _)| Range::single(*pos))
+                .collect();
+            refused += workbook.naming_headers(sheet, &headers, |workbook| {
+                let refused = write(workbook, sheet, writes, cancelled)?;
+                for header in &headers {
+                    workbook.formula_typed_over_header(sheet, header.start)?;
+                }
+                Ok(refused)
+            })?;
         }
         Ok::<(), EngineError>(())
     })?;
-    if cancelled() {
-        return Ok(None);
-    }
-    tracing::info_span!("replace_recalculate").in_scope(|| {
-        workbook.model.edit_keeping_cells(|model| model.evaluate());
-    });
     Ok((!cancelled()).then_some(refused))
 }
 
@@ -281,8 +293,47 @@ enum Unwritten {
     NotTakenBack(EngineError),
 }
 
-// Writes the cells as one undo step. One that fails or is cancelled is taken back without
-// recording anything, so what could be undone and redone before it still can.
+// Runs `edit` as one undo step that evaluates once, at the end. One that fails or is cancelled,
+// for which `edit` gives `None`, is taken back without recording anything, so what could be undone
+// and redone before it still can.
+fn in_one_step<T>(
+    workbook: &mut Workbook,
+    cancelled: &dyn Fn() -> bool,
+    edit: impl FnOnce(&mut Workbook) -> Result<Option<T>, EngineError>,
+) -> Result<T, Unwritten> {
+    let mut stopped = None;
+    let written = workbook.as_one_undo_step_or_nothing(|workbook| {
+        workbook
+            .model
+            .edit_keeping_cells(|model| model.pause_evaluation());
+        let done = edit(workbook).map(|done| {
+            done.filter(|_| {
+                tracing::info_span!("replace_recalculate").in_scope(|| {
+                    workbook.model.edit_keeping_cells(|model| model.evaluate());
+                });
+                !cancelled()
+            })
+        });
+        match done {
+            Ok(Some(done)) => Ok(done),
+            Ok(None) => {
+                stopped = Some(Unwritten::Cancelled);
+                Err(EngineError::Cancelled)
+            }
+            Err(error) => {
+                stopped = Some(Unwritten::Refused(error));
+                Err(EngineError::Cancelled)
+            }
+        }
+    });
+    // Once stopped, any other error is of the step that was taken back.
+    written.map_err(|error| match (stopped, error) {
+        (Some(stopped), EngineError::Cancelled) => stopped,
+        (Some(_), error) => Unwritten::NotTakenBack(error),
+        (None, error) => Unwritten::Refused(error),
+    })
+}
+
 fn write_all(
     workbook: &mut Workbook,
     sheets: Vec<(SheetId, Writes)>,
@@ -291,25 +342,9 @@ fn write_all(
     if sheets.iter().all(|(_, writes)| writes.is_empty()) {
         return Ok(0);
     }
-    workbook
-        .model
-        .edit_keeping_cells(|model| model.begin_edit_group())
-        .map_err(|error| Unwritten::Refused(rejected(error)))?;
-    let written = write_sheets(workbook, sheets, cancelled);
-    let ended = match &written {
-        Ok(Some(_)) => workbook
-            .model
-            .edit_keeping_cells(|model| model.end_edit_group()),
-        _ => workbook.model.abandon_edit_group(),
-    };
-    workbook
-        .settled(ended.map_err(rejected))
-        .map_err(Unwritten::NotTakenBack)?;
-    match written {
-        Ok(Some(refused)) => Ok(refused),
-        Ok(None) => Err(Unwritten::Cancelled),
-        Err(error) => Err(Unwritten::Refused(error)),
-    }
+    in_one_step(workbook, cancelled, |workbook| {
+        write_sheets(workbook, sheets, cancelled)
+    })
 }
 
 // Replace All as one undo step. A cancelled one leaves the workbook and its undo history as
@@ -322,20 +357,151 @@ pub fn replace_all(
     dates: YearlessDates,
     cancel: &AtomicBool,
 ) -> (Replaced, Result<(), EngineError>) {
-    let plan = tracing::info_span!("replace_scan").in_scope(|| {
-        plan(
-            workbook,
-            matcher,
-            with,
-            scope,
-            dates,
-            REPLACE_BUDGET_BYTES,
-            cancel,
-        )
+    let plan_in = |workbook: &Workbook, scope: &Scope| {
+        tracing::info_span!("replace_scan").in_scope(|| {
+            plan(
+                workbook,
+                matcher,
+                with,
+                scope,
+                dates,
+                REPLACE_BUDGET_BYTES,
+                cancel,
+            )
+        })
+    };
+    let plan_headers = |workbook: &Workbook| {
+        header_scopes(workbook, scope)
+            .iter()
+            .map(|headers| plan_in(workbook, headers))
+            .collect::<Result<Vec<Plan>, Cancelled>>()
+            .map(joined)
+    };
+    let cancelled = || cancel.load(Ordering::Relaxed);
+    let headers = match plan_headers(workbook) {
+        Ok(headers) => headers,
+        Err(Cancelled) => return (Replaced::Cancelled, Ok(())),
+    };
+    let whole = match plan_in(workbook, scope) {
+        Ok(whole) => whole,
+        Err(Cancelled) => return (Replaced::Cancelled, Ok(())),
+    };
+    if headers.writes() == 0 || !whole.fits {
+        return write_plan(workbook, whole, &cancelled);
+    }
+    // As in Excel, the formulas follow the new names of the columns, and only what they still
+    // hold of the text looked for is replaced.
+    let mut too_large = None;
+    let written = in_one_step(workbook, &cancelled, |workbook| {
+        let (count, skipped) = (headers.count, headers.skipped);
+        let Some(refused) = write_sheets(workbook, headers.sheets, &cancelled)? else {
+            return Ok(None);
+        };
+        let (Ok(mut rest), Ok(again)) = (plan_in(workbook, scope), plan_headers(workbook)) else {
+            return Ok(None);
+        };
+        rest.count -= again.count;
+        rest.skipped -= again.skipped;
+        if !rest.fits {
+            too_large = Some(count + rest.count);
+            return Ok(None);
+        }
+        if again.count > 0 {
+            for (sheet, writes) in &mut rest.sheets {
+                let rows = workbook.header_rows(*sheet);
+                writes.retain(|(pos, _)| !rows.iter().any(|row| row.contains(*pos)));
+            }
+            leave_renamed(&mut rest, &whole, matcher, with);
+        }
+        let count = count + rest.count;
+        let skipped = skipped + refused + rest.skipped;
+        let refused = write_sheets(workbook, rest.sheets, &cancelled)?;
+        Ok(refused.map(|refused| (count, skipped + refused)))
     });
-    match plan {
-        Ok(plan) => write_plan(workbook, plan, &|| cancel.load(Ordering::Relaxed)),
-        Err(Cancelled) => (Replaced::Cancelled, Ok(())),
+    match (written, too_large) {
+        (Err(Unwritten::Cancelled), Some(count)) => (Replaced::TooLarge { count }, Ok(())),
+        (written, _) => outcome(written),
+    }
+}
+
+// When the new name of a column holds the text looked for, a formula that followed it would be
+// replaced twice. `whole` was planned before the names changed, so such a formula is one that is
+// planned otherwise now. It stays as it followed the name, and is told as skipped unless that is
+// all there was to replace in it.
+fn leave_renamed(rest: &mut Plan, whole: &Plan, matcher: &Matcher, with: &str) {
+    for ((_, writes), (_, before)) in rest.sheets.iter_mut().zip(&whole.sheets) {
+        let before: HashMap<CellPos, &str> = before
+            .iter()
+            .map(|(pos, write)| (*pos, write.input.as_str()))
+            .collect();
+        writes.retain(|(pos, write)| {
+            let planned = before.get(pos).copied();
+            if planned == Some(write.input.as_str()) {
+                return true;
+            }
+            let is_done = planned.is_some_and(|planned| {
+                matches!(matcher.rewrite(planned, with), Rewrite::Text(twice) if twice == write.input)
+            });
+            if is_done {
+                rest.count -= 1;
+            } else {
+                rest.skipped += 1;
+            }
+            false
+        });
+    }
+}
+
+// The headers of the tables in the scope, by sheet.
+fn header_scopes(workbook: &Workbook, scope: &Scope) -> Vec<Scope> {
+    let in_scope = |row: Range| match scope {
+        Scope::Sheets(_) => vec![row],
+        Scope::Selection(_, areas) => areas
+            .iter()
+            .filter_map(|area| row.intersection(area))
+            .collect(),
+    };
+    scope
+        .sheets()
+        .iter()
+        .map(|&sheet| {
+            let rows = workbook.header_rows(sheet);
+            (sheet, rows.into_iter().flat_map(in_scope).collect())
+        })
+        .filter(|(_, rows): &(SheetId, Vec<Range>)| !rows.is_empty())
+        .map(|(sheet, rows)| Scope::Selection(sheet, rows))
+        .collect()
+}
+
+fn joined(plans: Vec<Plan>) -> Plan {
+    let nothing = Plan {
+        sheets: Vec::new(),
+        count: 0,
+        skipped: 0,
+        fits: true,
+    };
+    plans.into_iter().fold(nothing, |mut all, plan| {
+        all.sheets.extend(plan.sheets);
+        all.count += plan.count;
+        all.skipped += plan.skipped;
+        all.fits &= plan.fits;
+        all
+    })
+}
+
+// What Replace All tells of a write, from the cells it counted and those it skipped.
+fn outcome(written: Result<(usize, usize), Unwritten>) -> (Replaced, Result<(), EngineError>) {
+    match written {
+        Ok((count, skipped)) => (
+            Replaced::All {
+                cells: count - skipped,
+                skipped,
+            },
+            Ok(()),
+        ),
+        Err(Unwritten::Cancelled) => (Replaced::Cancelled, Ok(())),
+        Err(Unwritten::Refused(error)) => (Replaced::Failed(Leftover::Nothing), Err(error)),
+        Err(Unwritten::NotTakenBack(error)) => (Replaced::Failed(Leftover::Unknown), Err(error)),
     }
 }
 
@@ -356,21 +522,8 @@ fn write_plan(
     if !fits {
         return (Replaced::TooLarge { count }, Ok(()));
     }
-    match write_all(workbook, sheets, cancelled) {
-        Ok(refused) => {
-            let skipped = skipped + refused;
-            (
-                Replaced::All {
-                    cells: count - skipped,
-                    skipped,
-                },
-                Ok(()),
-            )
-        }
-        Err(Unwritten::Cancelled) => (Replaced::Cancelled, Ok(())),
-        Err(Unwritten::Refused(error)) => (Replaced::Failed(Leftover::Nothing), Err(error)),
-        Err(Unwritten::NotTakenBack(error)) => (Replaced::Failed(Leftover::Unknown), Err(error)),
-    }
+    let refused = write_all(workbook, sheets, cancelled);
+    outcome(refused.map(|refused| (count, skipped + refused)))
 }
 
 fn plan_one(
