@@ -189,7 +189,10 @@ pub(super) fn measure_card(
                     widest = widest.max(f32::from(measured.width));
                     total_h += f32::from(measured.height);
                 }
-                (widest.min(max_text_w - right_margin), total_h.max(LINE_HEIGHT))
+                (
+                    widest.min(max_text_w - right_margin),
+                    total_h.max(LINE_HEIGHT),
+                )
             }
             Err(error) => {
                 tracing::debug!(%error, "could not measure note card text");
