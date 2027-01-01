@@ -804,6 +804,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   it when a blank, larger than anything else, was there (`binary_search_or_smaller` in
   `src/functions/binary_search.rs`, #1093). Stands on its own. Tests:
   `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- The binary searches of XLOOKUP and XMATCH for the next larger item in values that ascend halve the
+  values as the one for the next smaller does, so both find the same of several equal values, as
+  Excel does (`binary_search_ascending` in `src/functions/binary_search.rs`, #1093). Upstream walked
+  back from the first one it met and stopped at the second cell. Needs the patch above. Tests:
+  `src/test/lookup_and_reference/test_binary_lookups.rs`.
 - XLOOKUP refuses wildcards in a binary search always, as XMATCH does; upstream refused them only
   when it found something (`Model::xlookup_position` in `src/functions/xlookup.rs`, #1093). Stands
   on its own. Tests: `src/test/lookup_and_reference/test_binary_lookups.rs`.
