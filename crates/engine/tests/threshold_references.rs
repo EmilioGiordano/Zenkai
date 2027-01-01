@@ -361,7 +361,14 @@ fn assert_every_threshold(sheet: &str, kind: &str, formula: &str, what: &str) {
 #[test]
 fn every_rule_saves_the_types_and_the_formulas_it_had() {
     // The last three are no formulas: nothing is painted from them, and nothing is lost.
-    for formula in ["$C$1", "MAX($C$1,2)", "$C$1+", "1,5", "NaN"] {
+    for formula in [
+        "$C$1",
+        "MAX($C$1,2)",
+        "LEN(&quot;_x005F_x0041_&quot;)",
+        "$C$1+",
+        "1,5",
+        "NaN",
+    ] {
         for kind in TYPES {
             for reader in READERS {
                 for target in [SaveTarget::Document, SaveTarget::Copy] {
