@@ -120,6 +120,7 @@ impl LookupTable {
         vector: &mut Option<SearchedVector>,
         cell: CellReferenceIndex,
     ) -> Option<usize> {
+        let lookup_value = blank_as_zero(lookup_value);
         if let (false, LookupTable::Range { left, .. }) = (is_sorted, self) {
             let searched = match lines {
                 Lines::Rows => Vector::down(*left, self.rows()),
@@ -149,6 +150,15 @@ enum Lines {
     Columns,
 }
 
+// Unlike XLOOKUP and XMATCH, which find a blank cell, the older lookups look for 0.
+fn blank_as_zero(lookup_value: &CalcResult) -> &CalcResult {
+    static ZERO: CalcResult = CalcResult::Number(0.0);
+    match lookup_value {
+        CalcResult::EmptyCell | CalcResult::EmptyArg => &ZERO,
+        value => value,
+    }
+}
+
 /// Finds the 0-based index of `lookup_value` within `search_vector`.
 /// When `is_sorted` is true a binary search is used (assuming ascending order)
 /// returning the largest value smaller than or equal to the target; otherwise a
@@ -164,8 +174,6 @@ fn lookup_index(
     } else {
         let result_matches = match lookup_value {
             CalcResult::String(s) => wildcard_matcher(s),
-            // Unlike XLOOKUP, VLOOKUP and HLOOKUP do not find a blank cell for a blank value.
-            CalcResult::EmptyCell => return None,
             _ => exact_matcher(lookup_value),
         };
         search_vector.values().iter().position(result_matches)
@@ -577,13 +585,7 @@ impl<'a> Model<'a> {
             return Err(target.clone());
         }
         let match_type = self.cast_to_number(match_type.clone(), cell)? as i32;
-        if match_type == 0 && matches!(target, CalcResult::EmptyCell) {
-            return Err(CalcResult::new_error(
-                Error::NA,
-                cell,
-                "Cannot match empty cell".to_string(),
-            ));
-        }
+        let target = blank_as_zero(target);
         if let (0, CalcResult::Range { left, right }) = (match_type, match_range) {
             let indexed = Vector::from_range(*left, *right).and_then(|vector| {
                 self.indexed_position(vector, Wildcards::Apply, target, SearchFrom::First)

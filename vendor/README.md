@@ -771,6 +771,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
   match patch above. Tests in
   `src/test/lookup_and_reference/test_sorted_lookups.rs`.
+- VLOOKUP, HLOOKUP and MATCH with an exact match look for 0 when the value searched is blank or
+  omitted, as Excel does (`blank_as_zero` in `src/functions/lookup_and_reference/mod.rs`, #632).
+  Upstream gave `#N/A`. Tests in `src/test/test_lookup_indexes.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
   step, so a sparse selection clears only the cells it holds instead of every cell of its
   box; an array formula may span areas as long as it lies inside the given bounds
