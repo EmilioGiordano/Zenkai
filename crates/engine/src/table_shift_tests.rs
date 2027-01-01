@@ -703,7 +703,7 @@ fn fallback_header_mismatch_checks_shifted_position_and_not_stale_position() {
     // Editing a header before a move triggers fallback during the move.
     let mut book = open_xlsx(&path).unwrap().workbook;
     let sheet = SheetId(0);
-    book.set_input(sheet, pos("B2"), "Renamed").unwrap();
+    book.set_input(sheet, pos("B2"), "=\"Renamed\"").unwrap();
     book.insert_rows(sheet, RowIdx::new(0).unwrap(), 1).unwrap();
     let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
     assert!(snap.dropped().contains(&Unsupported::Tables));
@@ -718,7 +718,8 @@ fn fallback_header_mismatch_checks_shifted_position_and_not_stale_position() {
     assert!(snap.dropped().is_empty(), "{:?}", snap.dropped());
     save_xlsx(snap).unwrap();
 
-    book.set_input(sheet, pos("B4"), "BrokenHeader").unwrap();
+    book.set_input(sheet, pos("B4"), "=\"BrokenHeader\"")
+        .unwrap();
     let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
     assert!(snap.dropped().contains(&Unsupported::Tables));
     save_xlsx(snap).unwrap();
@@ -1315,7 +1316,7 @@ fn a_table_dropped_after_a_row_edit_leaves_the_range_it_grew_to() {
     build_sample_book(&path, false);
     let mut book = open_xlsx(&path).unwrap().workbook;
     let sheet = SheetId(0);
-    book.set_input(sheet, pos("B2"), "Renamed").unwrap();
+    book.set_input(sheet, pos("B2"), "=\"Renamed\"").unwrap();
     book.set_input(sheet, pos("F1"), "=SUM(Sales[Price])")
         .unwrap();
 

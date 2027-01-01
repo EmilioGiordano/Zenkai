@@ -1,6 +1,7 @@
 // Excel repairs a file whose table header cells differ from the column names the table
-// part holds. A patch save copies table parts unchanged, so a sheet whose header cells no
-// longer match is written without its relationships, which drops its tables.
+// part holds. Typing over one names its column (`table_header_names`); where nothing did, as
+// for a formula or a blank, the sheet is written without its relationships, which drops its
+// tables.
 
 use ironcalc::base::types::{Cell, Table, Workbook, Worksheet};
 use zenkai_types::Range;
