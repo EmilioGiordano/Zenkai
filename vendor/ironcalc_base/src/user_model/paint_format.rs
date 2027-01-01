@@ -630,7 +630,8 @@ impl UserModel<'_> {
 
     /// Gives the cells of `target` a format each, in one undo step: that of `styles` at the
     /// position `format_at` says for its row and column counted from the corner of `target`, or
-    /// the one it has if it says none. With `keep_quotes` a cell that holds a quoted text keeps its quote. `None` when nothing changed.
+    /// the one it has if it says none. With `keep_quotes` a cell that holds a quoted text keeps its
+    /// quote. `None` when nothing changed.
     pub fn paint_styles(
         &mut self,
         target: &Area,
