@@ -30,7 +30,7 @@ struct Owned {
     elements: BTreeSet<Unsupported>,
     // Reached through its relationships part.
     linked: BTreeSet<Unsupported>,
-    // What is around its rows in the file reads several sheets at once.
+    // What is around its rows in the file may read several sheets at once.
     several_sheets: bool,
 }
 
@@ -71,7 +71,8 @@ impl Owned {
                     .collect(),
                 Relationships::Dropped => BTreeSet::new(),
             },
-            several_sheets: false,
+            // An element kept as the file had it goes on reading them.
+            several_sheets: self.several_sheets,
         }
     }
 
@@ -216,11 +217,16 @@ impl Held {
         }
     }
 
-    // With each sheet where `origins` puts the one it was. A new one holds nothing yet.
+    // With each sheet where `origins` puts the one it was. A new one holds nothing yet, but can
+    // be a copy of any.
     pub(crate) fn arranged(&self, origins: &[Option<usize>]) -> Held {
+        let new = Owned {
+            several_sheets: self.sheets.iter().any(|owned| owned.several_sheets),
+            ..Owned::default()
+        };
         Held {
             book: self.book.clone(),
-            sheets: arranged(&self.sheets, origins, Owned::default()),
+            sheets: arranged(&self.sheets, origins, new),
             owners: self.owners,
             image_parts: self.image_parts.clone(),
         }
@@ -272,6 +278,19 @@ impl Held {
         if let Some(owned) = self.sheets.get_mut(index) {
             owned.several_sheets = true;
         }
+    }
+
+    // For a file written whole with the sheets that `before` held where `origins` tells.
+    pub(crate) fn still_reading_several_sheets(
+        mut self,
+        before: &Held,
+        origins: &[Option<usize>],
+    ) -> Held {
+        let before = before.arranged(origins);
+        for (owned, was) in self.sheets.iter_mut().zip(&before.sheets) {
+            owned.several_sheets |= was.several_sheets;
+        }
+        self
     }
 
     pub(crate) fn reads_several_sheets(&self, index: usize) -> bool {
@@ -518,6 +537,27 @@ mod tests {
             held.rewrite(2, BTreeSet::new(), Relationships::Dropped)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_sheet_written_again_may_still_read_several_sheets() {
+        let marked = |held: &Held| [0, 1, 2].map(|index| held.reads_several_sheets(index));
+        let mut held = Held::written_whole(vec![BTreeSet::new(); 2]);
+        held.several_sheets_found(1);
+        for index in [0, 1] {
+            held.rewrite(index, BTreeSet::new(), Relationships::Dropped)
+                .unwrap();
+        }
+        assert_eq!(marked(&held), [false, true, false]);
+        // The last one is new.
+        let origins = [Some(1), Some(0), None];
+        assert_eq!(marked(&held.arranged(&origins)), [true, false, true]);
+        let whole = Held::written_whole(vec![BTreeSet::new(); 3]);
+        assert_eq!(marked(&whole), [false; 3]);
+        let whole = whole.still_reading_several_sheets(&held, &origins);
+        assert_eq!(marked(&whole), [true, false, true]);
+        let unmarked = Held::written_whole(vec![BTreeSet::new(); 2]);
+        assert_eq!(marked(&unmarked.arranged(&origins)), [false; 3]);
     }
 
     #[test]

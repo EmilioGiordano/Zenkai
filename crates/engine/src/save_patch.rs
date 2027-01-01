@@ -1828,7 +1828,11 @@ mod tests {
         let held = held.arranged(&[Some(1), None, Some(0)]);
         assert_eq!(
             parts_over_several(&worksheets, &held, copied()),
-            [(worksheets[0].as_str(), RowFormulas::OfTheModel), chart]
+            [
+                (worksheets[0].as_str(), RowFormulas::OfTheModel),
+                (worksheets[1].as_str(), RowFormulas::OfTheModel),
+                chart
+            ]
         );
     }
 

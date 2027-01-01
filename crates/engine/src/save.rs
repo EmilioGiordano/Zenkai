@@ -627,7 +627,15 @@ fn choose(
         None => {
             let sheets = full_sheets(data, carried)?;
             let links = full_links(&sheets, data.book, carried, target, links_of)?;
-            let contents = full_contents(data, carried, book, prints, links.len())?;
+            let mut contents = full_contents(data, carried, book, prints, links.len())?;
+            if let Some(file) = &source {
+                let origins = file
+                    .contents
+                    .places_of(&contents.sheet_ids, data.book, carried);
+                contents.held = contents
+                    .held
+                    .still_reading_several_sheets(&file.contents.held, &origins);
+            }
             let fate = whole_fate(&sheets);
             (Chosen::Full(sheets, links), contents, fate)
         }

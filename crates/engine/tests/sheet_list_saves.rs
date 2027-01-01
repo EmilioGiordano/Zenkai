@@ -719,6 +719,31 @@ fn a_part_that_reads_sheets_whose_ends_pass_leaves_the_move_to_a_whole_save() {
     }
 }
 
+// The quote left open keeps the validation from being read, so every save leaves it as it was.
+#[test]
+fn a_sheet_written_whole_is_still_looked_at_when_sheets_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    edit_part(
+        &path,
+        "xl/worksheets/sheet2.xml",
+        "<formula1>Data!$A$2:$A$4",
+        "<formula1>Data:Plots!$A$2:$A$4&amp;\"",
+    );
+    let mut book = open(&path);
+    for _ in 0..2 {
+        book.move_sheet(SheetId(0), 1).unwrap();
+        let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+        let refused = save_xlsx(snapshot);
+        assert!(
+            matches!(refused, Err(EngineError::SheetListNotCopied { .. })),
+            "{refused:?}"
+        );
+        // This one writes everything.
+        save(&book, &path);
+    }
+}
+
 // Excel refuses these when typed, and a file can hold them.
 #[test]
 fn a_validation_and_a_rule_over_several_sheets_leave_out_an_end_that_is_gone() {

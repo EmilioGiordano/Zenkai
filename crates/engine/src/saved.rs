@@ -239,6 +239,19 @@ impl Contents {
         (found == places.len()).then_some(origins)
     }
 
+    // Where each of `ids`, the sheets of `book`, is in the file, None for one it does not hold.
+    pub(crate) fn places_of(
+        &self,
+        ids: &[u32],
+        book: &Workbook,
+        carried: &Carried,
+    ) -> Vec<Option<usize>> {
+        let reused = self.reused_ids(book, carried);
+        let places: HashMap<u32, usize> = self.sheet_ids.iter().copied().zip(0..).collect();
+        let place = |id: &u32| places.get(id).filter(|_| !reused.contains(id)).copied();
+        ids.iter().map(place).collect()
+    }
+
     pub(crate) fn copied_around(&self, id: u32) -> CopiedAround {
         let Some(place) = self.sheet_ids.iter().position(|own| *own == id) else {
             return CopiedAround::default();
