@@ -381,6 +381,31 @@ fn ctrl_z_inside_editor_does_not_touch_workbook(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_text_never_reaches_the_hint_whatever_its_length(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, plain_notes_book());
+    app.select("B2");
+    app.press("shift-f2");
+    for words in 0..60 {
+        let text = "revisar ".repeat(words);
+        app.update_in_window(|workspace, window, cx| {
+            let input = workspace.note_editor.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        });
+        let hint = app.drawn_bounds("note-editor-hint").unwrap();
+        let written = app.update(|workspace, cx| {
+            let input = workspace.note_editor.as_ref().unwrap().input.read(cx);
+            input.text_bounds().unwrap()
+        });
+        assert!(
+            written.bottom() <= hint.top(),
+            "{words} words end at {:?}, the hint starts at {:?}",
+            written.bottom(),
+            hint.top()
+        );
+    }
+}
+
+#[gpui_kit::test]
 fn clicking_another_cell_saves_the_note_and_selects_it(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, plain_notes_book());
     app.select("B2");
