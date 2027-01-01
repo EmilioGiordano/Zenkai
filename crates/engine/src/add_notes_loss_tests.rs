@@ -63,7 +63,8 @@ fn noted(path: &Path, beside: Beside) {
             sheet.insert_image(6, 2, &picture).unwrap();
         }
     }
-    source.add_worksheet().write_number(0, 0, 3.0).unwrap();
+    let plain = source.add_worksheet();
+    plain.write_string(0, 0, "label").unwrap();
     source.save(path).unwrap();
 }
 
@@ -336,25 +337,19 @@ fn a_picture_or_chart_lost_beside_notes_of_zenkai_is_told() {
 }
 
 #[test]
-fn notes_written_from_a_file_with_an_unknown_layout_are_no_loss() {
+fn notes_lost_from_a_file_with_an_unknown_layout_are_told() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
-    let mut source = Source::new();
-    let sheet = source.add_worksheet();
-    sheet.write_string(0, 0, "label").unwrap();
-    let note = Note::new("one").add_author_prefix(false);
-    sheet.insert_note(2, 0, &note).unwrap();
-    for _ in 0..2 {
-        source.add_worksheet().write_number(0, 0, 2.0).unwrap();
-    }
-    source.save(&path).unwrap();
+    noted(&path, Beside::Picture);
     edit_part(&path, "xl/sharedStrings.xml", |xml| {
         xml.replace("<t>label</t>", "<t><![CDATA[label]]></t>")
     });
-    let book = open(&path);
-    assert_eq!(texts(&book, SHEET), [("A3".to_string(), "one".to_string())]);
+    let mut book = open(&path);
+    book.insert_rows(SHEET, RowIdx::new(1).unwrap(), 1).unwrap();
+    assert!(texts(&book, SHEET).is_empty());
+    assert_eq!(texts(&book, SECOND).len(), 1);
     let dropped = save(&book, &path);
-    assert!(!dropped.contains(&Unsupported::Comments), "{dropped:?}");
+    assert!(dropped.contains(&Unsupported::Comments), "{dropped:?}");
     assert_file_holds_the_notes_of(&book, &path, "unknown layout");
 }
 

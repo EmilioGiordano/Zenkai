@@ -448,7 +448,7 @@ fn package_plan(
             .elements
             .with_legacy_drawing(&drawing_rel_id);
         note_parts.push((relationships_part(&job.part), rels_xml.into_bytes()));
-        let shape_block = blocks.take_free();
+        let shape_block = notes.shape_block(&mut blocks);
         note_parts.extend(notes.parts_as(&comments_part, &drawing_part, shape_block)?);
         added_types.push((comments_part.clone(), drawing_part.clone()));
         allocated[index] = Some(AllocatedNotes {
@@ -699,21 +699,15 @@ fn choose(
                 }
             }
         }
-        let writes_notes = |storage: NotesStorage| {
-            sheets
-                .iter()
-                .filter_map(|job| job.settings.as_ref()?.elements.notes())
-                .any(|notes| !notes.is_empty() && notes.storage() == storage)
-        };
-        let writes_read_notes = writes_notes(NotesStorage::InFile);
-        if source.is_none() && !notes_lost && writes_read_notes {
-            left_out.remove(&Unsupported::Comments);
-        }
         if loses_error_values(sheets, source.as_deref()) {
             lost.insert(Unsupported::ErrorValues);
         }
         let mut fate = Fate::full(left_out, lost, &written);
-        if writes_read_notes || writes_notes(NotesStorage::New) {
+        let wrote_notes = sheets
+            .iter()
+            .filter_map(|job| job.settings.as_ref()?.elements.notes())
+            .any(|notes| !notes.is_empty());
+        if wrote_notes {
             fate.also_hold_notes();
         }
         if carried.links().kept() {
