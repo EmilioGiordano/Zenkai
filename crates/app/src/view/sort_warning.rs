@@ -35,52 +35,41 @@ fn chosen(answer: Option<usize>, selected: Range, expanded: Range) -> Option<Ran
     }
 }
 
-// `range` with the columns beside it, up to one that is blank in all its rows. `None` when
-// there is nothing right beside it.
-fn with_columns_beside(workbook: &Workbook, sheet: SheetId, range: Range) -> Option<Range> {
-    let filled = |col: &ColIdx| {
-        let cells = Range::new(
-            CellPos::new(range.start.row, *col),
-            CellPos::new(range.end.row, *col),
-        );
-        !workbook.filled_cells_within(sheet, cells, 1).is_empty()
-    };
-    let (first, last) = (range.start.col, range.end.col);
-    let left = (0..first.get())
-        .rev()
-        .map(|col| ColIdx::clamped(i64::from(col)))
-        .take_while(filled)
-        .last();
-    let right = (last.get() + 1..MAX_COLS)
-        .map(|col| ColIdx::clamped(i64::from(col)))
-        .take_while(filled)
-        .last();
-    (left.is_some() || right.is_some()).then(|| {
-        Range::new(
-            CellPos::new(range.start.row, left.unwrap_or(first)),
-            CellPos::new(range.end.row, right.unwrap_or(last)),
-        )
-    })
+// The last of `columns` before the first blank one.
+fn reach(
+    columns: impl Iterator<Item = u16>,
+    filled: impl Fn(ColIdx) -> Result<bool, EngineError>,
+) -> Result<Option<ColIdx>, EngineError> {
+    let mut reached = None;
+    for col in columns.map(|col| ColIdx::clamped(i64::from(col))) {
+        if !filled(col)? {
+            break;
+        }
+        reached = Some(col);
+    }
+    Ok(reached)
 }
 
-// The active cell of a selection is always one of its corners: it stays where it is unless the
-// range grew on both sides of it, and then it goes to the first column.
-fn corners(active: CellPos, range: Range) -> (CellPos, CellPos) {
+// `range` with the columns beside it, up to one that is blank in all its rows. `None` when
+// there is nothing right beside it.
+fn with_columns_beside(
+    workbook: &Workbook,
+    sheet: SheetId,
+    range: Range,
+) -> Result<Option<Range>, EngineError> {
     let (start, end) = (range.start, range.end);
-    let far_row = if active.row == end.row {
-        start.row
-    } else {
-        end.row
+    let filled = |col| {
+        let cells = Range::new(CellPos::new(start.row, col), CellPos::new(end.row, col));
+        workbook.any_contents_within(sheet, cells)
     };
-    let (col, far_col) = if active.col == end.col {
-        (end.col, start.col)
-    } else {
-        (start.col, end.col)
-    };
-    (
-        CellPos::new(active.row, col),
-        CellPos::new(far_row, far_col),
-    )
+    let left = reach((0..start.col.get()).rev(), filled)?;
+    let right = reach(end.col.get() + 1..MAX_COLS, filled)?;
+    Ok((left.is_some() || right.is_some()).then(|| {
+        Range::new(
+            CellPos::new(start.row, left.unwrap_or(start.col)),
+            CellPos::new(end.row, right.unwrap_or(end.col)),
+        )
+    }))
 }
 
 impl Workspace {
@@ -112,7 +101,7 @@ impl Workspace {
             window,
             cx,
             sort_verdict,
-            move |workbook, sheet| Ok(with_columns_beside(workbook, sheet, range)),
+            move |workbook, sheet| with_columns_beside(workbook, sheet, range),
             move |this, expanded, window, cx| match expanded {
                 Some(expanded) => this.ask_before_sort(sort, expanded, window, cx),
                 None => this.sort_range(sheet, range, key, descending, window, cx),
@@ -128,7 +117,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.edit_on(sort.sheet, window, cx, move |workbook, sheet| {
-            if with_columns_beside(workbook, sheet, sort.range).is_some() {
+            if with_columns_beside(workbook, sheet, sort.range)?.is_some() {
                 let refused = t!("sort.warning.still_calculating");
                 return Err(EngineError::Rejected(refused.to_string()));
             }
@@ -187,11 +176,8 @@ impl Workspace {
             self.notify(Severity::Warning, t!("sort.warning.stale"), cx);
             return;
         }
-        if range != sort.range {
-            let (active, corner) = corners(asked.before.active, range);
-            self.grid
-                .update(cx, |grid, cx| grid.select_in_place(active, corner, cx));
-        }
+        // Excel selects the expanded range. Here that would move the active cell, always a corner
+        // of the selection, and the next sort would take another column as its key.
         self.sort_range(sort.sheet, range, sort.key, sort.descending, window, cx);
     }
 }
@@ -202,7 +188,7 @@ mod tests {
     use zenkai_i18n::t;
     use zenkai_types::{CellPos, Range, SheetId};
 
-    use super::{CONTINUE, EXPAND, answers, chosen, corners, with_columns_beside};
+    use super::{CONTINUE, EXPAND, answers, chosen, with_columns_beside};
 
     const SHEET: SheetId = SheetId(0);
 
@@ -244,24 +230,12 @@ mod tests {
         for cell in ["A900000", "B7", "E2", "XFD3"] {
             book.set_input(SHEET, at(cell), "x").unwrap();
         }
-        let beside = |cells| with_columns_beside(&book, SHEET, range(cells));
+        let beside = |cells| with_columns_beside(&book, SHEET, range(cells)).unwrap();
         assert_eq!(beside("C1:C1048576"), Some(range("A1:C1048576")));
         assert_eq!(beside("C1:C100"), Some(range("B1:C100")));
         assert_eq!(beside("C8:C100"), None);
         assert_eq!(beside("D1:D3"), Some(range("D1:E3")));
         assert_eq!(beside("XFC1:XFC9"), Some(range("XFC1:XFD9")));
         assert_eq!(beside("A1:XFD9"), None);
-    }
-
-    #[test]
-    fn the_active_cell_is_kept_unless_the_range_grew_on_both_sides_of_it() {
-        let whole = range("A1:C3");
-        let placed = |active| corners(at(active), whole);
-        assert_eq!(placed("A1"), (at("A1"), at("C3")));
-        assert_eq!(placed("A3"), (at("A3"), at("C1")));
-        assert_eq!(placed("C1"), (at("C1"), at("A3")));
-        assert_eq!(placed("C3"), (at("C3"), at("A1")));
-        assert_eq!(placed("B1"), (at("A1"), at("C3")));
-        assert_eq!(placed("B3"), (at("A3"), at("C1")));
     }
 }
