@@ -64,8 +64,9 @@ const VIEW: [(&str, IsValid); 11] = [
     ("autoFilterDateGrouping", is_flag),
 ];
 
-// How the name of an attribute ends that says which part, sheet or table it is about.
-const POINTING_NAMES: [&str; 6] = ["id", "index", "sheet", "table", "connection", "ref"];
+// What the name of an attribute holds, or how it ends, that says which part or cells it is about.
+const POINTING_NAMES: [&str; 4] = ["sheet", "table", "connection", "range"];
+const POINTING_ENDS: [&str; 3] = ["id", "index", "ref"];
 // Elements about parts and names that hold no such attribute.
 const POINTING_ELEMENTS: [&str; 2] = ["dataModel", "definedNames"];
 // What the extensions of a workbook list is reported by the parts they point at.
@@ -333,7 +334,8 @@ fn points(attribute: &Attribute<'_, '_>) -> bool {
     attribute
         .namespace()
         .is_some_and(|namespace| namespace.ends_with("/relationships"))
-        || POINTING_NAMES.iter().any(|end| name.ends_with(end))
+        || POINTING_NAMES.iter().any(|held| name.contains(held))
+        || POINTING_ENDS.iter().any(|end| name.ends_with(end))
         || attribute.value().contains('!')
 }
 

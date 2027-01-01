@@ -390,9 +390,10 @@ fn file_with_extension(dir: &Path, names: &str, inside: &str) -> PathBuf {
 }
 
 // Each points at something a whole save does not write, or writes elsewhere.
-const BOUND: [&str; 5] = [
+const BOUND: [&str; 6] = [
     r#"<b:cache r:id="rId1"/>"#,
     r#"<b:list><b:item sheetId="1"/></b:list>"#,
+    r#"<b:list><b:item sheetName="Sheet1"/></b:list>"#,
     r#"<b:list><b:item><xm:f>Sheet1!$A$1</xm:f></b:item></b:list>"#,
     r#"<b:item range="Sheet1!$A$1"/>"#,
     "<b:definedNames/>",
