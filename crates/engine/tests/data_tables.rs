@@ -136,8 +136,12 @@ fn save(book: &Workbook, path: &Path) -> String {
     sheet1_of(std::fs::read(path).unwrap())
 }
 
+// Without the view: an edit moves the selected cell of the engine, also one that is refused.
 fn saved(book: &Workbook) -> String {
-    sheet1_of(book.to_xlsx().unwrap())
+    let xml = sheet1_of(book.to_xlsx().unwrap());
+    let (before, rest) = xml.split_once("<sheetViews>").unwrap();
+    let (_, after) = rest.split_once("</sheetViews>").unwrap();
+    format!("{before}{after}")
 }
 
 fn pos(a1: &str) -> CellPos {
