@@ -327,7 +327,7 @@ impl Model<'_> {
             self.workbook.settings.date_system,
         );
         self.lookup_indexes.start();
-        self.range_totals.start();
+        self.range_totals.start_incremental();
         for cell in dirty {
             self.evaluate_cell(reference(*cell));
         }

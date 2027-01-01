@@ -512,6 +512,30 @@ impl CellStore {
             })
     }
 
+    /// As [`CellStore::iter_between`] from the last cell to the first.
+    pub(crate) fn iter_back_between(
+        &self,
+        first: (i32, i32),
+        last: (i32, i32),
+    ) -> impl Iterator<Item = (i32, i32, &Cell)> + '_ {
+        let end = self.firsts.partition_point(|number| *number <= last.0);
+        self.blocks[..end]
+            .iter()
+            .rev()
+            .flat_map(|block| block.numbers.iter().copied().zip(&block.rows).rev())
+            .skip_while(move |(row, _)| *row > last.0)
+            .take_while(move |(row, _)| *row >= first.0)
+            .flat_map(move |(row, cells)| {
+                let start = cells.columns.partition_point(|column| *column < first.1);
+                let end = cells.columns.partition_point(|column| *column <= last.1);
+                cells.columns[start..end]
+                    .iter()
+                    .zip(&cells.cells[start..end])
+                    .rev()
+                    .map(move |(column, cell)| (row, *column, cell))
+            })
+    }
+
     /// Mutable reference to every cell as (row, column, cell), by row and column.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (i32, i32, &mut Cell)> + '_ {
         self.blocks.iter_mut().flat_map(|block| {
@@ -620,8 +644,13 @@ mod tests {
                 .collect();
             let between: Vec<_> = store.iter_between(first, last).collect();
             assert_eq!(between, expected, "{first:?} to {last:?}");
+            let mut back: Vec<_> = store.iter_back_between(first, last).collect();
+            back.reverse();
+            assert_eq!(back, expected, "{last:?} back to {first:?}");
         }
-        assert_eq!(CellStore::new().iter_between((1, 1), (9, 9)).count(), 0);
+        let empty = CellStore::new();
+        assert_eq!(empty.iter_between((1, 1), (9, 9)).count(), 0);
+        assert_eq!(empty.iter_back_between((1, 1), (9, 9)).count(), 0);
     }
 
     #[test]

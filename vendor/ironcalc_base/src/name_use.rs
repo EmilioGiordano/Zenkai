@@ -170,6 +170,13 @@ impl Model<'_> {
         }
     }
 
+    /// As [`Model::count_cell_read`] for cells that count although none is read.
+    pub(crate) fn count_cells_read(&mut self, cells: usize) {
+        if self.name_use.is_repeating {
+            self.count_work(cells);
+        }
+    }
+
     pub(crate) fn count_work_of(&mut self, value: &CalcResult) {
         if self.name_use.is_repeating {
             self.count_work(1 + value_bytes(value) / size_of::<ArrayNode>());
@@ -189,6 +196,8 @@ impl Model<'_> {
     /// The work of evaluating the cell itself is not of the name that reads it: it is done once,
     /// and whether it was done before depends on the order.
     pub(crate) fn evaluate_cell(&mut self, cell: CellReferenceIndex) -> CalcResult {
+        #[cfg(test)]
+        crate::test::util::note_cell_read();
         let is_repeating = std::mem::take(&mut self.name_use.is_repeating);
         if is_repeating {
             self.count_work(1);

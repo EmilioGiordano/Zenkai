@@ -35,6 +35,7 @@ pub mod cell_store;
 pub mod cf_types;
 pub mod colors;
 pub mod expressions;
+mod final_lines;
 pub mod formatter;
 pub mod language;
 mod line_edit;

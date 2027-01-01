@@ -739,14 +739,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `*`, `?` or `~` with each cell directly instead of compiling a regex for it on every
   call (`wildcard_matcher` in `src/functions/util.rs`). Stands on its own. Tests in
   `src/functions/util.rs`.
-- VLOOKUP, HLOOKUP, MATCH (match type 0) and XLOOKUP (exact match, first or last item)
-  search a row or column of cells without formulas through an index from each value to its
+- VLOOKUP, HLOOKUP, MATCH (match type 0), XLOOKUP and XMATCH (exact match, first or last
+  item) search a row or column of cells without formulas through an index from each value to its
   first and last position, built the second time an evaluation searches it and dropped when
   the evaluation ends or a spill writes cells (`src/lookup_indexes.rs`, the hooks in
   `src/model.rs`, `src/incremental.rs` and `src/new_empty.rs`). Each index keys values as
   the exact lookup rule below compares them; text with wildcards (in VLOOKUP, HLOOKUP and
-  MATCH), infinite numbers, blank lookup values and sorted searches are still searched
-  cell by cell. Needs the incremental recalculation for the `evaluate_incremental` hooks;
+  MATCH), infinite numbers, blank lookup values and sorted searches do not use an
+  index. Needs the incremental recalculation for the `evaluate_incremental` hooks;
   without it, only the hooks in `Model::evaluate` remain. Tests:
   `src/test/test_lookup_indexes.rs`, `src/lookup_indexes.rs`.
 - VLOOKUP, HLOOKUP, MATCH, XLOOKUP and XMATCH find an exact match by one rule, as Excel
@@ -762,8 +762,23 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/functions/util.rs`, `src/lookup_indexes.rs`.
 - XLOOKUP and XMATCH for the next smaller or larger item take a blank as larger than anything else, as
   Excel does; upstream compares it as FALSE, 0 and "" (`compare_neighbours` in `src/functions/util.rs`).
-  The blanks after the data of a whole column or row count too (`neighbour_in_whole`). Needs the
+  The blanks after the data of a whole column or row count too (`SearchedLine::neighbour` in `src/functions/searched_line.rs`). Needs the
   exact match patch above. Tests: `src/test/lookup_and_reference/test_neighbour_lookups.rs`.
+- VLOOKUP, HLOOKUP, LOOKUP, MATCH, XLOOKUP and XMATCH read only the cells they compare instead of
+  copying the row or column first, and an exact match compares the stored values without copying them
+  (`src/functions/searched_line.rs`, `src/final_lines.rs`, `src/functions/binary_search.rs`, which
+  now takes an order by position: what the next patch calls `SearchedVector` is `find_sorted` there and
+  `SearchedLine`). A binary search compares the same positions as over that copy. The sorted searches
+  that pass over other types look for the next value of the one searched from each position, up to the
+  last there is; one that passes over many reads once where those of each type are. It does so only over a row or column that holds final values: every formula
+  and spill in it is evaluated, which one walk finds and `RangeTotals` keeps while the evaluation runs.
+  Any other is read whole first, as before, so circles and the order of evaluation stay the
+  same. The same goes for several lookup values in VLOOKUP, HLOOKUP, LOOKUP, XLOOKUP and XMATCH while
+  the formulas that may spill are being ordered, since the results or the values looked up, read after
+  the range, may spill into it. A call that searches cell by cell for several values copies the range
+  once.
+  Needs the lookup index, range totals, spill order and incremental recalculation patches. Tests:
+  `src/test/test_lookup_probes.rs`, `src/test/test_binary_search.rs`, `src/final_lines.rs`.
 - VLOOKUP, HLOOKUP, LOOKUP and MATCH (match types 1 and -1) search sorted values passing over
   blanks, errors and values of another type than the one searched, as Excel does. They
   find the last of equal values, and MATCH -1 the first. A blank searched counts as 0

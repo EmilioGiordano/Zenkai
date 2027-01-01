@@ -3,6 +3,7 @@ use std::mem::size_of;
 
 use crate::{
     calc_result::CalcResult,
+    dependency_index::CellKey,
     expressions::types::CellReferenceIndex,
     functions::util::{has_wildcards, LookupKey},
     model::Model,
@@ -33,6 +34,13 @@ pub(crate) struct Vector {
 enum Along {
     Rows,
     Columns,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct Line {
+    sheet: u32,
+    along: Along,
+    number: i32,
 }
 
 impl Vector {
@@ -70,6 +78,67 @@ impl Vector {
             length,
             along,
         }
+    }
+
+    pub(crate) fn sheet(&self) -> u32 {
+        self.sheet
+    }
+
+    pub(crate) fn length(&self) -> i32 {
+        self.length
+    }
+
+    pub(crate) fn at(&self, offset: i32) -> CellReferenceIndex {
+        let (row, column) = match self.along {
+            Along::Rows => (self.row + offset, self.column),
+            Along::Columns => (self.row, self.column + offset),
+        };
+        CellReferenceIndex {
+            sheet: self.sheet,
+            row,
+            column,
+        }
+    }
+
+    pub(crate) fn offset_of(&self, (sheet, row, column): CellKey) -> Option<i32> {
+        let (is_in_line, offset) = match self.along {
+            Along::Rows => (column == self.column, row - self.row),
+            Along::Columns => (row == self.row, column - self.column),
+        };
+        let is_inside = sheet == self.sheet && is_in_line && (0..self.length).contains(&offset);
+        is_inside.then_some(offset)
+    }
+
+    /// Its first and last cells as (row, column).
+    pub(crate) fn corners(&self) -> ((i32, i32), (i32, i32)) {
+        let last = self.at(self.length - 1);
+        ((self.row, self.column), (last.row, last.column))
+    }
+
+    pub(crate) fn length_to_row(&self, last_row: i32) -> i32 {
+        match self.along {
+            Along::Rows => (last_row - self.row + 1).clamp(0, self.length.max(0)),
+            Along::Columns => self.length,
+        }
+    }
+
+    /// The row or column it is part of, with the first and last places it takes there.
+    pub(crate) fn place(&self) -> (Line, i32, i32) {
+        let (number, first) = match self.along {
+            Along::Rows => (self.column, self.row),
+            Along::Columns => (self.row, self.column),
+        };
+        let line = Line {
+            sheet: self.sheet,
+            along: self.along,
+            number,
+        };
+        (line, first, first + self.length - 1)
+    }
+
+    pub(crate) fn between(&self, first: i32, last: i32) -> Vector {
+        let (_, start, _) = self.place();
+        Vector::new(self.at(first - start), last - first + 1, self.along)
     }
 }
 

@@ -13,8 +13,9 @@ use crate::{
     utils::ParsedReference,
 };
 
-use super::binary_search::{Order, SearchedVector};
+use super::binary_search::Order;
 use super::one_value::{gives_a_list, may_give_several_areas};
+use super::searched_line::{BetweenSearches, SearchedLine};
 use super::util::{exact_matcher, wildcard_matcher};
 
 mod address_areas;
@@ -90,77 +91,106 @@ impl LookupTable {
         }
     }
 
-    /// Materializes the first row of the table (the search vector for HLOOKUP).
-    pub(crate) fn first_row(&self, model: &mut Model, cell: CellReferenceIndex) -> Vec<CalcResult> {
-        (0..self.columns())
-            .map(|column| self.get(model, 0, column, cell))
-            .collect()
+    pub(crate) fn vector(&self, lines: Lines) -> Option<Vector> {
+        match (self, lines) {
+            (LookupTable::Range { left, .. }, Lines::Rows) => {
+                Some(Vector::down(*left, self.rows()))
+            }
+            (LookupTable::Range { left, .. }, Lines::Columns) => {
+                Some(Vector::across(*left, self.columns()))
+            }
+            (LookupTable::Array(_), _) => None,
+        }
     }
 
-    /// Materializes the first column of the table (the search vector for VLOOKUP).
-    pub(crate) fn first_column(
+    /// The first column of the table, which finds one of its rows, or its first row.
+    pub(crate) fn searched_line(
         &self,
         model: &mut Model,
+        lines: Lines,
+        between: BetweenSearches,
         cell: CellReferenceIndex,
-    ) -> Vec<CalcResult> {
-        (0..self.rows())
-            .map(|row| self.get(model, row, 0, cell))
-            .collect()
+    ) -> SearchedLine {
+        if let Some(vector) = self.vector(lines) {
+            return model.searched_line(vector, between);
+        }
+        let values = match lines {
+            Lines::Rows => (0..self.rows())
+                .map(|row| self.get(model, row, 0, cell))
+                .collect(),
+            Lines::Columns => (0..self.columns())
+                .map(|column| self.get(model, 0, column, cell))
+                .collect(),
+        };
+        SearchedLine::of_values(values)
     }
 
     /// Finds `lookup_value` in the first column of the table (VLOOKUP) or in its first
-    /// row (HLOOKUP), as `lookup_index` does. `vector` keeps the values searched from the
-    /// first search that reads them.
+    /// row (HLOOKUP), as `lookup_index` does.
     fn find(
         &self,
         model: &mut Model,
         lookup_value: &CalcResult,
-        is_sorted: bool,
-        lines: Lines,
-        vector: &mut Option<SearchedVector>,
+        search: &mut TableSearch,
         cell: CellReferenceIndex,
     ) -> Option<usize> {
-        if let (false, LookupTable::Range { left, .. }) = (is_sorted, self) {
-            let searched = match lines {
-                Lines::Rows => Vector::down(*left, self.rows()),
-                Lines::Columns => Vector::across(*left, self.columns()),
-            };
+        if let (false, Some(vector)) = (search.is_sorted, self.vector(search.lines)) {
             if let Some(found) =
-                model.indexed_position(searched, Wildcards::Apply, lookup_value, SearchFrom::First)
+                model.indexed_position(vector, Wildcards::Apply, lookup_value, SearchFrom::First)
             {
                 return found;
             }
         }
-        let vector = vector.get_or_insert_with(|| {
-            SearchedVector::new(match lines {
-                Lines::Rows => self.first_column(model, cell),
-                Lines::Columns => self.first_row(model, cell),
-            })
-        });
-        lookup_index(lookup_value, vector, is_sorted)
+        let TableSearch {
+            lines,
+            between,
+            is_sorted,
+            ..
+        } = *search;
+        let line = search
+            .line
+            .get_or_insert_with(|| self.searched_line(model, lines, between, cell));
+        lookup_index(model, lookup_value, line, is_sorted)
     }
 }
 
 /// What a lookup finds: a row of the table, by its first column (VLOOKUP), or a column of it,
 /// by its first row (HLOOKUP).
 #[derive(Clone, Copy)]
-enum Lines {
+pub(crate) enum Lines {
     Rows,
     Columns,
 }
 
-/// Finds the 0-based index of `lookup_value` within `search_vector`.
+struct TableSearch {
+    lines: Lines,
+    is_sorted: bool,
+    between: BetweenSearches,
+    // Kept from the first search that needs it.
+    line: Option<SearchedLine>,
+}
+
+fn between_searches<'v>(values: impl IntoIterator<Item = &'v CalcResult>) -> BetweenSearches {
+    if values.into_iter().any(CalcResult::is_range_or_array) {
+        BetweenSearches::Cells
+    } else {
+        BetweenSearches::Nothing
+    }
+}
+
+/// Finds the 0-based index of `lookup_value` within `line`.
 /// When `is_sorted` is true a binary search is used (assuming ascending order)
 /// returning the largest value smaller than or equal to the target; otherwise a
 /// linear search for an exact match (supporting wildcards for text) is used.
 /// Returns `None` when the value is not found.
 fn lookup_index(
+    model: &mut Model,
     lookup_value: &CalcResult,
-    search_vector: &mut SearchedVector,
+    line: &mut SearchedLine,
     is_sorted: bool,
 ) -> Option<usize> {
     if is_sorted {
-        search_vector.find_sorted(lookup_value, Order::Ascending)
+        line.find_sorted(model, lookup_value, Order::Ascending)
     } else {
         let result_matches = match lookup_value {
             CalcResult::String(s) => wildcard_matcher(s),
@@ -168,7 +198,7 @@ fn lookup_index(
             CalcResult::EmptyCell => return None,
             _ => exact_matcher(lookup_value),
         };
-        search_vector.values().iter().position(result_matches)
+        line.position(model, SearchFrom::First, &*result_matches)
     }
 }
 
@@ -304,22 +334,23 @@ fn index_in(
 }
 
 impl<'a> Model<'a> {
-    /// Materializes a value that is expected to be a vector (a single row or a
-    /// single column) into a flat list of values. Accepts both range references
+    /// The cells or values of what is expected to be a vector (a single row or a
+    /// single column). Accepts both range references
     /// and in-formula array literals. Used by the vector-based lookup functions
     /// (MATCH, LOOKUP). Returns the appropriate error `CalcResult` when the value
     /// is not a vector or not a valid source.
     fn as_vector(
         &mut self,
         value: &CalcResult,
+        between: BetweenSearches,
         cell: CellReferenceIndex,
-    ) -> Result<Vec<CalcResult>, CalcResult> {
+    ) -> Result<SearchedLine, CalcResult> {
         match value {
             CalcResult::Range { left, right } => {
-                let is_row_vector = if left.row == right.row {
-                    false
+                let vector = if left.row == right.row {
+                    Vector::across(*left, right.column - left.column + 1)
                 } else if left.column == right.column {
-                    true
+                    Vector::down(*left, right.row - left.row + 1)
                 } else {
                     return Err(CalcResult::Error {
                         error: Error::ERROR,
@@ -327,7 +358,7 @@ impl<'a> Model<'a> {
                         message: "Argument must be a vector".to_string(),
                     });
                 };
-                Ok(self.prepare_array(left, right, is_row_vector))
+                Ok(self.searched_line(vector, between))
             }
             CalcResult::Array(array) => {
                 // An array is a vector if it is a single row or a single column.
@@ -339,11 +370,11 @@ impl<'a> Model<'a> {
                         message: "Argument must be a vector".to_string(),
                     });
                 }
-                Ok(array
+                let values = array
                     .iter()
                     .flatten()
-                    .map(|node| array_node_to_calc_result(node, cell))
-                    .collect())
+                    .map(|node| array_node_to_calc_result(node, cell));
+                Ok(SearchedLine::of_values(values.collect()))
             }
             error @ CalcResult::Error { .. } => Err(error.clone()),
             _ => Err(CalcResult::Error {
@@ -539,10 +570,9 @@ impl<'a> Model<'a> {
             return match_type;
         }
         let match_range = self.evaluate_node_in_context(&args[1], cell);
-        let mut vector = None;
+        let mut line = None;
         self.per_criteria(vec![target, match_type], cell, |model, values, _| {
-            let found =
-                model.match_position(&values[0], &values[1], &match_range, &mut vector, cell);
+            let found = model.match_position(&values[0], &values[1], &match_range, &mut line, cell);
             match found {
                 Ok(Some(position)) => CalcResult::Number(position as f64 + 1.0),
                 Ok(None) => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
@@ -551,13 +581,13 @@ impl<'a> Model<'a> {
         })
     }
 
-    // `vector` keeps the values of `match_range` from the first search that reads them.
+    // `line` keeps what is searched of `match_range` from the first search that needs it.
     fn match_position(
         &mut self,
         target: &CalcResult,
         match_type: &CalcResult,
         match_range: &CalcResult,
-        vector: &mut Option<SearchedVector>,
+        line: &mut Option<SearchedLine>,
         cell: CellReferenceIndex,
     ) -> Result<Option<usize>, CalcResult> {
         if target.is_error() {
@@ -580,27 +610,25 @@ impl<'a> Model<'a> {
             }
         }
 
-        // MATCH operates on a vector (a single row or single column). We
-        // materialize the second argument, be it a range reference or an array
-        // literal, into a flat list of values and then run the search on it.
-        let values = match vector {
-            Some(values) => values,
-            None => vector.insert(SearchedVector::new(self.as_vector(match_range, cell)?)),
+        // MATCH operates on a vector (a single row or single column), be it a range
+        // reference or an array literal.
+        let line = match line {
+            Some(line) => line,
+            None => line.insert(self.as_vector(match_range, BetweenSearches::Nothing, cell)?),
         };
 
         Ok(match match_type {
-            -1 => values.find_sorted(target, Order::Descending),
+            -1 => line.find_sorted(self, target, Order::Descending),
             0 => {
                 // We apply linear search
-                let result_matches: Box<dyn Fn(&CalcResult) -> bool> =
-                    if let CalcResult::String(s) = target {
-                        wildcard_matcher(s)
-                    } else {
-                        exact_matcher(target)
-                    };
-                values.values().iter().position(result_matches)
+                let result_matches = if let CalcResult::String(s) = target {
+                    wildcard_matcher(s)
+                } else {
+                    exact_matcher(target)
+                };
+                line.position(self, SearchFrom::First, &*result_matches)
             }
-            _ => values.find_sorted(target, Order::Ascending),
+            _ => line.find_sorted(self, target, Order::Ascending),
         })
     }
 
@@ -670,7 +698,12 @@ impl<'a> Model<'a> {
                 }
             }
         };
-        let mut vector = None;
+        let mut search = TableSearch {
+            lines,
+            is_sorted,
+            between: between_searches([&lookup_value, &index]),
+            line: None,
+        };
         self.per_criteria(vec![lookup_value, index], cell, |model, values, _| {
             if values[0].is_error() {
                 return values[0].clone();
@@ -687,7 +720,7 @@ impl<'a> Model<'a> {
             if index < 1 || index > last {
                 return CalcResult::new_error(Error::REF, cell, "Invalid reference".to_string());
             }
-            match table.find(model, &values[0], is_sorted, lines, &mut vector, cell) {
+            match table.find(model, &values[0], &mut search, cell) {
                 Some(found) => match lines {
                     Lines::Rows => table.get(model, found as i32, index - 1, cell),
                     Lines::Columns => table.get(model, index - 1, found as i32, cell),
@@ -737,13 +770,14 @@ impl<'a> Model<'a> {
         }
         // LOOKUP always assumes the values being searched are in ascending order.
         let not_found = || CalcResult::new_error(Error::NA, cell, "Not found".to_string());
+        let between = between_searches([&target]);
 
         if args.len() == 3 {
             // Vector form: search the lookup vector, return from the result
             // vector at the same position.
             let value = self.evaluate_node_in_context(&args[1], cell);
-            let mut lookup_vector = match self.as_vector(&value, cell) {
-                Ok(values) => SearchedVector::new(values),
+            let mut lookup_vector = match self.as_vector(&value, between, cell) {
+                Ok(line) => line,
                 Err(error) => return error,
             };
             let mut result_vector = None;
@@ -751,17 +785,20 @@ impl<'a> Model<'a> {
                 if targets[0].is_error() {
                     return targets[0].clone();
                 }
-                let Some(position) = lookup_index(&targets[0], &mut lookup_vector, true) else {
+                let Some(position) = lookup_index(model, &targets[0], &mut lookup_vector, true)
+                else {
                     return not_found();
                 };
                 if result_vector.is_none() {
                     let result = model.evaluate_node_in_context(&args[2], cell);
-                    result_vector = Some(model.as_vector(&result, cell));
+                    result_vector = Some(model.as_vector(&result, between, cell));
                 }
                 match &result_vector {
-                    Some(Ok(values)) => values.get(position).cloned().unwrap_or_else(not_found),
+                    Some(Ok(line)) if position < line.length() => {
+                        line.value(model, position).into_owned()
+                    }
                     Some(Err(error)) => error.clone(),
-                    None => not_found(),
+                    Some(Ok(_)) | None => not_found(),
                 }
             });
         }
@@ -787,12 +824,17 @@ impl<'a> Model<'a> {
         } else {
             Lines::Rows
         };
-        let mut vector = None;
+        let mut search = TableSearch {
+            lines,
+            is_sorted: true,
+            between,
+            line: None,
+        };
         self.per_criteria(vec![target], cell, |model, targets, _| {
             if targets[0].is_error() {
                 return targets[0].clone();
             }
-            match table.find(model, &targets[0], true, lines, &mut vector, cell) {
+            match table.find(model, &targets[0], &mut search, cell) {
                 Some(found) => match lines {
                     Lines::Rows => table.get(model, found as i32, table.columns() - 1, cell),
                     Lines::Columns => table.get(model, table.rows() - 1, found as i32, cell),

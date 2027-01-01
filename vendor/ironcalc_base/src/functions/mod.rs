@@ -19,6 +19,7 @@ mod lookup_and_reference;
 mod macros;
 pub(crate) mod math_and_trigonometry;
 pub(crate) mod one_value;
+mod searched_line;
 mod spill_functions;
 mod statistical;
 pub(crate) mod subtotal;

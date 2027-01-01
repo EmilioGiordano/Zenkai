@@ -160,6 +160,7 @@ mod test_log;
 mod test_log10;
 mod test_lookup_arrays;
 mod test_lookup_indexes;
+mod test_lookup_probes;
 mod test_mod_quotient;
 mod test_name_dependencies;
 mod test_names_redefined;

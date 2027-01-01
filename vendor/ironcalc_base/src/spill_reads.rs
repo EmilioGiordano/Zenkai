@@ -29,6 +29,10 @@ impl SpillReads {
         self.reader = Some(place);
     }
 
+    pub(crate) fn is_running(&self) -> bool {
+        self.reader.is_some()
+    }
+
     pub(crate) fn finish(&mut self) {
         *self = SpillReads::default();
     }

@@ -5,7 +5,7 @@ use regex_lite::Regex;
 
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::types::CellReferenceIndex;
-use crate::lookup_indexes::SearchFrom;
+use crate::lookup_indexes::{SearchFrom, Vector, Wildcards};
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
@@ -15,10 +15,11 @@ use crate::functions::{
         binary_search_descending_or_greater, binary_search_descending_or_smaller,
         binary_search_or_greater, binary_search_or_smaller,
     },
-    util::{compare_neighbours, exact_matcher, neighbour_in_whole, wildcard_matcher},
+    searched_line::SearchedLine,
+    util::{exact_matcher, wildcard_matcher, ValueRef, ValueTest},
 };
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone, Copy)]
 enum SearchMode {
     FirstToLast = 1,
     LastToFirst = -1,
@@ -35,101 +36,21 @@ enum MatchMode {
     Regex = 3,
 }
 
-/// Searches `array` for `lookup_value` and returns the 0-based index of the match,
-/// or `None` if not found.
-fn linear_search(
-    lookup_value: &CalcResult,
-    array: &[CalcResult],
-    search_mode: &SearchMode,
-    match_mode: MatchMode,
-) -> Option<usize> {
-    let len = array.len();
+struct Searched {
+    // `None` for an array.
+    vector: Option<Vector>,
+    line: SearchedLine,
+    // Its cells before a whole column or row was cut to the used area.
+    whole: usize,
+}
 
-    let item = |i: usize| -> usize {
-        if *search_mode == SearchMode::FirstToLast {
-            i
-        } else {
-            len - i - 1
-        }
-    };
-
-    match match_mode {
-        MatchMode::Exact => {
-            let matches = exact_matcher(lookup_value);
-            for i in 0..len {
-                let idx = item(i);
-                if matches(&array[idx]) {
-                    return Some(idx);
-                }
-            }
-            None
-        }
-        MatchMode::ExactMatchSmaller | MatchMode::ExactMatchLarger => {
-            let m = match_mode as i32;
-            let mut best_idx = None;
-            let mut best_val: Option<CalcResult> = None;
-            for i in 0..len {
-                let idx = item(i);
-                let v = &array[idx];
-                let c = compare_neighbours(v, lookup_value);
-                if c == 0 {
-                    return Some(idx);
-                } else if c == m {
-                    match &best_val {
-                        None => {
-                            best_val = Some(v.clone());
-                            best_idx = Some(idx);
-                        }
-                        Some(p) => {
-                            if compare_neighbours(p, v) == m {
-                                best_val = Some(v.clone());
-                                best_idx = Some(idx);
-                            }
-                        }
-                    }
-                }
-            }
-            best_idx
-        }
-        MatchMode::Wildcard => {
-            let matches: Box<dyn Fn(&CalcResult) -> bool> =
-                if let CalcResult::String(s) = lookup_value {
-                    wildcard_matcher(s)
-                } else {
-                    exact_matcher(lookup_value)
-                };
-            for i in 0..len {
-                let idx = item(i);
-                if matches(&array[idx]) {
-                    return Some(idx);
-                }
-            }
-            None
-        }
-        MatchMode::Regex => {
-            let pattern = match lookup_value {
-                CalcResult::String(s) => s.as_str(),
-                _ => return None,
-            };
-            let re = match Regex::new(pattern) {
-                Ok(r) => r,
-                Err(_) => return None,
-            };
-            for i in 0..len {
-                let idx = item(i);
-                let text = match &array[idx] {
-                    CalcResult::String(s) => s.clone(),
-                    CalcResult::Number(n) => n.to_string(),
-                    CalcResult::Boolean(b) => b.to_string(),
-                    _ => continue,
-                };
-                if re.is_match(&text) {
-                    return Some(idx);
-                }
-            }
-            None
-        }
-    }
+fn regex_matcher(regex: Regex) -> ValueTest {
+    Box::new(move |value: ValueRef<'_>| match value {
+        ValueRef::Text(text) => regex.is_match(text),
+        ValueRef::Number(number) => regex.is_match(&number.to_string()),
+        ValueRef::Boolean(boolean) => regex.is_match(&boolean.to_string()),
+        ValueRef::Blank | ValueRef::Other => false,
+    })
 }
 
 impl<'a> Model<'a> {
@@ -169,12 +90,11 @@ impl<'a> Model<'a> {
             values.push(mode);
         }
 
-        // Materialise `lookup_array` into a one-dimensional vector of values.
-        // It may be a range reference or an in-formula array constant `{…}`;
+        // Those in cells are read after the row or column is.
+        let between = super::between_searches(&values);
+        // `lookup_array` may be a range reference or an in-formula array constant `{…}`;
         // either way it must be a single row or single column.
-        // Its cells before a whole column or row is cut to the used area.
-        let whole: i32;
-        let array: Vec<CalcResult> = match self.evaluate_node_in_context(&args[1], cell) {
+        let mut searched = match self.evaluate_node_in_context(&args[1], cell) {
             CalcResult::Range { left, right } => {
                 let is_col_vec = left.column == right.column;
                 let is_row_vec = left.row == right.row;
@@ -187,7 +107,7 @@ impl<'a> Model<'a> {
                 }
 
                 // Honour entire-column/row references: clamp to worksheet used range.
-                whole = (right.row - left.row).max(right.column - left.column) + 1;
+                let whole = (right.row - left.row).max(right.column - left.column) + 1;
                 let mut row2 = right.row;
                 let mut col2 = right.column;
                 if left.row == 1 && row2 == LAST_ROW {
@@ -214,12 +134,16 @@ impl<'a> Model<'a> {
                         }
                     };
                 }
-                let right = CellReferenceIndex {
-                    sheet: right.sheet,
-                    row: row2,
-                    column: col2,
+                let vector = if is_col_vec {
+                    Vector::down(left, row2 - left.row + 1)
+                } else {
+                    Vector::across(left, col2 - left.column + 1)
                 };
-                self.prepare_array(&left, &right, is_col_vec)
+                Searched {
+                    vector: Some(vector),
+                    line: self.searched_line(vector, between),
+                    whole: whole as usize,
+                }
             }
             CalcResult::Array(rows) => {
                 // An array constant must be a single row or single column.
@@ -234,11 +158,15 @@ impl<'a> Model<'a> {
                         "lookup_array must be a single row or column".to_string(),
                     );
                 }
-                whole = n_rows.max(n_cols) as i32;
-                rows.iter()
+                let values = rows
+                    .iter()
                     .flatten()
-                    .map(|node| super::array_node_to_calc_result(node, cell))
-                    .collect()
+                    .map(|node| super::array_node_to_calc_result(node, cell));
+                Searched {
+                    vector: None,
+                    line: SearchedLine::of_values(values.collect()),
+                    whole: n_rows.max(n_cols),
+                }
             }
             error @ CalcResult::Error { .. } => return error,
             _ => {
@@ -252,14 +180,7 @@ impl<'a> Model<'a> {
 
         self.per_criteria(values, cell, |model, values, _| {
             model
-                .xmatch_position(
-                    &values[0],
-                    &values[1],
-                    &values[2],
-                    &array,
-                    whole as usize,
-                    cell,
-                )
+                .xmatch_position(&values[0], &values[1], &values[2], &mut searched, cell)
                 .unwrap_or_else(|error| error)
         })
     }
@@ -269,8 +190,7 @@ impl<'a> Model<'a> {
         lookup_value: &CalcResult,
         match_mode: &CalcResult,
         search_mode: &CalcResult,
-        array: &[CalcResult],
-        whole: usize,
+        searched: &mut Searched,
         cell: CellReferenceIndex,
     ) -> Result<CalcResult, CalcResult> {
         if lookup_value.is_error() {
@@ -294,32 +214,12 @@ impl<'a> Model<'a> {
             _ => return Err(invalid("Invalid search_mode")),
         };
 
-        Ok(match search_mode {
-            SearchMode::FirstToLast | SearchMode::LastToFirst => {
-                if match_mode == MatchMode::Regex {
-                    if let CalcResult::String(pat) = lookup_value {
-                        if Regex::new(pat).is_err() {
-                            return Err(invalid("Invalid regular expression"));
-                        }
-                    }
-                }
-                let found = linear_search(lookup_value, array, &search_mode, match_mode);
-                let from = if search_mode == SearchMode::FirstToLast {
-                    SearchFrom::First
-                } else {
-                    SearchFrom::Last
-                };
-                let found = match match_mode {
-                    MatchMode::ExactMatchSmaller | MatchMode::ExactMatchLarger => {
-                        let is_larger = match_mode == MatchMode::ExactMatchLarger;
-                        neighbour_in_whole(lookup_value, array, found, whole, from, is_larger)
-                    }
-                    MatchMode::Exact | MatchMode::Wildcard | MatchMode::Regex => found,
-                };
-                match found {
-                    Some(idx) => CalcResult::Number(idx as f64 + 1.0),
-                    None => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
-                }
+        let found = match search_mode {
+            SearchMode::FirstToLast => {
+                self.xmatch_linear(lookup_value, match_mode, SearchFrom::First, searched)
+            }
+            SearchMode::LastToFirst => {
+                self.xmatch_linear(lookup_value, match_mode, SearchFrom::Last, searched)
             }
             SearchMode::BinaryAscending | SearchMode::BinaryDescending => {
                 if match_mode == MatchMode::Wildcard || match_mode == MatchMode::Regex {
@@ -327,35 +227,68 @@ impl<'a> Model<'a> {
                         "Wildcard/regex match cannot be used with binary search",
                     ));
                 }
-                let idx_opt = if match_mode == MatchMode::ExactMatchLarger {
+                let line = &searched.line;
+                let order = |index: usize| (*line.value(self, index)).cmp(lookup_value);
+                let found = if match_mode == MatchMode::ExactMatchLarger {
                     if search_mode == SearchMode::BinaryAscending {
-                        binary_search_or_greater(lookup_value, array)
+                        binary_search_or_greater(line.length(), order)
                     } else {
-                        binary_search_descending_or_greater(lookup_value, array)
+                        binary_search_descending_or_greater(line.length(), order)
                     }
                 } else if search_mode == SearchMode::BinaryAscending {
-                    binary_search_or_smaller(lookup_value, array)
+                    binary_search_or_smaller(line.length(), order)
                 } else {
-                    binary_search_descending_or_smaller(lookup_value, array)
+                    binary_search_descending_or_smaller(line.length(), order)
                 };
-
-                match idx_opt {
-                    None => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
-                    Some(l) => {
-                        if match_mode == MatchMode::Exact {
-                            let v = &array[l as usize];
-                            if !exact_matcher(lookup_value)(v) {
-                                return Ok(CalcResult::new_error(
-                                    Error::NA,
-                                    cell,
-                                    "Not found".to_string(),
-                                ));
-                            }
-                        }
-                        CalcResult::Number(l as f64 + 1.0)
-                    }
-                }
+                Ok(found.filter(|index| {
+                    match_mode != MatchMode::Exact
+                        || exact_matcher(lookup_value)(ValueRef::from(&*line.value(self, *index)))
+                }))
             }
-        })
+        };
+        match found {
+            Ok(Some(index)) => Ok(CalcResult::Number(index as f64 + 1.0)),
+            Ok(None) => Ok(CalcResult::new_error(
+                Error::NA,
+                cell,
+                "Not found".to_string(),
+            )),
+            Err(message) => Err(invalid(message)),
+        }
+    }
+
+    // The position from the first item or from the last, or why the search is refused.
+    fn xmatch_linear(
+        &mut self,
+        lookup_value: &CalcResult,
+        match_mode: MatchMode,
+        from: SearchFrom,
+        searched: &mut Searched,
+    ) -> Result<Option<usize>, &'static str> {
+        let line = &mut searched.line;
+        let matches = match (match_mode, lookup_value) {
+            (MatchMode::ExactMatchSmaller | MatchMode::ExactMatchLarger, _) => {
+                let is_larger = match_mode == MatchMode::ExactMatchLarger;
+                return Ok(line.neighbour(self, lookup_value, searched.whole, from, is_larger));
+            }
+            (MatchMode::Exact, _) => {
+                let indexed = searched.vector.and_then(|vector| {
+                    self.indexed_position(vector, Wildcards::Literal, lookup_value, from)
+                });
+                if let Some(found) = indexed {
+                    return Ok(found);
+                }
+                exact_matcher(lookup_value)
+            }
+            (MatchMode::Wildcard, CalcResult::String(text)) => wildcard_matcher(text),
+            (MatchMode::Wildcard, _) => exact_matcher(lookup_value),
+            (MatchMode::Regex, CalcResult::String(pattern)) => match Regex::new(pattern) {
+                Ok(regex) => regex_matcher(regex),
+                Err(_) => return Err("Invalid regular expression"),
+            },
+            // Only a text is a pattern.
+            (MatchMode::Regex, _) => return Ok(None),
+        };
+        Ok(line.position(self, from, &*matches))
     }
 }

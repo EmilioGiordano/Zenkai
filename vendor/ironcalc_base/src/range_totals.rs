@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::{
     calc_result::CalcResult, constants::LAST_COLUMN, expressions::types::CellReferenceIndex,
-    model::Model,
+    final_lines::FinalLines, functions::util::ValueKind, lookup_indexes::Vector, model::Model,
 };
 
 // Shorter ranges are read each time: reading this many cells costs about 0.2 ms, and a column
@@ -111,6 +111,8 @@ pub(crate) struct RangeTotals {
     kept: HashMap<Anchor, Kept>,
     oldest: VecDeque<Anchor>,
     last_rows: HashMap<u32, i32>,
+    final_lines: FinalLines,
+    lists_pending: bool,
     // Tells a reading that a spill wrote cells while it ran.
     forgotten: u64,
     #[cfg(test)]
@@ -125,6 +127,8 @@ impl RangeTotals {
             kept: HashMap::new(),
             oldest: VecDeque::new(),
             last_rows: HashMap::new(),
+            final_lines: FinalLines::default(),
+            lists_pending: false,
             forgotten: 0,
             #[cfg(test)]
             row_walks: 0,
@@ -134,11 +138,19 @@ impl RangeTotals {
     pub(crate) fn start(&mut self) {
         self.forget();
         self.active = self.enabled;
+        self.lists_pending = false;
+    }
+
+    /// As [`RangeTotals::start`] when `Model::cells` has every formula left to evaluate.
+    pub(crate) fn start_incremental(&mut self) {
+        self.start();
+        self.lists_pending = self.active;
     }
 
     pub(crate) fn finish(&mut self) {
         self.forget();
         self.active = false;
+        self.lists_pending = false;
     }
 
     // A spill writes or clears cells a total may have read.
@@ -146,12 +158,48 @@ impl RangeTotals {
         self.kept = HashMap::new();
         self.oldest = VecDeque::new();
         self.last_rows = HashMap::new();
+        self.final_lines = FinalLines::default();
         self.forgotten += 1;
     }
 
     #[cfg(test)]
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub(crate) fn lists_pending(&self) -> bool {
+        self.lists_pending
+    }
+
+    /// Changes each time a spill writes cells.
+    pub(crate) fn times_forgotten(&self) -> u64 {
+        self.forgotten
+    }
+
+    pub(crate) fn final_lines(&self) -> &FinalLines {
+        &self.final_lines
+    }
+
+    #[cfg(test)]
+    pub(crate) fn note_walk(&mut self) {
+        self.final_lines.note_walk();
+    }
+
+    /// Notes that no cell of `vector` changes while this evaluation runs, unless a spill does it.
+    pub(crate) fn keep_final(&mut self, vector: Vector) {
+        if self.active {
+            self.final_lines.keep(vector);
+        }
+    }
+
+    pub(crate) fn keep_last_of_kind(&mut self, vector: Vector, kind: ValueKind, last: Option<i32>) {
+        if self.active {
+            self.final_lines.keep_last_of_kind(vector, kind, last);
+        }
     }
 
     fn entry(&mut self, anchor: Anchor) -> &mut Kept {
