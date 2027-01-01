@@ -3,7 +3,7 @@
 // step of the edit. A header that gets no name here keeps the table out of the next save, which
 // warns (see `table_headers`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use ironcalc::base::ColumnRenames;
 use ironcalc::base::types::Cell;
@@ -44,33 +44,22 @@ impl Header {
 }
 
 impl Workbook {
-    // Runs `edit`, which writes the sheet only inside `areas` and moves no cell, and names the
-    // columns of the headers whose contents it changed.
+    // Runs `edit`, which writes the contents of the cells in `areas` and of no other, and moves
+    // none, and names the columns of the headers among them. One written again with what it held
+    // is named too: that is how a header another command left without its name gets one.
     pub fn naming_headers<T>(
         &mut self,
         sheet: SheetId,
         areas: &[Range],
         edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
-        let before: Vec<(CellPos, Option<Cell>)> = self
-            .headers_in(sheet, areas)
-            .iter()
-            .flat_map(|header| (0..header.columns.len()).map(move |column| header.cell_of(column)))
-            .filter(|cell| areas.iter().any(|area| area.contains(*cell)))
-            .map(|cell| (cell, self.content_of(sheet, cell)))
-            .collect();
-        if before.is_empty() {
+        if self.headers_in(sheet, areas).is_empty() {
             return edit(self);
         }
         self.as_one_undo_step_or_nothing(|book| {
             let edited = edit(book)?;
-            let changed: HashSet<CellPos> = before
-                .into_iter()
-                .filter(|(cell, content)| book.content_of(sheet, *cell) != *content)
-                .map(|(cell, _)| cell)
-                .collect();
             for header in book.headers_in(sheet, areas) {
-                book.name_changed_headers(sheet, &header, &changed)?;
+                book.name_written_headers(sheet, &header, areas)?;
             }
             Ok(edited)
         })
@@ -85,39 +74,51 @@ impl Workbook {
         let mut headers: Vec<Header> = Vec::new();
         for &area in areas {
             for table in self.carried.tables_with_header_in(id, area) {
-                let covered = areas
-                    .iter()
-                    .any(|area| table.range.intersection(area) == Some(table.range));
-                if !covered && headers.iter().all(|header| header.table != table.name) {
+                if headers.iter().all(|header| header.table != table.name) {
                     headers.push(Header::of(table));
                 }
             }
         }
+        headers.retain(|header| {
+            let whole = Some(header.table_range);
+            areas
+                .iter()
+                .all(|area| header.table_range.intersection(area) != whole)
+        });
         headers
     }
 
-    // What a cell holds, whatever its format. `None` when it is blank.
-    fn content_of(&self, sheet: SheetId, pos: CellPos) -> Option<Cell> {
-        let worksheet = self.model.get_model().workbook.worksheet(sheet.0).ok()?;
-        let mut cell = worksheet.cell(row_i32(pos.row), col_i32(pos.col))?.clone();
-        cell.set_style(0);
-        (!matches!(cell, Cell::EmptyCell { .. })).then_some(cell)
+    fn is_blank(&self, sheet: SheetId, pos: CellPos) -> bool {
+        let worksheet = self.model.get_model().workbook.worksheet(sheet.0);
+        worksheet.is_ok_and(|worksheet| {
+            matches!(
+                worksheet.cell(row_i32(pos.row), col_i32(pos.col)),
+                None | Some(Cell::EmptyCell { .. })
+            )
+        })
     }
 
-    fn name_changed_headers(
+    fn name_written_headers(
         &mut self,
         sheet: SheetId,
         header: &Header,
-        changed: &HashSet<CellPos>,
+        areas: &[Range],
     ) -> Result<(), EngineError> {
+        let row = header.table_range.start.row;
+        let over_the_row: Vec<&Range> = areas
+            .iter()
+            .filter(|area| area.start.row <= row && row <= area.end.row)
+            .collect();
         let mut blank = Vec::new();
         let mut texts = Vec::new();
         for (column, name) in header.columns.iter().enumerate() {
             let cell = header.cell_of(column);
-            if !changed.contains(&cell) || self.cell_text(sheet, cell).as_ref() == Some(name) {
+            if !over_the_row.iter().any(|area| area.contains(cell))
+                || self.cell_text(sheet, cell).as_ref() == Some(name)
+            {
                 continue;
             }
-            if self.content_of(sheet, cell).is_none() {
+            if self.is_blank(sheet, cell) {
                 blank.push(column);
             } else if let Some(text) = self.header_text(sheet, cell) {
                 texts.push((column, text));
