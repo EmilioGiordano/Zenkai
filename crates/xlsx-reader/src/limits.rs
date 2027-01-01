@@ -271,25 +271,153 @@ pub fn check_formula_text(formula: &str) -> Result<(), FormulaTooBig> {
     Ok(())
 }
 
+// Where the brackets are only characters. A doubled quote closes and opens again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quoted {
+    No,
+    Text,
+    SheetName,
+    ColumnName,
+}
+
+// IronCalc's lexer decides what is quoted, and this must never count less than its tokens nest.
+// It is not used here because it reads ahead of a number by recursion.
 fn max_depth(formula: &str) -> usize {
     let mut depth = 0usize;
     let mut deepest = 0usize;
-    for c in formula.chars() {
-        match c {
-            '(' | '{' => {
+    let mut quoted = Quoted::No;
+    let mut chars = formula.chars();
+    while let Some(c) = chars.next() {
+        quoted = match (quoted, c) {
+            (Quoted::No, '"') => Quoted::Text,
+            (Quoted::No, '\'') => Quoted::SheetName,
+            (Quoted::No, '[') => Quoted::ColumnName,
+            (Quoted::Text, '"') | (Quoted::SheetName, '\'') | (Quoted::ColumnName, ']') => {
+                Quoted::No
+            }
+            (Quoted::ColumnName, '\'') => {
+                chars.next();
+                Quoted::ColumnName
+            }
+            (Quoted::No, '(' | '{') => {
                 depth += 1;
                 deepest = deepest.max(depth);
+                Quoted::No
             }
-            ')' | '}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
+            (Quoted::No, ')' | '}') => {
+                depth = depth.saturating_sub(1);
+                Quoted::No
+            }
+            _ => quoted,
+        };
     }
     deepest
 }
 
 #[cfg(test)]
 mod tests {
+    use ironcalc::base::expressions::lexer::{Lexer, LexerMode};
+    use ironcalc::base::expressions::token::TokenType;
+    use ironcalc::base::language::get_default_language;
+    use ironcalc::base::locale::get_default_locale;
+    use proptest::prelude::*;
+
     use super::*;
+
+    // How deep the tokens nest, and whether the lexer read the whole formula. The parser goes no
+    // deeper after a token it does not accept.
+    fn depth_of_tokens(formula: &str) -> (usize, bool) {
+        let (locale, language) = (get_default_locale(), get_default_language());
+        let mut lexer = Lexer::new(formula, LexerMode::A1, locale, language);
+        let (mut depth, mut deepest) = (0usize, 0usize);
+        loop {
+            match lexer.next_token() {
+                TokenType::LeftParenthesis | TokenType::LeftBrace => {
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                }
+                TokenType::RightParenthesis | TokenType::RightBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                TokenType::EOF => return (deepest, true),
+                TokenType::Illegal(_) | TokenType::LeftBracket => return (deepest, false),
+                _ => {}
+            }
+        }
+    }
+
+    fn formula_pieces() -> impl Strategy<Value = String> {
+        let piece = prop::sample::select(vec![
+            "(",
+            ")",
+            "{",
+            "}",
+            "\"",
+            "'",
+            "[",
+            "]",
+            "T[",
+            "T[[",
+            "]]",
+            "#All]",
+            "[#This Row],",
+            "[1]S!",
+            "S!",
+            "A1",
+            ",",
+            ":",
+            ";",
+            "&",
+            "@",
+            "!",
+            " ",
+            "1",
+            "x",
+            "\"(\"",
+            "\")\"",
+            "'a(b'!A1",
+            "'a)''b'!A1",
+            "T[a'](]",
+            "T[[a)]]",
+        ]);
+        prop::collection::vec(piece, 0..24).prop_map(|pieces| pieces.concat())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        #[test]
+        fn the_nesting_is_never_less_than_that_of_the_tokens(formula in formula_pieces()) {
+            let (tokens, whole) = depth_of_tokens(&formula);
+            let counted = max_depth(&formula);
+            prop_assert!(counted >= tokens, "{formula}: {counted} under {tokens}");
+            prop_assert!(!whole || counted == tokens, "{formula}: {counted} for {tokens}");
+        }
+    }
+
+    #[test]
+    fn brackets_inside_texts_and_names_do_not_nest() {
+        let many = MAX_FORMULA_DEPTH + 1;
+        let (open, close) = ("(".repeat(many), ")".repeat(many));
+        for quoted in [
+            format!("\"{open}\""),
+            format!("\"a\"\"{open}\""),
+            format!("'a''{open}'!A1"),
+            format!("T['[{open}]"),
+            format!("T[[a']{open}]:[b]]"),
+        ] {
+            assert!(
+                check_formula_text(&format!("={quoted}&1")).is_ok(),
+                "{quoted}"
+            );
+            let closing = quoted.replace(&open, &close);
+            let most = "(".repeat(MAX_FORMULA_DEPTH);
+            let fits = format!("={closing}&{most}1");
+            assert!(check_formula_text(&fits).is_ok(), "{closing}");
+            let past = format!("={most}{closing}&(1");
+            assert!(check_formula_text(&past).is_err(), "{closing}");
+        }
+    }
 
     #[test]
     fn braces_nest_as_parentheses_do() {
