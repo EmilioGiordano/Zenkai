@@ -142,12 +142,18 @@ pub(crate) fn resolve(source: &str, target: &str) -> Option<String> {
 // An entry name spelled as `resolve` spells targets, so two spellings of one part collide
 // and count as a part stored twice.
 pub fn normalized_part_name(name: &str) -> String {
-    name.replace('\\', "/")
-        .split('/')
-        .filter(|segment| !segment.is_empty() && *segment != ".")
-        .collect::<Vec<_>>()
-        .join("/")
-        .to_ascii_lowercase()
+    let name = name.replace('\\', "/");
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in name.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." if segments.last().is_some_and(|last| *last != "..") => {
+                segments.pop();
+            }
+            segment => segments.push(segment),
+        }
+    }
+    segments.join("/").to_ascii_lowercase()
 }
 
 // A link to a place in a workbook names cells a move may shift: `#Sheet2!A1`, and, failing
@@ -548,6 +554,21 @@ mod tests {
 
     fn known(links: &[SheetLink]) -> SheetLinks {
         SheetLinks::Known(links.iter().copied().collect())
+    }
+
+    #[test]
+    fn two_spellings_of_a_part_have_one_normalized_name() {
+        for name in [
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            "/XL\\worksheets/./_rels//Sheet1.xml.rels",
+            "xl/worksheets/../worksheets/_rels/sheet1.xml.rels",
+        ] {
+            assert_eq!(
+                normalized_part_name(name),
+                "xl/worksheets/_rels/sheet1.xml.rels"
+            );
+        }
+        assert_eq!(normalized_part_name("../../xl/a.xml"), "../../xl/a.xml");
     }
 
     #[test]

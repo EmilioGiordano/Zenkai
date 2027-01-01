@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod add_notes_loss_tests;
+#[cfg(test)]
+mod add_notes_tests;
 mod alignment;
 mod auto_filter;
 mod carried_moves;
@@ -57,6 +61,7 @@ mod name_fill_tests;
 #[cfg(test)]
 mod name_recalculation_tests;
 mod new_columns;
+mod new_notes;
 mod note_drawing;
 #[cfg(test)]
 mod notes_test_fixture;
@@ -98,6 +103,9 @@ mod sheet_settings;
 mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
+#[cfg(test)]
+mod sort_properties;
+mod sort_range;
 #[cfg(test)]
 mod spare_room_tests;
 mod stale_temps;

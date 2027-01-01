@@ -7,6 +7,7 @@ use crate::status_summary::StatusSummary;
 pub const MIN_AUTOSAVE_SECONDS: u32 = 10;
 pub const MAX_AUTOSAVE_SECONDS: u32 = 600;
 pub const AUTOSAVE_STEP_SECONDS: u32 = 10;
+pub const MAX_NOTE_AUTHOR_CHARS: usize = 64;
 const DEFAULT_AUTOSAVE_SECONDS: u32 = 60;
 pub const MIN_REST_MINUTES: u32 = 5;
 pub const MAX_REST_MINUTES: u32 = 240;
@@ -60,6 +61,17 @@ pub struct GeneralSettings {
         description = "Show the formula bar (name box and formula) above the grid. The View command Formula Bar turns it on or off. It applies to every window and workbook and is never saved in a workbook file."
     )]
     pub formula_bar: bool,
+    #[serde(default, deserialize_with = "cleaned_note_author")]
+    #[schemars(
+        length(max = 64),
+        description = "Name that signs the notes you create on cells when `sign_notes` is on. Empty means no name. It stays on this computer and only leaves it inside the notes you sign."
+    )]
+    pub note_author: String,
+    #[serde(default)]
+    #[schemars(
+        description = "Sign the notes you create from now on with `note_author`. Notes you already have do not change. Nothing is signed while the name is empty."
+    )]
+    pub sign_notes: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -115,6 +127,23 @@ fn on_by_default() -> bool {
     true
 }
 
+pub fn clean_note_author(text: &str) -> String {
+    let single_line: String = text.chars().filter(|c| !c.is_control()).collect();
+    let shortened: String = single_line
+        .trim()
+        .chars()
+        .take(MAX_NOTE_AUTHOR_CHARS)
+        .collect();
+    shortened.trim_end().to_string()
+}
+
+// A name the file holds that is too long or has control characters is cleaned, not rejected.
+fn cleaned_note_author<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    Ok(clean_note_author(&String::deserialize(deserializer)?))
+}
+
 fn default_autosave() -> u32 {
     DEFAULT_AUTOSAVE_SECONDS
 }
@@ -156,11 +185,17 @@ impl Default for GeneralSettings {
             check_for_updates: on_by_default(),
             status_summary: StatusSummary::default(),
             formula_bar: on_by_default(),
+            note_author: String::new(),
+            sign_notes: false,
         }
     }
 }
 
 impl GeneralSettings {
+    pub fn note_signature(&self) -> Option<&str> {
+        (self.sign_notes && !self.note_author.is_empty()).then_some(self.note_author.as_str())
+    }
+
     pub fn autosave_stepped(&self, up: bool) -> u32 {
         let seconds = if up {
             self.autosave_seconds.saturating_add(AUTOSAVE_STEP_SECONDS)
@@ -701,6 +736,61 @@ mod tests {
         assert!(
             serde_json::from_str::<GeneralSettings>(r#"{ "rest_after_minutes": "soon" }"#).is_err()
         );
+    }
+
+    #[test]
+    fn notes_are_not_signed_by_default() {
+        let general = GeneralSettings::default();
+        assert_eq!(general.note_author, "");
+        assert!(!general.sign_notes);
+        assert_eq!(general.note_signature(), None);
+        let older: GeneralSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(older, general);
+    }
+
+    #[test]
+    fn a_note_is_signed_only_with_the_switch_on_and_a_name() {
+        let mut general = GeneralSettings {
+            note_author: "Ana López".to_string(),
+            ..GeneralSettings::default()
+        };
+        assert_eq!(general.note_signature(), None);
+        general.sign_notes = true;
+        assert_eq!(general.note_signature(), Some("Ana López"));
+        general.note_author.clear();
+        assert_eq!(general.note_signature(), None);
+    }
+
+    #[test]
+    fn the_note_signature_survives_a_round_trip() {
+        let mut settings = crate::settings::Settings::default();
+        settings.general.note_author = "Ana López".to_string();
+        settings.general.sign_notes = true;
+        let back = crate::settings::Settings::parse(&settings.to_json().unwrap()).unwrap();
+        assert_eq!(back.general.note_signature(), Some("Ana López"));
+        assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn a_note_author_with_control_characters_or_too_long_is_cleaned_not_rejected() {
+        let read = |text: &str| -> String {
+            serde_json::from_str::<GeneralSettings>(text)
+                .unwrap()
+                .note_author
+        };
+        assert_eq!(
+            read(r#"{ "note_author": "  Ana\u0007 \nLópez\t " }"#),
+            "Ana López"
+        );
+        assert_eq!(read(r#"{ "note_author": "   " }"#), "");
+        let long = "é".repeat(100);
+        let cleaned = read(&format!(r#"{{ "note_author": "{long}" }}"#));
+        assert_eq!(cleaned.chars().count(), MAX_NOTE_AUTHOR_CHARS);
+        assert_eq!(
+            clean_note_author(&"a ".repeat(40)),
+            "a ".repeat(32).trim_end()
+        );
+        assert!(serde_json::from_str::<GeneralSettings>(r#"{ "note_author": 7 }"#).is_err());
     }
 
     #[test]

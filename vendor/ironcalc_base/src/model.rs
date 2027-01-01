@@ -2083,7 +2083,7 @@ impl<'a> Model<'a> {
     }
 
     /// How many cells kept their cached value when the workbook was opened because their formula
-    /// did not parse.
+    /// did not parse or reads several sheets or areas at once, itself or through a name.
     pub fn unparsed_formulas(&self) -> usize {
         self.unparsed_formulas
     }

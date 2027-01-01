@@ -1257,6 +1257,7 @@ impl<'a> UserModel<'a> {
             names,
             losses: Box::new(losses),
         });
+        self.release_values_of_lost_names(&mut diff_list)?;
         self.push_diff_list(diff_list);
         Ok(())
     }
@@ -2278,6 +2279,7 @@ impl<'a> UserModel<'a> {
             |filter| filter.with_rows_moved(moved),
             |row| moved.index(row),
         )?;
+        self.release_values_of_lost_names(&mut diff_list)?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -2348,6 +2350,7 @@ impl<'a> UserModel<'a> {
             },
             Some,
         )?;
+        self.release_values_of_lost_names(&mut diff_list)?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -3685,6 +3688,20 @@ impl<'a> UserModel<'a> {
             });
         }
         Ok(steps)
+    }
+
+    // After a deletion, as a name of several areas that lost one gives `#REF!` and no longer what
+    // the file stored. Its steps name the cells by where they are then, so they go last.
+    fn release_values_of_lost_names(&mut self, diff_list: &mut DiffList) -> Result<(), String> {
+        let took_from_names = diff_list.iter().any(|diff| match diff {
+            Diff::RestoreLineLosses { losses, .. } => !losses.names.is_empty(),
+            Diff::DeleteSheet { losses, .. } => !losses.names.is_empty(),
+            _ => false,
+        });
+        if took_from_names && self.model.keeps_file_values {
+            diff_list.extend(self.release_outdated_values()?);
+        }
+        Ok(())
     }
 
     /// Delete an existing defined name

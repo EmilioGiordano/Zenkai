@@ -477,6 +477,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   default one, so a caller does not copy the index beside new styles (`src/import/worksheets.rs`,
   `src/import/mod.rs`). Test: `a_column_style_past_cell_xfs_is_not_copied_beside_new_styles` in
   `crates/engine/tests/no_styles_part.rs`.
+- The import decodes the `_xHHHH_` escapes in the name of a table column, such as the `_x000a_` of
+  a line break, which the header cell holds as the character. A formula may name the column either
+  way: `decode_xlsx_escapes` moved to `expressions::utils` of `ironcalc_base`, where the lookup of a
+  column and the formulas kept as text use it (`src/expressions/parser/mod.rs`, `src/line_edit/`).
+  Tests: `a_column_name_is_read_without_its_escapes` in `src/import/tables.rs`,
+  `a_name_the_formula_escapes_as_a_file_does_is_found` in `src/line_edit/renamed_columns.rs` and
+  `crates/engine/tests/escaped_table_columns.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -799,6 +806,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
   match patch above. Tests in
   `src/test/lookup_and_reference/test_sorted_lookups.rs`.
+- The binary searches of XLOOKUP and XMATCH for an equal or the next smaller item in values that
+  ascend keep an equal value they have seen, as Excel does; upstream went on to its left and lost
+  it when a blank, larger than anything else, was there (`binary_search_or_smaller` in
+  `src/functions/binary_search.rs`, #1093). Stands on its own. Tests:
+  `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- XLOOKUP refuses wildcards in a binary search always, as XMATCH does; upstream refused them only
+  when it found something (`Model::xlookup_position` in `src/functions/xlookup.rs`, #1093). Stands
+  on its own. Tests: `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- The binary searches of XLOOKUP and XMATCH look at all of a whole column or row, as Excel does,
+  and not only up to the last used cell. The cells after it count as blanks without being read or
+  walked, so a search still halves (`SearchedCells` in `src/functions/binary_search.rs`, #1093).
+  Needs the patch for the next smaller or larger item above, whose count of the
+  whole line it uses, and the one that keeps an equal value. Tests: `src/test/test_binary_search.rs`,
+  `src/test/lookup_and_reference/test_binary_lookups.rs`.
 - VLOOKUP, HLOOKUP and MATCH with an exact match look for 0 when the value searched is blank or
   omitted, as Excel does (`blank_as_zero` in `src/functions/lookup_and_reference/mod.rs`, #632).
   Upstream gave `#N/A`. Tests in `src/test/test_lookup_indexes.rs`.
@@ -1279,6 +1300,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/functions/text/common.rs`). Stands on its own. Test:
   `a_long_text_repeated_past_the_limit_is_an_error_not_an_overflow` in
   `src/test/test_fn_rept.rs`.
+- REPT measures its text, and TEXTBEFORE and TEXTAFTER whether the delimiter is longer than the
+  text, with `text_length` and no longer in bytes, so `REPT("é",20000)` is not `#VALUE!`
+  (`src/functions/text/common.rs`). Needs the text limit patch. Tests:
+  `src/test/test_fn_rept.rs`, `src/test/text_functions/fn_textbefore.rs`.
+- TEXTBEFORE, TEXTAFTER and TEXTSPLIT without case, and SEARCH, keep as they are the letters that
+  take other bytes in lower case, as `Ⱥ` does, so a match has its place in the text
+  (`src/functions/text/util.rs`, `textsplit.rs`, `common.rs`). Stands on its own. Tests:
+  `src/test/text_functions/fn_textbefore.rs`, `src/test/text_functions/fn_textsplit.rs`.
 - BASE returns `#NUM!`, as Excel does, for a minimum length past 255 instead of padding its
   result to whatever length a file asks for
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Tests:
@@ -1511,6 +1540,29 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/lib.rs`). Needs the unknown function cached values patch. Tests:
   `formulas_that_read_another_workbook_keep_their_cached_values` in `src/unknown_functions.rs`
   and `a_name_reads_another_workbook_only_through_a_link` in `src/line_edit/name_text.rs`.
+- A sheet comes before a name or a table called like it as the first one of a reference over
+  several sheets: `Sales:Costs!A1` is no range from the table Sales. It gives `#NAME?`, as any
+  other reference over several sheets without quotes (`src/expressions/parser/mod.rs`). Depends
+  on no other patch. Test:
+  `a_sheet_comes_before_a_name_or_a_table_in_a_reference_over_several_sheets` in
+  `src/expressions/parser/tests/test_tables.rs`.
+- A formula from an opened file with a reference over several sheets, `Sheet1:Sheet3!A1` or
+  `'Sheet1:My Sheet'!A1`, or with a name of several sheets or areas, keeps its cached value like an
+  unknown function instead of evaluating to `#NAME?` or `#REF!`, and dependents read the kept
+  value. `Model::unparsed_formulas` counts it, also when a name leads there. A reference over
+  several sheets keeps naming its cells when Remove Duplicates moves the value
+  (`src/unknown_functions.rs`, `reads_several_at_once` in `src/line_edit/name_text.rs`). Needs the
+  unknown function cached values patch, the two above, and the one that keeps the links of a
+  moved value. Tests:
+  `formulas_that_read_several_sheets_or_areas_at_once_keep_their_cached_values` in
+  `src/unknown_functions.rs`, `a_name_of_several_sheets_or_areas_is_told_from_one_that_is_broken`
+  in `src/line_edit/name_text.rs` and `crates/engine/tests/several_sheet_references.rs`.
+- Deleting rows, columns or a sheet leaves to the evaluation the values kept for a name that lost
+  an area, which then give `#REF!`; undo gives them back (`src/user_model/common.rs`). What a name
+  reads is told by the text it has in the workbook and not by the one in the parsed formulas, which
+  a line edit does not change (`Names` in `src/unknown_functions.rs`). Needs the patch above.
+  Tests: `a_kept_value_goes_when_an_area_of_its_name_is_deleted` and
+  `a_kept_value_goes_by_the_text_its_name_has_now` in `src/unknown_functions.rs`.
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
   `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
@@ -2813,6 +2865,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `@` of a plain formula on the whole call (`static_analysis_of_each_cell` in
   `src/expressions/parser/static_analysis.rs`, `src/functions/one_value.rs`). LEFTB, RIGHTB and
   MIDB are known to spill. Tests: `src/test/test_functions_over_ranges.rs`.
+- A reference written for a cell from which it reads past the last row is `#REF!`, as one before the
+  first row or past the last column was already, and not a row no sheet has, which was read again as
+  a name. A range with one corner off the sheet is `#REF!` whole, as in Excel, and not `#REF!:C3`
+  (`stringify_reference` and `range_of_corners` in `src/expressions/parser/stringify.rs`). Stands on
+  its own. Tests: `src/expressions/parser/tests/test_general.rs`.
 - `UserModel::push_empty_step` records an undo step with no cell changes, or marks an open edit
   group to record one even when no cell diff was added, without evaluating the model;
   `end_edit_group` no longer evaluates a group with no diffs and nothing pending

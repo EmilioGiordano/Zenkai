@@ -107,6 +107,22 @@ pub fn relocate_note(
     }
 }
 
+pub fn relocate_new_note(notes: &[CellNote], place: Result<CellPos, Unfollowed>) -> NoteFollow {
+    let Ok(at) = place else {
+        return NoteFollow::Gone;
+    };
+    match find_note(notes, at) {
+        None => NoteFollow::At(at),
+        Some(note) if note.kind == NoteKind::Note => NoteFollow::ChangedMeanwhile {
+            at,
+            text: Arc::clone(&note.text),
+            author: note.author.clone(),
+            styled: note.styled,
+        },
+        Some(_) => NoteFollow::Gone,
+    }
+}
+
 pub fn find_note(notes: &[CellNote], pos: CellPos) -> Option<&CellNote> {
     notes
         .binary_search_by_key(&(pos.row, pos.col), |note| (note.at.row, note.at.col))
@@ -545,7 +561,7 @@ mod tests {
     use super::{
         CardPlacement, EDGE, FADE_IN, GAP, HOVER_DELAY, LEAVE_DELAY, MAX_DESCRIPTION_CHARS,
         NoteFollow, NoteHover, Rect, Side, cut_to_utf16_limit, find_note, find_note_in_range,
-        note_description, place, relocate_note,
+        note_description, place, relocate_new_note, relocate_note,
     };
 
     fn pos(a1: &str) -> CellPos {
@@ -850,5 +866,46 @@ mod tests {
                 styled: false,
             }
         );
+    }
+
+    #[test]
+    fn relocate_new_note_follows_moves_and_reports_gone_lost_or_appearing_note() {
+        let note = CellNote {
+            at: pos("B2"),
+            author: Some(Arc::from("Alice")),
+            text: Arc::from("theirs"),
+            kind: NoteKind::Note,
+            styled: false,
+        };
+        let thread = CellNote {
+            at: pos("C3"),
+            author: None,
+            text: Arc::from(""),
+            kind: NoteKind::Threaded,
+            styled: false,
+        };
+        let notes = [note, thread];
+        assert_eq!(
+            relocate_new_note(&notes, Ok(pos("B4"))),
+            NoteFollow::At(pos("B4"))
+        );
+        assert_eq!(
+            relocate_new_note(&notes, Err(Unfollowed::Gone)),
+            NoteFollow::Gone
+        );
+        assert_eq!(
+            relocate_new_note(&notes, Err(Unfollowed::Lost)),
+            NoteFollow::Gone
+        );
+        assert_eq!(
+            relocate_new_note(&notes, Ok(pos("B2"))),
+            NoteFollow::ChangedMeanwhile {
+                at: pos("B2"),
+                text: Arc::from("theirs"),
+                author: Some(Arc::from("Alice")),
+                styled: false,
+            }
+        );
+        assert_eq!(relocate_new_note(&notes, Ok(pos("C3"))), NoteFollow::Gone);
     }
 }

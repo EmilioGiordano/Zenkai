@@ -151,12 +151,17 @@ mod name_box_paths;
 mod note_card;
 #[cfg(test)]
 mod note_card_paths;
+#[cfg(test)]
+mod note_create_paths;
 mod note_delete;
 mod note_editor;
 mod note_editor_dialog;
 mod note_editor_follow;
 #[cfg(test)]
 mod note_editor_paths;
+mod note_editor_signature;
+#[cfg(test)]
+mod note_test_helpers;
 mod notice_card;
 mod notices;
 #[cfg(test)]
@@ -4898,7 +4903,7 @@ impl Workspace {
                                         .map(|workspace| {
                                             let workspace = workspace.read(cx);
                                             selection_menu::NoteMenu {
-                                                edit: workspace.active_cell_has_editable_note(cx),
+                                                entry: workspace.active_cell_note_menu(cx),
                                                 delete: workspace.selection_has_deletable_note(cx),
                                             }
                                         })

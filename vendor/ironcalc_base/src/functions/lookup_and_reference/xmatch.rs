@@ -13,7 +13,7 @@ use crate::{
 use crate::functions::{
     binary_search::{
         binary_search_descending_or_greater, binary_search_descending_or_smaller,
-        binary_search_or_greater, binary_search_or_smaller,
+        binary_search_or_greater, binary_search_or_smaller, SearchedCells,
     },
     util::{compare_neighbours, exact_matcher, neighbour_in_whole, wildcard_matcher},
 };
@@ -327,23 +327,28 @@ impl<'a> Model<'a> {
                         "Wildcard/regex match cannot be used with binary search",
                     ));
                 }
+                let cells = SearchedCells {
+                    read: array,
+                    blank: CalcResult::EmptyCell,
+                    whole,
+                };
                 let idx_opt = if match_mode == MatchMode::ExactMatchLarger {
                     if search_mode == SearchMode::BinaryAscending {
-                        binary_search_or_greater(lookup_value, array)
+                        binary_search_or_greater(lookup_value, &cells)
                     } else {
-                        binary_search_descending_or_greater(lookup_value, array)
+                        binary_search_descending_or_greater(lookup_value, &cells)
                     }
                 } else if search_mode == SearchMode::BinaryAscending {
-                    binary_search_or_smaller(lookup_value, array)
+                    binary_search_or_smaller(lookup_value, &cells)
                 } else {
-                    binary_search_descending_or_smaller(lookup_value, array)
+                    binary_search_descending_or_smaller(lookup_value, &cells)
                 };
 
                 match idx_opt {
                     None => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
                     Some(l) => {
                         if match_mode == MatchMode::Exact {
-                            let v = &array[l as usize];
+                            let v = cells.at(l as usize);
                             if !exact_matcher(lookup_value)(v) {
                                 return Ok(CalcResult::new_error(
                                     Error::NA,
