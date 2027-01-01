@@ -5,13 +5,14 @@ use std::sync::{Arc, OnceLock};
 
 use crate::{
     calc_result::CalcResult,
-    cell_areas::CellSet,
+    cell_areas::{CellArea, CellSet},
     cell_hash::CellHashMap,
     criteria_totals::{Total, TotalKey},
     expressions::types::CellReferenceIndex,
     functions::util::{criterion_keys, value_keys, MatchKey},
     locale::Locale,
     model::{CellState, Model},
+    spill_writes::SpillWrite,
     types::{Cell, DateSystem},
 };
 
@@ -30,6 +31,14 @@ const DELTA_WORK: usize = 4_000_000;
 
 // (sheet, first row, first column, height, width)
 pub(crate) type Area = (u32, i32, i32, i32, i32);
+
+fn cells_of(&(sheet, row, column, height, width): &Area) -> CellArea {
+    CellArea {
+        sheet,
+        first: (row, column),
+        last: (row + height - 1, column + width - 1),
+    }
+}
 
 // Arc and OnceLock rather than Rc and OnceCell: Zenkai moves the model to background
 // threads, so it must stay Send.
@@ -149,9 +158,8 @@ pub(crate) struct CriteriaRanges {
     // Reads that returned a value without keeping it: a total that needs one cannot be
     // kept.
     pub(crate) misses: u64,
-    // A spill wrote cells that kept values or totals may hold; nothing is kept for the
-    // rest of the evaluation.
-    forgotten: bool,
+    // A spill wrote cells, so nothing stays kept after the evaluation.
+    spilled: bool,
     #[cfg(test)]
     pub(crate) built: u32,
 }
@@ -172,7 +180,7 @@ impl CriteriaRanges {
             bytes_left: bytes,
             delta_work: DELTA_WORK,
             misses: 0,
-            forgotten: false,
+            spilled: false,
             #[cfg(test)]
             built: 0,
         }
@@ -267,7 +275,7 @@ impl CriteriaRanges {
     // Keeps the totals that are exact and still read by some formula, and the areas they
     // read.
     pub(crate) fn finish(&mut self) {
-        if self.forgotten {
+        if self.spilled {
             self.start_over();
             return;
         }
@@ -297,13 +305,20 @@ impl CriteriaRanges {
         self.bytes_left += refund;
     }
 
-    // A spill writes or clears cells that kept values may hold. Running calls may still
-    // hold forgotten values, so their bytes come back only when the evaluation ends.
-    pub(crate) fn forget_values(&mut self) {
-        self.kept.clear();
-        self.indexes.clear();
-        self.totals.clear();
-        self.forgotten = true;
+    // Running calls may still hold forgotten values, so their bytes come back only when the
+    // evaluation ends. That also bounds how often an area that spills keep reaching is kept
+    // again, and the areas to compare here: `KEPT_BYTES` holds about 4,000 of the smallest.
+    pub(crate) fn forget_reached(&mut self, spill: &SpillWrite) {
+        self.spilled = true;
+        let kept_before = self.kept.len();
+        self.kept.retain(|area, _| !spill.reaches(&cells_of(area)));
+        if self.kept.len() == kept_before {
+            return;
+        }
+        let kept = &self.kept;
+        self.indexes.retain(|area, _| kept.contains_key(area));
+        self.totals
+            .retain(|key, _| key.areas().all(|area| kept.contains_key(&area)));
     }
 
     fn forget_indexes(&mut self) {
@@ -318,14 +333,15 @@ impl CriteriaRanges {
     // reads once is not indexed, and only once every value of the area is kept.
     fn index(
         &mut self,
-        area: Area,
-        slots: &Slots,
+        values: &AreaValues,
         locale: &Locale,
         date_system: DateSystem,
     ) -> Option<Arc<CriteriaIndex>> {
-        if !self.is_keeping() {
+        if !self.is_reading() || !self.holds(values) {
             return None;
         }
+        let area = values.area;
+        let slots = values.kept.as_ref()?;
         match self.indexes.get(&area) {
             None => {
                 self.indexes.insert(area, Indexing::Asked);
@@ -353,16 +369,21 @@ impl CriteriaRanges {
         Some(index)
     }
 
-    pub(crate) fn is_keeping(&self) -> bool {
-        self.reading && !self.forgotten
+    pub(crate) fn is_reading(&self) -> bool {
+        self.reading
     }
 
-    pub(crate) fn is_kept(&self, area: &Area) -> bool {
-        self.kept.contains_key(area)
+    /// Whether `values` are those kept now. A spill that reached the area while a call read it
+    /// left that call with values nobody else may be given.
+    pub(crate) fn holds(&self, values: &AreaValues) -> bool {
+        self.kept
+            .get(&values.area)
+            .zip(values.kept.as_ref())
+            .is_some_and(|(kept, held)| Arc::ptr_eq(kept, held))
     }
 
     pub(crate) fn spend(&mut self, bytes: usize) -> bool {
-        if self.is_keeping() && self.bytes_left >= bytes {
+        if self.is_reading() && self.bytes_left >= bytes {
             self.bytes_left -= bytes;
             true
         } else {
@@ -423,10 +444,9 @@ impl Model<'_> {
         if keys == [None, None] {
             return None;
         }
-        let slots = values.kept.as_ref()?;
         let index = self
             .criteria_ranges
-            .index(values.area, slots, self.locale, date_system)?;
+            .index(values, self.locale, date_system)?;
         Some((index, keys))
     }
 
@@ -470,7 +490,7 @@ impl Model<'_> {
         let cells = usize::try_from(height)
             .ok()?
             .checked_mul(usize::try_from(width).ok()?)?;
-        if !self.criteria_ranges.is_keeping() {
+        if !self.criteria_ranges.is_reading() {
             return None;
         }
         if let Some(values) = self.criteria_ranges.kept.get(&area) {
@@ -530,6 +550,7 @@ mod tests {
     use crate::expressions::types::CellReferenceIndex;
     use crate::functions::util::MatchKey;
     use crate::locale::get_locale;
+    use crate::spill_writes::SpillWrite;
     use crate::test::util::new_empty_model;
     use crate::types::DateSystem;
 
@@ -548,28 +569,67 @@ mod tests {
         assert!(model.area_values(0, 1, 1, 512, 2).kept.is_some());
     }
 
+    // C5:D5, from C5.
+    fn spill_into_d5() -> SpillWrite {
+        let anchor = CellReferenceIndex {
+            sheet: 0,
+            row: 5,
+            column: 3,
+        };
+        SpillWrite::of(anchor, (2, 1)).unwrap()
+    }
+
     #[test]
-    fn nothing_is_kept_after_a_spill_until_the_evaluation_ends() {
+    fn a_spill_drops_only_the_areas_it_reaches_until_the_evaluation_ends() {
         let mut model = new_empty_model();
-        for row in 1..=1024 {
-            model._set(&format!("A{row}"), &row.to_string());
-        }
-        model.evaluate();
-        model.criteria_ranges = reading(1024 * SLOT_BYTES);
-        let values = model.area_values(0, 1, 1, 1024, 1);
-        assert!(values.kept.is_some());
-        model.criteria_ranges.forget_values();
-        let values = model.area_values(0, 1, 1, 1024, 1);
-        assert!(values.kept.is_none());
-        for row_offset in 0..1024 {
-            let value = model.area_value(&values, row_offset, 0);
-            assert!(
-                matches!(value.as_ref(), CalcResult::Number(n) if *n == f64::from(row_offset + 1))
-            );
-        }
+        // Room for the three areas, and for one of them again.
+        model.criteria_ranges = reading(4 * 1024 * SLOT_BYTES);
+        let [beside, anchor, reached] =
+            [1, 3, 4].map(|column| model.area_values(0, 1, column, 1024, 1));
+        model.criteria_ranges.forget_reached(&spill_into_d5());
+        assert!(model.criteria_ranges.holds(&beside));
+        assert!(model.criteria_ranges.holds(&anchor));
+        assert!(!model.criteria_ranges.holds(&reached));
+        let again = model.area_values(0, 1, 4, 1024, 1);
+        assert!(model.criteria_ranges.holds(&again));
+        assert!(!model.criteria_ranges.holds(&reached));
+        // The bytes of dropped values come back only at the end.
+        model.criteria_ranges.forget_reached(&spill_into_d5());
+        assert!(model.area_values(0, 1, 4, 1024, 1).kept.is_none());
         model.criteria_ranges.finish();
-        model.criteria_ranges.start_full();
-        assert!(model.area_values(0, 1, 1, 1024, 1).kept.is_some());
+        assert!(model.criteria_ranges.kept.is_empty());
+        assert_eq!(model.criteria_ranges.bytes_left, KEPT_BYTES);
+    }
+
+    #[test]
+    fn a_call_overtaken_by_a_spill_leaves_no_total_and_no_index() {
+        let criteria = [CalcResult::Number(1.0)];
+        let cell = CellReferenceIndex {
+            sheet: 0,
+            row: 1,
+            column: 9,
+        };
+        for is_overtaken in [false, true] {
+            let mut model = new_empty_model();
+            model.criteria_ranges = reading(KEPT_BYTES);
+            let values = model.area_values(0, 1, 4, 1024, 1);
+            for row_offset in 0..1024 {
+                model.area_value(&values, row_offset, 0);
+            }
+            if is_overtaken {
+                model.criteria_ranges.forget_reached(&spill_into_d5());
+                // The area is kept again, with none of the values read before.
+                assert!(model.area_values(0, 1, 4, 1024, 1).kept.is_some());
+            }
+            let cases = std::slice::from_ref(&values);
+            let key = TotalKey::new(cases, &criteria, None).unwrap();
+            let misses = model.criteria_ranges.misses;
+            model.keep_total(key, cases, None, ExactSum::default(), misses, cell);
+            assert_eq!(model.criteria_ranges.totals.is_empty(), is_overtaken);
+            assert!(model.criterion_cells(&values, &criteria[0]).is_none());
+            let index = model.criterion_cells(&values, &criteria[0]);
+            assert_eq!(index.is_none(), is_overtaken);
+        }
     }
 
     // A1:A1024 holding "a" and "b" in turn, read whole; returns the cells "a" is found at
@@ -730,7 +790,8 @@ mod tests {
             row: 1,
             column: 2,
         };
-        model.keep_total(key, count, misses, cell);
+        let cases = std::slice::from_ref(&values);
+        model.keep_total(key, cases, None, count, misses, cell);
         drop(values);
         let kept = model.criteria_ranges.totals.len() == 1;
         model.criteria_ranges.finish();
@@ -781,7 +842,8 @@ mod tests {
             row: 1,
             column: 2,
         };
-        model.keep_total(key, count, misses, cell);
+        let cases = std::slice::from_ref(&values);
+        model.keep_total(key, cases, None, count, misses, cell);
         drop(values);
         model.criteria_ranges.finish();
         model.criteria_ranges.delta_work = delta_work;

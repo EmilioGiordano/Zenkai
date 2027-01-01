@@ -44,7 +44,7 @@ impl Model<'_> {
         let Some(spill) = SpillWrite::of(anchor, size) else {
             return;
         };
-        self.criteria_ranges.forget_values();
+        self.criteria_ranges.forget_reached(&spill);
         self.lookup_indexes.forget_reached(&spill);
         // Whole: it also keeps the last used row, which a spill below it moves.
         self.range_totals.forget();
