@@ -245,6 +245,22 @@ impl Notices {
         self.restore_held_update();
     }
 
+    // Takes a notice that is true no more off the screen, whatever its text goes on with. The
+    // history keeps it.
+    pub fn withdraw(&mut self, text: &str) {
+        let is_it = |notice: &Option<Notice>| {
+            notice
+                .as_ref()
+                .is_some_and(|notice| notice.text.starts_with(text))
+        };
+        if is_it(&self.status) {
+            self.status = None;
+        }
+        if is_it(&self.card) {
+            self.dismiss_card();
+        }
+    }
+
     // A download that ended without a card of its own takes its progress card with it, also
     // one held behind a problem, so it never comes back stale.
     #[cfg(windows)]

@@ -725,18 +725,22 @@ impl Workspace {
             Some(workbook) => workbook.unshown_unsupported(&document.unsupported),
             None => document.unsupported.clone(),
         };
-        if document.read_only && !announced {
-            let text = with_time(t!("notice.opened_read_only").to_string(), started);
-            self.notify_until_open(Severity::Warning, text, cx);
+        let warning = if document.read_only && !announced {
+            Some(t!("notice.opened_read_only").to_string())
         } else if !unshown.is_empty() {
-            let text = t!(
-                "notice.opened_unsupported",
-                list = document::labels(&unshown)
-            );
-            self.notify_until_open(Severity::Warning, with_time(text.to_string(), started), cx);
+            let list = document::labels(&unshown);
+            Some(t!("notice.opened_unsupported", list = list))
         } else if document.origin == FileOrigin::Internet && opened == Opened::Requested {
-            let text = with_time(t!("notice.protected_view").to_string(), started);
-            self.notify_until_open(Severity::Warning, text, cx);
+            Some(t!("notice.protected_view").to_string())
+        } else {
+            None
+        };
+        let warning = match warning {
+            Some(warning) => Some(self.with_rules_left_out(warning, opened)),
+            None => self.rules_left_out_text(opened).map(str::to_string),
+        };
+        if let Some(warning) = warning {
+            self.notify_until_open(Severity::Warning, with_time(warning, started), cx);
         } else if let Some(started) = started.filter(|_| kept.is_none()) {
             let text = t!("notice.opened_in", ms = started.elapsed().as_millis());
             self.notify(Severity::Info, text, cx);
@@ -965,15 +969,18 @@ impl Workspace {
         let opened = opened_as(provenance, dump_lost);
         if dump_lost {
             let text = hibernation_lost_text(name, provenance);
+            let text = self.with_rules_left_out(text, opened);
             self.notify(Severity::Warning, text, cx);
         } else if recovery_lost {
             let text = t!("notice.recovery_lost", name = name);
+            let text = self.with_rules_left_out(text, opened);
             self.notify(Severity::Warning, text, cx);
             self.announce_kept_values(opened, cx);
         } else {
             match provenance {
                 Provenance::Recovery => {
                     let text = with_time(t!("notice.recovered", name = name).to_string(), started);
+                    let text = self.with_rules_left_out(text, opened);
                     self.notify(Severity::Warning, text, cx);
                     self.announce_kept_values(opened, cx);
                 }
