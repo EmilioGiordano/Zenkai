@@ -7,12 +7,15 @@ use ironcalc::base::expressions::parser::stringify::to_english_string;
 use ironcalc::base::expressions::types::CellReferenceRC;
 use zenkai_types::{CellPos, ColIdx, LineAxis, LineChange, LineOp, Range, RowIdx, SheetId};
 
+use crate::data_table_formula::calls_table;
 use crate::error::EngineError;
 use crate::paste_special::formula_parser;
 use crate::table_columns::inserted_inside;
 use crate::table_shift::{CarriedTable, SheetTables, tables_taking_columns};
 use crate::table_xml::calculated_column_formulas;
-use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook, check_input, col_i32, rejected, row_i32};
+use crate::workbook::{
+    Engine, MAX_FILL_CELLS, Workbook, check_formula_size, check_input, col_i32, rejected, row_i32,
+};
 
 // The text written by one insert: a fill of MAX_FILL_CELLS cells at 64 bytes, a long table
 // formula such as `SUM(Table1[[#This Row],[January]:[December]])*Rates[Tax]`.
@@ -245,12 +248,13 @@ impl Workbook {
                 column: col_i32(fill.col),
             };
             // Checked before parsing: the parser recurses once per level of nesting.
-            check_input(&format!("={}", fill.formula))?;
+            let text = format!("={}", fill.formula);
+            check_formula_size(&text)?;
             let node = parser.parse(&fill.formula, &context(fill.first_data_row));
-            if matches!(node, Node::ParseErrorKind { .. }) {
+            if matches!(node, Node::ParseErrorKind { .. }) || calls_table(&text) {
                 tracing::warn!(
                     formula = %fill.formula,
-                    "a calculated column formula does not parse; its new rows stay empty"
+                    "a calculated column formula cannot be entered; its new rows stay empty"
                 );
                 continue;
             }

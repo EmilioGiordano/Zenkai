@@ -44,10 +44,19 @@ use ironcalc_base::types::{
 use ironcalc_base::{with_sheet_lost, with_sheets_renamed};
 
 use super::auto_filter::{get_filter_database_xml, is_filter_database};
-use super::escape::escape_xml;
+use super::escape::{escape_text_of_file, escape_xml};
 use super::number_text::NumberText;
 use super::xml_constants::XML_DECLARATION;
 use super::LoadCalculation;
+
+// Which macro a name is. An export writes no macros, so the name goes as a plain one.
+const MACRO_ATTRIBUTES: [&str; 5] = [
+    "function",
+    "vbProcedure",
+    "xlm",
+    "functionGroupId",
+    "shortcutKey",
+];
 
 /// The text of the `<definedName>` element of each of `names`, escaped. Formulas are stored in
 /// IronCalc's internal English form (`LAMBDA(x,x+1)`); Excel expects future-function and
@@ -260,7 +269,13 @@ pub(crate) fn get_workbook_xml(
         } else {
             "".to_string()
         };
-        name_attributes.push(format!("name=\"{name}\"{local_sheet_id}"));
+        let others: String = defined_name
+            .attributes
+            .iter()
+            .filter(|(name, _)| !MACRO_ATTRIBUTES.contains(&name.as_str()))
+            .map(|(name, value)| format!(" {name}=\"{}\"", escape_text_of_file(value)))
+            .collect();
+        name_attributes.push(format!("name=\"{name}\"{local_sheet_id}{others}"));
         written_names.push(defined_name);
     }
     // A name reads the range a table gave it, unless the part of the table goes with this one.

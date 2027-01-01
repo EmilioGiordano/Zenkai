@@ -318,6 +318,7 @@ fn a_cut_is_followed_by_a_name_this_engine_would_not_accept() {
         name: "Área".to_string(),
         formula: "Sheet1!$A$1".to_string(),
         sheet_id: None,
+        attributes: Vec::new(),
     });
     paste(&mut model, ((1, 1), (1, 1)), (0, 1, 5), true).unwrap();
     let formula = |model: &UserModel| model.model.workbook.defined_names[0].formula.clone();
@@ -335,6 +336,7 @@ fn a_paste_that_fails_half_way_leaves_the_workbook_as_it_was() {
             name: name.to_string(),
             formula: "Sheet1!$A$1".to_string(),
             sheet_id,
+            attributes: Vec::new(),
         });
     }
     let before = cells(&model);

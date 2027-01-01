@@ -26,6 +26,7 @@ use std::io::{self, Write};
 
 use ironcalc_base::{
     cf_types::ConditionalFormatting,
+    data_table::DataTable,
     expressions::{
         parser::{
             static_analysis::StaticResult,
@@ -235,6 +236,24 @@ fn get_range_str(row: i32, column: i32, width: i32, height: i32) -> Option<Strin
     let column2 = number_to_column(column + width - 1)?;
     let row2 = row + height - 1;
     Some(format!("{}{}:{}{}", column1, row, column2, row2))
+}
+
+fn data_table_xml(
+    table: &DataTable,
+    row: i32,
+    column: i32,
+    size: (i32, i32),
+    formula: &Node,
+) -> io::Result<String> {
+    let attributes = table
+        .attributes_at(row, column, size, formula)
+        .ok_or_else(|| io::Error::other("a data table does not read its input cells"))?;
+    let mut xml = "<f".to_string();
+    for (name, value) in attributes {
+        xml.push_str(&format!(" {name}=\"{value}\""));
+    }
+    xml.push_str("/>");
+    Ok(xml)
 }
 
 fn get_cell_style_attribute(s: i32) -> String {
@@ -680,25 +699,17 @@ fn write_cell<W: Write>(
             SharedFormula::Follower { si } => format!("<f t=\"shared\" si=\"{si}\"/>"),
         })
     };
-    // The parts of an array formula: its text, style, spill range and dynamic marker,
-    // or None for one this writer skips.
-    let array_of = |f: &i32, s: &i32, r: &(i32, i32), kind: &ArrayKind| {
-        let node = parsed_formulas.get(*f as usize)?;
+    // The `<f>` of an array formula, or None for one this writer skips.
+    let array_formula_xml = |node: &Node, r: &(i32, i32)| {
         let formula = get_formula_attribute(
             sheet_name.to_string(),
             row_index,
             column_index,
-            &node.0,
+            node,
             to_excel_array_string,
         );
-        let style = get_cell_style_attribute(*s);
         let range = get_range_str(row_index, column_index, r.0, r.1)?;
-        let cm = if matches!(kind, ArrayKind::Dynamic) {
-            r#" cm="1""#
-        } else {
-            ""
-        };
-        Some((formula, style, range, cm))
+        Some(format!(r#"<f t="array" ref="{range}">{formula}</f>"#))
     };
     match cell {
         Cell::EmptyCell { s } => {
@@ -825,21 +836,30 @@ fn write_cell<W: Write>(
             let keeps_value = formulas.keep_value.contains(f);
             let link_read = || formulas.link_read(*f, node);
             let value = exported_formula_value(v, node, link_read, keeps_value)?;
-            let Some((formula, style, range, cm)) = array_of(f, s, r, kind) else {
+            let (formula, cm) = match kind {
+                ArrayKind::Cse => (array_formula_xml(node, r), ""),
+                ArrayKind::Dynamic => (array_formula_xml(node, r), r#" cm="1""#),
+                ArrayKind::DataTable(table) => {
+                    let formula = data_table_xml(table, row_index, column_index, *r, node)?;
+                    (Some(formula), "")
+                }
+            };
+            let Some(formula) = formula else {
                 return Ok(());
             };
+            let style = get_cell_style_attribute(*s);
             match value {
                 ExportedFormulaValue::Boolean(v) => {
                     let b = i32::from(v);
                     write!(
                         writer,
-                        r#"<c r="{cell_name}"{style} t="b"{cm}><f t="array" ref="{range}">{formula}</f><v>{b}</v></c>"#
+                        r#"<c r="{cell_name}"{style} t="b"{cm}>{formula}<v>{b}</v></c>"#
                     )
                 }
                 ExportedFormulaValue::Number(v) => {
                     write!(
                         writer,
-                        r#"<c r="{cell_name}"{style}{cm}><f t="array" ref="{range}">{formula}</f><v>{v}</v></c>"#
+                        r#"<c r="{cell_name}"{style}{cm}>{formula}<v>{v}</v></c>"#
                     )
                 }
                 ExportedFormulaValue::Text(v) => {
@@ -847,27 +867,24 @@ fn write_cell<W: Write>(
                     let escaped_v = escape_xml(v);
                     write!(
                         writer,
-                        r#"<c r="{cell_name}"{style} t="str"{cm}><f t="array" ref="{range}">{formula}</f><v{space}>{escaped_v}</v></c>"#
+                        r#"<c r="{cell_name}"{style} t="str"{cm}>{formula}<v{space}>{escaped_v}</v></c>"#
                     )
                 }
                 ExportedFormulaValue::Error(code) => {
                     write!(
                         writer,
-                        r#"<c r="{cell_name}"{style} t="e"{cm}><f t="array" ref="{range}">{formula}</f><v>{code}</v></c>"#
+                        r#"<c r="{cell_name}"{style} t="e"{cm}>{formula}<v>{code}</v></c>"#
                     )
                 }
                 ExportedFormulaValue::Stored(stored) => {
                     let (t, vm, v) = stored_parts(stored, value_metadata);
                     write!(
                         writer,
-                        r#"<c r="{cell_name}"{style} t="{t}"{cm}{vm}><f t="array" ref="{range}">{formula}</f><v>{v}</v></c>"#
+                        r#"<c r="{cell_name}"{style} t="{t}"{cm}{vm}>{formula}<v>{v}</v></c>"#
                     )
                 }
                 ExportedFormulaValue::Missing => {
-                    write!(
-                        writer,
-                        r#"<c r="{cell_name}"{style}{cm}><f t="array" ref="{range}">{formula}</f></c>"#
-                    )
+                    write!(writer, r#"<c r="{cell_name}"{style}{cm}>{formula}</c>"#)
                 }
             }
         }

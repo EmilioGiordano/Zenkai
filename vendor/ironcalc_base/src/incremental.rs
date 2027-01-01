@@ -520,7 +520,7 @@ impl Model<'_> {
     fn is_array(&self, sheet: u32, cell: &Cell) -> bool {
         match cell {
             Cell::ArrayFormula(array) => {
-                array.kind == ArrayKind::Cse || self.may_spill(sheet, cell)
+                array.kind != ArrayKind::Dynamic || self.may_spill(sheet, cell)
             }
             Cell::SpillCell(_) => true,
             _ => false,

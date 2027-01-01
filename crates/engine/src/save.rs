@@ -6,24 +6,24 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use ironcalc::base::Model;
 use ironcalc::base::cf_types::ConditionalFormatting;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::{Workbook, Worksheet};
+use ironcalc::base::{LeftToExcel, Model};
 use ironcalc::export::{
-    LoadCalculation, ValueMetadata, get_package_parts, get_rules_for_excel, write_worksheet_xml,
+    ValueMetadata, get_package_parts, get_rules_for_excel, write_worksheet_xml,
 };
 use zenkai_xlsx_reader::{
-    CONTENT_TYPES_PART, DocumentDetails, EndSpaces, ExternalLink, MovedLinks, NamesPlace,
-    PackageLists, SHARED_STRINGS_PART, TextUsers, Written, allocate_note_parts,
-    content_types_with_notes, normalized_part_name, relationships_part, shared_strings_part,
-    sheet_rels_with_notes,
+    CONTENT_TYPES_PART, EndSpaces, ExternalLink, MovedLinks, NamesPlace, PackageLists,
+    SHARED_STRINGS_PART, TextUsers, Written, allocate_note_parts, content_types_with_notes,
+    normalized_part_name, relationships_part, shared_strings_part, sheet_rels_with_notes,
 };
 
 use crate::carried_moves::{Counts, Restored};
 use crate::circular_errors::{CircularErrors, load_calculation};
 use crate::error::EngineError;
+use crate::excel_request::{PivotTables, asked_load};
 use crate::external_links::NamedLinks;
 use crate::file::{Unsupported, create_temp, remove_temp, replace_with};
 use crate::fingerprint::{BookPrint, SheetPrint, book_print, filter_areas, name_formulas};
@@ -46,7 +46,6 @@ use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::sheet_zoom::{sheet_zooms, zoomed};
 use crate::style_growth::StylesBase;
 use crate::table_references::{forget_dropped_tables, kept_tables};
-use crate::text_runs::TextRuns;
 use crate::unused_texts::{TextLimits, packing, without_unused};
 use crate::whole_tables::WholeTables;
 
@@ -372,18 +371,14 @@ fn full_links(
     Ok(links)
 }
 
-fn load_of(sheets: &[SheetJob]) -> LoadCalculation {
-    load_calculation(sheets.iter().map(|job| job.circular_errors))
-}
-
 // With what the file will hold of the model's strings and newly allocated note parts.
 fn package_plan(
     model: &Model<'_>,
+    left: LeftToExcel,
     mut sheets: Vec<SheetJob>,
     links: Vec<ExternalLink>,
-    details: &DocumentDetails,
+    carried: &Carried,
     limits: TextLimits,
-    runs: &TextRuns,
     tables: WholeTables,
 ) -> Result<(FullPlan, Strings, Vec<Option<AllocatedNotes>>), EngineError> {
     let listed: HashSet<u32> = sheet_ids(&model.workbook).into_iter().collect();
@@ -399,11 +394,14 @@ fn package_plan(
             "names of sheets that are not in the workbook are not saved"
         );
     }
-    let load = load_of(&sheets);
+    let load = load_calculation(
+        asked_load(left, PivotTables::Missing),
+        sheets.iter().map(|job| job.circular_errors),
+    );
     let keeps_table = |table: &str| tables.names().contains(table);
     let mut parts =
         get_package_parts(model, load, &keeps_table).map_err(|e| rejected(format!("{e:?}")))?;
-    details.put_into(&mut parts).map_err(rejected)?;
+    carried.details().put_into(&mut parts).map_err(rejected)?;
     let texts = &model.workbook.shared_strings;
     let mut strings = Strings::Absent;
     let mut strings_packing = Packing::Compressed;
@@ -411,8 +409,8 @@ fn package_plan(
         .iter_mut()
         .find(|(name, _)| name == SHARED_STRINGS_PART)
     {
-        if runs.any_from(0) {
-            *xml = shared_strings_part(&runs.items_of(texts, 0, 0, limits.part));
+        if carried.text_runs().any_from(0) {
+            *xml = shared_strings_part(&carried.text_runs().items_of(texts, 0, 0, limits.part));
         }
         let cells = sheets.iter().map(|job| &job.sheet);
         let (written, emptied) = without_unused(std::mem::take(xml), texts, 0, cells);
@@ -536,7 +534,11 @@ fn with_links(
         .collect())
 }
 
-pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan, EngineError> {
+pub(crate) fn full_plan(
+    model: &Model<'_>,
+    left: LeftToExcel,
+    carried: &Carried,
+) -> Result<FullPlan, EngineError> {
     let data = ModelData::of(model);
     let (sheets, tables) = run_with_engine_stack(|| {
         let tables = WholeTables::of(data.book, carried);
@@ -552,11 +554,11 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
     )?;
     let (plan, _, _) = package_plan(
         model,
+        left,
         sheets,
         links,
-        carried.details(),
+        carried,
         TextLimits::OF_AN_OPEN,
-        carried.text_runs(),
         tables,
     )?;
     Ok(plan)
@@ -564,6 +566,7 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
 
 fn full_contents(
     data: ModelData<'_>,
+    left: LeftToExcel,
     carried: &Carried,
     book: BookPrint,
     sheets: Vec<SheetPrint>,
@@ -575,7 +578,11 @@ fn full_contents(
     for index in (0..sheets.len()).filter(with_tables) {
         held.link_tables(index);
     }
-    let load = load_calculation(sheets.iter().map(SheetPrint::circular_errors));
+    let pivot_tables = PivotTables::Missing;
+    let load = load_calculation(
+        asked_load(left, pivot_tables),
+        sheets.iter().map(SheetPrint::circular_errors),
+    );
     let stored_errors = sheets
         .iter()
         .map(|print| StoredErrors::Replaced(print.replaced_errors()))
@@ -617,6 +624,7 @@ fn full_contents(
         stored_errors,
         links,
         load,
+        pivot_tables,
     })
 }
 
@@ -631,6 +639,8 @@ pub(crate) struct Asked<'a> {
     pub(crate) target: SaveTarget,
     pub(crate) history: History,
     pub(crate) text_limits: TextLimits,
+    // By the formulas whose values are not calculated here; its circles are told by the sheets.
+    pub(crate) left: LeftToExcel,
 }
 
 struct Choice {
@@ -837,7 +847,15 @@ fn choose(
             let tables = WholeTables::of(data.book, carried);
             let sheets = full_sheets(data, carried, &tables)?;
             let links = full_links(&sheets, &tables, data.book, carried, target, links_of)?;
-            let mut contents = full_contents(data, carried, book, prints, links.len(), &tables)?;
+            let mut contents = full_contents(
+                data,
+                asked.left,
+                carried,
+                book,
+                prints,
+                links.len(),
+                &tables,
+            )?;
             if let Some(file) = &source {
                 let origins = file
                     .contents
@@ -892,11 +910,11 @@ pub(crate) fn snapshot(
                 tracing::info_span!("save_package_parts").in_scope(|| {
                     package_plan(
                         model,
+                        asked.left,
                         sheets,
                         links,
-                        carried.details(),
+                        carried,
                         asked.text_limits,
-                        carried.text_runs(),
                         tables,
                     )
                 })?;
@@ -1198,6 +1216,9 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
             contents.keep_zooms_of(&base.contents, &refused.zooms);
             if refused.front {
                 contents.keep_front_of(&base.contents);
+            }
+            if refused.load {
+                contents.load = base.contents.load;
             }
         }
         contents.keep_taken_items(refused.taken_items);

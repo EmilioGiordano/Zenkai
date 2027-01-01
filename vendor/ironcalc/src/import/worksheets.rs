@@ -12,6 +12,7 @@ use std::{
 
 use ironcalc_base::{
     cell_store::CellStore,
+    data_table::DataTable,
     expressions::{
         parser::{stringify::to_rc_format, DefinedNameS, Node as FormulaNode},
         shifted_text::SharedTexts,
@@ -22,9 +23,9 @@ use ironcalc_base::{
     has_parse_error,
     open_budget::{ArrayCells, ARRAY_CAP_REFUSAL_PREFIX, MAX_ARRAY_CELLS_PER_SHEET},
     types::{
-        ArrayKind, CalculationSettings, Cell, Col, Color, Comment, DateSystem, DefinedName,
-        FormulaValue, Row, SheetState, SpillValue, StoredKind, Table, Theme, Worksheet,
-        WorksheetView,
+        ArrayKind, CalculationSettings, Cell, Col, Color, Comment, CompatibilityVersion,
+        DateSystem, DefinedName, FormulaValue, Row, SheetState, SpillValue, StoredKind, Table,
+        Theme, Worksheet, WorksheetView,
     },
     LAST_COLUMN, MAX_ROW_HEIGHT,
 };
@@ -37,6 +38,7 @@ use super::conditional_formatting::{LoadedRules, RuleRoom};
 use super::{
     auto_filter::load_auto_filter,
     conditional_formatting::load_conditional_formatting,
+    data_tables::{has_whole_data_table, keeps_data_table_value},
     part_names::{is_external, relationship_part_name, relationships_part, PartEntries},
     rich_errors::{stored_error, ErrorOf, RichErrors},
     rule_formats::RuleFormats,
@@ -63,6 +65,7 @@ pub(crate) struct WorkbookXML {
     pub(crate) defined_names: Vec<DefinedName>,
     pub(crate) date_system: DateSystem,
     pub(crate) calculation: CalculationSettings,
+    pub(crate) compatibility_version: CompatibilityVersion,
 }
 
 pub(crate) struct Relationship {
@@ -449,6 +452,44 @@ enum CellArrayKind {
     None,
     DynamicArray(i32, i32),
     ArrayFormula(i32, i32),
+    DataTable(DataTable, (i32, i32)),
+}
+
+// Marks the cells `anchor`, the first one of an array formula, fills down to `last` as part of
+// it. Returns whether another one filled any of them.
+fn claim_array_cells(
+    anchor: (i32, i32),
+    last: (i32, i32),
+    sheet_name: &str,
+    array_cells: &mut ArrayCells,
+    array_cell: &mut HashMap<(i32, i32), (i32, i32)>,
+) -> Result<bool, XlsxError> {
+    let (row1, column1) = anchor;
+    let (row2, column2) = last;
+    let area = (row2 as u64 - row1 as u64 + 1) * (column2 as u64 - column1 as u64 + 1);
+    if area > MAX_FORMULA_AREA {
+        return Err(XlsxError::Workbook(format!(
+            "{ARRAY_CAP_REFUSAL_PREFIX}: an array formula covers {area} cells, more than the {MAX_FORMULA_AREA} supported"
+        )));
+    }
+    if !array_cells.claim(area) {
+        return Err(XlsxError::Workbook(format!(
+            "{ARRAY_CAP_REFUSAL_PREFIX}: the array formulas of sheet {sheet_name} claim more than {MAX_ARRAY_CELLS_PER_SHEET} cells"
+        )));
+    }
+    let mut overlaps = array_cell.contains_key(&anchor);
+    for r in row1..=row2 {
+        for c in column1..=column2 {
+            if (r, c) != anchor {
+                overlaps |= array_cell.insert((r, c), anchor).is_some();
+            }
+        }
+    }
+    Ok(overlaps)
+}
+
+fn unread_data_table() -> XlsxError {
+    XlsxError::NotImplemented("data table formulas".to_string())
 }
 
 fn inline_fonts(inline: Node) -> Option<String> {
@@ -592,6 +633,13 @@ fn get_cell_from_excel(
                 cell_style,
                 (width, height),
                 ArrayKind::Cse,
+                fv,
+            ),
+            CellArrayKind::DataTable(table, size) => Cell::new_array_formula(
+                formula_index,
+                cell_style,
+                size,
+                ArrayKind::DataTable(table),
                 fv,
             ),
         };
@@ -926,6 +974,8 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
     // Cells part of an array formula
     let mut array_cell = HashMap::new();
     let mut array_cells = ArrayCells::default();
+    // The size of each data table, by its first cell
+    let mut data_tables = HashMap::new();
 
     for row in sheet_data_nodes.children().filter(|n| n.is_element()) {
         // This is the row number 1-indexed
@@ -1109,6 +1159,9 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
             // Those are hints Excel uses to always calculate volatiles
             // We do not use those in IronCalc
             let fs: Vec<Node> = cell.children().filter(|n| n.has_tag_name("f")).collect();
+            if fs.len() > 1 && fs.iter().any(|f| f.attribute("t") == Some("dataTable")) {
+                return Err(unread_data_table());
+            }
             let mut formula_index = -1;
             let mut array_kind = CellArrayKind::None;
             if fs.len() == 1 {
@@ -1197,7 +1250,45 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                         }
                     }
                     "dataTable" => {
-                        return Err(XlsxError::NotImplemented("data table formulas".to_string()));
+                        // <c r="S2">
+                        //   <f t="dataTable" ref="S2:T4" dt2D="1" dtr="1" r1="Q1" r2="Q2"/>
+                        //   <v>14</v>
+                        // </c>
+                        // The other cells of the range only have their value.
+                        let has_content = formula_node.has_children()
+                            || formula_node.attributes().any(|a| a.namespace().is_some())
+                            || cell_metadata.is_some();
+                        let attributes = formula_node.attributes().map(|a| (a.name(), a.value()));
+                        let read = DataTable::read(attributes, r_index, column_index)
+                            .filter(|_| !has_content)
+                            .filter(|_| {
+                                keeps_data_table_value(cell_type, cell_value, value_metadata)
+                            })
+                            .ok_or_else(unread_data_table)?;
+                        let (width, height) = read.size;
+                        let overlaps = claim_array_cells(
+                            (r_index, column_index),
+                            (r_index + height - 1, column_index + width - 1),
+                            sheet_name,
+                            &mut array_cells,
+                            &mut array_cell,
+                        )?;
+                        if overlaps {
+                            return Err(unread_data_table());
+                        }
+                        data_tables.insert((r_index, column_index), read.size);
+                        array_kind = CellArrayKind::DataTable(read.table, read.size);
+                        let context = format!("{sheet_name}!{cell_ref}");
+                        let formula = from_a1_to_rc(
+                            read.formula,
+                            worksheets,
+                            context,
+                            tables.clone(),
+                            defined_names.clone(),
+                            true,
+                        )?;
+
+                        formula_index = shared_formulas.add(formula);
                     }
                     "array" => {
                         let range = match formula_ref {
@@ -1222,27 +1313,13 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                                 "an array formula range runs backwards".to_string(),
                             ));
                         }
-                        let area =
-                            (row2 as u64 - row1 as u64 + 1) * (column2 as u64 - column1 as u64 + 1);
-                        if area > MAX_FORMULA_AREA {
-                            return Err(XlsxError::Workbook(format!(
-                                "{ARRAY_CAP_REFUSAL_PREFIX}: an array formula covers {area} cells, more than the {MAX_FORMULA_AREA} supported"
-                            )));
-                        }
-                        if !array_cells.claim(area) {
-                            return Err(XlsxError::Workbook(format!(
-                                "{ARRAY_CAP_REFUSAL_PREFIX}: the array formulas of sheet {sheet_name} claim more than {MAX_ARRAY_CELLS_PER_SHEET} cells"
-                            )));
-                        }
-                        for r in row1..=row2 {
-                            for c in column1..=column2 {
-                                if r == row1 && c == column1 {
-                                    // skip the anchor cell
-                                    continue;
-                                }
-                                array_cell.insert((r, c), (r_index, column_index));
-                            }
-                        }
+                        claim_array_cells(
+                            (row1, column1),
+                            (row2, column2),
+                            sheet_name,
+                            &mut array_cells,
+                            &mut array_cell,
+                        )?;
                         if is_dynamic_array {
                             array_kind =
                                 CellArrayKind::DynamicArray(column2 - column1 + 1, row2 - row1 + 1);
@@ -1287,6 +1364,12 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                 }
             }
             let anchor_cell = array_cell.get(&(r_index, column_index)).cloned();
+            if anchor_cell.is_some_and(|anchor| data_tables.contains_key(&anchor))
+                && (!fs.is_empty()
+                    || !keeps_data_table_value(cell_type, cell_value, value_metadata))
+            {
+                return Err(unread_data_table());
+            }
             let cell = get_cell_from_excel(
                 cell_value,
                 value_metadata,
@@ -1310,6 +1393,13 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                 "Row without a row index (r attribute)".to_string(),
             ));
         }
+    }
+
+    let are_whole = data_tables
+        .iter()
+        .all(|(&(row, column), &size)| has_whole_data_table(&sheet_data, row, column, size));
+    if !are_whole {
+        return Err(unread_data_table());
     }
 
     let merge_cells = load_merge_cells(ws)?;

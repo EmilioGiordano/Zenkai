@@ -110,6 +110,7 @@ impl<'a> Scanner<'a, '_> {
             inline: None,
             formulas: 0,
             formula: None,
+            has_data_table: false,
         };
         loop {
             match self.next()? {
@@ -125,6 +126,7 @@ impl<'a> Scanner<'a, '_> {
                     b"f" => {
                         let formula = self.formula(&start, false)?;
                         content.formulas += 1;
+                        content.has_data_table |= !formula.all_attributes.is_empty();
                         if content.formulas == 1 {
                             content.formula = Some(formula);
                         }
@@ -149,6 +151,7 @@ impl<'a> Scanner<'a, '_> {
                     b"f" => {
                         let formula = self.formula(&start, true)?;
                         content.formulas += 1;
+                        content.has_data_table |= !formula.all_attributes.is_empty();
                         if content.formulas == 1 {
                             content.formula = Some(formula);
                         }
@@ -187,12 +190,18 @@ impl<'a> Scanner<'a, '_> {
             t.as_deref() == Some("shared"),
         )
         .map_err(ReadError::Unsafe)?;
+        let all_attributes = if t.as_deref() == Some("dataTable") {
+            names_and_values(start)?
+        } else {
+            Vec::new()
+        };
         Ok(FormulaXml {
             kind: t.map(Cow::into_owned),
             reference: reference.map(Cow::into_owned),
             si: si.map(Cow::into_owned),
             calculate_always: ca.as_deref() == Some("1"),
             text: text.map(without_escapes),
+            all_attributes,
         })
     }
 
@@ -311,6 +320,22 @@ impl<'a> Scanner<'a, '_> {
             }
         }
     }
+}
+
+// Every attribute in the order of the file, after `attributes` found them all valid.
+fn names_and_values(start: &BytesStart<'_>) -> Result<Vec<(String, String)>, ReadError> {
+    let text = |bytes: &[u8]| {
+        std::str::from_utf8(bytes)
+            .map(str::to_string)
+            .map_err(unreadable)
+    };
+    start
+        .attributes()
+        .map(|attribute| {
+            let attribute = attribute.map_err(unreadable)?;
+            Ok((text(attribute.key.as_ref())?, text(&attribute.value)?))
+        })
+        .collect()
 }
 
 // quick-xml reads `r="1"s="2"` as two attributes; roxmltree, as XML requires, refuses an
