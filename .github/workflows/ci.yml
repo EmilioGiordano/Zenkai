@@ -31,6 +31,7 @@ env:
   CARGO_TERM_COLOR: always
   # Full debug info for GPUI fills the runner disk and the cache; tests do not need it.
   CARGO_PROFILE_DEV_DEBUG: 0
+  TESTS_PROFILE: .github/optimized-tests.toml
 
 jobs:
   check:
@@ -43,7 +44,8 @@ jobs:
       matrix:
         os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-latest"]' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false && '["ubuntu-latest","windows-latest","macos-latest"]') || (github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]') || (github.event_name == 'push' && '["ubuntu-latest","windows-latest","macos-latest"]') || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Without a cache, as after a change of the lock file, a run compiles everything first.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -75,7 +77,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ${{ matrix.os }}
+          # Named after the tests profile, as the cache key does not read that file.
+          shared-key: ${{ matrix.os }}-${{ hashFiles('.github/optimized-tests.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next' }}
 
       - name: Format
@@ -107,12 +110,13 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || github.ref == 'refs/heads/next'
         shell: bash
         run: |
-          cargo nextest run
-          cargo test --doc
+          cargo nextest run --config "$TESTS_PROFILE"
+          cargo test --doc --config "$TESTS_PROFILE"
 
       - name: Build the test artifacts to warm the cache (main)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: cargo test --workspace --no-run
+        shell: bash
+        run: cargo test --workspace --no-run --config "$TESTS_PROFILE"
 
   # The vendored IronCalc crates are cargo projects of their own, so they build in parallel with
   # their own cache. opt-level 2 keeps debug assertions and overflow checks but runs the suites fast.
