@@ -797,11 +797,13 @@ mod tests {
         };
         assert!(removal("One!A1", HashMap::new()).is_ok());
         assert!(removal("Two!A1", written("#REF!")).is_ok());
+        assert!(removal("One:Two!A1", written("SUM(One!A1)")).is_ok());
         for refused in [
             removal("Two!A1", HashMap::new()),
             removal("Two!A1", written("Two!A1+1")),
             removal("Two!A1", written("One:Two!A1")),
-            removal("One:Two!A1", written("#REF!")),
+            removal("One:Two!A1", HashMap::new()),
+            removal("One:Two!A1", written("One:Two!A1")),
         ] {
             assert!(is_cannot_splice(&refused.unwrap_err()));
         }
