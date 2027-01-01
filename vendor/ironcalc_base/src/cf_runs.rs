@@ -792,7 +792,7 @@ impl Model<'_> {
         let blank = cell_with_value(&worksheet.sheet_data, row, column).is_none();
         let mut decided = 0;
         let runs = cf_sheet.index.runs_at(row, column, blank);
-        'runs: for &at in runs.iter().rev() {
+        'runs: for &at in runs.iter() {
             #[cfg(test)]
             crate::cf_index::checks::count(1);
             let Some(run) = cf_sheet.runs.get(at as usize) else {

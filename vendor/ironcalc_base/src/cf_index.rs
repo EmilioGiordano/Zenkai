@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
@@ -12,7 +13,7 @@ const LEAF_AREAS: usize = 8;
 /// priority order, so that reading a cell does not look at the rules that do not reach it.
 #[derive(Default)]
 pub(crate) struct CfIndex {
-    // The rules holding a result of their own for the cell, in priority order. Never empty.
+    // The rules holding a result of their own for the cell, the one that wins first. Never empty.
     cells: HashMap<(i32, i32), Vec<u32>>,
     blanks: AreaTree,
 }
@@ -20,7 +21,7 @@ pub(crate) struct CfIndex {
 impl CfIndex {
     pub(crate) fn add(&mut self, cell: (i32, i32), run: u32) {
         let runs = self.cells.entry(cell).or_default();
-        if let Err(at) = runs.binary_search(&run) {
+        if let Err(at) = place_of(runs, run) {
             runs.insert(at, run);
         }
     }
@@ -30,7 +31,7 @@ impl CfIndex {
             return;
         };
         let runs = entry.get_mut();
-        if let Ok(at) = runs.binary_search(&run) {
+        if let Ok(at) = place_of(runs, run) {
             runs.remove(at);
         }
         if runs.is_empty() {
@@ -44,9 +45,9 @@ impl CfIndex {
         self.blanks = AreaTree::new(areas, parts);
     }
 
-    // The rules to read for a cell, in priority order: the ones with a result for it and, when it
-    // is blank, the last one to change each part among those that format the blanks of an area
-    // holding it. How a cell looks does not depend on the others.
+    // The rules to read for a cell, the one that wins first: the ones with a result for it and,
+    // when it is blank, the last one to change each part among those that format the blanks of an
+    // area holding it. How a cell looks does not depend on the others.
     pub(crate) fn runs_at(&self, row: i32, column: i32, blank: bool) -> Cow<'_, [u32]> {
         let own = self
             .cells
@@ -57,10 +58,14 @@ impl CfIndex {
         }
         let mut runs = own.to_vec();
         runs.extend(self.blanks.last_at((row, column)));
-        runs.sort_unstable();
+        runs.sort_unstable_by_key(|run| Reverse(*run));
         runs.dedup();
         Cow::Owned(runs)
     }
+}
+
+fn place_of(runs: &[u32], run: u32) -> Result<usize, usize> {
+    runs.binary_search_by(|held| run.cmp(held))
 }
 
 // The areas split in two halves again and again, each time by one of their four coordinates,
