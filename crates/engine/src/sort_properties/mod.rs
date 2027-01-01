@@ -3,7 +3,10 @@
 #![allow(clippy::unwrap_used)]
 
 mod formulas;
+mod landed_formula;
+mod order;
 mod package;
+mod reference;
 mod sheets;
 mod state;
 mod undo;
