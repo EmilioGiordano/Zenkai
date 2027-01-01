@@ -218,6 +218,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/import/worksheets.rs`). Stands on its own. Test:
   `a_workbook_with_an_empty_comment_opens_with_its_formulas` in Zenkai's
   `crates/engine/tests/odd_texts.rs`.
+- `_xHHHH_` is decoded in the text of an inline string and of a comment, as in a shared string,
+  and the white space between two comments is not taken for one (`src/import/worksheets.rs`).
+  Stands on its own. Tests: `an_escaped_character_of_a_text_inside_its_cell_is_read_and_saved`
+  and `a_workbook_with_line_breaks_between_its_comments_opens_with_its_formulas` in Zenkai's
+  `crates/engine/tests/odd_texts.rs`.
 - The export writes a hidden, sheet-scoped `_xlnm._FilterDatabase` defined name for each
   sheet with an AutoFilter, from the filter, so it follows the filter's range; the import
   drops the file's own one for a filtered sheet so it is never written twice

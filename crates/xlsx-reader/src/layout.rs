@@ -145,6 +145,9 @@ pub(crate) struct StringScan {
     head: Vec<u8>,
     root_end: RootEnd,
     closing_at: u64,
+    // Where the extension list of the root starts, which the format wants after every item.
+    extensions_at: Option<u64>,
+    item_after_extensions: bool,
     // Where the items start and end, only while a copy asks for it.
     item_marks: Option<Vec<ItemMark>>,
 }
@@ -181,18 +184,21 @@ const LONGEST_PATTERN: usize = 9;
 
 impl StringScan {
     // The number of items, when a save can append to the part: an unprefixed open root
-    // near the start, no character data, and </sst> last but for comments and instructions.
+    // near the start, no character data, no item in or after the extension list, and </sst>
+    // last but for comments and instructions.
     pub(crate) fn appendable_items(mut self) -> Option<usize> {
         self.finish();
         let closed = sst_root(&self.head).is_some()
             && self.root_end == RootEnd::Closed
             && self.skipping.is_none();
-        (self.unprefixed_root && !self.character_data && closed).then_some(self.items)
+        let in_order = !self.character_data && !self.item_after_extensions;
+        (self.unprefixed_root && in_order && closed).then_some(self.items)
     }
 
-    // Where the closing tag starts, once one is seen.
-    pub(crate) fn closing_at(&self) -> Option<u64> {
-        (self.root_end != RootEnd::Unseen).then_some(self.closing_at)
+    // Where the items end, once what follows them is seen: the extension list or the closing tag.
+    pub(crate) fn items_end_at(&self) -> Option<u64> {
+        let closing = (self.root_end != RootEnd::Unseen).then_some(self.closing_at);
+        self.extensions_at.or(closing)
     }
 
     pub(crate) fn keep_item_marks(&mut self) {
@@ -270,10 +276,14 @@ impl StringScan {
         match self.root_end {
             RootEnd::Unseen if rest.starts_with(b"<") => {
                 if delimited(b"<si") {
+                    self.item_after_extensions |= self.extensions_at.is_some();
                     self.items += 1;
                     self.mark(ItemMark::Start(position));
                 } else if delimited(b"</si") {
+                    self.item_after_extensions |= self.extensions_at.is_some();
                     self.mark(ItemMark::End(position));
+                } else if delimited(b"<extLst") {
+                    self.extensions_at.get_or_insert(position);
                 } else if delimited(b"<sst") {
                     self.unprefixed_root = true;
                 } else if delimited(b"</sst") {
@@ -336,6 +346,23 @@ mod tests {
             assert_eq!(scan.items, 3, "chunk {chunk}");
             assert!(scan.unprefixed_root);
             assert!(!scan.character_data);
+        }
+    }
+
+    #[test]
+    fn a_part_with_an_item_in_or_after_its_extension_list_takes_no_more() {
+        let items = |xml: &str| scanned(xml, 5).appendable_items();
+        assert_eq!(
+            items("<sst><si><t>a</t></si><extLst><ext/></extLst></sst>"),
+            Some(1)
+        );
+        assert_eq!(items("<sst><si><t>a</t></si><extLst/></sst>"), Some(1));
+        for xml in [
+            "<sst><extLst/><si><t>a</t></si></sst>",
+            "<sst><extLst><ext><si/></ext></extLst></sst>",
+            "<sst><si><t>a</t><extLst/></si></sst>",
+        ] {
+            assert_eq!(items(xml), None, "{xml}");
         }
     }
 

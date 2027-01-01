@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 
 // Excel's `_xHHHH_` escapes for characters XML 1.0 cannot carry, decoded as IronCalc does.
-pub(crate) fn decode_xlsx_escapes(s: &str) -> String {
+pub(crate) fn decode_xlsx_escapes(s: &str) -> Cow<'_, str> {
     if !s.contains("_x") {
-        return s.to_string();
+        return Cow::Borrowed(s);
     }
     let bytes = s.as_bytes();
     let mut result = String::with_capacity(bytes.len());
@@ -29,7 +29,7 @@ pub(crate) fn decode_xlsx_escapes(s: &str) -> String {
             None => break,
         }
     }
-    result
+    Cow::Owned(result)
 }
 
 // XML reads a CR LF or a lone CR of the file as one LF; quick-xml leaves that to its caller.
