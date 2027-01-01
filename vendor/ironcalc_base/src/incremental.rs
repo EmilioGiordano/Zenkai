@@ -254,7 +254,7 @@ impl Model<'_> {
         }
         self.dependencies = Some(dependencies);
         self.last_recalculation = Recalculation::Incremental;
-        self.cf_room.add_written(affected.len());
+        self.cf_room.add_written(edited.count());
         Some(affected)
     }
 

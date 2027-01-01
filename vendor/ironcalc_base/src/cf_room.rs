@@ -79,6 +79,11 @@ impl CfRoom {
         self.used
     }
 
+    #[cfg(test)]
+    pub(crate) fn written_cells(&self) -> usize {
+        self.written_cells
+    }
+
     pub(crate) fn left(&self) -> u64 {
         self.limit().saturating_sub(self.used)
     }

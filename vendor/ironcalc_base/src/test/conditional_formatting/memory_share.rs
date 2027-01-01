@@ -51,6 +51,17 @@ fn a_large_paste_takes_from_the_memory_of_the_rules_and_one_cell_counts_nothing(
 }
 
 #[test]
+fn a_cell_that_many_read_counts_as_one_written() {
+    let (book, _) = book_and_budget();
+    let mut model = UserModel::from_model(opened(book, u64::MAX));
+    model.evaluate();
+    model.set_user_inputs(0, inputs(2..=2, "=$A$1")).unwrap();
+    assert_eq!(model.get_model().cf_room.written_cells(), 0);
+    model.set_user_input(0, 1, 1, "2").unwrap();
+    assert_eq!(model.get_model().cf_room.written_cells(), 1);
+}
+
+#[test]
 fn a_filled_sheet_takes_from_the_memory_of_the_rules_until_it_is_deleted() {
     let (book, budget) = book_and_budget();
     // For what another sheet takes without cells.
