@@ -1,6 +1,6 @@
-// Spec: once a cell was edited, a workbook with formulas that Excel can calculate and Zenkai cannot
-// asks Excel for a full calculation on opening, unless it keeps the value of a function that Excel
-// may not know.
+// Spec: once a cell was edited, a workbook with a data table, or with formulas that Excel can
+// calculate and Zenkai cannot, asks Excel for a full calculation on opening, unless it keeps the
+// value of a function that Excel may not know.
 #![allow(clippy::unwrap_used)]
 
 use std::io::{Cursor, Read, Write};
@@ -112,6 +112,31 @@ fn add_pivot_table(path: &Path) {
             r#"<Override PartName="/xl/pivotTables/pivotTable1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml"/></Types>"#,
         )
     });
+}
+
+// From A20 of the sheet: a data table of B20 for two values of J1, and its total beside it.
+fn add_data_table(path: &Path, sheet: SheetId, attributes: &str) {
+    let part = format!("xl/worksheets/sheet{}.xml", sheet.0 + 1);
+    let table = format!(
+        r#"<f t="dataTable" ref="B21:B22" dt2D="0" dtr="0" r1="J1"{attributes}/><v>10</v>"#
+    );
+    edit_part(path, &part, &[], |xml| {
+        assert!(xml.contains("</sheetData>"), "{xml}");
+        xml.replace(
+            "</sheetData>",
+            &format!(
+                r#"<row r="20"><c r="B20"><f>Sheet2!A1*J1</f><v>30</v></c><c r="C20"><f>SUM(B21:B22)</f><v>30</v></c></row><row r="21"><c r="A21"><v>1</v></c><c r="B21">{table}</c></row><row r="22"><c r="A22"><v>2</v></c><c r="B22"><v>20</v></c></row></sheetData>"#
+            ),
+        )
+    });
+}
+
+#[track_caller]
+fn assert_data_table(book: &Workbook, sheet: SheetId) {
+    assert_eq!(book.data_tables(), 1);
+    for (cell, text) in [("B21", "10"), ("B22", "20"), ("C20", "30")] {
+        assert_eq!(book.cell(sheet, at(cell)).text, text, "{cell}");
+    }
 }
 
 fn open(path: &Path, reader: XlsxReader) -> Workbook {
@@ -435,5 +460,112 @@ fn a_file_whose_options_cannot_be_edited_is_copied_without_the_request() {
             open(&path, XlsxReader::Fast).input(SHEET2, at("A1")),
             number
         );
+    }
+}
+
+// Excel opens the file with the old values of the table, and of all that reads them.
+#[test]
+fn a_data_table_asks_after_an_edit_of_any_sheet() {
+    for reader in READERS {
+        for sheet in [SHEET2, TOTAL] {
+            for attributes in ["", r#" ca="1""#] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = file_with(dir.path(), &[("J1*2", "6")], OPTIONS);
+                add_data_table(&path, sheet, attributes);
+                let mut book = open(&path, reader);
+                let context = format!("{reader:?} {sheet:?} {attributes}");
+                assert!(!asks_every_way(&book, &path), "{context}");
+                type_in(&mut book, SHEET2, "A1", "20");
+                assert_eq!(book.cell(sheet, at("B20")).text, "60", "{context}");
+                assert_data_table(&book, sheet);
+                assert!(asks_every_way(&book, &path), "{context}");
+                for name in ["book.xlsx", "package.xlsx", "recovery.xlsx", "recovery.zkr"] {
+                    assert_data_table(&open(&dir.path().join(name), reader), sheet);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_formula_that_reads_a_data_table_from_another_sheet_asks_too() {
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file_with(dir.path(), &[("SUM(Sheet2!B21:B22)+J1", "33")], OPTIONS);
+        add_data_table(&path, SHEET2, "");
+        let mut book = open(&path, reader);
+        type_in(&mut book, TOTAL, "J1", "4");
+        assert_eq!(book.cell(TOTAL, at("A1")).text, "34", "{reader:?}");
+        assert!(asks_every_way(&book, &path), "{reader:?}");
+    }
+}
+
+#[test]
+fn the_request_goes_with_the_edits_and_with_the_data_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_with(dir.path(), &[], OPTIONS);
+    add_data_table(&path, SHEET2, "");
+    let mut book = open(&path, XlsxReader::Fast);
+    type_in(&mut book, TOTAL, "J1", "4");
+    assert!(asks_every_way(&book, &path));
+    book.undo().unwrap();
+    assert!(!asks_every_way(&book, &path));
+    book.redo().unwrap();
+    assert!(asks_every_way(&book, &path));
+    book.clear(SHEET2, Range::new(at("B21"), at("B22")))
+        .unwrap();
+    assert!(!asks_every_way(&book, &path));
+    book.undo().unwrap();
+    assert!(asks_every_way(&book, &path));
+    book.duplicate_sheet(SHEET2).unwrap();
+    book.delete_sheet(SHEET2).unwrap();
+    assert!(asks_every_way(&book, &path));
+    book.delete_sheet(SHEET2).unwrap();
+    assert!(!asks_every_way(&book, &path));
+}
+
+#[test]
+fn a_data_table_changes_no_other_option_of_the_calculation() {
+    for reader in READERS {
+        for options in [
+            r#"<calcPr calcId="191029" calcMode="manual"/>"#,
+            r#"<calcPr calcId="191029" calcMode="autoNoTable"/>"#,
+            r#"<calcPr calcId="191029" calcMode="autoNoTable" fullCalcOnLoad="1"/>"#,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = file_with(dir.path(), &[], options);
+            add_data_table(&path, TOTAL, "");
+            let mut book = open(&path, reader);
+            assert_eq!(asks_every_way(&book, &path), options.contains(ASKS));
+            assert!(workbook_part(&path).contains(options), "{options}");
+            type_in(&mut book, SHEET2, "A1", "20");
+            assert!(asks_every_way(&book, &path), "{options}");
+            let mode = options.split(' ').nth(2).unwrap().trim_end_matches("/>");
+            for name in ["book.xlsx", "package.xlsx", "recovery.xlsx", "recovery.zkr"] {
+                let part = workbook_part(&dir.path().join(name));
+                assert!(part.contains(mode), "{name}: {part}");
+                assert_eq!(part.matches("fullCalcOnLoad").count(), 1, "{name}: {part}");
+            }
+        }
+    }
+}
+
+// Deliberate: F9 brings the values of a table, and nothing a value that became #NAME?.
+#[test]
+fn a_kept_value_that_excel_would_lose_goes_before_a_data_table() {
+    for reader in READERS {
+        for kept in [ADD_IN, OVER_PIVOT, ("TABLE(1,2)", "5")] {
+            for sheet in [SHEET2, TOTAL] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = file_with(dir.path(), &[kept], OPTIONS);
+                add_data_table(&path, sheet, "");
+                let mut book = open(&path, reader);
+                type_in(&mut book, SHEET2, "A1", "20");
+                assert!(!asks_every_way(&book, &path), "{reader:?} {kept:?}");
+                let again = open(&path, reader);
+                assert_eq!(again.cell(TOTAL, at("A1")).text, kept.1);
+                assert_data_table(&again, sheet);
+            }
+        }
     }
 }

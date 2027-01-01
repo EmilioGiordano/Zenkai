@@ -4,7 +4,7 @@ use crate::data_table::DataTable;
 use crate::expressions::types::Area;
 use crate::test::user_model::test_cached_arrays::cells;
 use crate::types::{ArrayKind, Cell, FormulaValue, SpillValue};
-use crate::{Model, UserModel};
+use crate::{LeftToExcel, Model, UserModel};
 
 // B1 and B2 are the inputs, B4 the formula, C4:E4 and B5:B7 the values tried and C5:E7 the
 // results, as a workbook of Excel has them. C7 holds a text and B9 reads a result.
@@ -103,6 +103,20 @@ fn a_data_table_keeps_its_values_and_is_counted() {
         assert_eq!(cell, before.get(&(row, column)));
     }
     assert_eq!(model.get_formatted_cell_value(0, 9, 2).unwrap(), "41");
+}
+
+#[test]
+fn a_data_table_is_left_to_excel_while_it_is_there() {
+    let mut model = data_table();
+    let left = |model: &UserModel| model.get_model().left_to_excel();
+    assert_eq!(left(&model), LeftToExcel::Formulas);
+    model.range_clear_contents(&area(5, 3, 3, 3)).unwrap();
+    assert_eq!(left(&model), LeftToExcel::Nothing);
+    model.undo().unwrap();
+    // A name cannot make its formula one that is calculated here.
+    let text = "=LAMBDA(a,b,a+b)";
+    model.new_defined_name("TABLE", None, text).unwrap();
+    assert_eq!(left(&model), LeftToExcel::Formulas);
 }
 
 #[test]
