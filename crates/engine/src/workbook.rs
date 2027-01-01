@@ -3237,6 +3237,7 @@ impl Engine for Workbook {
         if cut {
             self.log_content(SheetId(source_sheet), source);
         }
+        let brings_rules = !conditional_formats.is_empty();
         let write = |model: &mut UserModel<'static>| {
             if let Some(lines) = lines {
                 let first = (row_i32(lines.start.row), col_i32(lines.start.col));
@@ -3265,8 +3266,8 @@ impl Engine for Workbook {
             if copied.styled {
                 self.model.count_copy_edit();
             }
-            // The formats and sizes of the lines moved too.
-            if lines.is_some() {
+            // The formats and sizes of whole lines, and the rules over the cells, came too.
+            if lines.is_some() || brings_rules {
                 self.model.count_style_edit();
             }
             // Other cells' formulas that pointed into the cut range were rewritten too,
