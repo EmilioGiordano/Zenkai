@@ -14,7 +14,7 @@ use ironcalc::base::types::{Color, DefaultSizes, Table, Workbook};
 use ironcalc::base::{ColumnRenames, LostColumns};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
-use zenkai_types::{CellPos, Language, LineAxis, LineOp, SheetZoom};
+use zenkai_types::{CellPos, Language, LineAxis, LineOp, Range, SheetZoom};
 use zenkai_xlsx_reader::{DocumentDetails, ReadError, SheetRenames};
 
 use crate::carried_moves::{

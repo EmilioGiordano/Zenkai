@@ -18,10 +18,10 @@ use crate::workbook::{DroppedTables, Workbook, col_i32, row_i32};
 // In the characters Excel counts, which are UTF-16 units.
 const MAX_NAME_UNITS: usize = 255;
 
-// The header row of a table, as it was before the edit.
+// A table with a header row, as it was before the edit.
 struct Header {
     table: String,
-    range: Range,
+    table_range: Range,
     columns: Vec<String>,
 }
 
@@ -29,19 +29,25 @@ impl Header {
     fn of(table: &CarriedTable) -> Header {
         Header {
             table: table.name.clone(),
-            range: table.range,
+            table_range: table.range,
             columns: table.columns.clone(),
         }
     }
 
     fn column_at(&self, pos: CellPos) -> Option<usize> {
-        let offset = pos.col.get().checked_sub(self.range.start.col.get())?;
+        let offset = pos
+            .col
+            .get()
+            .checked_sub(self.table_range.start.col.get())?;
         Some(usize::from(offset))
     }
 
     fn cell_of(&self, column: usize) -> CellPos {
         let offset = i64::try_from(column).unwrap_or(i64::MAX);
-        CellPos::new(self.range.start.row, self.range.start.col.offset(offset))
+        CellPos::new(
+            self.table_range.start.row,
+            self.table_range.start.col.offset(offset),
+        )
     }
 }
 
@@ -81,7 +87,8 @@ impl Workbook {
         range: Range,
     ) -> Result<(), EngineError> {
         let mut headers = self.headers_in(sheet, range);
-        headers.retain(|header| header.range.intersection(&range) != Some(header.range));
+        headers
+            .retain(|header| header.table_range.intersection(&range) != Some(header.table_range));
         if headers.is_empty() {
             return self.clear_contents(sheet, range);
         }

@@ -1514,7 +1514,7 @@ impl Workbook {
         // The contents go first: their clear refuses part of an array before it writes
         // anything, so a refusal leaves no step behind.
         self.as_one_undo_step(|book| {
-            book.clear(sheet, range)?;
+            book.clear_contents(sheet, range)?;
             for (first, last) in &runs {
                 let run = Range::new(
                     CellPos::new(*first, range.start.col),
@@ -3215,7 +3215,7 @@ impl Engine for Workbook {
             let skipped = self.skipped_rows(sheet, range)?;
             if skipped.is_empty() {
                 self.clear_formats(sheet, range)?;
-                return self.clear(sheet, range);
+                return self.clear_contents(sheet, range);
             }
             return self.clear_filtered_lines(sheet, range, &skipped);
         }

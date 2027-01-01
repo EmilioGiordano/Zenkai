@@ -12,7 +12,7 @@ use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 use crate::auto_filter::worksheet;
 use crate::error::EngineError;
-use crate::workbook::{Engine, Workbook, area, col_i32};
+use crate::workbook::{Workbook, area, col_i32};
 
 // A cell the clear gives a style costs its place in the sheet, a `Cell` and its column in row
 // vectors that can hold twice what they use, and its old style, an `Option<i32>` the undo step
@@ -256,7 +256,7 @@ impl Workbook {
             }
         }
         self.as_one_undo_step(|book| {
-            book.clear(sheet, range)?;
+            book.clear_contents(sheet, range)?;
             let ws = worksheet(book.model.get_model(), sheet)?;
             let mut runs = shown_cell_runs(ws, &columns, skipped_row);
             let mut styled_rows: Vec<i32> = Vec::new();
