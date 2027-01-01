@@ -104,7 +104,7 @@ impl SheetTables {
         lost: &LostColumns,
     ) -> Option<SheetTables> {
         // A name no sheet can have, to find what still reads a deleted one or cannot be read.
-        let removed = SheetRenames::new([(sheet.sheet_name(), "?")]);
+        let removed = SheetRenames::new([(sheet.sheet_name(), "?")]).among(sheet.sheet_names());
         self.replace(|table| {
             let left = formulas_with_sheet_taken(&table.xml, sheet, lost);
             let text = left.as_deref().unwrap_or(&table.xml);

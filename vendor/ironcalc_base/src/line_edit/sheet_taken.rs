@@ -58,6 +58,11 @@ impl<'a> SheetTaken<'a> {
         self.to.is_none()
     }
 
+    /// The names of all of them before.
+    pub fn sheet_names(&self) -> impl Iterator<Item = &'a str> {
+        self.sheets.iter().map(String::as_str)
+    }
+
     /// Its name before, as it is spelled.
     pub fn sheet_name(&self) -> &'a str {
         self.sheets.get(self.sheet).map_or("", String::as_str)

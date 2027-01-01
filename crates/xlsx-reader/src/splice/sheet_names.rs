@@ -244,7 +244,7 @@ impl SheetRenames {
         }
     }
 
-    pub(crate) fn among<'a>(&self, sheets: impl IntoIterator<Item = &'a str>) -> SheetRenames {
+    pub fn among<'a>(&self, sheets: impl IntoIterator<Item = &'a str>) -> SheetRenames {
         SheetRenames {
             sheets: sheets.into_iter().map(str::to_uppercase).collect(),
             ..self.clone()
