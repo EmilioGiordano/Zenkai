@@ -92,12 +92,13 @@ pub(crate) fn holds_cached_array(sheet_data: &CellStore, area: Range) -> bool {
     holds
 }
 
-// Whether an array formula of more than one cell fills any cell of `area`, its own included.
+// Whether an array formula of more than one cell, or a data table, fills any cell of `area`, its
+// own included.
 pub(crate) fn holds_array_cells(sheet_data: &CellStore, area: Range) -> bool {
     let mut holds = false;
     for_each_within(sheet_data, area, |_, _, cell| {
         holds |= match cell {
-            Cell::ArrayFormula(array) => array.r != (1, 1),
+            Cell::ArrayFormula(array) => array.r != (1, 1) || cell.data_table().is_some(),
             Cell::SpillCell(_) => true,
             _ => false,
         };
