@@ -1,16 +1,20 @@
 //! What a sheet that is deleted or moved leaves of the references in a formula.
 
-use std::slice;
+use std::{collections::HashMap, slice};
 
 use super::name_text::{bracketed, is_in_word, word, NameText, LOST};
 use crate::expressions::utils::{quote_name, quote_sheets};
 
 /// A sheet that is deleted, or moved among the others.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SheetTaken<'a> {
     // All of them by name, in their order before.
     sheets: &'a [String],
+    // By the name in upper case.
+    places: HashMap<String, usize>,
     sheet: usize,
+    // In upper case.
+    name: String,
     // `None` for a deletion.
     to: Option<usize>,
 }
@@ -25,18 +29,26 @@ pub(crate) enum EndsLeft<'a> {
 
 impl<'a> SheetTaken<'a> {
     pub fn deleted(sheets: &'a [String], sheet: usize) -> SheetTaken<'a> {
-        SheetTaken {
-            sheets,
-            sheet,
-            to: None,
-        }
+        SheetTaken::new(sheets, sheet, None)
     }
 
     pub fn moved(sheets: &'a [String], sheet: usize, to: usize) -> SheetTaken<'a> {
+        SheetTaken::new(sheets, sheet, Some(to))
+    }
+
+    fn new(sheets: &'a [String], sheet: usize, to: Option<usize>) -> SheetTaken<'a> {
         SheetTaken {
             sheets,
+            places: sheets
+                .iter()
+                .enumerate()
+                .map(|(place, name)| (name.to_uppercase(), place))
+                .collect(),
             sheet,
-            to: Some(to),
+            name: sheets
+                .get(sheet)
+                .map_or_else(String::new, |name| name.to_uppercase()),
+            to,
         }
     }
 
@@ -45,16 +57,14 @@ impl<'a> SheetTaken<'a> {
     }
 
     fn place(&self, name: &str) -> Option<usize> {
-        let name = name.to_uppercase();
-        self.sheets
-            .iter()
-            .position(|sheet| sheet.to_uppercase() == name)
+        self.places.get(&name.to_uppercase()).copied()
     }
 
-    fn is_named(&self, name: &str) -> bool {
-        self.sheets
-            .get(self.sheet)
-            .is_some_and(|sheet| sheet.to_uppercase() == name.to_uppercase())
+    // Asked of every reference, so it makes no copy of the name.
+    pub(crate) fn is_named(&self, name: &str) -> bool {
+        name.chars()
+            .flat_map(char::to_uppercase)
+            .eq(self.name.chars())
     }
 
     // Whether the sheet leaves the span it ends, whose other end is at `other`.
@@ -213,6 +223,20 @@ mod tests {
         ] {
             let left = SheetTaken::deleted(&sheets, sheet).in_formula(before);
             assert_eq!(left.as_deref(), after, "{before} without {sheet}");
+        }
+    }
+
+    #[test]
+    fn a_sheet_is_found_by_its_name_in_any_case() {
+        let sheets = ["Straße", "Año", "Last"].map(str::to_string);
+        for (before, after) in [
+            ("'STRASSE:Last'!A1", Some("Año:Last!A1")),
+            ("straße:last!A1", Some("Año:Last!A1")),
+            ("Stra:Last!A1", None),
+            ("AÑO:Last!A1", None),
+        ] {
+            let left = SheetTaken::deleted(&sheets, 0).in_formula(before);
+            assert_eq!(left.as_deref(), after, "{before}");
         }
     }
 

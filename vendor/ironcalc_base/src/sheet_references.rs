@@ -171,15 +171,24 @@ fn with_end_taken(node: &Node, taken: &SheetTaken) -> Option<Node> {
     })
 }
 
-fn change_references(formula: &mut Node, changed: &dyn Fn(&Node) -> Option<Node>) {
+// Whether a reference over several sheets starts or ends at the one that is taken.
+fn ends_at(node: &Node, taken: &SheetTaken) -> bool {
+    ends_of(node).is_some_and(|(first, last, _)| taken.is_named(first) || taken.is_named(last))
+}
+
+// Returns whether one changed.
+fn change_references(formula: &mut Node, changed: &dyn Fn(&Node) -> Option<Node>) -> bool {
+    let mut any = false;
     let mut pending = vec![formula];
     while let Some(node) = pending.pop() {
         if let Some(reference) = changed(node) {
             *node = reference;
+            any = true;
         } else {
             push_children_mut(node, &mut |child| pending.push(child));
         }
     }
+    any
 }
 
 /// Gives the sheet `old` the name `new` where a reference over several sheets starts or ends at it.
@@ -233,19 +242,18 @@ impl Model<'_> {
             if let Node::ParseErrorKind { formula, .. } = node {
                 return taken.in_formula(formula);
             }
-            if !any_node(node, &|node| {
-                is_lost(node) || with_end_taken(node, &taken).is_some()
-            }) {
+            if !any_node(node, &|node| is_lost(node) || ends_at(node, &taken)) {
                 return None;
             }
             let mut node = node.clone();
-            change_references(&mut node, &|node| with_end_taken(node, &taken));
+            let mut changed = change_references(&mut node, &|node| with_end_taken(node, &taken));
             change_leaves(&mut node, &mut |leaf| {
                 if is_lost(leaf) {
                     *leaf = Node::ErrorKind(Error::REF);
+                    changed = true;
                 }
             });
-            Some(to_rc_format(&node))
+            changed.then(|| to_rc_format(&node))
         });
         let losses = SheetLosses {
             formulas,
@@ -275,12 +283,12 @@ impl Model<'_> {
             if let Node::ParseErrorKind { formula, .. } = node {
                 return taken.in_formula(formula);
             }
-            if !any_node(node, &|node| with_end_taken(node, &taken).is_some()) {
+            if !any_node(node, &|node| ends_at(node, &taken)) {
                 return None;
             }
             let mut node = node.clone();
-            change_references(&mut node, &|node| with_end_taken(node, &taken));
-            Some(to_rc_format(&node))
+            change_references(&mut node, &|node| with_end_taken(node, &taken))
+                .then(|| to_rc_format(&node))
         });
         let mut names = Vec::new();
         for (place, name) in (0u32..).zip(&mut self.workbook.defined_names) {

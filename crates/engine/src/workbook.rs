@@ -4446,7 +4446,7 @@ impl Engine for Workbook {
             self.carried.sheet_deleted(id, depth);
         }
         let change = SheetEdit::Taken {
-            sheet: SheetTaken::deleted(&names, sheet.0 as usize),
+            sheet: &SheetTaken::deleted(&names, sheet.0 as usize),
             tables: &tables,
         };
         self.carried.sheet_changed(change, depth);
@@ -4466,7 +4466,7 @@ impl Engine for Workbook {
         self.model.move_sheet(sheet.0, to).map_err(rejected)?;
         if sheet.0 != to {
             let change = SheetEdit::Taken {
-                sheet: SheetTaken::moved(&names, sheet.0 as usize, to as usize),
+                sheet: &SheetTaken::moved(&names, sheet.0 as usize, to as usize),
                 tables: &[],
             };
             self.carried.sheet_changed(change, depth);

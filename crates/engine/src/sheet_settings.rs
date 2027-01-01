@@ -1269,7 +1269,7 @@ impl Carried {
                 for table in tables {
                     lost.insert_table(table);
                 }
-                self.change_tables(|tables| tables.follow_sheet(&sheet, &lost))
+                self.change_tables(|tables| tables.follow_sheet(sheet, &lost))
             }
         };
         self.changes.push(SheetChange {

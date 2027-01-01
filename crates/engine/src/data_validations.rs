@@ -149,7 +149,7 @@ pub(crate) enum SheetEdit<'a> {
     },
     // Deleted with `tables`, by their names, or moved.
     Taken {
-        sheet: SheetTaken<'a>,
+        sheet: &'a SheetTaken<'a>,
         tables: &'a [String],
     },
 }
@@ -361,11 +361,11 @@ mod tests {
         }
         let sheets = ["Data", "Jan", "Feb", "Mar"].map(str::to_string);
         let deleted = SheetEdit::Taken {
-            sheet: SheetTaken::deleted(&sheets, 0),
+            sheet: &SheetTaken::deleted(&sheets, 0),
             tables: &[],
         };
         let moved = SheetEdit::Taken {
-            sheet: SheetTaken::moved(&sheets, 3, 1),
+            sheet: &SheetTaken::moved(&sheets, 3, 1),
             tables: &[],
         };
         let several = "SUM(Jan:Mar!$A$1)&gt;Data!$A$1";
