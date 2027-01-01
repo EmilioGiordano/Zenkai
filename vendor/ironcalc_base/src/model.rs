@@ -2734,6 +2734,12 @@ impl<'a> Model<'a> {
         value: String,
         known: Option<&mut KnownFormulas>,
     ) -> Result<(), String> {
+        #[cfg(any(test, feature = "forced_stops"))]
+        crate::forced_stops::reach(crate::forced_stops::Point::Input(CellReferenceIndex {
+            sheet,
+            row,
+            column,
+        }));
         // first we make sure we can write in the cell and clear the spills.
         self.prepare_cell_for_user_input(sheet, row, column)?;
         if value.is_empty() {
@@ -3825,6 +3831,8 @@ impl<'a> Model<'a> {
             self.spill_cells
                 .sort_unstable_by_key(|cell| (cell.sheet, cell.row, cell.column));
         }
+        #[cfg(any(test, feature = "forced_stops"))]
+        crate::forced_stops::reach(crate::forced_stops::Point::Evaluated);
         // Dropped rather than cleared: on a large sheet it holds an entry per formula.
         self.cells = CellHashMap::default();
         self.settled = true;

@@ -106,6 +106,9 @@ mod test;
 #[cfg(any(test, feature = "mock_time"))]
 pub mod mock_time;
 
+#[cfg(any(test, feature = "forced_stops"))]
+pub mod forced_stops;
+
 pub use functions::{implemented_function_names, Function};
 pub use incremental::Recalculation;
 pub use line_edit::{

@@ -27,6 +27,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/ironcalc/ironcalc/"
 
 [features]
+forced_stops = ["ironcalc_base/forced_stops"]
 mock_time = ["ironcalc_base/mock_time"]
 
 [lib]
