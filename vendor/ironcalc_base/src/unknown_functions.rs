@@ -1135,10 +1135,11 @@ mod tests {
                 (6, 1, "=SUM(Q1:Q4!B1)", FormulaValue::Number(5.0)),
                 (7, 1, "=SUM(Jan:Dec!B1)", FormulaValue::Number(6.0)),
                 (8, 1, "=A1*2", FormulaValue::Number(0.0)),
+                // A variable, and not a sheet, before the colon.
                 (
                     9,
                     1,
-                    "=LET(x,B1,SUM(x:Sheet1!C1))",
+                    "=LET(first,B1,SUM(first:Sheet1!C1))",
                     FormulaValue::Number(9.0),
                 ),
             ],
