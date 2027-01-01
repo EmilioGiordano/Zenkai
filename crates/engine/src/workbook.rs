@@ -50,6 +50,7 @@ use crate::sheet_elements::{Followed, Relationships};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
+use crate::sort_key::SortKey;
 use crate::table_headers::tables_on;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::trace::DirectDependents;
@@ -906,6 +907,7 @@ pub(crate) fn same_look(styles: &Styles, one: &CellXfs, two: &CellXfs) -> bool {
         && same_entry(&styles.fills, one.fill_id, two.fill_id)
         && same_entry(&styles.borders, one.border_id, two.border_id)
 }
+// The Text format `@` and quote prefix are how a CSV Text column stores its strings, not
 
 // formatting that saving back to CSV would lose.
 fn style_is_beyond_text_format(styles: &Styles, style_id: i32) -> bool {
@@ -1632,23 +1634,6 @@ impl Workbook {
         })
     }
 
-    pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        if range.cell_count() > MAX_FILL_CELLS {
-            return Err(EngineError::SortTooManyCells);
-        }
-        // Excel refuses too: merged areas would stay put while their contents move.
-        if self
-            .merged(sheet)
-            .iter()
-            .any(|merge| merge.intersects(&range))
-        {
-            return Err(rejected(
-                "cells in the range are merged; unmerge them before sorting".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
     // Pairs of 1-based `(source, target)` rows reordering `rows` (which lie in `range`) by
     // the `key` column with Excel's order: numbers, text (ignoring case), logicals, errors,
     // and blanks always last; ties keep their order. `None` when nothing moves.
@@ -1662,6 +1647,11 @@ impl Workbook {
     ) -> Result<Option<Vec<(i32, i32)>>, EngineError> {
         if rows.len() < 2 {
             return Ok(None);
+        let workbook = &self.model.get_model().workbook;
+        let sheet_data = &workbook
+            .worksheet(sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(sheet))?
+            .sheet_data;
         }
         let keys: Vec<SortKey> = rows
             .iter()
@@ -1672,13 +1662,6 @@ impl Workbook {
         if order.iter().enumerate().all(|(at, from)| at == *from) {
             return Ok(None);
         }
-        let sheet_data = &self
-            .model
-            .get_model()
-            .workbook
-            .worksheet(sheet.0)
-            .map_err(|_| EngineError::UnknownSheet(sheet))?
-            .sheet_data;
         if holds_cached_array(sheet_data, range) {
             return Err(rejected(
                 "the range holds an array with saved values that cannot be split".to_string(),

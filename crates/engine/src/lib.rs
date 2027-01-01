@@ -90,6 +90,7 @@ mod sheet_settings;
 mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
+mod sort_key;
 #[cfg(test)]
 mod sort_properties;
 #[cfg(test)]
