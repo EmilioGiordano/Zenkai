@@ -14,6 +14,7 @@ use ironcalc::base::types::{
 use ironcalc::base::{BorderArea, Model, PaintFormatError, Recalculation, UserModel};
 use ironcalc::import::{LoadedWorkbook, load_from_xlsx_bytes_reporting};
 
+use crate::blank_formats::BlankFormats;
 use crate::cell_moves::CellMove;
 use crate::column_units;
 use crate::data_validations::SheetEdit;
@@ -465,8 +466,19 @@ pub struct Copied {
     pub text: String,
     pub(crate) payload: serde_json::Value,
     pub(crate) styled: bool,
-    // What was asked for. The payload holds the part of it inside the used area of the sheet.
+    // What was asked for. The payload holds the part of it inside the used area of the sheet, and
+    // `blank_formats` is there when that is not all, unless these are whole lines.
     pub(crate) range: Range,
+    pub(crate) blank_formats: Option<BlankFormats>,
+}
+
+pub(crate) fn paint_error(error: PaintFormatError) -> EngineError {
+    match error {
+        PaintFormatError::PastSheetEdge => EngineError::PastSheetEdge,
+        PaintFormatError::PatternNotSupported => EngineError::PaintPatternNotSupported,
+        PaintFormatError::TooManyCells => EngineError::PaintTooManyCells,
+        PaintFormatError::Model(message) => rejected(message),
+    }
 }
 
 pub(crate) fn is_whole_lines(range: Range) -> bool {
@@ -3550,12 +3562,7 @@ impl Engine for Workbook {
                     Ok(painted)
                 }
                 Ok(None) => Ok(painted),
-                Err(PaintFormatError::PastSheetEdge) => Err(EngineError::PastSheetEdge),
-                Err(PaintFormatError::PatternNotSupported) => {
-                    Err(EngineError::PaintPatternNotSupported)
-                }
-                Err(PaintFormatError::TooManyCells) => Err(EngineError::PaintTooManyCells),
-                Err(PaintFormatError::Model(message)) => Err(rejected(message)),
+                Err(error) => Err(paint_error(error)),
             }
         })
     }

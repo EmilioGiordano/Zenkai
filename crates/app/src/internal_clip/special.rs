@@ -2,7 +2,7 @@ use std::sync::atomic::AtomicBool;
 
 use zenkai_engine::{
     Blanks, Engine, EngineError, Loss, MathPaste, MathPasted, NAMED_CELLS, Operation, Orientation,
-    PasteContent, Workbook, tiled_extent,
+    PasteContent, Workbook, past_part, tiled_extent,
 };
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
@@ -420,8 +420,10 @@ impl InternalClip {
         }
         let content = match choice.content {
             Content::Values => {
-                self.paste_values(workbook, sheet, target.start, choice.orientation)?;
-                return Ok(vec![target]);
+                let mut written =
+                    self.paste_values(workbook, sheet, target.start, choice.orientation)?;
+                written.push(target);
+                return Ok(written);
             }
             Content::All => PasteContent::All,
             Content::Formulas => PasteContent::Formulas,
@@ -477,19 +479,57 @@ impl InternalClip {
     }
 
     // The values shown in the copied cells, with no formula and no format, as Paste Values.
-    fn paste_values(
+    // Returns the areas it cleared past them: the rest of whole lines, which is blank.
+    pub fn paste_values(
         &self,
         workbook: &mut Workbook,
         sheet: SheetId,
         origin: CellPos,
         orientation: Orientation,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Vec<Range>, EngineError> {
         let rows = clipboard::cell_values(workbook, self.sheet, &self.cells);
         let rows = match orientation {
             Orientation::AsCopied => rows,
             Orientation::Transposed => transposed(&rows),
         };
-        clipboard::enter_values(workbook, sheet, origin, rows)
+        let blank = self.rest_of_lines(origin, orientation);
+        if blank.is_empty() {
+            clipboard::enter_values(workbook, sheet, origin, rows)?;
+            return Ok(blank);
+        }
+        workbook.as_one_undo_step_or_nothing(|workbook| {
+            clipboard::enter_values(workbook, sheet, origin, rows)?;
+            blank
+                .iter()
+                .try_for_each(|range| workbook.clear(sheet, *range))
+        })?;
+        Ok(blank)
+    }
+
+    // Where the cells of whole lines past the values land from `origin`; nowhere if the lines do
+    // not fit from there.
+    fn rest_of_lines(&self, origin: CellPos, orientation: Orientation) -> Vec<Range> {
+        if !is_whole_line(self.range) {
+            return Vec::new();
+        }
+        let (rows, cols) = self.pasted_extent();
+        let whole = (rows, u32::from(cols));
+        let held = (self.cells.row_count(), u32::from(self.cells.col_count()));
+        let turned = |(rows, cols): (u32, u32)| match orientation {
+            Orientation::AsCopied => (rows, cols),
+            Orientation::Transposed => (cols, rows),
+        };
+        let ((rows, cols), (held_rows, held_cols)) = (turned(whole), turned(held));
+        let fits = origin.row.get() + rows <= MAX_ROWS
+            && u32::from(origin.col.get()) + cols <= u32::from(MAX_COLS);
+        if !fits {
+            return Vec::new();
+        }
+        let end = CellPos::new(
+            origin.row.offset(i64::from(rows) - 1),
+            origin.col.offset(i64::from(cols) - 1),
+        );
+        past_part(Range::new(origin, end), held_rows, held_cols)
     }
 }
 

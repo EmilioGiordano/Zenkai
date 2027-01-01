@@ -3,9 +3,10 @@ use std::sync::atomic::AtomicBool;
 use serde_json::Value;
 use zenkai_types::{Range, SheetId};
 
+use crate::blank_formats::BlankFormats;
 use crate::error::EngineError;
 use crate::text_source::unless_cancelled;
-use crate::workbook::{Copied, Engine, Workbook, col_i32, rejected, row_i32};
+use crate::workbook::{Copied, Engine, Workbook, col_i32, is_whole_lines, rejected, row_i32};
 
 impl Workbook {
     // Raising `cancel` ends the copy with `Cancelled` before its next row, so an edit that
@@ -53,11 +54,19 @@ impl Workbook {
             .ok_or_else(|| rejected("clipboard payload lacks csv".to_string()))?
             .to_string();
         unless_cancelled(cancel)?;
+        let held = range.clip_to(end).is_some_and(|held| held == range);
+        let blank_formats = if held || is_whole_lines(range) {
+            None
+        } else {
+            let model = self.model.get_model();
+            Some(BlankFormats::of(model, sheet, range)?)
+        };
         Ok(Copied {
             text,
             payload,
             styled: self.range_has_style(sheet, range),
             range,
+            blank_formats,
         })
     }
 }

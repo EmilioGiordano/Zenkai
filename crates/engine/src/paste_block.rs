@@ -1,20 +1,19 @@
 use ironcalc::base::cf_types::CfRule;
-use ironcalc::base::types::Style;
 use ironcalc::base::{ClipboardData, UserModel};
 use serde_json::Value;
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 use crate::cell_moves::CellMove;
 use crate::error::EngineError;
-use crate::model::{for_each_within, position};
-use crate::paste_special::PasteContent;
-use crate::rectangles::covering_rectangles;
+use crate::paste_special::{Orientation, PasteContent};
 use crate::workbook::{
-    Copied, Engine, MAX_STYLED_CELLS, Workbook, area, col_i32, is_whole_lines, rejected, row_i32,
-    select,
+    Copied, Engine, Workbook, area, col_i32, is_whole_lines, paint_error, rejected, row_i32, select,
 };
 
 type Corners = (i32, i32, i32, i32);
+
+// The most blank cells a paste gives their formats to; a larger one does it up to the used area.
+const MAX_PAINTED_BLANKS: u64 = 1_000_000;
 
 pub(crate) fn corners(range: Range) -> Corners {
     let (start, end) = (range.start, range.end);
@@ -27,7 +26,7 @@ pub(crate) fn corners(range: Range) -> Corners {
 }
 
 // What `target` has past its first `rows` and `cols`.
-pub(crate) fn past_part(target: Range, rows: u32, cols: u32) -> Vec<Range> {
+pub fn past_part(target: Range, rows: u32, cols: u32) -> Vec<Range> {
     let start = target.start;
     let mut past = Vec::new();
     if u32::from(target.cols()) > cols {
@@ -46,12 +45,26 @@ pub(crate) fn past_part(target: Range, rows: u32, cols: u32) -> Vec<Range> {
     past
 }
 
+fn rows_i32(range: Range) -> i32 {
+    row_i32(range.end.row) - row_i32(range.start.row) + 1
+}
+
+fn cols_i32(range: Range) -> i32 {
+    col_i32(range.end.col) - col_i32(range.start.col) + 1
+}
+
 impl Copied {
     fn field(&self, name: &str) -> Result<Value, EngineError> {
         self.payload
             .get(name)
             .cloned()
             .ok_or_else(|| rejected(format!("clipboard payload lacks {name}")))
+    }
+
+    fn sheet(&self) -> Result<SheetId, EngineError> {
+        serde_json::from_value(self.field("sheet")?)
+            .map(SheetId)
+            .map_err(rejected)
     }
 
     // The part of `range` the payload holds.
@@ -72,86 +85,87 @@ impl Copied {
 }
 
 impl Workbook {
-    // Blank cells with no format, pasted over `range` inside the used area.
-    pub(crate) fn land_blank(
+    pub(crate) fn clear_blank(
         &mut self,
         sheet: SheetId,
         range: Range,
-        content: PasteContent,
+        used_end: CellPos,
     ) -> Result<(), EngineError> {
-        match content {
-            PasteContent::All => {
-                self.clear_contents(sheet, range)?;
-                for formatted in self.formatted_rectangles(sheet, range)? {
-                    self.model
-                        .range_clear_formatting(&area(sheet, formatted))
-                        .map_err(rejected)?;
-                }
-            }
-            PasteContent::Formulas => return self.clear_contents(sheet, range),
-            PasteContent::Formats => {
-                for formatted in self.formatted_rectangles(sheet, range)? {
-                    self.leave_only_quotes(sheet, formatted)?;
-                }
-            }
+        range
+            .clip_to(used_end)
+            .map_or(Ok(()), |filled| self.clear_contents(sheet, filled))
+    }
+
+    // Gives `target`, filled with repetitions of `copied`, the formats of its blank cells that the
+    // payload does not hold. Those of whole lines come with `paint_lines`.
+    pub(crate) fn paint_blanks(
+        &mut self,
+        sheet: SheetId,
+        target: Range,
+        copied: &Copied,
+        content: PasteContent,
+        orientation: Orientation,
+    ) -> Result<(), EngineError> {
+        let Some(formats) = copied.blank_formats.as_ref() else {
+            return Ok(());
+        };
+        let held = copied.held()?;
+        let (held_rows, held_cols) = (rows_i32(held), cols_i32(held));
+        let (rows, cols) = (rows_i32(copied.range), cols_i32(copied.range));
+        let painted = if target.cell_count() <= MAX_PAINTED_BLANKS {
+            Some(target)
+        } else {
+            target.clip_to(self.used_end(sheet))
+        };
+        let Some(target) = painted else {
+            return Ok(());
+        };
+        let transposed = orientation == Orientation::Transposed;
+        let styles = formats.styles(transposed);
+        let keeps_quotes = content == PasteContent::Formats;
+        let painted = self.model.write_removing_within(sheet, target, |model| {
+            model.paint_styles(
+                &area(sheet, target),
+                &styles,
+                keeps_quotes,
+                |down, across| {
+                    let (down, across) = if transposed {
+                        (across, down)
+                    } else {
+                        (down, across)
+                    };
+                    let (down, across) = (down % rows, across % cols);
+                    (down >= held_rows || across >= held_cols).then(|| formats.at(down, across))
+                },
+            )
+        });
+        if painted.map_err(paint_error)?.is_some() {
+            self.model.count_number_format_edit();
+            self.model.count_style_edit();
         }
-        self.model.count_number_format_edit();
-        self.model.count_style_edit();
         Ok(())
     }
 
-    // Only the cells that have a format of their own, so the work does not follow the size of the
-    // range.
-    fn formatted_rectangles(
-        &self,
+    // Gives `target` the formats of the whole lines `copied`, before their cells land, which bring
+    // their own. Lines with more formats than a paint takes land with those of their cells only.
+    pub(crate) fn paint_lines(
+        &mut self,
         sheet: SheetId,
-        range: Range,
-    ) -> Result<Vec<Range>, EngineError> {
-        let worksheet = self
-            .model
-            .get_model()
-            .workbook
-            .worksheet(sheet.0)
-            .map_err(|_| EngineError::UnknownSheet(sheet))?;
-        let mut formatted = Vec::new();
-        for_each_within(&worksheet.sheet_data, range, |row, col, cell| {
-            if cell.get_style() != 0 {
-                formatted.push(position(row, col));
+        target: Range,
+        copied: &Copied,
+    ) -> Result<(), EngineError> {
+        match self.paint_format(copied.sheet()?, copied.range, sheet, target) {
+            Ok(_) | Err(EngineError::PaintTooManyCells | EngineError::PaintPatternNotSupported) => {
+                Ok(())
             }
-        });
-        if formatted.len() as u64 > MAX_STYLED_CELLS {
-            return Err(EngineError::StyleTooManyCells);
+            Err(error) => Err(error),
         }
-        Ok(covering_rectangles(formatted))
-    }
-
-    // The quote of a text is a format, but it is part of what the cell holds.
-    fn leave_only_quotes(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        let model = self.model.get_model();
-        let styles = (row_i32(range.start.row)..=row_i32(range.end.row))
-            .map(|row| {
-                (col_i32(range.start.col)..=col_i32(range.end.col))
-                    .map(|col| {
-                        let own = model.get_style_for_cell(sheet.0, row, col)?;
-                        Ok(Style {
-                            quote_prefix: own.quote_prefix,
-                            ..Style::default()
-                        })
-                    })
-                    .collect()
-            })
-            .collect::<Result<Vec<Vec<Style>>, String>>()
-            .map_err(rejected)?;
-        select(&mut self.model, sheet, range)?;
-        self.model
-            .write_within(sheet, range, |model| model.on_paste_styles(&styles))
-            .map_err(rejected)
     }
 
     // Pastes the copied cells as the block `source`, which starts where they do. What the block
     // has past the cells the payload holds is blank, and it lands as blank cells do. A paste of
-    // many tiles gives the `used_end` the sheet had before the first one: reading it again after
-    // each of them would walk the whole sheet.
+    // many tiles gives the `used_end` the sheet had before the first one, as reading it again after
+    // each of them would walk the whole sheet, and paints the blank cells of all of them itself.
     pub(crate) fn paste_block(
         &mut self,
         sheet: SheetId,
@@ -163,7 +177,7 @@ impl Workbook {
     ) -> Result<(), EngineError> {
         let data: ClipboardData =
             serde_json::from_value(copied.field("data")?).map_err(rejected)?;
-        let source_sheet: u32 = serde_json::from_value(copied.field("sheet")?).map_err(rejected)?;
+        let SheetId(source_sheet) = copied.sheet()?;
         let conditional_formats: Vec<(String, CfRule)> =
             serde_json::from_value(copied.field("conditional_formats")?).map_err(rejected)?;
         let held = copied.held()?;
@@ -178,10 +192,13 @@ impl Workbook {
             return Err(EngineError::PastSheetEdge);
         }
         self.check_paste_rows(sheet, target)?;
-        let blank: Vec<Range> = past_part(target, held.rows(), u32::from(held.cols()))
-            .into_iter()
-            .filter_map(|range| range.clip_to(used_end.unwrap_or_else(|| self.used_end(sheet))))
-            .collect();
+        let blank = past_part(target, held.rows(), u32::from(held.cols()));
+        let paints = used_end.is_none() && !blank.is_empty();
+        let blank_end = match used_end {
+            Some(used_end) => used_end,
+            None if blank.is_empty() => target.end,
+            None => self.used_end(sheet),
+        };
         self.model
             .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;
         self.log_content(sheet, target);
@@ -203,6 +220,10 @@ impl Workbook {
             )
         };
         let paste = |book: &mut Workbook| -> Result<(), EngineError> {
+            // A cut moves the formats of its whole lines itself.
+            if paints && !cut && is_whole_lines(source) {
+                book.paint_lines(sheet, target, copied)?;
+            }
             let pasted = if cut {
                 write(&mut book.model)
             } else {
@@ -211,7 +232,16 @@ impl Workbook {
             pasted.map_err(rejected)?;
             // After the paste: a cut can land over the cells it takes.
             for range in &blank {
-                book.land_blank(sheet, *range, PasteContent::All)?;
+                book.clear_blank(sheet, *range, blank_end)?;
+            }
+            if paints {
+                book.paint_blanks(
+                    sheet,
+                    target,
+                    copied,
+                    PasteContent::All,
+                    Orientation::AsCopied,
+                )?;
             }
             if copied.styled {
                 book.model.count_copy_edit();

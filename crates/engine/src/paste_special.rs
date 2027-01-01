@@ -48,8 +48,7 @@ struct SourceCell {
 
 // The copied block in the engine's own clipboard coordinates: 1-based rows and columns.
 struct Source {
-    // What was asked for, but for whole lines, which end where their cells do. It can be larger
-    // than `held`, the part that has `cells`; the rest is blank.
+    // What was asked for, or only `held`, the part that has `cells`. The rest is blank.
     block: Range,
     held: Range,
     range: (i32, i32, i32, i32),
@@ -57,14 +56,10 @@ struct Source {
 }
 
 impl Source {
-    fn read(copied: &Copied) -> Result<Source, EngineError> {
+    fn read(copied: &Copied, whole: bool) -> Result<Source, EngineError> {
         let payload = &copied.payload;
         let held = copied.held()?;
-        let block = if is_whole_lines(copied.range) {
-            held
-        } else {
-            copied.range
-        };
+        let block = if whole { copied.range } else { held };
         let data = payload
             .get("data")
             .and_then(Value::as_object)
@@ -135,7 +130,19 @@ pub(crate) fn paste_special(
     orientation: Orientation,
     blanks: Blanks,
 ) -> Result<Vec<Range>, EngineError> {
-    let source = Source::read(copied)?;
+    // Whole lines land whole only as they were copied and where they fit. Otherwise they end
+    // where their cells do.
+    let (past_row, past_col) = (
+        target.start.row.get() + copied.range.rows(),
+        u32::from(target.start.col.get()) + u32::from(copied.range.cols()),
+    );
+    let lands_whole = !is_whole_lines(copied.range)
+        || content != PasteContent::Formats
+            && orientation == Orientation::AsCopied
+            && blanks == Blanks::Paste
+            && past_row <= MAX_ROWS
+            && past_col <= u32::from(MAX_COLS);
+    let source = Source::read(copied, lands_whole)?;
     let (first_row, first_col, last_row, last_col) = source.range;
     let (rows_span, cols_span) = (last_row - first_row, last_col - first_col);
     let transposed = orientation == Orientation::Transposed;
@@ -220,12 +227,19 @@ pub(crate) fn paste_special(
                 paste_at(book, pasted.start)
             });
         }
-        origins.iter().try_for_each(|at| paste_at(book, *at))
+        if whole && is_whole_lines(source.block) {
+            book.paint_lines(sheet, pasted, copied)?;
+        }
+        origins.iter().try_for_each(|at| paste_at(book, *at))?;
+        if blanks == Blanks::Paste && content != PasteContent::Formulas {
+            book.paint_blanks(sheet, pasted, copied, content, orientation)?;
+        }
+        Ok(())
     };
     // Skip blanks pastes one IronCalc undo step per cell, so even a single tile is grouped.
     let areas: Vec<Range> = written.iter().collect();
     book.naming_headers(sheet, &areas, |book| match origins.as_slice() {
-        [_] if whole => paste_tiles(book),
+        [_] if whole && source.block == source.held => paste_tiles(book),
         _ => book.as_one_undo_step_or_nothing(paste_tiles),
     })?;
     Ok(areas)
@@ -373,8 +387,7 @@ impl Tile<'_> {
         }
         past_part(whole_target, held_rows, held_cols)
             .into_iter()
-            .filter_map(|blank| blank.clip_to(self.used_end))
-            .try_for_each(|blank| book.land_blank(sheet, blank, self.content))
+            .try_for_each(|blank| book.clear_blank(sheet, blank, self.used_end))
     }
 
     // The cells the copy holds, over as many rows and columns as `spans` says past the first.
@@ -570,7 +583,7 @@ pub(crate) fn formula_parser(book: &Workbook) -> Parser<'static> {
 }
 
 // Excel's transposed edges: what was the left border of a cell is its top border after.
-fn swap_borders(border: &mut Border) {
+pub(crate) fn swap_borders(border: &mut Border) {
     std::mem::swap(&mut border.left, &mut border.top);
     std::mem::swap(&mut border.right, &mut border.bottom);
 }
