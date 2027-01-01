@@ -80,13 +80,15 @@ fn a_column_of_formulas_keeps_its_text() {
 }
 
 // The cell A1, the name `NAMED` and a rule over C1, whose formulas hold `text` as it is in the file.
-// A2 reads the name.
+// A2 reads the name, and A3 doubles E1 by the name of the sheet.
 fn write(path: &Path, text: &str) {
     let mut source = Source::new();
     let data = source.add_worksheet();
     data.write_formula(0, 0, Formula::new("=\"MARK\"&\"z\""))
         .unwrap();
     data.write_formula(1, 0, Formula::new("=NAMED")).unwrap();
+    data.write_formula(2, 0, Formula::new("=Sheet1!E1*2"))
+        .unwrap();
     let rule = ConditionalFormatFormula::new()
         .set_rule("=$B$1=\"MARK\"")
         .set_format(Format::new().set_bold());
@@ -157,14 +159,10 @@ fn a_sheet_and_a_name_that_read_as_an_escape_are_found_in_the_file() {
         let path = dir.path().join("book.xlsx");
         write(&path, "text");
         replace_in_parts(&path, "NAMED", "_x005F_x0042_");
-        let mut book = opened(&path, reader);
-        book.rename_sheet(DATA, "_x0041_").unwrap();
-        book.set_input(DATA, at("E1"), "3").unwrap();
-        book.set_input(DATA, at("E2"), "=_x0041_!E1*2").unwrap();
-        save(&book, &path);
+        replace_in_parts(&path, "Sheet1", "_x005F_x0041_");
         let mut book = opened(&path, reader);
         book.set_input(DATA, at("E1"), "4").unwrap();
-        assert_eq!(book.cell(DATA, at("E2")).text, "8", "{reader:?}");
+        assert_eq!(book.cell(DATA, at("A3")).text, "8", "{reader:?}");
         let of_name = book.input(DATA, at("A2"));
         book.set_input(DATA, at("A2"), &of_name).unwrap();
         assert_eq!(book.cell(DATA, at("A2")).text, "text", "{reader:?}");

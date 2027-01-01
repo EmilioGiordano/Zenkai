@@ -399,7 +399,7 @@ enum FormulaPlace {
 /// brackets. The names of sheets, tables and defined names keep theirs, as the file gives them.
 ///
 /// As Excel does, any escape is read, but for those of a character that would end the text or the
-/// name, or change what it says.
+/// name, or change what it says, or that counts in the nesting of the formula.
 pub fn decode_formula_escapes(formula: &str) -> String {
     if !formula.contains("_x") {
         return formula.to_string();
@@ -448,7 +448,7 @@ fn formula_escape_at(text: &str) -> Option<char> {
         return None;
     }
     let code = u32::from_str_radix(&text[2..6], 16).ok()?;
-    char::from_u32(code).filter(|c| !"\"[]'#@".contains(*c))
+    char::from_u32(code).filter(|c| !"\"[]'#@(){}".contains(*c))
 }
 
 #[cfg(test)]
@@ -463,7 +463,7 @@ mod formula_escape_tests {
             ("\"_x005F_x005F_x005F_x0041_\"", "\"_x005F_x0041_\""),
             ("\"a_x000D_b_xFFFF_\"", "\"a\rb\u{FFFF}\""),
             ("\"_x0041_\"&_x0041_", "\"A\"&_x0041_"),
-            ("\"_x0028_\"", "\"(\""),
+            ("\"_x002B_\"", "\"+\""),
             ("SUM(T[a_x005F_x000a_b])", "SUM(T[a_x000a_b])"),
             ("T[[#This Row],[a_x000a_b]]*2", "T[[#This Row],[a\nb]]*2"),
             ("T[a'[\"b]&\"_x005F_x0041_\"", "T[a'[\"b]&\"_x0041_\""),
@@ -488,6 +488,7 @@ mod formula_escape_tests {
         for formula in [
             "\"_x0022_&_x0022_\"",
             "T[_x0027_]",
+            "\"_x0028_x_x007D_\"",
             "T[_x005D_]",
             "\"_xD800_\"",
             "\"_x004\u{e9}_\"",
