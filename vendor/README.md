@@ -2965,7 +2965,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/conditional_formatting.rs`, `src/user_model/history/size.rs`; in `ironcalc`,
   `src/import/conditional_formatting.rs` and `src/export/conditional_formatting.rs`). An empty cell
   counts as 0 and a threshold that gives a text, a logical or an error leaves its rule without
-  effect, as in Excel; it counted as 0 (`Model::evaluate_formula`). Needs the conditional formatting
+  effect, as in Excel; it counted as 0 (`Model::evaluate_formula`). One that gives a reference to one
+  cell, as `OFFSET` does, is read from that cell. Needs the conditional formatting
   runs patch, the one above and `decode_formula_escapes`. Tests:
   `src/test/conditional_formatting/threshold_cells.rs`,
   `a_threshold_read_from_a_cell_keeps_its_type_in_the_file` in `ironcalc`'s
