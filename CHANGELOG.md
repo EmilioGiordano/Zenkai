@@ -19,9 +19,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#1212](https://github.com/EmilioGiordano/Zenkai/issues/1212))
 - A workbook with a what-if data table opens for editing. The table keeps its last saved values until Excel calculates it again, and is saved as it was.
   ([#766](https://github.com/EmilioGiordano/Zenkai/issues/766))
-- Saving a file made in Excel keeps the values of the formulas that read several sheets at once, and Excel calculates again, when it opens the file, the formulas that Zenkai cannot calculate.
+- Saving a file made in Excel keeps the values of the formulas that read several sheets at once. After an edit in Zenkai, Excel calculates again, when it opens the file, the formulas that Zenkai cannot calculate.
   ([#1158](https://github.com/EmilioGiordano/Zenkai/issues/1158)), ([#1161](https://github.com/EmilioGiordano/Zenkai/issues/1161))
-- Saving a workbook as another kind of file keeps its tables instead of turning them into plain cells, its hidden names hidden, the comments of its names, and the settings that Zenkai does not use itself.
+- Saving a workbook as another kind of file keeps its tables instead of turning them into plain cells, and the settings that Zenkai does not use itself. Hidden names stay hidden and names keep their comments, also after the names change.
   ([#1186](https://github.com/EmilioGiordano/Zenkai/issues/1186)), ([#1172](https://github.com/EmilioGiordano/Zenkai/issues/1172)), ([#1169](https://github.com/EmilioGiordano/Zenkai/issues/1169))
 - A CSV or TSV with more than one sheet stays unsaved after a save, so closing asks before the other sheets are lost, and they come back after a crash.
   ([#1187](https://github.com/EmilioGiordano/Zenkai/issues/1187))
@@ -29,7 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#1189](https://github.com/EmilioGiordano/Zenkai/issues/1189))
 - The question before saving an `.xlsm` lists only what the save would really drop, the same as the notice after it.
   ([#1194](https://github.com/EmilioGiordano/Zenkai/issues/1194))
-- Workbooks with Excel 4 macro sheets or dialog sheets say so when they open, and before a save that cannot keep those sheets.
+- Workbooks with Excel 4 macro sheets or dialog sheets say so when they open, and before a save that cannot keep those sheets. Those sheets no longer stay selected together with the one on screen.
   ([#1184](https://github.com/EmilioGiordano/Zenkai/issues/1184))
 - A formula with a text such as `_x0041_` keeps it as it was typed after each save and open.
   ([#1174](https://github.com/EmilioGiordano/Zenkai/issues/1174))
@@ -177,7 +177,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#764](https://github.com/EmilioGiordano/Zenkai/issues/764))
 - Renaming, deleting or moving a sheet updates the formulas that read several sheets at once, such as `=SUM(Sheet1:Sheet3!A1)`, as Excel does.
   ([#1158](https://github.com/EmilioGiordano/Zenkai/issues/1158))
-- XMATCH and XLOOKUP give Excel's answer with blanks between the data, whole columns or rows, repeated values, values out of order and an empty argument.
+- XMATCH and XLOOKUP give Excel's answer with blanks between the data, whole columns or rows, repeated values and an empty argument, and MATCH, VLOOKUP, HLOOKUP and LOOKUP do with values out of order.
   ([#1093](https://github.com/EmilioGiordano/Zenkai/issues/1093))
 - VALUE reads times, dates with a time and spaces before them, and NUMBERVALUE reads dates and times. REPT, TEXTBEFORE and TEXTAFTER no longer refuse texts with accents that are within the limit, and a negative instance finds a delimiter at the start of the text.
   ([#764](https://github.com/EmilioGiordano/Zenkai/issues/764))
@@ -269,7 +269,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Excel tables
 
-- Every command that writes over the header of a table names its column as Excel does, and the saved file keeps the table: clearing it (`Column1`), paste, cut, fill, Clear All, Replace, Text to Columns, a line break, an at sign or a formula. The formulas that read the column follow the new name. Before, the save dropped the table.
+- Writing over the header of a table names its column as Excel does, and the saved file keeps the table: typing, clearing it (`Column1`), paste, also skipping blanks, cut, fill, generated data, Clear All, Replace, Text to Columns, a line break, an at sign or a formula. The formulas that read the column follow the new name. Before, the save dropped the table.
   ([#1075](https://github.com/EmilioGiordano/Zenkai/issues/1075)), ([#1173](https://github.com/EmilioGiordano/Zenkai/issues/1173))
 - A file whose table has a line break in a header keeps the table when it is saved, and the formulas that read that column are calculated again.
   ([#1163](https://github.com/EmilioGiordano/Zenkai/issues/1163))
