@@ -19,6 +19,7 @@ use ironcalc::import::{LoadedWorkbook, load_from_xlsx_bytes_reporting};
 
 use crate::cell_moves::CellMove;
 use crate::column_units;
+use crate::data_table_formula::calls_table;
 use crate::data_validations::SheetEdit;
 use crate::date_system::DateSystem;
 use crate::duplicates::{HeaderRow, RemovedRows, engine_error};
@@ -491,6 +492,16 @@ pub(crate) fn select(
 // Typed, pasted and imported text reaches the engine parser without going through
 // the file preflight, so formulas get the same limits here.
 pub(crate) fn check_input(text: &str) -> Result<(), EngineError> {
+    check_formula_size(text)?;
+    // As Excel: entered, the formula of a data table would take the place of the table.
+    if text.starts_with('=') && calls_table(text) {
+        return Err(EngineError::DataTableFunction);
+    }
+    Ok(())
+}
+
+// For a formula that is already in a file or in a cell, which can have any function.
+pub(crate) fn check_formula_size(text: &str) -> Result<(), EngineError> {
     // The engine, like Excel, turns "+1+2" and "-1+2" into formulas too.
     if text.starts_with(['=', '+', '-']) {
         zenkai_xlsx_reader::limits::check_formula_text(text)?;
@@ -1237,7 +1248,7 @@ impl Workbook {
                         col_i32(line.end.col),
                     )
                     .map_err(rejected)?;
-                check_input(&longest)
+                check_formula_size(&longest)
             }
         })
     }
@@ -1819,7 +1830,7 @@ impl Workbook {
         for row in rows {
             for (col_index, field) in row.iter().enumerate() {
                 if !text_cols.get(col_index).copied().unwrap_or(false) {
-                    check_input(field)?;
+                    check_formula_size(field)?;
                 }
             }
         }
@@ -2372,9 +2383,6 @@ impl Workbook {
         pos: CellPos,
         text: &str,
     ) -> Result<(), EngineError> {
-        if self.is_data_table_formula(sheet, pos, text) {
-            return Err(EngineError::ArrayCellsKept);
-        }
         self.log_content(sheet, Range::single(pos));
         let written = self.write_cell(sheet, pos, text, |model, row, col| {
             model.set_user_input(sheet.0, row, col, text)
@@ -3096,6 +3104,7 @@ impl Engine for Workbook {
         text: &str,
         range: Range,
     ) -> Result<(), EngineError> {
+        check_input(text)?;
         // Refused before anything is written, so a huge selection leaves no partial edit.
         if range.cell_count() > MAX_FILL_CELLS {
             return Err(EngineError::FillTooManyCells);

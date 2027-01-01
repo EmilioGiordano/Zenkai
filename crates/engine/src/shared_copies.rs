@@ -6,7 +6,9 @@ use crate::auto_filter::worksheet;
 use crate::error::EngineError;
 use crate::text_convert::TargetFormat;
 use crate::text_write::TargetFormats;
-use crate::workbook::{Engine, Workbook, area, check_input, col_i32, rejected, row_i32, select};
+use crate::workbook::{
+    Engine, Workbook, area, check_formula_size, col_i32, rejected, row_i32, select,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FilledFormat {
@@ -65,7 +67,7 @@ impl Workbook {
         self.extended_inputs(sheet, from, text, Range::single(range.end))?
             .iter()
             .flatten()
-            .try_for_each(|text| check_input(text))
+            .try_for_each(|text| check_formula_size(text))
     }
 
     // For a range `can_share_copies` accepted, once its first cell holds its copy.
