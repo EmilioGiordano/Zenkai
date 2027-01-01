@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod add_notes_loss_tests;
+#[cfg(test)]
+mod add_notes_tests;
 mod alignment;
 mod auto_filter;
 mod carried_moves;
@@ -9,6 +13,8 @@ mod cell_moves;
 mod cell_notes_tests;
 mod circular_errors;
 mod column_units;
+#[cfg(test)]
+mod comment_threads_tests;
 mod conditional_format;
 #[cfg(test)]
 mod content_cells_property;
@@ -57,6 +63,7 @@ mod name_fill_tests;
 #[cfg(test)]
 mod name_recalculation_tests;
 mod new_columns;
+mod new_notes;
 mod note_drawing;
 #[cfg(test)]
 mod notes_test_fixture;
@@ -100,6 +107,9 @@ mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
 #[cfg(test)]
+mod sort_properties;
+mod sort_range;
+#[cfg(test)]
 mod spare_room_tests;
 mod stale_temps;
 mod stored_rows;
@@ -114,6 +124,7 @@ mod table_formula;
 mod table_formula_scan;
 mod table_header_names;
 mod table_headers;
+mod table_links;
 mod table_range;
 mod table_references;
 mod table_shift;

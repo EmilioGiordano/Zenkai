@@ -82,6 +82,73 @@ fn a_hundred_whole_columns_with_a_few_numbers_give_their_value() {
     assert_eq!(evaluated(&probabilities, formula), "0.75");
 }
 
+fn two_columns(left: &[&str], right: &[&str]) -> Vec<(String, String)> {
+    let column = |letter: &'static str, values: &[&str]| -> Vec<(String, String)> {
+        (1..)
+            .zip(values)
+            .map(|(row, value)| (format!("{letter}{row}"), value.to_string()))
+            .collect()
+    };
+    [column("A", left), column("B", right)].concat()
+}
+
+// The answers of Excel 16 to the cases of #1064. What is left of the first three adds up to 0.7.
+#[test]
+fn prob_leaves_out_the_pairs_without_two_numbers() {
+    for (left, right, expected) in [
+        (["1", "", "2", "3"], ["0.2", "0.3", "0.5", ""], ["#NUM!"; 4]),
+        (
+            ["1", "x", "2", "3"],
+            ["0.2", "0.3", "0.5", "x"],
+            ["#NUM!"; 4],
+        ),
+        (
+            ["1", "x", "2", "3"],
+            ["0.2", "0.3", "0.5", ""],
+            ["#NUM!"; 4],
+        ),
+        (
+            ["1", "", "2", "3"],
+            ["0.2", "", "0.3", "0.5"],
+            ["0", "0.2", "0.3", "0.5"],
+        ),
+        (
+            ["1", "5", "2", "3"],
+            ["0.2", "0.1", "0.2", "0.5"],
+            ["0", "0.2", "0.2", "0.5"],
+        ),
+    ] {
+        let cells = two_columns(&left, &right);
+        for (value, expected) in (0..).zip(expected) {
+            let formula = format!("=PROB(A1:A4,B1:B4,{value})");
+            assert_eq!(evaluated(&cells, &formula), expected, "{formula} {cells:?}");
+        }
+    }
+}
+
+#[test]
+fn prob_pairs_ranges_of_any_shape_and_arrays_by_position() {
+    let cells = owned(&[
+        ("A1", "1"),
+        ("C1", "x"),
+        ("B2", "2"),
+        ("E1", "0.25"),
+        ("F1", "9"),
+        ("F2", "0.75"),
+        ("G2", "7"),
+    ]);
+    for (formula, expected) in [
+        ("=PROB(A1:C2,E1:G2,2)", "0.75"),
+        ("=PROB(A:C,E:G,2)", "0.75"),
+        ("=PROB({1,\"x\",2},{0.25,9,0.75},2)", "0.75"),
+        ("=PROB(A1:C2,{0.25,9,\"\";\"\",0.75,7},2)", "0.75"),
+        ("=PROB(A1:C2,E1:G1,2)", "#N/A"),
+        ("=PROB(A5:C6,E5:G6,2)", "#DIV/0!"),
+    ] {
+        assert_eq!(evaluated(&cells, formula), expected, "{formula}");
+    }
+}
+
 // On random sheets with texts, blanks, errors and spills, each function gives what it gives for
 // the numbers that a reader of every cell finds, together in a column, or the error it meets.
 #[test]

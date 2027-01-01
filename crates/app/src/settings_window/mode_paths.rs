@@ -12,7 +12,11 @@ use super::rows::Section;
 use super::show;
 use crate::agent_settings::{self, AgentConfig};
 
-fn open_appearance(cx: &mut TestAppContext, folder: &Path) -> (AnyWindowHandle, SettingsPaths) {
+pub(super) fn open_section(
+    cx: &mut TestAppContext,
+    folder: &Path,
+    section: Section,
+) -> (AnyWindowHandle, SettingsPaths) {
     let paths = SettingsPaths {
         folder: folder.to_path_buf(),
     };
@@ -30,9 +34,7 @@ fn open_appearance(cx: &mut TestAppContext, folder: &Path) -> (AnyWindowHandle, 
     cx.update(|cx| {
         handle
             .update(cx, |_, native, cx| {
-                window.update(cx, |this, cx| {
-                    this.select_section(Section::Appearance, native, cx)
-                })
+                window.update(cx, |this, cx| this.select_section(section, native, cx))
             })
             .expect("the settings window is open");
     });
@@ -66,7 +68,7 @@ fn center_of(
 #[gpui_kit::test]
 fn a_click_on_a_mode_card_sets_the_mode_and_writes_the_file(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
-    let (handle, paths) = open_appearance(cx, folder.path());
+    let (handle, paths) = open_section(cx, folder.path(), Section::Appearance);
     assert_eq!(mode_in_force(cx), ColorMode::System);
     let at = center_of(cx, handle, "color-mode-0");
     VisualTestContext::from_window(handle, cx).simulate_click(at, Modifiers::default());
@@ -78,7 +80,7 @@ fn a_click_on_a_mode_card_sets_the_mode_and_writes_the_file(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn enter_and_space_on_a_focused_mode_card_set_the_mode(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
-    let (handle, paths) = open_appearance(cx, folder.path());
+    let (handle, paths) = open_section(cx, folder.path(), Section::Appearance);
     for (card, key, expected) in [
         ("color-mode-1", "enter", ColorMode::Dark),
         ("color-mode-0", "space", ColorMode::Light),

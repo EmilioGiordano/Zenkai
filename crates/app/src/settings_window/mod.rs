@@ -7,6 +7,9 @@ mod keyboard;
 #[cfg(test)]
 mod mode_paths;
 mod nav;
+mod note_author;
+#[cfg(test)]
+mod note_author_paths;
 mod page;
 mod rows;
 
@@ -141,6 +144,8 @@ pub struct SettingsWindow {
     focus: FocusHandle,
     section: Section,
     search: Entity<InputState>,
+    note_author_input: Entity<InputState>,
+    note_author_stored: String,
     query: String,
     modified_only: bool,
     dropdown: Option<OpenDropdown>,
@@ -158,9 +163,31 @@ impl SettingsWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> SettingsWindow {
         agent_settings::detect_agents(cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("settings.search")));
+        let note_author_stored = agent_settings::settings(cx).general.note_author.clone();
+        let note_author_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(note_author_stored.clone())
+                .placeholder(t!("settings.note_author.placeholder"))
+        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let settings_window = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            if let Some(this) = settings_window.upgrade() {
+                this.update(cx, |this, cx| this.commit_note_author(window, cx));
+            }
+            true
+        });
         let subscriptions = vec![
+            cx.subscribe_in(
+                &note_author_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        this.commit_note_author(window, cx);
+                    }
+                },
+            ),
             cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.query = search.read(cx).value().to_string();
@@ -172,7 +199,10 @@ impl SettingsWindow {
                     cx.notify();
                 }
             }),
-            cx.observe_global::<agent_settings::AgentConfig>(|_, cx| cx.notify()),
+            cx.observe_global_in::<agent_settings::AgentConfig>(window, |this, window, cx| {
+                this.follow_note_author(window, cx);
+                cx.notify();
+            }),
             cx.observe_global::<KeymapState>(|this, cx| {
                 this.shortcuts = keyboard::collect(cx);
                 cx.notify();
@@ -184,6 +214,8 @@ impl SettingsWindow {
             focus,
             section: Section::General,
             search,
+            note_author_input,
+            note_author_stored,
             query: String::new(),
             modified_only: false,
             dropdown: None,
@@ -205,6 +237,7 @@ impl SettingsWindow {
             window.focus(&self.focus, cx);
             cx.notify();
         } else {
+            self.commit_note_author(window, cx);
             window.remove_window();
         }
     }

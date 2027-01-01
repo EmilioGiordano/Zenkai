@@ -592,6 +592,16 @@ impl<'a> UserModel<'a> {
         self.model.unparsed_formulas()
     }
 
+    /// See [Model::conditional_formatting_rules_left_out()].
+    pub fn conditional_formatting_rules_left_out(&self) -> usize {
+        self.model.conditional_formatting_rules_left_out()
+    }
+
+    /// See [Model::limit_conditional_formatting()].
+    pub fn limit_conditional_formatting(&mut self, bytes: u64) {
+        self.model.limit_conditional_formatting(bytes);
+    }
+
     /// Extends `value`, as typed at `source`, to `target`: a formula is shifted, anything else
     /// is returned as it is. Unlike [Model::extend_to()] it reads no cell, so nothing has to be
     /// written to `source` first.
@@ -963,6 +973,7 @@ impl<'a> UserModel<'a> {
             &mut self.pending_recalculation,
             PendingRecalculation::nothing(),
         );
+        self.model.cf_room.set_history(self.history.bytes() as u64);
         self.model.with_room_for_lambdas(|model| match &pending {
             PendingRecalculation::Workbook => model.evaluate_indexed(),
             PendingRecalculation::Cells(edits) => model.evaluate_incremental(edits),
@@ -1247,6 +1258,7 @@ impl<'a> UserModel<'a> {
             names,
             losses: Box::new(losses),
         });
+        self.release_values_of_lost_names(&mut diff_list)?;
         self.push_diff_list(diff_list);
         Ok(())
     }
@@ -2268,6 +2280,7 @@ impl<'a> UserModel<'a> {
             |filter| filter.with_rows_moved(moved),
             |row| moved.index(row),
         )?;
+        self.release_values_of_lost_names(&mut diff_list)?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -2338,6 +2351,7 @@ impl<'a> UserModel<'a> {
             },
             Some,
         )?;
+        self.release_values_of_lost_names(&mut diff_list)?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -3675,6 +3689,20 @@ impl<'a> UserModel<'a> {
             });
         }
         Ok(steps)
+    }
+
+    // After a deletion, as a name of several areas that lost one gives `#REF!` and no longer what
+    // the file stored. Its steps name the cells by where they are then, so they go last.
+    fn release_values_of_lost_names(&mut self, diff_list: &mut DiffList) -> Result<(), String> {
+        let took_from_names = diff_list.iter().any(|diff| match diff {
+            Diff::RestoreLineLosses { losses, .. } => !losses.names.is_empty(),
+            Diff::DeleteSheet { losses, .. } => !losses.names.is_empty(),
+            _ => false,
+        });
+        if took_from_names && self.model.keeps_file_values {
+            diff_list.extend(self.release_outdated_values()?);
+        }
+        Ok(())
     }
 
     /// Delete an existing defined name

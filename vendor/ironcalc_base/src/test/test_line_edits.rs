@@ -251,10 +251,30 @@ fn contents(model: &Model) -> Vec<(u32, i32, i32, Option<String>, String, String
     cells
 }
 
-fn lost_an_edge(formula: &Option<String>) -> bool {
-    formula
-        .as_ref()
-        .is_some_and(|formula| formula.contains("#REF!:") || formula.contains(":#REF!"))
+// Whether the typed formula holds #REF! where the moved one still reads a range.
+fn lost_an_edge(typed: &Option<String>, moved: &Option<String>) -> bool {
+    let (Some(typed), Some(moved)) = (typed, moved) else {
+        return false;
+    };
+    let mut pieces = typed.split("#REF!");
+    let Some(mut rest) = pieces.next().and_then(|first| moved.strip_prefix(first)) else {
+        return false;
+    };
+    for piece in pieces {
+        let end = if piece.is_empty() {
+            Some(rest.len())
+        } else {
+            rest.find(piece)
+        };
+        let Some(end) = end else {
+            return false;
+        };
+        if rest[..end].contains(':') {
+            return true;
+        }
+        rest = &rest[end + piece.len()..];
+    }
+    false
 }
 
 #[test]
@@ -284,8 +304,9 @@ fn an_edit_leaves_what_typing_every_cell_again_leaves() {
         type_again(&mut typed, axis, edit);
         typed.evaluate();
         let (moved, typed) = (contents(&moved), contents(&typed));
-        // A range that lost an edge was read as #REF!; Excel shrinks it.
-        if typed.iter().any(|cell| lost_an_edge(&cell.3)) {
+        // A range that loses an edge is typed again as #REF!; Excel shrinks it.
+        let mut formulas = typed.iter().zip(&moved);
+        if formulas.any(|(typed, moved)| lost_an_edge(&typed.3, &moved.3)) {
             continue;
         }
         assert_eq!(moved, typed, "round {round}: {edit:?}");

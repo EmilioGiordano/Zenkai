@@ -7,14 +7,19 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
-use zenkai_types::{CellNote, CellPos, CellRef, NoteKind};
+use zenkai_types::{CellNote, CellPos, CellRef, ColIdx, NoteKind, RowIdx};
 
 use super::Workspace;
+use super::note_editor_signature::{
+    SIGNATURE_BACK_PADDING, SIGNATURE_BUTTON_RESERVE, SIGNATURE_ROW_HEIGHT,
+};
+use crate::actions::{CloseNoteCard, Copy, Cut, Paste, Redo, Undo};
 use crate::calm::Calm;
 use crate::note_card::{
-    AUTHOR_FONT_SIZE, AUTHOR_LINE_HEIGHT, BORDER, EDGE, FONT_SIZE, HINT_FONT_SIZE, HINT_GAP,
-    HINT_LINE_HEIGHT, LINE_HEIGHT, MAX_BODY_HEIGHT, MAX_WIDTH, MIN_WIDTH, NoteHover, PADDING_X,
-    PADDING_Y, RADIUS, Rect, Side, find_note, find_note_in_range, note_description, place,
+    AUTHOR_FONT_SIZE, AUTHOR_LINE_HEIGHT, BORDER, CardPlacement, EDGE, FONT_SIZE, HINT_FONT_SIZE,
+    HINT_GAP, HINT_LINE_HEIGHT, LINE_HEIGHT, MAX_BODY_HEIGHT, MAX_WIDTH, MIN_WIDTH, NoteHover,
+    PADDING_X, PADDING_Y, RADIUS, Rect, Side, THREAD_GAP, find_note, find_note_in_range,
+    note_description, place, shown_thread,
 };
 use crate::scroll_thumb;
 
@@ -22,29 +27,68 @@ const SCROLL_GUTTER: f32 = 8.0;
 const SCROLL_THUMB_WIDTH: f32 = 4.0;
 const MAX_MEASURED_BYTES: usize = 2_000;
 
+struct ShownComment {
+    author: SharedString,
+    text: SharedString,
+}
+
+enum CardContent {
+    Note {
+        author: Option<SharedString>,
+        body: SharedString,
+    },
+    Thread {
+        comments: Vec<ShownComment>,
+        more: Option<SharedString>,
+        hint: SharedString,
+    },
+}
+
 struct ShownCard {
     cell: CellPos,
-    author: Option<SharedString>,
-    body: SharedString,
+    content: CardContent,
+    description: SharedString,
     measured: RefCell<Option<(SharedString, MeasuredCard)>>,
 }
 
 impl ShownCard {
     fn of(note: &CellNote) -> ShownCard {
-        let (author, body) = match note.kind {
-            NoteKind::Threaded => (None, SharedString::from(t!("note.threaded"))),
-            NoteKind::Note => (
-                note.author
+        let content = match note.kind {
+            NoteKind::Threaded if !note.thread.is_empty() => {
+                let shown = shown_thread(&note.thread, t!("note.thread_unknown_author"));
+                let comments = shown
+                    .comments
+                    .into_iter()
+                    .map(|comment| ShownComment {
+                        author: SharedString::from(comment.author),
+                        text: SharedString::from(comment.text),
+                    })
+                    .collect();
+                let more = (shown.hidden > 0)
+                    .then(|| SharedString::from(t!("note.thread_more", count = shown.hidden)));
+                CardContent::Thread {
+                    comments,
+                    more,
+                    hint: SharedString::from(t!("note.threaded")),
+                }
+            }
+            NoteKind::Threaded => CardContent::Note {
+                author: None,
+                body: SharedString::from(t!("note.threaded")),
+            },
+            NoteKind::Note => CardContent::Note {
+                author: note
+                    .author
                     .as_deref()
                     .filter(|author| !author.is_empty())
                     .map(|author| SharedString::from(author.to_string())),
-                SharedString::from(note.text.to_string()),
-            ),
+                body: SharedString::from(note.text.to_string()),
+            },
         };
         ShownCard {
             cell: note.at,
-            author,
-            body,
+            content,
+            description: SharedString::from(note_description(note)),
             measured: RefCell::new(None),
         }
     }
@@ -59,10 +103,36 @@ impl ShownCard {
         if let Some(measured) = cached {
             return measured;
         }
-        let measured = measure_card(self.author.as_ref(), &self.body, None, 0.0, window, cx);
+        let measured = match &self.content {
+            CardContent::Note { author, body } => {
+                let author = author
+                    .as_ref()
+                    .map_or(CardAuthor::None, CardAuthor::Existing);
+                measure_card(author, body, None, 0.0, window, cx)
+            }
+            CardContent::Thread {
+                comments,
+                more,
+                hint,
+            } => measure_thread_card(comments, more.as_ref(), hint, window, cx),
+        };
         *self.measured.borrow_mut() = Some((family.clone(), measured));
         measured
     }
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ShownCardContent {
+    Note {
+        author: Option<String>,
+        body: String,
+    },
+    Thread {
+        comments: Vec<(String, String)>,
+        more: Option<String>,
+        hint: String,
+    },
 }
 
 pub(super) struct NoteCardState {
@@ -73,16 +143,14 @@ pub(super) struct NoteCardState {
     scroll: ScrollHandle,
     scrolled_cell: Option<CellPos>,
     fade_scheduled: Cell<bool>,
+    focus: FocusHandle,
+    // The sheet scroll origin when the keyboard card opened, so the viewport event from
+    // scrolling the active cell into view does not dismiss it.
+    pinned_view: Option<(RowIdx, ColIdx)>,
 }
 
 impl NoteCardState {
-    pub(super) fn notes(&self) -> &[CellNote] {
-        &self.notes
-    }
-}
-
-impl Default for NoteCardState {
-    fn default() -> NoteCardState {
+    pub(super) fn new(cx: &mut App) -> NoteCardState {
         NoteCardState {
             notes: Arc::default(),
             hover: NoteHover::default(),
@@ -91,7 +159,13 @@ impl Default for NoteCardState {
             scroll: ScrollHandle::new(),
             scrolled_cell: None,
             fade_scheduled: Cell::new(false),
+            focus: cx.focus_handle(),
+            pinned_view: None,
         }
+    }
+
+    pub(super) fn notes(&self) -> &[CellNote] {
+        &self.notes
     }
 }
 
@@ -104,8 +178,72 @@ pub(super) struct MeasuredCard {
     pub(super) hint_height: f32,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CardAuthor<'a> {
+    None,
+    Existing(&'a SharedString),
+    Signature(&'a SharedString),
+}
+
+fn measure_single_line(
+    text: &SharedString,
+    font_size: f32,
+    weight: FontWeight,
+    max_text_w: f32,
+    window: &Window,
+    cx: &App,
+) -> f32 {
+    let mut line_font = font(cx.theme().font_family.clone());
+    line_font.weight = weight;
+    let run = TextRun {
+        len: text.len(),
+        font: line_font,
+        color: cx.theme().foreground,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.clone(), px(font_size), &[run], None);
+    f32::from(line.width).min(max_text_w)
+}
+
+fn measure_wrapped_text(text: &SharedString, wrap_w: f32, window: &Window, cx: &App) -> (f32, f32) {
+    let run = TextRun {
+        len: text.len(),
+        font: font(cx.theme().font_family.clone()),
+        color: cx.theme().foreground,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    match window.text_system().shape_text(
+        text.clone(),
+        px(FONT_SIZE),
+        &[run],
+        Some(px(wrap_w)),
+        None,
+    ) {
+        Ok(lines) => {
+            let mut widest = 0.0_f32;
+            let mut total_h = 0.0_f32;
+            for line in lines {
+                let measured = line.size(px(LINE_HEIGHT));
+                widest = widest.max(f32::from(measured.width));
+                total_h += f32::from(measured.height);
+            }
+            (widest.min(wrap_w), total_h.max(LINE_HEIGHT))
+        }
+        Err(error) => {
+            tracing::debug!(%error, "could not measure note card text");
+            (wrap_w, MAX_BODY_HEIGHT)
+        }
+    }
+}
+
 pub(super) fn measure_card(
-    author: Option<&SharedString>,
+    author: CardAuthor<'_>,
     text: &SharedString,
     hint: Option<&str>,
     right_margin: f32,
@@ -119,42 +257,73 @@ pub(super) fn measure_card(
     let color = cx.theme().foreground;
 
     let (author_w, author_h) = match author {
-        Some(author) => {
-            let mut author_font = font(family.clone());
-            author_font.weight = FontWeight::SEMIBOLD;
-            let run = TextRun {
-                len: author.len(),
-                font: author_font,
+        CardAuthor::None => (0.0, 0.0),
+        CardAuthor::Existing(author) => (
+            measure_single_line(
+                author,
+                AUTHOR_FONT_SIZE,
+                FontWeight::SEMIBOLD,
+                max_text_w,
+                window,
+                cx,
+            ),
+            AUTHOR_LINE_HEIGHT,
+        ),
+        CardAuthor::Signature(name) => {
+            let mut signed_font = font(family.clone());
+            signed_font.weight = FontWeight::SEMIBOLD;
+            let signed_run = TextRun {
+                len: name.len(),
+                font: signed_font,
                 color,
                 background_color: None,
                 underline: None,
                 strikethrough: None,
             };
-            let line =
-                window
-                    .text_system()
-                    .shape_line(author.clone(), px(AUTHOR_FONT_SIZE), &[run], None);
-            (f32::from(line.width).min(max_text_w), AUTHOR_LINE_HEIGHT)
+            let signed_line = window.text_system().shape_line(
+                name.clone(),
+                px(AUTHOR_FONT_SIZE),
+                &[signed_run],
+                None,
+            );
+            let signed_w = f32::from(signed_line.width) + SIGNATURE_BUTTON_RESERVE;
+
+            let restore = SharedString::from(t!("note.sign_as", name = name.as_ref()));
+            let restore_run = TextRun {
+                len: restore.len(),
+                font: font(family),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let restore_line = window.text_system().shape_line(
+                restore,
+                px(AUTHOR_FONT_SIZE),
+                &[restore_run],
+                None,
+            );
+            let restore_w = f32::from(restore_line.width) + SIGNATURE_BACK_PADDING;
+
+            (
+                signed_w.max(restore_w).min(max_text_w),
+                SIGNATURE_ROW_HEIGHT,
+            )
         }
-        None => (0.0, 0.0),
     };
 
     let (hint_w, hint_h) = match hint {
         Some(hint) => {
             let hint_str = SharedString::from(hint.to_string());
-            let run = TextRun {
-                len: hint_str.len(),
-                font: font(family.clone()),
-                color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let line = window
-                .text_system()
-                .shape_line(hint_str, px(HINT_FONT_SIZE), &[run], None);
             (
-                f32::from(line.width).min(max_text_w),
+                measure_single_line(
+                    &hint_str,
+                    HINT_FONT_SIZE,
+                    FontWeight::NORMAL,
+                    max_text_w,
+                    window,
+                    cx,
+                ),
                 HINT_GAP + HINT_LINE_HEIGHT,
             )
         }
@@ -166,39 +335,7 @@ pub(super) fn measure_card(
     } else if text.len() > MAX_MEASURED_BYTES {
         (max_text_w, MAX_BODY_HEIGHT + LINE_HEIGHT)
     } else {
-        let run = TextRun {
-            len: text.len(),
-            font: font(family),
-            color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        match window.text_system().shape_text(
-            text.clone(),
-            px(FONT_SIZE),
-            &[run],
-            Some(px(max_text_w - right_margin)),
-            None,
-        ) {
-            Ok(lines) => {
-                let mut widest = 0.0_f32;
-                let mut total_h = 0.0_f32;
-                for line in lines {
-                    let measured = line.size(px(LINE_HEIGHT));
-                    widest = widest.max(f32::from(measured.width));
-                    total_h += f32::from(measured.height);
-                }
-                (
-                    widest.min(max_text_w - right_margin),
-                    total_h.max(LINE_HEIGHT),
-                )
-            }
-            Err(error) => {
-                tracing::debug!(%error, "could not measure note card text");
-                (max_text_w, MAX_BODY_HEIGHT)
-            }
-        }
+        measure_wrapped_text(text, max_text_w - right_margin, window, cx)
     };
 
     let gutter = if body_h > MAX_BODY_HEIGHT {
@@ -218,27 +355,260 @@ pub(super) fn measure_card(
     }
 }
 
+fn measure_thread_card(
+    comments: &[ShownComment],
+    more: Option<&SharedString>,
+    hint: &SharedString,
+    window: &Window,
+    cx: &App,
+) -> MeasuredCard {
+    let chrome_x = 2.0 * (PADDING_X + BORDER);
+    let chrome_y = 2.0 * (PADDING_Y + BORDER);
+    let max_text_w = (MAX_WIDTH - chrome_x).max(1.0);
+
+    let (more_w, more_h) = match more {
+        Some(more) => (
+            measure_single_line(
+                more,
+                HINT_FONT_SIZE,
+                FontWeight::NORMAL,
+                max_text_w,
+                window,
+                cx,
+            ),
+            HINT_GAP + HINT_LINE_HEIGHT,
+        ),
+        None => (0.0, 0.0),
+    };
+    let hint_w = measure_single_line(
+        hint,
+        HINT_FONT_SIZE,
+        FontWeight::NORMAL,
+        max_text_w,
+        window,
+        cx,
+    );
+    let hint_h = more_h + HINT_GAP + HINT_LINE_HEIGHT;
+
+    let mut widest = 0.0_f32;
+    let mut body_h = 0.0_f32;
+    let mut measured_bytes = 0usize;
+    for (index, comment) in comments.iter().enumerate() {
+        if index > 0 {
+            body_h += THREAD_GAP;
+        }
+        let author_w = measure_single_line(
+            &comment.author,
+            AUTHOR_FONT_SIZE,
+            FontWeight::SEMIBOLD,
+            max_text_w,
+            window,
+            cx,
+        );
+        widest = widest.max(author_w);
+        body_h += AUTHOR_LINE_HEIGHT;
+        if !comment.text.is_empty() {
+            measured_bytes = measured_bytes.saturating_add(comment.text.len());
+            if measured_bytes > MAX_MEASURED_BYTES {
+                widest = max_text_w;
+                body_h = body_h.max(MAX_BODY_HEIGHT + LINE_HEIGHT);
+                break;
+            }
+            let (text_w, text_h) = measure_wrapped_text(&comment.text, max_text_w, window, cx);
+            widest = widest.max(text_w);
+            body_h += text_h;
+        }
+        if body_h > MAX_BODY_HEIGHT && widest >= max_text_w {
+            break;
+        }
+    }
+
+    let gutter = if body_h > MAX_BODY_HEIGHT {
+        SCROLL_GUTTER
+    } else {
+        0.0
+    };
+    let content_w = widest.max(more_w).max(hint_w) + gutter + 2.0;
+    let width = (content_w.ceil() + chrome_x).clamp(MIN_WIDTH, MAX_WIDTH);
+    let height = (chrome_y + body_h.min(MAX_BODY_HEIGHT) + hint_h).ceil();
+    MeasuredCard {
+        width,
+        height,
+        author_height: 0.0,
+        body_height: body_h,
+        hint_height: hint_h,
+    }
+}
+
 impl Workspace {
     pub(super) fn apply_sheet_notes(&mut self, notes: Arc<[CellNote]>, cx: &mut Context<Self>) {
         let same = Arc::ptr_eq(&self.note_card.notes, &notes) || *self.note_card.notes == *notes;
         self.note_card.notes = notes;
+        self.follow_note_editor(cx);
         if same {
             return;
         }
-        self.follow_note_editor(cx);
         self.note_card.shown = None;
         let marks: HashSet<CellPos> = self.note_card.notes.iter().map(|note| note.at).collect();
         self.grid
             .update(cx, |grid, cx| grid.set_note_marks(marks, cx));
         let before = self.note_card.hover.shown_cell();
+        let was_pinned = self.note_card.hover.is_pinned();
         let notes = Arc::clone(&self.note_card.notes);
-        self.note_card
-            .hover
-            .retain_notes(|pos| find_note(&notes, pos).is_some());
+        self.note_card.hover.retain_notes(|pos| {
+            find_note(&notes, pos).is_some_and(|note| {
+                !was_pinned || (note.kind == NoteKind::Threaded && !note.thread.is_empty())
+            })
+        });
+        if !self.note_card.hover.is_pinned() {
+            self.note_card.pinned_view = None;
+        }
         self.sync_note_outline(cx);
         self.schedule_note_hover_timer(cx);
         if before != self.note_card.hover.shown_cell() {
             cx.notify();
+        }
+    }
+
+    pub(super) fn note_card_is_keyboard_open(&self) -> bool {
+        self.note_card.hover.is_pinned()
+    }
+
+    pub(super) fn note_card_holds_focus(&self, window: &Window) -> bool {
+        self.note_card.focus.is_focused(window)
+    }
+
+    pub(super) fn open_thread_card_from_keyboard(
+        &mut self,
+        note: &CellNote,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.grid.update(cx, |grid, cx| grid.scroll_to_active(cx));
+        let view = self.grid.read(cx).view_state();
+        self.note_card.pinned_view = Some((view.top, view.left));
+        self.note_card.hover.open_from_keyboard(note.at);
+        self.note_card.shown = Some(ShownCard::of(note));
+        self.note_card.timer_generation += 1;
+        self.note_card.scroll.set_offset(point(px(0.0), px(0.0)));
+        self.note_card.scrolled_cell = Some(note.at);
+        self.note_card.fade_scheduled.set(false);
+        self.sync_note_outline(cx);
+        window.focus(&self.note_card.focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_keyboard_note_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.note_card.hover.is_pinned() {
+            return;
+        }
+        self.note_card.hover.hide_for_interaction();
+        self.note_card.pinned_view = None;
+        self.note_card.timer_generation += 1;
+        self.note_card.fade_scheduled.set(false);
+        self.sync_note_outline(cx);
+        if self.note_card_holds_focus(window) {
+            let focus = self.grid.focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn release_note_card_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.note_card_holds_focus(window) && !self.note_card.hover.is_pinned() {
+            let focus = self.grid.focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+    }
+
+    // The keys of the card are its own only while it is drawn with the focus.
+    pub(super) fn close_lost_note_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.note_card.hover.is_pinned() {
+            return;
+        }
+        if !self.note_card_holds_focus(window) {
+            self.close_keyboard_note_card(window, cx);
+            return;
+        }
+        // The grid knows where its cells are only after it draws them.
+        let this = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            if let Err(error) = this.update(cx, |this, cx| {
+                if this.placed_note_card(window, cx).is_none() {
+                    this.close_keyboard_note_card(window, cx);
+                }
+            }) {
+                tracing::debug!(%error, "workspace closed while a comment was open");
+            }
+        });
+    }
+
+    pub(super) fn dismiss_note_hover_on_viewport(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pinned) = self.note_card.pinned_view {
+            let view = self.grid.read(cx).view_state();
+            if (view.top, view.left) == pinned {
+                return;
+            }
+        }
+        self.dismiss_note_hover(cx);
+        self.release_note_card_focus(window, cx);
+    }
+
+    fn on_note_card_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.note_card.hover.is_pinned() {
+            return;
+        }
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        if !modifiers.control && !modifiers.alt && !modifiers.platform && !modifiers.shift {
+            let offset = self.note_card.scroll.offset();
+            let furthest = self.note_card.scroll.max_offset().y;
+            let page = self
+                .note_card
+                .scroll
+                .bounds()
+                .size
+                .height
+                .max(px(LINE_HEIGHT));
+            let line = px(LINE_HEIGHT);
+            let target = match keystroke.key.as_str() {
+                "down" => Some(offset.y - line),
+                "up" => Some(offset.y + line),
+                "pagedown" => Some(offset.y - page),
+                "pageup" => Some(offset.y + page),
+                "home" => Some(px(0.0)),
+                "end" => Some(-furthest),
+                _ => None,
+            };
+            if let Some(target) = target {
+                self.note_card
+                    .scroll
+                    .set_offset(point(offset.x, target.max(-furthest).min(px(0.0))));
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
+        if !modifiers.control
+            && !modifiers.alt
+            && !modifiers.platform
+            && !modifiers.function
+            && keystroke
+                .key_char
+                .as_deref()
+                .is_some_and(|text| !text.is_empty() && !text.chars().any(char::is_control))
+        {
+            self.close_keyboard_note_card(window, cx);
+            cx.stop_propagation();
         }
     }
 
@@ -254,6 +624,7 @@ impl Workspace {
     pub(super) fn reset_note_hover(&mut self, cx: &mut Context<Self>) {
         let was_shown = self.note_card.hover.shown_cell().is_some();
         self.note_card.hover.reset();
+        self.note_card.pinned_view = None;
         self.note_card.timer_generation += 1;
         self.note_card.scrolled_cell = None;
         self.note_card.fade_scheduled.set(false);
@@ -266,6 +637,7 @@ impl Workspace {
     pub(super) fn dismiss_note_hover(&mut self, cx: &mut Context<Self>) {
         let was_shown = self.note_card.hover.shown_cell().is_some();
         self.note_card.hover.hide_for_interaction();
+        self.note_card.pinned_view = None;
         self.note_card.timer_generation += 1;
         self.note_card.fade_scheduled.set(false);
         self.sync_note_outline(cx);
@@ -278,6 +650,7 @@ impl Workspace {
         if !self.note_card.hover.escape() {
             return false;
         }
+        self.note_card.pinned_view = None;
         self.note_card.timer_generation += 1;
         self.note_card.fade_scheduled.set(false);
         self.sync_note_outline(cx);
@@ -451,15 +824,70 @@ impl Workspace {
             || GlobalState::is_in_deferred_context(cx)
     }
 
-    pub(super) fn render_note_card(
+    #[cfg(test)]
+    pub(super) fn shown_note_card_measured(
         &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
-        if self.note_hover_blocked(cx) {
-            return None;
-        }
-        let (cell, _) = self.note_card.hover.shown()?;
+        window: &Window,
+        cx: &App,
+    ) -> Option<MeasuredCard> {
+        self.note_card
+            .shown
+            .as_ref()
+            .map(|card| card.measure(window, cx))
+    }
+
+    #[cfg(test)]
+    pub(super) fn shown_note_card_content(&self) -> Option<ShownCardContent> {
+        let shown = self.note_card.shown.as_ref()?;
+        Some(match &shown.content {
+            CardContent::Note { author, body } => ShownCardContent::Note {
+                author: author.as_ref().map(ToString::to_string),
+                body: body.to_string(),
+            },
+            CardContent::Thread {
+                comments,
+                more,
+                hint,
+            } => ShownCardContent::Thread {
+                comments: comments
+                    .iter()
+                    .map(|comment| (comment.author.to_string(), comment.text.to_string()))
+                    .collect(),
+                more: more.as_ref().map(ToString::to_string),
+                hint: hint.to_string(),
+            },
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn shown_note_card_description(&self) -> Option<String> {
+        self.note_card
+            .shown
+            .as_ref()
+            .map(|card| card.description.to_string())
+    }
+
+    #[cfg(test)]
+    pub(super) fn note_card_scroll_offset_y(&self) -> f32 {
+        f32::from(self.note_card.scroll.offset().y)
+    }
+
+    #[cfg(test)]
+    pub(super) fn note_card_max_scroll_y(&self) -> f32 {
+        f32::from(self.note_card.scroll.max_offset().y)
+    }
+
+    #[cfg(test)]
+    pub(super) fn note_card_focus_handle(&self) -> FocusHandle {
+        self.note_card.focus.clone()
+    }
+
+    fn placed_note_card(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(&ShownCard, MeasuredCard, CardPlacement)> {
+        let cell = self.note_card.hover.shown_cell()?;
         let shown = self
             .note_card
             .shown
@@ -481,6 +909,20 @@ impl Workspace {
             measured.width,
             measured.height,
         )?;
+        Some((shown, measured, placed))
+    }
+
+    pub(super) fn render_note_card(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if self.note_hover_blocked(cx) {
+            return None;
+        }
+        let (shown, measured, placed) = self.placed_note_card(window, cx)?;
+        let (grid_w, grid_h) = self.grid.read(cx).grid_size();
+        let pinned = self.note_card.hover.is_pinned();
 
         let opacity = self
             .note_card
@@ -502,8 +944,36 @@ impl Workspace {
         let calm = Calm::of(cx);
         let chrome_y = 2.0 * (PADDING_Y + BORDER);
         let body_max_h =
-            (placed.max_height - chrome_y - measured.author_height).clamp(1.0, MAX_BODY_HEIGHT);
+            (placed.max_height - chrome_y - measured.author_height - measured.hint_height)
+                .clamp(1.0, MAX_BODY_HEIGHT);
         let scrolls = measured.body_height > body_max_h;
+
+        let outside_click = pinned.then(|| {
+            let workspace = cx.entity().downgrade();
+            canvas(
+                |bounds, _, _| bounds,
+                move |bounds, _, window, _| {
+                    let workspace = workspace.clone();
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Capture || bounds.contains(&event.position) {
+                            return;
+                        }
+                        if let Err(error) = workspace.update(cx, |this, cx| {
+                            this.close_keyboard_note_card(window, cx);
+                        }) {
+                            tracing::debug!(
+                                %error,
+                                "workspace closed before note card outside click"
+                            );
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        });
 
         let card = calm
             .float(v_flex().id("note-card"), RADIUS)
@@ -517,23 +987,44 @@ impl Workspace {
             .max_h(px(placed.max_height))
             .overflow_hidden()
             .opacity(opacity)
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.on_note_card_hover(*hovered, cx);
-            }))
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.click_through_note_card(event, window, cx);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.right_click_through_note_card(event, window, cx);
-                }),
-            );
+            .when(pinned, |card| {
+                card.key_context("NoteCard")
+                    .track_focus(&self.note_card.focus)
+                    .role(Role::Dialog)
+                    .aria_label(shown.description.clone())
+                    .border_color(calm.keyboard_border())
+                    .shadow([calm.lift(), calm.field_focus()].concat())
+                    .on_action(cx.listener(|this, _: &CloseNoteCard, window, cx| {
+                        this.close_keyboard_note_card(window, cx);
+                    }))
+                    .on_key_down(cx.listener(Self::on_note_card_key_down))
+                    .on_action(|_: &Undo, _, _| {})
+                    .on_action(|_: &Redo, _, _| {})
+                    .on_action(|_: &Copy, _, _| {})
+                    .on_action(|_: &Cut, _, _| {})
+                    .on_action(|_: &Paste, _, _| {})
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            })
+            .when(!pinned, |card| {
+                card.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.on_note_card_hover(*hovered, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.click_through_note_card(event, window, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        this.right_click_through_note_card(event, window, cx);
+                    }),
+                )
+            });
 
         let card = match placed.side {
             Side::Right | Side::Below => card.left(px(placed.x)).top(px(placed.y)),
@@ -545,11 +1036,54 @@ impl Workspace {
                 .bottom(px((grid_h - (placed.y + placed.max_height)).max(EDGE))),
         };
 
-        let author = shown.author.clone();
-        let body_text = shown.body.clone();
+        let (author, body_content, more, hint) = match &shown.content {
+            CardContent::Note { author, body } => {
+                (author.clone(), body.clone().into_any_element(), None, None)
+            }
+            CardContent::Thread {
+                comments,
+                more,
+                hint,
+            } => {
+                let list = v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(THREAD_GAP))
+                    .children(comments.iter().enumerate().map(|(index, comment)| {
+                        v_flex()
+                            .debug_selector(move || format!("note-card-comment-{index}"))
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(AUTHOR_FONT_SIZE))
+                                    .line_height(px(AUTHOR_LINE_HEIGHT))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(calm.muted_text)
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(comment.author.clone()),
+                            )
+                            .when(!comment.text.is_empty(), |block| {
+                                block.child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(FONT_SIZE))
+                                        .line_height(px(LINE_HEIGHT))
+                                        .child(comment.text.clone()),
+                                )
+                            })
+                    }))
+                    .into_any_element();
+                (None, list, more.clone(), Some(hint.clone()))
+            }
+        };
 
         let body_scroll = div()
             .id("note-card-body")
+            .debug_selector(|| "note-card-body".to_string())
             .track_scroll(&self.note_card.scroll)
             .overflow_y_scroll()
             .min_h_0()
@@ -558,7 +1092,7 @@ impl Workspace {
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
             .when(scrolls, |body| body.pr(px(SCROLL_GUTTER)))
-            .child(body_text);
+            .child(body_content);
 
         let body = v_flex()
             .relative()
@@ -576,19 +1110,46 @@ impl Workspace {
             });
 
         Some(
-            card.children(author.map(|author| {
-                div()
-                    .flex_none()
-                    .text_size(px(AUTHOR_FONT_SIZE))
-                    .line_height(px(AUTHOR_LINE_HEIGHT))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(calm.muted_text)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(author)
-            }))
-            .child(body),
+            card.children(outside_click)
+                .children(author.map(|author| {
+                    div()
+                        .flex_none()
+                        .text_size(px(AUTHOR_FONT_SIZE))
+                        .line_height(px(AUTHOR_LINE_HEIGHT))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(calm.muted_text)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(author)
+                }))
+                .child(body)
+                .children(more.map(|more| {
+                    div()
+                        .debug_selector(|| "note-card-thread-more".to_string())
+                        .flex_none()
+                        .mt(px(HINT_GAP))
+                        .text_size(px(HINT_FONT_SIZE))
+                        .line_height(px(HINT_LINE_HEIGHT))
+                        .text_color(calm.muted_text)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(more)
+                }))
+                .children(hint.map(|hint| {
+                    div()
+                        .debug_selector(|| "note-card-hint".to_string())
+                        .flex_none()
+                        .mt(px(HINT_GAP))
+                        .text_size(px(HINT_FONT_SIZE))
+                        .line_height(px(HINT_LINE_HEIGHT))
+                        .text_color(calm.muted_text)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(hint)
+                })),
         )
     }
 }

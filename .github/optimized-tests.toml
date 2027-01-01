@@ -1,0 +1,19 @@
+# The random tests compare thousands of calculations, which unoptimized code makes most of a run.
+# Debug assertions and overflow checks stay on, as in any dev profile.
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.dev.package.ironcalc]
+opt-level = 2
+
+[profile.dev.package.ironcalc_base]
+opt-level = 2
+
+[profile.dev.package.zenkai-engine]
+opt-level = 1
+
+[profile.dev.package.zenkai-formats]
+opt-level = 1
+
+[profile.dev.package.zenkai-xlsx-reader]
+opt-level = 1

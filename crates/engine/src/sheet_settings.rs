@@ -1217,6 +1217,36 @@ impl Carried {
         Ok((edit, (!taken.is_empty()).then_some(taken)))
     }
 
+    pub(crate) fn takes_new_notes(&self, sheet_id: u32) -> Result<(), EngineError> {
+        self.sheets
+            .get(&sheet_id)
+            .map_or(Ok(()), |settings| settings.elements.takes_new_notes())
+    }
+
+    pub(crate) fn add_note(
+        &mut self,
+        sheet_id: u32,
+        at: CellPos,
+        author: Option<&str>,
+        text: &str,
+    ) -> Result<Taken, EngineError> {
+        let had = self.sheets.contains_key(&sheet_id);
+        let settings = self.sheets.entry(sheet_id).or_default();
+        let before = match settings.elements.add_note(at, author, text) {
+            Ok(before) => before,
+            Err(error) => {
+                if !had {
+                    self.sheets.remove(&sheet_id);
+                }
+                return Err(error);
+            }
+        };
+        Ok(Taken {
+            elements: Some(before),
+            ..Taken::default()
+        })
+    }
+
     pub(crate) fn record_notes_change(&mut self, sheet_id: u32, taken: Taken, model_depth: usize) {
         self.taken.push(MoveTaken {
             from: model_depth,

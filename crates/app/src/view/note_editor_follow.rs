@@ -3,9 +3,9 @@ use zenkai_engine::Unfollowed;
 use zenkai_types::SheetId;
 
 use super::Workspace;
-use super::note_editor::Theirs;
+use super::note_editor::{NoteTarget, Theirs};
 use super::note_editor_dialog::NoteQuestion;
-use crate::note_card::{NoteFollow, relocate_note};
+use crate::note_card::{NoteFollow, relocate_new_note, relocate_note};
 
 impl Workspace {
     pub(super) fn follow_note_editor(&mut self, cx: &mut Context<Self>) {
@@ -31,12 +31,18 @@ impl Workspace {
         }) else {
             return;
         };
-        let (at, conflict) = match relocate_note(
-            self.note_card.notes(),
-            place,
-            editor.author.as_deref(),
-            editor.original.as_ref(),
-        ) {
+        let relocated = match &editor.target {
+            NoteTarget::New { .. } => relocate_new_note(self.note_card.notes(), place),
+            NoteTarget::Existing {
+                author, original, ..
+            } => relocate_note(
+                self.note_card.notes(),
+                place,
+                author.as_deref(),
+                original.as_ref(),
+            ),
+        };
+        let (at, conflict) = match relocated {
             NoteFollow::Gone => return self.note_editor_cell_gone(cx),
             NoteFollow::At(at) => (at, None),
             NoteFollow::ChangedMeanwhile {
@@ -58,7 +64,14 @@ impl Workspace {
             ),
         };
         // With nothing typed there is no text of the user to lose.
-        let typed = editor.input.read(cx).value() != editor.original;
+        let typed = editor.input.read(cx).value().as_ref() != editor.original();
+        if editor.is_new() && conflict.is_some() && !typed {
+            self.note_editor = None;
+            self.refocus_grid = true;
+            self.sync_note_outline(cx);
+            cx.notify();
+            return;
+        }
         let question = conflict
             .clone()
             .filter(|theirs| {
@@ -69,6 +82,14 @@ impl Workspace {
                         .is_none_or(|seen| seen.at != theirs.at || seen.text != theirs.text)
             })
             .map(NoteQuestion::ChangedMeanwhile);
+        let unchanged = editor.cell == at
+            && editor.moves_seen == moves_seen
+            && question.is_none()
+            && editor.conflict.as_ref().map(|c| (c.at, c.text.as_ref()))
+                == conflict.as_ref().map(|c| (c.at, c.text.as_ref()));
+        if unchanged {
+            return;
+        }
         if let Some(editor) = self.note_editor.as_mut() {
             editor.cell = at;
             editor.moves_seen = moves_seen;
@@ -88,7 +109,12 @@ impl Workspace {
     }
 
     pub(super) fn note_editor_cell_gone(&mut self, cx: &mut Context<Self>) {
-        if self.note_editor_read_only() {
+        let dismiss = self.note_editor_read_only()
+            || self
+                .note_editor
+                .as_ref()
+                .is_some_and(|editor| editor.is_new() && editor.input.read(cx).value().is_empty());
+        if dismiss {
             if self.note_editor.take().is_some() {
                 self.refocus_grid = true;
             }
@@ -107,7 +133,7 @@ impl Workspace {
             return;
         };
         let text = editor.input.read(cx).value();
-        if !read_only && text != editor.original {
+        if !read_only && text.as_ref() != editor.original() {
             self.show_refused_text(text.to_string(), cx);
         }
         self.sync_note_outline(cx);

@@ -7,7 +7,7 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::dialog_button::{ButtonLook, ignoring_early_keys, press_button, pressing};
 use super::dialog_controls::dialog_panel;
-use super::note_editor::Theirs;
+use super::note_editor::{NoteTarget, Theirs};
 use crate::actions::{FocusNextControl, FocusPreviousControl};
 use crate::calm::Calm;
 use crate::dialog_focus;
@@ -90,8 +90,14 @@ impl Workspace {
         let Some(dialog) = editor.dialog.take() else {
             return;
         };
-        let (input, original) = (editor.input.clone(), editor.original.clone());
-        if matches!(dialog.question, NoteQuestion::LosesStyle) {
+        let input = editor.input.clone();
+        let original = match &editor.target {
+            NoteTarget::Existing { original, .. } => Some(original.clone()),
+            NoteTarget::New { .. } => None,
+        };
+        if matches!(dialog.question, NoteQuestion::LosesStyle)
+            && let Some(original) = original
+        {
             self.replace_note_editor_text(original, window, cx);
         }
         input.update(cx, |state, cx| state.focus(window, cx));
@@ -102,7 +108,12 @@ impl Workspace {
         let Some(editor) = self.note_editor.as_mut() else {
             return;
         };
-        editor.style_confirmed = true;
+        if let NoteTarget::Existing {
+            style_confirmed, ..
+        } = &mut editor.target
+        {
+            *style_confirmed = true;
+        }
         editor.dialog = None;
         let input = editor.input.clone();
         let current = input.read(cx).value();
@@ -129,9 +140,12 @@ impl Workspace {
         }) = editor.dialog.take()
         {
             editor.cell = theirs.at;
-            editor.original = theirs.text;
-            editor.author = theirs.author;
-            editor.styled = theirs.styled;
+            editor.target = NoteTarget::Existing {
+                author: theirs.author,
+                original: theirs.text,
+                styled: theirs.styled,
+                style_confirmed: true,
+            };
             editor.conflict = None;
             self.close_note_editor(window, cx);
         }
