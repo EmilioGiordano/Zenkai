@@ -170,9 +170,8 @@ fn linked_tables(path: &Path) -> Vec<(usize, String, String)> {
             assert_eq!(typed.len(), 1, "{name}: {types:?}");
             assert!(typed[0][1].ends_with(".table+xml"), "{typed:?}");
             let table = part(path, name.trim_start_matches('/'));
-            let [[id, name, range]] =
-                &attributes(&table, "table", ["id", "displayName", "ref"])[..]
-            else {
+            let found = attributes(&table, "table", ["id", "displayName", "ref"]);
+            let [[id, name, range]] = &found[..] else {
                 panic!("{table}");
             };
             assert!(ids.insert(id.clone()), "{id} twice");
