@@ -199,6 +199,28 @@ mod tests {
         assert!(runs.is_empty());
     }
 
+    #[test]
+    fn a_cell_on_screen_joins_a_run_as_the_rules_align_it() {
+        let run_end = |workbook: &Workbook, seen: HAlign| {
+            // The columns from 5 to 7 are hidden.
+            let shown = [Range::new(at(3), at(4)), Range::new(at(8), at(9))];
+            let mut cells = read_cells(workbook, SHEET, &shown, false);
+            cells.get_mut(&at(8)).unwrap().style.align = seen;
+            let runs = center_runs_for(workbook, SHEET, &window(0, 3, 9), &shown, &cells, false);
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0].run.start, at(1).col);
+            runs[0].run.end
+        };
+        let mut workbook = titled(12);
+        assert_eq!(run_end(&workbook, HAlign::CenterContinuous), at(12).col);
+        assert_eq!(run_end(&workbook, HAlign::Left), at(7).col);
+        let align = StyleChange::Align(HAlign::Left);
+        workbook
+            .apply_style(SHEET, Range::single(at(8)), align)
+            .unwrap();
+        assert_eq!(run_end(&workbook, HAlign::CenterContinuous), at(12).col);
+    }
+
     const ROWS: i64 = 6;
     // A run is cut at 512 columns, as the grid does.
     const LONGEST: i64 = 512;
