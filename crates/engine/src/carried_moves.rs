@@ -118,7 +118,10 @@ pub(crate) struct Moves {
 
 impl Moves {
     pub(crate) fn push(&mut self, taken: MoveTaken) {
-        self.redone.clear();
+        // An open group may still be abandoned, leaving the model's redo stack intact.
+        if self.step_from.is_none() {
+            self.redone.clear();
+        }
         if self.step_entry().is_some()
             && let Some(entry) = self.undone.last_mut()
         {
@@ -155,7 +158,18 @@ impl Moves {
     }
 
     pub(crate) fn close_step(&mut self) {
-        self.step_from = None;
+        if let Some(from) = self.step_from.take()
+            && self.undone.len() > from
+        {
+            self.redone.clear();
+        }
+    }
+
+    pub(crate) fn abandon_step(&mut self) -> Option<MoveTaken> {
+        let from = self.step_from.take()?;
+        (self.undone.len() > from)
+            .then(|| self.undone.pop())
+            .flatten()
     }
 
     pub(crate) fn pop(&mut self, step: HistoryStep) -> Option<MoveTaken> {

@@ -2284,6 +2284,10 @@ impl Grid {
         self.merges.iter().find(|m| m.contains(pos)).copied()
     }
 
+    pub fn merges(&self) -> &[Range] {
+        &self.merges
+    }
+
     fn press_header(&mut self, line: Line, modifiers: &Modifiers, cx: &mut Context<Self>) {
         let (areas, anchor) = self.areas().pressed(line, Press::of(modifiers));
         self.header_drag = Some(anchor);

@@ -70,7 +70,7 @@ impl Workspace {
             ToggleShrinkToFit, RotateCCW, RotateCW, RotateVerticalText, RotateUp, RotateDown,
             FormatGeneral, FormatNumber, FormatCurrency, FormatPercent, FormatDate,
             IncreaseDecimal, DecreaseDecimal, BordersAll, BordersOutside, BorderBottom,
-            BordersNone, ClearFormats, ClearAll, InsertRows, DeleteRows, InsertColumns,
+            BordersNone, ClearFormats, ClearAll, DeleteNote, InsertRows, DeleteRows, InsertColumns,
             DeleteColumns, InsertSelection, DeleteSelection, HideRows, UnhideRows, HideColumns,
             UnhideColumns, AutoFitRowHeight, AutoFitColumnWidth, FillDown, FillRight,
             FillDownToData, AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax,

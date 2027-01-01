@@ -13,7 +13,10 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use roxmltree::{Document, Node};
-use zenkai_types::{CellNote, CellPos, ColIdx, LineAxis, LineChange, LineOp, NoteKind, RowIdx};
+use zenkai_types::{
+    CellNote, CellPos, ColIdx, LineAxis, LineChange, LineOp, NoteKind, NotesDeleted, RowIdx,
+    selected_notes,
+};
 use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts, decoded_xlsx_chars};
 
 use crate::error::EngineError;
@@ -127,6 +130,14 @@ impl Notes {
 
     pub(crate) fn shown(&self) -> Arc<[CellNote]> {
         Arc::clone(&self.shown)
+    }
+
+    pub(crate) fn shown_slice(&self) -> &[CellNote] {
+        &self.shown
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.shown.is_empty()
     }
 
     pub(crate) fn rel_ids(&self) -> &[String] {
@@ -258,6 +269,19 @@ impl Notes {
         Some(moved)
     }
 
+    pub(crate) fn apply_deleted(&mut self, deleted: &[CellPos], shown: Arc<[CellNote]>) {
+        for note in &mut self.notes {
+            if let Some(at) = note.at
+                && deleted
+                    .binary_search_by_key(&(at.row, at.col), |pos| (pos.row, pos.col))
+                    .is_ok()
+            {
+                note.at = None;
+            }
+        }
+        self.shown = shown;
+    }
+
     // Where every note stands now, so a save can tell whether the file holds them there.
     pub(crate) fn print(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
@@ -332,6 +356,42 @@ pub(crate) fn shift_shown(shown: &[CellNote], op: LineOp) -> Option<Arc<[CellNot
 
 pub(crate) fn reorder_shown(shown: &[CellNote], moves: &RowMoves) -> Option<Arc<[CellNote]>> {
     moved_shown_if_changed(shown, |at| moves.cell(at))
+}
+
+pub(crate) fn delete_shown(
+    shown: &[CellNote],
+    areas: &[zenkai_types::Range],
+    merges: &[zenkai_types::Range],
+    skipped: Option<&HashSet<u32>>,
+) -> (NotesDeleted, Option<Arc<[CellNote]>>) {
+    let hidden = |row: RowIdx| skipped.is_some_and(|rows| rows.contains(&row.get()));
+    let mut deleted = Vec::new();
+    let mut threads_kept = 0;
+    for (place, row) in selected_notes(shown, areas, merges) {
+        if hidden(row) {
+            continue;
+        }
+        match shown[place].kind {
+            NoteKind::Note => deleted.push(place),
+            NoteKind::Threaded => threads_kept += 1,
+        }
+    }
+    let next = (!deleted.is_empty()).then(|| {
+        if deleted.len() == shown.len() {
+            return empty_notes();
+        }
+        shown
+            .iter()
+            .enumerate()
+            .filter(|(place, _)| deleted.binary_search(place).is_err())
+            .map(|(_, note)| note.clone())
+            .collect()
+    });
+    let outcome = NotesDeleted {
+        deleted: deleted.iter().map(|&place| shown[place].at).collect(),
+        threads_kept,
+    };
+    (outcome, next)
 }
 
 fn moved_shown_if_changed(

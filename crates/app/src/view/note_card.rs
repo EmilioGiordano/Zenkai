@@ -75,6 +75,12 @@ pub(super) struct NoteCardState {
     fade_scheduled: Cell<bool>,
 }
 
+impl NoteCardState {
+    pub(super) fn notes(&self) -> &[CellNote] {
+        &self.notes
+    }
+}
+
 impl Default for NoteCardState {
     fn default() -> NoteCardState {
         NoteCardState {

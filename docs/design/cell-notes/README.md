@@ -48,7 +48,7 @@ No direction has a title bar, buttons, resize handles or an arrow line. Card: 28
 | `menu.new_note` / `menu.edit_note` | `New note` / `Edit note` | `Nueva nota` / `Editar nota` |
 | `menu.delete_note` / `menu.show_comment` | `Delete note` / `Show comment` | `Eliminar nota` / `Ver comentario` |
 | `palette.edit_note` | `New or edit note` | `Crear o editar nota` |
-| `palette.delete_note` | `Delete the notes of the selected cells` | `Eliminar las notas de las celdas seleccionadas` |
+| `palette.delete_note` | `Delete notes of the selected cells` | `Eliminar notas de las celdas seleccionadas` |
 | `note.placeholder` / `note.close_hint` | `Write a note…` / `Esc to save and close` | `Escribe una nota…` / `Esc para guardar y cerrar` |
 | `note.editor_label` | `Note of cell {cell}` | `Nota de la celda {cell}` |
 | `note.cell_description` / `note.cell_description_by` | `Note: {text}` / `Note by {author}: {text}` | `Nota: {text}` / `Nota de {author}: {text}` |
