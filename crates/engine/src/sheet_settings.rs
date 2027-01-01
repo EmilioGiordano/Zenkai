@@ -1977,7 +1977,8 @@ fn end_tag_at(part: &str, from: usize, at: usize) -> Option<usize> {
 }
 
 // Read the way an XML reader reads it: `<` only ever opens markup, and comments, CDATA
-// sections and processing instructions are skipped whole.
+// sections and processing instructions are skipped whole. No search goes past the next `<`, or a
+// part full of tags that never close would take a search to its end for each.
 fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
     let mut found = None;
     let mut offset = from;
@@ -1993,7 +1994,7 @@ fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
             continue;
         };
         let name_end = tag
-            .find(|c: char| c.is_ascii_whitespace() || c == '>')
+            .find(|c: char| c.is_ascii_whitespace() || matches!(c, '<' | '>'))
             .unwrap_or(tag.len());
         let (prefix, local) = tag[..name_end]
             .rsplit_once(':')
@@ -2001,11 +2002,9 @@ fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
         if local != "sheetData" || prefix.is_empty() {
             continue;
         }
-        let Some(close) = tag[name_end..].find('>') else {
-            return found;
-        };
-        if tag[name_end..name_end + close].trim().is_empty() {
-            found = Some((start, start + 2 + name_end + close + 1));
+        let after_name = tag[name_end..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+        if after_name.starts_with('>') {
+            found = Some((start, start + 2 + tag.len() - after_name.len() + 1));
         }
     }
     found
@@ -2324,6 +2323,20 @@ mod tests {
         assert_eq!(after, "<!-- </x:sheetData> -->");
         let commented = format!("<sheetData>{data}<!-- </sheetData> -->");
         assert_eq!(split_at_cell_data(&commented), (commented.as_str(), "", ""));
+    }
+
+    #[test]
+    fn end_tags_that_never_close_take_one_pass() {
+        for unclosed in ["</sheetData ", "</x:sheetData", "</"] {
+            let many = unclosed.repeat(2_000_000 / unclosed.len());
+            let part = sheet(&format!("<sheetData>1</sheetData>{many}/><!-- -->"));
+            let started = std::time::Instant::now();
+            let (_, cells, after) = split_at_cell_data(&part);
+            assert_eq!(cells, "1", "{unclosed}");
+            assert!(after.starts_with(unclosed), "{unclosed}");
+            let limit = std::time::Duration::from_secs(10);
+            assert!(started.elapsed() < limit, "{unclosed}");
+        }
     }
 
     // Each holds a whole tag before the lookalike, so the `>` of that tag does not end the markup.
