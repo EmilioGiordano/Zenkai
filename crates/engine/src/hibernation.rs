@@ -26,7 +26,7 @@ use crate::workbook::{DroppedTables, LANGUAGE, Workbook, evaluated_user_model};
 // `find/replace.rs`). A dump past this is refused and the workbook stays in memory.
 pub const MAX_DUMP_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
-const MAGIC: [u8; 8] = *b"ZKHIB\0\0\x07";
+const MAGIC: [u8; 8] = *b"ZKHIB\0\0\x08";
 const LENGTH_BYTES: usize = 8;
 const CHECKSUM_BYTES: usize = 4;
 const HEADER_BYTES: usize = MAGIC.len() + LENGTH_BYTES + CHECKSUM_BYTES;

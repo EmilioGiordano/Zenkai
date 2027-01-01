@@ -112,6 +112,18 @@ pub enum DateSystem {
     Date1904,
 }
 
+/// The version of Excel's functions a workbook is calculated with (`xlwcv:version setVersion` in
+/// xlsx). It decides how LEN, MID, FIND, SEARCH and REPLACE count a character outside the Basic
+/// Multilingual Plane, such as an emoji.
+#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum CompatibilityVersion {
+    /// It counts as two. What a file that says nothing means.
+    #[default]
+    Version1,
+    /// It counts as one.
+    Version2,
+}
+
 /// When Excel calculates a workbook (`calcPr calcMode` in xlsx).
 #[derive(Encode, Decode, Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum CalculationMode {
@@ -184,6 +196,7 @@ pub struct WorkbookSettings {
     pub locale: String,
     pub date_system: DateSystem,
     pub calculation: CalculationSettings,
+    pub compatibility_version: CompatibilityVersion,
 }
 
 /// A Workbook View tracks of the selected sheet for each view
