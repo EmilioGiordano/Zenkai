@@ -9,8 +9,8 @@ use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
-    Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
-    SpillValue, Style, VerticalAlignment,
+    Alignment, BorderItem, Cell, CellType, CellXfs, Color, DefaultSizes, FormulaValue,
+    HorizontalAlignment, SpillValue, Style, Styles, VerticalAlignment,
 };
 use ironcalc::base::{
     BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
@@ -899,8 +899,16 @@ fn same_entry<T: PartialEq>(items: &[T], a: i32, b: i32) -> bool {
 }
 
 // The Text format `@` and quote prefix are how a CSV Text column stores its strings, not
+// Whether a cell of each looks the same, their number formats apart.
+pub(crate) fn same_look(styles: &Styles, one: &CellXfs, two: &CellXfs) -> bool {
+    one.alignment == two.alignment
+        && same_entry(&styles.fonts, one.font_id, two.font_id)
+        && same_entry(&styles.fills, one.fill_id, two.fill_id)
+        && same_entry(&styles.borders, one.border_id, two.border_id)
+}
+
 // formatting that saving back to CSV would lose.
-fn style_is_beyond_text_format(styles: &ironcalc::base::types::Styles, style_id: i32) -> bool {
+fn style_is_beyond_text_format(styles: &Styles, style_id: i32) -> bool {
     if style_id == 0 {
         return false;
     }
@@ -913,11 +921,7 @@ fn style_is_beyond_text_format(styles: &ironcalc::base::types::Styles, style_id:
     else {
         return true;
     };
-    if xf.alignment != default_xf.alignment
-        || !same_entry(&styles.fonts, xf.font_id, default_xf.font_id)
-        || !same_entry(&styles.fills, xf.fill_id, default_xf.fill_id)
-        || !same_entry(&styles.borders, xf.border_id, default_xf.border_id)
-    {
+    if !same_look(styles, xf, default_xf) {
         return true;
     }
     if xf.num_fmt_id == default_xf.num_fmt_id {
