@@ -7,9 +7,25 @@ use zenkai_types::{Range, RowIdx, SheetId};
 use crate::auto_filter::{slice_in, worksheet};
 use crate::error::EngineError;
 use crate::model::position;
+use crate::sort_header::sort_has_header;
 use crate::workbook::{Workbook, row_i32, row_pixels};
 
 impl Workbook {
+    // Deliberate: Excel guesses the titles from the rows hidden by hand too, though it does not
+    // sort them. What a filter left out is not read.
+    pub(crate) fn sort_range_has_header(
+        &self,
+        sheet: SheetId,
+        range: Range,
+    ) -> Result<bool, EngineError> {
+        let filtered_out = self.skipped_rows(sheet, range)?;
+        let read: Vec<RowIdx> = (range.start.row.get()..=range.end.row.get())
+            .filter(|row| !filtered_out.contains(row))
+            .map(|row| RowIdx::clamped(i64::from(row)))
+            .collect();
+        sort_has_header(self, sheet, range, &read)
+    }
+
     // The rows of `range` that show, and the hidden ones, 0-based. As in Excel, only the first
     // ones are sorted: a hidden row stays in place, whether a filter or the user hid it, and so
     // does one that has no height.

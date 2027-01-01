@@ -49,7 +49,6 @@ use crate::shared_copies::FilledFormat;
 use crate::sheet_elements::{Followed, NotesShown, NotesState, Relationships};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
-use crate::sort_header::sort_has_header;
 use crate::table_headers::tables_on;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::trace::DirectDependents;
@@ -3045,10 +3044,14 @@ impl Engine for Workbook {
         self.check_sort_range(sheet, range)?;
         let (rows, skipped) = self.shown_and_hidden_rows(sheet, range)?;
         let (data_rows, target) = match rows.split_first() {
-            Some((_, rest @ [first, ..])) if sort_has_header(self, sheet, range, &rows)? => (
-                rest,
-                Range::new(CellPos::new(*first, range.start.col), range.end),
-            ),
+            Some((top, rest @ [first, ..]))
+                if *top == range.start.row && self.sort_range_has_header(sheet, range)? =>
+            {
+                (
+                    rest,
+                    Range::new(CellPos::new(*first, range.start.col), range.end),
+                )
+            }
             _ => (&rows[..], range),
         };
         let Some(moves) = self.sorted_moves(sheet, target, data_rows, key, descending)? else {

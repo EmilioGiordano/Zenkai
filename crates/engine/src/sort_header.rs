@@ -52,7 +52,7 @@ fn same_look(a: &Style, b: &Style) -> bool {
     a.font == b.font && a.fill == b.fill && a.border == b.border && a.alignment == b.alignment
 }
 
-// `rows` are the rows of `range` the sort reads, top to bottom.
+// `rows` are the rows of `range` the guess reads, from its first one down.
 pub(crate) fn sort_has_header(
     book: &Workbook,
     sheet: SheetId,
@@ -62,7 +62,7 @@ pub(crate) fn sort_has_header(
     let Some((&first, below)) = rows.split_first() else {
         return Ok(false);
     };
-    if below.is_empty() || first != range.start.row {
+    if below.is_empty() {
         return Ok(false);
     }
     let model = book.model.get_model();
@@ -273,13 +273,5 @@ mod tests {
         book.apply_style(SHEET, Range::single(at(19, 0)), StyleChange::Bold(true))
             .unwrap();
         assert!(!guess(&book, 21, 1));
-    }
-
-    #[test]
-    fn a_range_that_does_not_start_at_its_first_read_row_has_no_header() {
-        let book = book(&[&["Name", "Amount"], &["Ana", "1"], &["Bo", "2"]]);
-        let range = Range::new(at(0, 0), at(2, 1));
-        let rows = [RowIdx::clamped(1), RowIdx::clamped(2)];
-        assert!(!sort_has_header(&book, SHEET, range, &rows).unwrap());
     }
 }
