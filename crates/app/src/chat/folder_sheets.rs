@@ -7,6 +7,7 @@ use zenkai_engine::{ListedSheet, sheet_names_of};
 use super::mention_candidates::MAX_SHEETS_PER_BOOK;
 use super::mention_catalog::Catalog;
 use super::name_guard::{MAX_SHEET_NAME_CHARS, can_hold_external_sheet, is_safe_name};
+use crate::accents::Query;
 
 pub(super) const MAX_FILES_PER_QUERY: usize = 8;
 const CACHE_ENTRIES: usize = 64;
@@ -65,17 +66,17 @@ pub(super) struct Fetched {
 // Folder-only workbooks whose name matches, best first: a file name that starts with the query,
 // then the shorter path. An empty query lists no sheets, so opening the picker reads no file.
 pub(super) fn best_matches(query: &str, catalog: &Catalog) -> Vec<String> {
-    let wanted = query.trim_matches('\'').to_lowercase();
+    let wanted = Query::new(query.trim_matches('\''));
     if wanted.is_empty() {
         return Vec::new();
     }
     let mut hits: Vec<&String> = catalog
         .folder_only()
-        .filter(|file| can_hold_external_sheet(file) && file.to_lowercase().contains(&wanted))
+        .filter(|file| can_hold_external_sheet(file) && wanted.is_in(file))
         .collect();
     hits.sort_by_key(|file| {
         let name = file.rsplit('/').next().unwrap_or(file);
-        (!name.to_lowercase().starts_with(&wanted), file.len())
+        (!wanted.starts(name), file.len())
     });
     hits.into_iter()
         .take(MAX_FILES_PER_QUERY)
@@ -176,6 +177,16 @@ mod tests {
         assert_eq!(found.len(), MAX_FILES_PER_QUERY);
         assert_eq!(found[0], "plan.xlsx");
         assert!(found.iter().all(|file| !file.contains('[')));
+    }
+
+    #[test]
+    fn a_folder_workbook_is_read_whatever_the_accents_typed() {
+        let mut catalog = catalog();
+        catalog.folder = vec!["mi año.xlsx".to_string(), "Año 2026.xlsx".to_string()];
+        for query in ["ano", "año"] {
+            let found = best_matches(query, &catalog);
+            assert_eq!(found, ["Año 2026.xlsx", "mi año.xlsx"], "{query}");
+        }
     }
 
     #[test]

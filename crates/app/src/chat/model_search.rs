@@ -1,10 +1,12 @@
 use zenkai_agent::chat::state::Choice;
 
+use crate::accents::Query;
+
 pub(super) fn matching<'a>(choices: &'a [Choice], query: &str) -> Vec<&'a Choice> {
-    let needle = query.trim().to_lowercase();
+    let query = Query::new(query.trim());
     choices
         .iter()
-        .filter(|choice| choice.label.to_lowercase().contains(&needle))
+        .filter(|choice| query.is_in(&choice.label))
         .collect()
 }
 
@@ -44,6 +46,16 @@ mod tests {
             .map(|c| c.label.as_str())
             .collect();
         assert_eq!(found, ["GPT-5 Mini", "gpt-4o"]);
+    }
+
+    #[test]
+    fn a_name_is_found_with_and_without_its_accents() {
+        let choices = vec![choice("Económico"), choice("Rapido")];
+        for (query, label) in [("economico", "Económico"), ("rápido", "Rapido")] {
+            let found = matching(&choices, query);
+            assert_eq!(found.len(), 1, "{query}");
+            assert_eq!(found[0].label, label);
+        }
     }
 
     #[test]

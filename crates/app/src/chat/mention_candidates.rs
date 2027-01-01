@@ -2,6 +2,7 @@ use super::mention_catalog::{Catalog, Used, has_spreadsheet_extension};
 use super::mention_parse::{SELECTION, sheet_text, workbook_text};
 use super::name_guard::{can_hold_external_sheet, is_safe_name};
 use super::reference::external_sheet;
+use crate::accents::Query;
 
 const MAX_CANDIDATES: usize = 40;
 pub(super) const MAX_SHEETS_PER_BOOK: usize = 12;
@@ -33,8 +34,8 @@ pub struct Candidate {
 }
 
 pub fn candidates(query: &str, catalog: &Catalog) -> Vec<Candidate> {
-    let wanted = query.trim_matches('\'').to_lowercase();
-    let matches = |name: &str| is_safe_name(name) && name.to_lowercase().contains(&wanted);
+    let wanted = Query::new(query.trim_matches('\''));
+    let matches = |name: &str| is_safe_name(name) && wanted.is_in(name);
     let mut found = Vec::new();
     if let Some(book) = &catalog.active {
         if let Some(selection) = book.selection.as_ref().filter(|_| matches(SELECTION)) {
@@ -412,6 +413,17 @@ name"
             .filter(|c| c.book.is_some())
             .count();
         assert_eq!(listed, MAX_SHEETS_PER_BOOK);
+    }
+
+    #[test]
+    fn a_name_is_listed_as_it_is_written_whatever_the_accents_typed() {
+        let mut catalog = catalog();
+        catalog.folder.push("Año.xlsx".to_string());
+        for query in ["ano", "año"] {
+            let found = candidates(query, &catalog);
+            assert_eq!(found.len(), 1, "{query}");
+            assert_eq!(found[0].label, "@Año.xlsx");
+        }
     }
 
     #[test]

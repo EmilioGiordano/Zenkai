@@ -7,6 +7,7 @@ use zenkai_i18n::t;
 
 use super::SettingsWindow;
 use super::controls::{card, group_title};
+use crate::accents::Query;
 use crate::actions::{RecordShortcutKeys, ResetAllShortcuts};
 use crate::interface_scale::rem_px;
 use crate::keymap::{self, Chord, Conflict, KeymapState, Model, Proposal};
@@ -56,20 +57,16 @@ pub fn matching<'a>(
     pressed: Option<&str>,
     modified_only: bool,
 ) -> Vec<&'a Shortcut> {
-    let query = query.trim().to_lowercase();
+    let query = Query::new(query.trim());
     shortcuts
         .iter()
         .filter(|shortcut| !modified_only || shortcut.modified)
         .filter(|shortcut| match pressed {
             Some(pressed) => shortcut.keys.iter().any(|keys| keys == pressed),
             None => {
-                query.is_empty()
-                    || shortcut.label.to_lowercase().contains(&query)
-                    || shortcut.group.to_lowercase().contains(&query)
-                    || shortcut
-                        .keys
-                        .iter()
-                        .any(|keys| keys.to_lowercase().contains(&query))
+                query.is_in(shortcut.label)
+                    || query.is_in(shortcut.group)
+                    || shortcut.keys.iter().any(|keys| query.is_in(keys))
             }
         })
         .collect()
@@ -506,5 +503,27 @@ impl SettingsWindow {
                     })),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Shortcut, matching};
+
+    #[test]
+    fn a_shortcut_is_found_by_its_command_group_or_keys_whatever_the_accents() {
+        let shortcuts = [Shortcut {
+            index: 0,
+            group: "Edición",
+            label: "Mostrar fórmulas",
+            command: "zenkai::ToggleFormulas",
+            keys: vec!["Ctrl+`".to_string()],
+            modified: false,
+            fixed: false,
+        }];
+        for query in ["", "mostrar formulas", "FÓRMULAS", "edicion", "ctrl+"] {
+            assert_eq!(matching(&shortcuts, query, None, false).len(), 1, "{query}");
+        }
+        assert!(matching(&shortcuts, "toggle", None, false).is_empty());
     }
 }

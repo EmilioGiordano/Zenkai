@@ -1,6 +1,7 @@
 use zenkai_agent::settings::{ExternalAgents, PermissionMode, Settings};
 use zenkai_i18n::t;
 
+use crate::accents::Query;
 use crate::space_appearance::SpaceAppearance;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -493,13 +494,12 @@ impl RowId {
         }
     }
 
-    fn matches(self, query: &str) -> bool {
+    fn matches(self, query: &Query) -> bool {
         let info = self.info();
-        let query = query.to_lowercase();
         [info.title, info.description, info.group]
             .iter()
             .chain(info.keywords)
-            .any(|text| text.to_lowercase().contains(&query))
+            .any(|text| query.is_in(text))
     }
 }
 
@@ -540,13 +540,13 @@ pub fn visible_rows(
     modified_only: bool,
     values: Values,
 ) -> Vec<RowId> {
-    let query = query.trim();
+    let query = Query::new(query.trim());
     RowId::ALL
         .into_iter()
         .filter(|row| {
             let in_scope = !query.is_empty() || modified_only || row.info().section == section;
             in_scope
-                && (query.is_empty() || row.matches(query))
+                && (query.is_empty() || row.matches(&query))
                 && (!modified_only || values.modified(*row))
         })
         .collect()
@@ -590,6 +590,15 @@ mod tests {
         let v = values(&settings, &spaces);
         assert_eq!(v.modified_total(), 0);
         assert!(rows(Section::Appearance, "", true, v).is_empty());
+    }
+
+    #[test]
+    fn a_setting_is_found_whatever_the_accents_typed() {
+        let (settings, spaces) = (Settings::default(), SpaceAppearance::default());
+        let v = values(&settings, &spaces);
+        let plain = rows(Section::Appearance, "language", false, v);
+        assert!(plain.contains(&RowId::Language));
+        assert_eq!(rows(Section::Appearance, "lánguage", false, v), plain);
     }
 
     #[test]
