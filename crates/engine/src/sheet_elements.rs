@@ -989,7 +989,7 @@ impl Elements {
                 kept.display_notes = None;
                 kept
             }
-            Remains::Unlinked => Elements {
+            Remains::Unlinked | Remains::Unmatched => Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
                 notes: None,
