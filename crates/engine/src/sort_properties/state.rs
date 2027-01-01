@@ -3,6 +3,7 @@
 // has to stay where it is.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Debug;
 use std::rc::Rc;
 
 use ironcalc::base::Model;
@@ -85,6 +86,20 @@ fn of_formula(value: &FormulaValue) -> Value {
         FormulaValue::Error(error) => Value::Error(error.ei.to_string()),
         kept => Value::Other(format!("{kept:?}")),
     }
+}
+
+// Around the first place where they are not the same.
+fn apart(what: &str, one: &impl Debug, two: &impl Debug) -> String {
+    const BEFORE: usize = 80;
+    const SHOWN: usize = 240;
+    let (one, two) = (format!("{one:?}"), format!("{two:?}"));
+    let same = one
+        .chars()
+        .zip(two.chars())
+        .take_while(|(one, two)| one == two);
+    let from = same.count().saturating_sub(BEFORE);
+    let shown = |text: &str| text.chars().skip(from).take(SHOWN).collect::<String>();
+    format!("{what}:\n{}\nand\n{}", shown(&one), shown(&two))
 }
 
 impl SheetState {
@@ -195,12 +210,8 @@ impl SheetState {
     pub(super) fn difference(&self, other: &SheetState) -> Option<String> {
         self.cell_difference(other)
             .or_else(|| {
-                (self.rows_without_cells != other.rows_without_cells).then(|| {
-                    format!(
-                        "rows without cells: {:?} and {:?}",
-                        self.rows_without_cells, other.rows_without_cells
-                    )
-                })
+                let (one, two) = (&self.rows_without_cells, &other.rows_without_cells);
+                (one != two).then(|| format!("rows without cells: {one:?} and {two:?}"))
             })
             .or_else(|| self.difference_beside_cells(other))
     }
@@ -220,13 +231,13 @@ impl SheetState {
             return Some(format!("end: {} and {}", self.used_end, other.used_end));
         }
         if self.rows != other.rows {
-            return Some(format!("rows: {:?} and {:?}", self.rows, other.rows));
+            return Some(apart("rows", &self.rows, &other.rows));
         }
         if self.around != other.around {
-            return Some(format!("sheet: {:?} and {:?}", self.around, other.around));
+            return Some(apart("sheet", &self.around, &other.around));
         }
         (self.settings != other.settings)
-            .then(|| format!("settings: {:?} and {:?}", self.settings, other.settings))
+            .then(|| apart("settings", &self.settings, &other.settings))
     }
 }
 
