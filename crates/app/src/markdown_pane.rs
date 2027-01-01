@@ -19,7 +19,7 @@ use crate::text_disk::DiskNotice;
 use crate::text_document::ViewMode;
 use crate::text_zoom::TextZoom;
 
-const READING_WIDTH: f32 = 860.0;
+pub(crate) const READING_WIDTH: f32 = 860.0;
 const WHEEL_LINE: f32 = 20.0;
 const MODES: [ViewMode; 3] = [ViewMode::Source, ViewMode::Split, ViewMode::Preview];
 pub const CONTEXT: &str = "MarkdownDocument";
