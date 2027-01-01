@@ -38,6 +38,13 @@ impl Workspace {
         cx.notify();
     }
 
+    // Once another tab is on screen, whatever it shows.
+    pub(super) fn withdraw_rules_off_screen(&mut self, cx: &mut Context<Self>) {
+        self.notices
+            .withdraw_rules_off_screen(self.documents.shown_id());
+        self.announce_shown_update(cx);
+    }
+
     // After an edit, which tells it again only if every rule was shown in between. A workbook an
     // agent edits off screen tells it once it is shown.
     pub(super) fn follow_rules_left_out(

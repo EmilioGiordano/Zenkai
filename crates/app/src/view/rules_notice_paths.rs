@@ -147,6 +147,29 @@ fn a_workbook_off_screen_tells_it_once_it_is_shown(cx: &mut TestAppContext) {
     assert_eq!(times_told(&mut app), 1);
 }
 
+// The warning it was added to is not of a workbook, so that one stays.
+#[gpui_kit::test]
+fn a_warning_that_stays_loses_what_was_said_of_the_rules_once_another_tab_is_shown(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    let (warning, rules) = (t!("notice.recovered_work"), t!("notice.rules_left_out"));
+    let both = format!("{warning} {rules}");
+    let warn = |workspace: &mut Workspace, cx: &mut Context<Workspace>| {
+        workspace.notify(Severity::Warning, warning, cx);
+    };
+    open(&mut app, book(300), warn);
+    assert_eq!(card(&mut app).as_deref(), Some(both.as_str()));
+    open(&mut app, Workbook::new_empty().unwrap(), |_, _| {});
+    assert_eq!(card(&mut app).as_deref(), Some(warning));
+
+    open(&mut app, book(300), warn);
+    assert_eq!(card(&mut app).as_deref(), Some(both.as_str()));
+    app.update_in(|workspace, window, cx| workspace.show_whats_new(window, cx));
+    app.settle();
+    assert_eq!(card(&mut app).as_deref(), Some(warning));
+}
+
 // Less memory was left for its rules than before it rested.
 #[gpui_kit::test]
 fn a_workbook_that_comes_back_from_rest_with_fewer_rules_tells_it(cx: &mut TestAppContext) {

@@ -303,13 +303,22 @@ impl Notices {
     // Every rule of the workbook is shown again, so what was said of them goes off the screen and
     // the rest of its notice stays. The history keeps it.
     pub fn withdraw_rules(&mut self, workbook: WorkbookId) {
+        self.withdraw_rules_of(|held| held == workbook);
+    }
+
+    // As `withdraw_rules`, of every workbook that is not the one on screen.
+    pub fn withdraw_rules_off_screen(&mut self, on_screen: Option<WorkbookId>) {
+        self.withdraw_rules_of(|held| Some(held) != on_screen);
+    }
+
+    fn withdraw_rules_of(&mut self, is_withdrawn: impl Fn(WorkbookId) -> bool) {
         for shown in [&mut self.status, &mut self.card] {
             let Some(notice) = shown else {
                 continue;
             };
             let Some(rules) = notice
                 .rules_left_out
-                .take_if(|rules| rules.workbook == workbook)
+                .take_if(|rules| is_withdrawn(rules.workbook))
             else {
                 continue;
             };
@@ -679,6 +688,25 @@ a.xlsx: Access denied (os error 5)",
         let status = notices.status().map(|notice| notice.text.to_string());
         assert_eq!(status.as_deref(), Some("Read-only."));
         assert_eq!(texts(&notices).first().map(String::as_str), both);
+    }
+
+    #[test]
+    fn rules_are_told_only_while_their_workbook_is_on_screen() {
+        let (one, other) = (WorkbookId(1), WorkbookId(2));
+        for on_screen in [Some(other), None] {
+            let mut notices = Notices::default();
+            post(
+                &mut notices,
+                Severity::Error,
+                "Failed.",
+                Lifetime::UntilReplaced,
+            );
+            assert!(notices.add_rules_to_card(0, one, "Rules."));
+            notices.withdraw_rules_off_screen(Some(one));
+            assert_eq!(card_text(&notices).as_deref(), Some("Failed. Rules."));
+            notices.withdraw_rules_off_screen(on_screen);
+            assert_eq!(card_text(&notices).as_deref(), Some("Failed."));
+        }
     }
 
     #[test]

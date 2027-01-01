@@ -441,6 +441,7 @@ impl Workspace {
         if let Some(version) = self.notices.clear_on_open() {
             crate::updates::mark_announced(cx, version);
         }
+        self.withdraw_rules_off_screen(cx);
         if let Some(id) = self.documents.shown_text().map(|text| text.id) {
             self.present_text(id, window, cx);
             return;
