@@ -14,6 +14,7 @@ use crate::scale_replace;
 use crate::scale_rows::{self, FormulaColumn};
 use crate::scale_sort::{self, Cells};
 use crate::scale_spans;
+use crate::scale_spills;
 use crate::scale_totals;
 
 const SHEET: SheetId = SheetId(0);
@@ -74,6 +75,10 @@ pub fn run(args: &[&str]) -> Result<()> {
             shares.parse().map_err(|e| anyhow!("bad shares: {e}"))?,
             running.parse().map_err(|e| anyhow!("bad running: {e}"))?,
         ),
+        ["spills", "--lookups", lookups, "--rows", rows] => scale_spills::run(
+            lookups.parse().map_err(|e| anyhow!("bad lookups: {e}"))?,
+            rows.parse().map_err(|e| anyhow!("bad rows: {e}"))?,
+        ),
         _ => bail!(
             "usage: scale-stage open <file> | steady <file> | fill --rows <n> | \
              fill <file> <down|handle|enter|paste> [--rows <n>] | \
@@ -84,7 +89,8 @@ pub fn run(args: &[&str]) -> Result<()> {
              reads <file> | rows <file> [--formulas] | \
              hibernate --rows <n> --out <dump file> | \
              sort --rows <n> [--formulas] | \
-             totals --shares <n> --running <n>"
+             totals --shares <n> --running <n> | \
+             spills --lookups <n> --rows <n>"
         ),
     }
 }

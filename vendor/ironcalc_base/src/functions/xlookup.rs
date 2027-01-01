@@ -232,13 +232,9 @@ impl<'a> Model<'a> {
         let array = values.as_slice();
         if let Some(from) = from {
             let found = linear_search(lookup_value, array, search_mode, match_mode);
-            let found = match match_mode {
-                MatchMode::ExactMatchSmaller | MatchMode::ExactMatchLarger => {
-                    let is_larger = match_mode == MatchMode::ExactMatchLarger;
-                    neighbour_in_whole(lookup_value, array, found, searched.whole, from, is_larger)
-                }
-                MatchMode::ExactMatch | MatchMode::WildcardMatch => found,
-            };
+            let is_larger = match_mode == MatchMode::ExactMatchLarger;
+            let found =
+                neighbour_in_whole(lookup_value, array, found, searched.whole, from, is_larger);
             return Ok(found.map(|index| index as i32));
         }
         if match_mode == MatchMode::WildcardMatch {
@@ -343,7 +339,7 @@ impl<'a> Model<'a> {
         if args.len() < 3 || args.len() > 6 {
             return CalcResult::new_args_number_error(cell);
         }
-        let lookup_value = self.evaluate_lookup_value(&args[0], cell);
+        let lookup_value = self.evaluate_sought_value(&args[0], cell);
         if lookup_value.is_error() {
             return lookup_value;
         }

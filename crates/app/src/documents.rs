@@ -160,7 +160,10 @@ impl Loaded {
         };
         document.copy_lacks = copy_lacks;
         document.read_only = self.read_only || (from_copy && link.read_only);
-        document.announced = link.rested.as_ref().is_some_and(|rested| rested.announced);
+        if let Some(rested) = &link.rested {
+            document.announced = rested.announced;
+            document.rules_left_out_told = rested.rules_left_out_told;
+        }
         document.dirty = from_copy && link.dirty;
         if from_copy && let Some(rested) = &link.rested {
             document.guard_file(rested.file);

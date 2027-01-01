@@ -383,6 +383,8 @@ pub trait Engine: Send {
     fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> DirectDependents;
     fn unknown_functions(&self) -> &[String];
     fn unparsed_formulas(&self) -> usize;
+    // The rules of lowest priority, whose formats would take too much memory to show.
+    fn conditional_formatting_rules_left_out(&self) -> usize;
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos>;
     // The first `limit` filled cells inside `range`, by row; the rest of the sheet is not read.
     fn filled_cells_within(&self, sheet: SheetId, range: Range, limit: usize) -> Vec<CellPos>;
@@ -2963,7 +2965,8 @@ impl Engine for Workbook {
 
     fn set_input(&mut self, sheet: SheetId, pos: CellPos, text: &str) -> Result<(), EngineError> {
         self.naming_headers(sheet, &[Range::single(pos)], |book| {
-            book.enter_in_cell(sheet, pos, text)
+            book.enter_in_cell(sheet, pos, text)?;
+            book.formula_typed_over_header(sheet, pos)
         })
     }
 
@@ -3237,6 +3240,7 @@ impl Engine for Workbook {
         if cut {
             self.log_content(SheetId(source_sheet), source);
         }
+        let brings_rules = !conditional_formats.is_empty();
         let write = |model: &mut UserModel<'static>| {
             if let Some(lines) = lines {
                 let first = (row_i32(lines.start.row), col_i32(lines.start.col));
@@ -3265,8 +3269,8 @@ impl Engine for Workbook {
             if copied.styled {
                 self.model.count_copy_edit();
             }
-            // The formats and sizes of the lines moved too.
-            if lines.is_some() {
+            // The formats and sizes of whole lines, and the rules over the cells, came too.
+            if lines.is_some() || brings_rules {
                 self.model.count_style_edit();
             }
             // Other cells' formulas that pointed into the cut range were rewritten too,
@@ -4420,6 +4424,10 @@ impl Engine for Workbook {
 
     fn unparsed_formulas(&self) -> usize {
         self.model.unparsed_formulas()
+    }
+
+    fn conditional_formatting_rules_left_out(&self) -> usize {
+        self.model.conditional_formatting_rules_left_out()
     }
 
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {

@@ -1,10 +1,23 @@
+use crate::table_shift::CarriedTable;
 use crate::table_xml_edit::escape_xml_text;
+
+// Of a file in the strict variant of the format, whose relationships have other types.
+pub(crate) const STRICT_NAMESPACES: &str = "http://purl.oclc.org/ooxml/";
 
 // From a sheet to the part of one of its tables.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TableLink {
     pub(crate) rel_id: String,
     pub(crate) part: String,
+}
+
+impl TableLink {
+    pub(crate) fn to(table: &CarriedTable) -> TableLink {
+        TableLink {
+            rel_id: table.rel_id.clone(),
+            part: table.part.clone(),
+        }
+    }
 }
 
 // The relationships part of a sheet that has nothing but tables.
