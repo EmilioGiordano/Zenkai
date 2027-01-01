@@ -818,7 +818,7 @@ impl Workspace {
             filter_bar: None,
             filter_list: None,
             filter_job: None,
-            note_card: note_card::NoteCardState::default(),
+            note_card: note_card::NoteCardState::new(cx),
             note_deletes: Vec::new(),
             note_editor: None,
             held_command: None,
@@ -1570,7 +1570,7 @@ impl Workspace {
                 self.follow_review(cx);
             }
             GridEvent::ViewportChanged => {
-                self.dismiss_note_hover(cx);
+                self.dismiss_note_hover_on_viewport(window, cx);
                 self.dismiss_error_menu(window, cx);
                 self.schedule_cell_refresh(window, cx)
             }
@@ -4951,6 +4951,8 @@ impl Render for Workspace {
         self.release_review_focus(window, cx);
         self.close_overlay_under_dialog(window, cx);
         self.dismiss_note_hover_if_blocked(cx);
+        self.release_note_card_focus(window, cx);
+        self.close_lost_note_card(window, cx);
         if std::mem::take(&mut self.retitle) {
             window.set_window_title(&self.window_title());
         }
