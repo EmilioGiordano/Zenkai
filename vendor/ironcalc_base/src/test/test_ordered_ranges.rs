@@ -235,6 +235,52 @@ fn different_functions_share_the_range_and_another_range_is_apart() {
     assert_eq!(model._get_text("C3"), "98");
 }
 
+// A name that a formula evaluates again counts each cell it reads for the work it may take, so it
+// reads them all.
+#[test]
+fn a_name_evaluated_again_for_a_cell_reads_the_range_by_itself() {
+    let mut model = with_numbers();
+    // A random value is not kept for the second time.
+    model
+        .new_defined_name("Middle", None, "RAND()*0+MEDIAN(Sheet1!$A$1:$A$100)")
+        .unwrap();
+    model
+        .new_defined_name("Twice", None, "Middle+Middle")
+        .unwrap();
+    for (cell, built) in [("C1", 0), ("C2", 1)] {
+        model.ordered_ranges.built = 0;
+        model._set(cell, "=Twice");
+        model.evaluate();
+        assert_eq!(model._get_text(cell), "101");
+        assert_eq!(model.ordered_ranges.built, built, "{cell}");
+    }
+}
+
+// Each one is the second to read the range, after the formula in C1.
+#[test]
+fn a_range_is_the_same_however_a_formula_names_it() {
+    for (cell, formula, expected) in [
+        ("C2", "=MEDIAN(OFFSET($A$1,0,0,100,1))", "50.5"),
+        ("C2", "=LARGE(OFFSET(A2,-1,0,100,1),2)", "99"),
+        ("C2", "=SMALL(INDIRECT(\"A1:A100\"),2)", "2"),
+        ("C2", "=MEDIAN(Numbers)", "50.5"),
+        ("C2", "=RANK(74,Numbers)", "27"),
+        ("Sheet2!A1", "=PERCENTILE(Sheet1!A1:A100,0)", "1"),
+        ("Sheet2!A1", "=LARGE(INDIRECT(\"Sheet1!A1:A100\"),3)", "98"),
+    ] {
+        let mut model = with_numbers();
+        model.new_sheet();
+        model
+            .new_defined_name("Numbers", None, "Sheet1!$A$1:$A$100")
+            .unwrap();
+        model._set("C1", "=MEDIAN($A$1:$A$100)");
+        model._set(cell, formula);
+        model.evaluate();
+        assert_eq!(model._get_text(cell), expected, "{formula}");
+        assert_eq!(model.ordered_ranges.built, 1, "{formula}");
+    }
+}
+
 #[test]
 fn a_spill_beside_the_range_keeps_it_and_one_into_it_does_not() {
     let mut model = with_numbers();
