@@ -781,7 +781,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - VLOOKUP, HLOOKUP, MATCH (match type 0) and XLOOKUP (exact match, first or last item)
   search a row or column of cells without formulas through an index from each value to its
   first and last position, built the second time an evaluation searches it and dropped when
-  the evaluation ends or a spill writes cells (`src/lookup_indexes.rs`, the hooks in
+  the evaluation ends or a spill writes cells of it (`src/lookup_indexes.rs`, the hooks in
   `src/model.rs`, `src/incremental.rs` and `src/new_empty.rs`). Each index keys values as
   the exact lookup rule below compares them; text with wildcards (in VLOOKUP, HLOOKUP and
   MATCH), infinite numbers, blank lookup values and sorted searches are still searched
@@ -1301,7 +1301,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   wildcards, a number, a date) and its area was read whole: from the second such
   criterion on an area in one evaluation, an index from each value to its cells, in the
   order of a full read, answers it. The index is dropped when the evaluation ends or a
-  spill writes cells, and its bytes come from the kept values' budget (`src/criteria_ranges.rs`,
+  spill writes cells of the area, and its bytes come from the kept values' budget (`src/criteria_ranges.rs`,
   `criterion_keys` and `value_keys` in `src/functions/util.rs`,
   `src/functions/statistical/if_ifs.rs`). Needs the per-evaluation criteria ranges. Tests:
   `src/test/test_criteria_index.rs` (each formula through the index against the same one
@@ -2579,6 +2579,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - Functions over whole columns take the last used row from the rows of the sheet, once per
   evaluation, instead of walking every cell (`Model::last_used_row` in `src/range_totals.rs`).
   Needs the patch above.
+- A spill drops only the lookup indexes and the kept criteria ranges, with their indexes and totals,
+  that hold a cell it writes or clears besides its anchor, instead of all of them, and an array of one
+  cell drops none (`src/spill_writes.rs`, `src/lookup_indexes.rs`, `src/criteria_ranges.rs`,
+  `src/criteria_totals.rs`, the hooks in `src/model.rs`). Past 4,096 lookup indexes, or totals when
+  it drops a range, it drops them all, which bounds the work of each spill. What a call still holds
+  of a dropped range makes no index and no total. The totals of SUM and the functions like it are
+  still all dropped, and no total passes to the next evaluation after a spill. Needs the lookup index, criteria ranges, criteria totals,
+  criteria index and range totals patches above. Tests: `src/test/test_indexes_over_spills.rs` (every
+  answer against a model that keeps nothing, and how many indexes are built), `src/spill_writes.rs`,
+  `src/lookup_indexes.rs` and `src/criteria_ranges.rs`.
 - The functions that take one value answer once per element of a range or an array, so
   `SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds instead of giving `#N/IMPL!`. One table says which
   arguments of which functions (`src/functions/one_value.rs`), used by `Model::evaluate_function`
