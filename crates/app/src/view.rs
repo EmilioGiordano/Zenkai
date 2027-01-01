@@ -321,6 +321,8 @@ mod main_window;
 mod panels;
 mod prompt;
 #[cfg(test)]
+mod restart_loss_paths;
+#[cfg(test)]
 mod restored_parts_paths;
 mod search;
 mod sidebar;
