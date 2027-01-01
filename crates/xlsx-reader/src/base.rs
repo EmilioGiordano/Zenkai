@@ -590,6 +590,12 @@ impl BasePackage {
         Ok(())
     }
 
+    // As the archive declares it, which nothing may trust as a limit.
+    pub fn declared_bytes(&mut self, part: &str) -> io::Result<u64> {
+        let entry = self.archive.by_name(part).map_err(io::Error::other)?;
+        Ok(entry.size())
+    }
+
     // For a part a save writes otherwise: what cannot follow a renamed sheet in the file cannot in
     // what the save writes of it either.
     pub fn check_renamed(&mut self, part: &str, rows: RowFormulas) -> io::Result<()> {
