@@ -300,16 +300,40 @@ impl<'a> Model<'a> {
         cell: CellReferenceIndex,
     ) -> Result<Vec<f64>, CalcResult> {
         let mut numbers = Vec::new();
-        let mut cells = RangeCells::new(self, left, right, cell)?;
+        self.visit_numbers(left, right, cell, |_, number| numbers.push(number))?;
+        self.room_for::<f64>(1, numbers.len(), cell)?;
+        Ok(numbers)
+    }
+
+    /// Gives `visit` each number of the reference with its cell, row by row, up to the first error.
+    pub(crate) fn visit_numbers(
+        &mut self,
+        left: CellReferenceIndex,
+        right: CellReferenceIndex,
+        cell: CellReferenceIndex,
+        visit: impl FnMut(CellReferenceIndex, f64),
+    ) -> Result<(), CalcResult> {
+        let cells = RangeCells::new(self, left, right, cell)?;
+        match self.visit_numbers_until_error(cells, visit) {
+            Some((_, error)) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// As [Model::visit_numbers], with the first error and the cell it is in.
+    pub(crate) fn visit_numbers_until_error(
+        &mut self,
+        mut cells: RangeCells,
+        mut visit: impl FnMut(CellReferenceIndex, f64),
+    ) -> Option<(CellReferenceIndex, CalcResult)> {
         while let Some(reference) = cells.next(self, RangeWalk::Occupied) {
             match self.evaluate_cell(reference) {
-                CalcResult::Number(number) => numbers.push(number),
-                error @ CalcResult::Error { .. } => return Err(error),
+                CalcResult::Number(number) => visit(reference, number),
+                error @ CalcResult::Error { .. } => return Some((reference, error)),
                 _ => {}
             }
         }
-        self.room_for::<f64>(1, numbers.len(), cell)?;
-        Ok(numbers)
+        None
     }
 
     pub(crate) fn values_from_array(

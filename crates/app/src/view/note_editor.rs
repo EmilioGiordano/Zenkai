@@ -133,13 +133,22 @@ impl Workspace {
             return NoteEntry::None;
         };
         let notes = self.note_card.notes();
+        let active_note = find_active_note(notes, active, grid.merge_at(active));
+        if let Some(note) = active_note
+            && note.kind == NoteKind::Threaded
+        {
+            return if note.thread.is_empty() {
+                NoteEntry::None
+            } else {
+                NoteEntry::ShowComment
+            };
+        }
         if !notes.is_empty() && !workbook.saves_notes(document.sheet) {
             return NoteEntry::None;
         }
-        match find_active_note(notes, active, grid.merge_at(active)) {
+        match active_note {
             None => NoteEntry::New,
-            Some(note) if note.kind == NoteKind::Note => NoteEntry::Edit,
-            Some(_) => NoteEntry::None,
+            Some(_) => NoteEntry::Edit,
         }
     }
 
@@ -173,6 +182,10 @@ impl Workspace {
     pub(super) fn open_note_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.note_editor.is_some() {
             self.close_note_editor(window, cx);
+            return;
+        }
+        if self.note_card_is_keyboard_open() {
+            self.close_keyboard_note_card(window, cx);
             return;
         }
         if self.a_modal_is_open()
@@ -236,7 +249,11 @@ impl Workspace {
         let (cell, text, placeholder, target) = match find_active_note(&notes, active, merge) {
             Some(note) => {
                 if note.kind == NoteKind::Threaded {
-                    self.notify(Severity::Info, t!("note.threaded"), cx);
+                    if note.thread.is_empty() {
+                        self.notify(Severity::Info, t!("note.threaded"), cx);
+                    } else {
+                        self.open_thread_card_from_keyboard(note, window, cx);
+                    }
                     return;
                 }
                 if !saves_notes && !read_only {

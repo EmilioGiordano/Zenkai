@@ -16,7 +16,7 @@ const MAX_PENDING_CELLS: usize = 2_000_000;
 #[derive(Clone, Default)]
 pub(crate) struct Edits {
     pub(crate) cells: Vec<(u32, i32, i32)>,
-    // Filled with one formula, or emptied of it. At most `MAX_AREAS`.
+    // Filled with one formula or the ones of a block, or emptied of them. At most `MAX_AREAS`.
     pub(crate) areas: Vec<CellArea>,
     // Hiding or showing a row changes no cell, only what SUBTOTAL gives over its sheet, so
     // the sheet is kept instead of every cell of the row.
@@ -28,7 +28,7 @@ impl Edits {
         self.cells.is_empty() && self.areas.is_empty()
     }
 
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.cells.len() + self.areas.iter().map(CellArea::count).sum::<usize>()
     }
 }
@@ -203,6 +203,19 @@ impl PendingRecalculation {
                     row: *row,
                     column: *column,
                     width: *width,
+                    height: *height,
+                }),
+                Diff::RepeatFormulas {
+                    sheet,
+                    column,
+                    row,
+                    height,
+                    ..
+                } => self.add_filled(&Area {
+                    sheet: *sheet,
+                    row: *row,
+                    column: *column,
+                    width: 1,
                     height: *height,
                 }),
                 Diff::RangeClearContents {

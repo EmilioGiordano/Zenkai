@@ -767,7 +767,7 @@ fn the_style_items_after_the_existing_ones_end_each_list() {
     });
 
     let items = get_style_items_xml(&model.workbook.styles, before);
-    let styles = crate::export::get_package_parts(&model, crate::export::LoadCalculation::AsSet)
+    let styles = crate::export::get_package_parts(&model, crate::export::LoadCalculation::AsSet, &|_| false)
         .unwrap()
         .into_iter()
         .find(|(name, _)| name == "xl/styles.xml")

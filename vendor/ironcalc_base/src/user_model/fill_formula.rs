@@ -101,7 +101,7 @@ fn is_stored_unchanged_over(node: &Node, area: &Area) -> bool {
     .all(|(row, column)| is_stored_unchanged_at(node, *row, *column))
 }
 
-fn is_in_sheet(area: &Area) -> bool {
+pub(super) fn is_in_sheet(area: &Area) -> bool {
     area.width > 0
         && area.height > 0
         && area.row >= 1
@@ -110,7 +110,7 @@ fn is_in_sheet(area: &Area) -> bool {
         && area.column.saturating_add(area.width - 1) <= LAST_COLUMN
 }
 
-fn formula_cell(formula: StoredFormula, style: i32) -> Cell {
+pub(super) fn formula_cell(formula: StoredFormula, style: i32) -> Cell {
     let StoredFormula { index, is_dynamic } = formula;
     if is_dynamic {
         Cell::new_array_formula(
@@ -139,7 +139,7 @@ impl Model<'_> {
     }
 
     // Until it is evaluated, a dynamic formula is not known to give the single value it should.
-    fn is_unevaluated_array(&self, sheet: u32, (row, column): (i32, i32)) -> bool {
+    pub(super) fn is_unevaluated_array(&self, sheet: u32, (row, column): (i32, i32)) -> bool {
         self.workbook
             .worksheet(sheet)
             .ok()
@@ -151,7 +151,7 @@ impl Model<'_> {
     }
 
     // The formula of the cell at `source` when every cell of `target` can hold it as is.
-    fn formula_held_as_is(
+    pub(super) fn formula_held_as_is(
         &self,
         sheet: u32,
         source: (i32, i32),
@@ -208,14 +208,14 @@ impl Model<'_> {
 }
 
 // The cells of an area as each is taken away, row by row; no memory while all are missing.
-struct Holding {
+pub(super) struct Holding {
     places: usize,
     missing: usize,
     cells: Vec<Option<Cell>>,
 }
 
 impl Holding {
-    fn new(area: &Area) -> Holding {
+    pub(super) fn new(area: &Area) -> Holding {
         Holding {
             places: area.width as usize * area.height as usize,
             missing: 0,
@@ -223,7 +223,7 @@ impl Holding {
         }
     }
 
-    fn push(&mut self, cell: Option<Cell>) {
+    pub(super) fn push(&mut self, cell: Option<Cell>) {
         if self.cells.is_empty() {
             if cell.is_none() {
                 self.missing += 1;
@@ -235,7 +235,7 @@ impl Holding {
         self.cells.push(cell);
     }
 
-    fn held(self) -> HeldCells {
+    pub(super) fn held(self) -> HeldCells {
         if self.cells.is_empty() {
             HeldCells::Nothing
         } else {
@@ -336,7 +336,7 @@ impl UserModel<'_> {
             && !self.has_array_or_spill(target)?)
     }
 
-    fn has_array_or_spill(&self, area: &Area) -> Result<bool, String> {
+    pub(super) fn has_array_or_spill(&self, area: &Area) -> Result<bool, String> {
         let worksheet = self.model.workbook.worksheet(area.sheet)?;
         Ok(places(area).any(|(row, column)| {
             self.model
@@ -395,6 +395,13 @@ impl UserModel<'_> {
         let Some(formula) = self.formula_to_fill(source, target) else {
             return Err("Cannot fill the formula again".to_string());
         };
+        self.release_arrays(target)?;
+        self.write_formula_over(target, formula, style)?;
+        Ok(())
+    }
+
+    // Takes the cells of `target` from the arrays and spills that have them.
+    pub(super) fn release_arrays(&mut self, target: &Area) -> Result<(), String> {
         let worksheet = self.model.workbook.worksheet(target.sheet)?;
         let covered: Vec<(i32, i32)> = places(target)
             .filter(|(row, column)| {
@@ -410,7 +417,6 @@ impl UserModel<'_> {
             self.model
                 .prepare_cell_for_user_input(target.sheet, row, column)?;
         }
-        self.write_formula_over(target, formula, style)?;
         Ok(())
     }
 

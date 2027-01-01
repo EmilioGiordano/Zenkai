@@ -1,8 +1,6 @@
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::num::NonZeroU64;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -379,11 +377,11 @@ fn is_delimiter(byte: u8) -> bool {
 // inside the decoder can attribute a few kilobytes to the wrong entry; against the
 // 64 MB gate that never decides a refusal.
 #[derive(Clone)]
-pub(crate) struct CompressedMeter(Rc<Cell<u64>>);
+pub(crate) struct CompressedMeter(Arc<AtomicU64>);
 
 impl CompressedMeter {
     pub(crate) fn new() -> CompressedMeter {
-        CompressedMeter(Rc::new(Cell::new(0)))
+        CompressedMeter(Arc::default())
     }
 
     pub(crate) fn wrap<R>(&self, inner: R) -> Counted<R> {
@@ -394,7 +392,7 @@ impl CompressedMeter {
     }
 
     pub(crate) fn snapshot(&self) -> u64 {
-        self.0.get()
+        self.0.load(Ordering::Relaxed)
     }
 
     pub(crate) fn used_since(&self, start: u64) -> u64 {
@@ -404,13 +402,13 @@ impl CompressedMeter {
 
 pub(crate) struct Counted<R> {
     inner: R,
-    count: Rc<Cell<u64>>,
+    count: Arc<AtomicU64>,
 }
 
 impl<R: Read> Read for Counted<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let read = self.inner.read(buf)?;
-        self.count.set(self.count.get().saturating_add(read as u64));
+        self.count.fetch_add(read as u64, Ordering::Relaxed);
         Ok(read)
     }
 }

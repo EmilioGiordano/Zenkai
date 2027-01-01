@@ -12,7 +12,7 @@ fn filled(cells: &[(&str, &str)]) -> Model<'static> {
 }
 
 // The value searched, the range, the match and search modes, and the position XMATCH gives in
-// Excel 16, measured for #632 and #1089.
+// Excel 16, measured for #632, #1089 and #1093.
 type Case = (
     &'static str,
     &'static str,
@@ -158,6 +158,117 @@ fn a_binary_search_of_a_whole_column_looks_at_the_blanks_after_its_data() {
             ("5.5", "Sheet1!E:E", "-1", "-2", "#N/A"),
             ("10", "Sheet1!K:K", "1", "2", "4"),
             ("10", "Sheet1!K:K", "1", "-2", "1048576"),
+        ],
+    );
+}
+
+#[test]
+fn a_binary_search_finds_the_same_equal_value_in_every_match_mode() {
+    let mut model = filled(&[
+        ("K1", "1"),
+        ("K2", "2"),
+        ("K3", "3"),
+        ("M1", "3"),
+        ("M2", "3"),
+        ("M3", "5"),
+        ("N1", "5"),
+        ("N2", "3"),
+        ("N3", "3"),
+        ("P1", "1"),
+        ("P2", "3"),
+        ("P4", "3"),
+        ("P5", "3"),
+        ("P6", "5"),
+        ("P7", "6"),
+    ]);
+    for mode in ["-1", "0", "1"] {
+        check(
+            &mut model,
+            &[
+                ("Sheet1!Z1", "Sheet1!K:K", mode, "2", "4"),
+                ("Sheet1!Z1", "Sheet1!K:K", mode, "-2", "1048576"),
+                ("Sheet1!Z1", "Sheet1!K1:K10", mode, "2", "4"),
+                ("Sheet1!Z1", "Sheet1!K1:K10", mode, "-2", "10"),
+                ("Sheet1!Z1", "Sheet1!W:W", mode, "2", "1"),
+                ("Sheet1!Z1", "Sheet1!W:W", mode, "-2", "1048576"),
+                ("3", "Sheet1!M1:M3", mode, "2", "1"),
+                ("3", "Sheet1!N1:N3", mode, "-2", "3"),
+                ("3", "Sheet1!P1:P7", mode, "2", "2"),
+            ],
+        );
+    }
+}
+
+// The case and the answer of Excel are in XLOOKUP.xlsx, of the calc tests.
+#[test]
+fn a_binary_search_for_an_empty_argument_finds_the_first_blank_after_texts() {
+    let mut model = filled(&[
+        ("L1", "a"),
+        ("L2", "b"),
+        ("L3", "c"),
+        ("L4", "d"),
+        ("L5", "e"),
+    ]);
+    check(&mut model, &[("", "Sheet1!L:L", "1", "2", "6")]);
+}
+
+#[test]
+fn an_empty_argument_is_looked_up_as_a_blank_cell() {
+    let mut model = ten_numbers();
+    for (cell, value) in [
+        ("L1", "a"),
+        ("L2", "b"),
+        ("L3", "c"),
+        ("J1", "FALSE"),
+        ("J2", "TRUE"),
+    ] {
+        model._set(cell, value);
+    }
+    for value in ["", "Sheet1!Z1"] {
+        for (mode, above, above_backwards) in [
+            ("-1", "10", "1"),
+            ("0", "#N/A", "#N/A"),
+            ("1", "#N/A", "#N/A"),
+        ] {
+            check(
+                &mut model,
+                &[
+                    (value, "Sheet1!A1:A10", mode, "1", above),
+                    (value, "Sheet1!A1:A10", mode, "-1", above),
+                    (value, "Sheet1!A1:A10", mode, "2", above),
+                    (value, "Sheet1!A1:A10", mode, "-2", above_backwards),
+                    (value, "Sheet1!A:A", mode, "1", "11"),
+                    (value, "Sheet1!A:A", mode, "-1", "1048576"),
+                    (value, "Sheet1!A:A", mode, "2", "11"),
+                    (value, "Sheet1!A:A", mode, "-2", "1048576"),
+                    (value, "Sheet1!L:L", mode, "1", "4"),
+                    (value, "Sheet1!L:L", mode, "-1", "1048576"),
+                    (value, "Sheet1!J:J", mode, "2", "3"),
+                ],
+            );
+        }
+    }
+    for (mode, position) in [("-1", "2"), ("0", "#N/A"), ("1", "#N/A")] {
+        check(
+            &mut model,
+            &[("Sheet1!Z1", "Sheet1!J1:J2", mode, "2", position)],
+        );
+    }
+}
+
+#[test]
+fn an_exact_binary_search_misses_what_a_blank_hides() {
+    let mut model = ten_numbers();
+    for (cell, value) in WITH_BLANKS {
+        model._set(cell, value);
+    }
+    check(
+        &mut model,
+        &[
+            ("5", "Sheet1!D1:D9", "0", "2", "5"),
+            ("9", "Sheet1!D1:D9", "0", "2", "#N/A"),
+            ("5", "Sheet1!E:E", "0", "-2", "#N/A"),
+            ("5", "Sheet1!E1:E10", "0", "-2", "6"),
         ],
     );
 }

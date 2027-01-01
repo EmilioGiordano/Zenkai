@@ -921,6 +921,11 @@ pub struct Font {
     pub scheme: FontScheme,
 }
 
+impl Font {
+    /// Apart, to compare with it without making a font.
+    pub(crate) const DEFAULT_COLOR: Color = Color::None;
+}
+
 impl Default for Font {
     fn default() -> Self {
         Font {
@@ -929,7 +934,7 @@ impl Default for Font {
             b: false,
             i: false,
             sz: 12.0,
-            color: Color::None,
+            color: Font::DEFAULT_COLOR,
             name: "Inter".to_string(),
             family: 2,
             scheme: FontScheme::Minor,

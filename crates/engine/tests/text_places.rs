@@ -1,5 +1,6 @@
-// Spec: TEXTBEFORE and TEXTAFTER without case find their place in texts whose lower case takes
-// other bytes, in a file that opens and in a formula typed in an open workbook.
+// Spec: TEXTBEFORE and TEXTAFTER find their place from both ends of a text, also without case in
+// one whose lower case takes other bytes, in a file that opens and in a formula typed in an open
+// workbook.
 #![allow(clippy::unwrap_used)]
 
 use std::path::Path;
@@ -11,9 +12,13 @@ use zenkai_engine::{
 use zenkai_types::{CellPos, SheetId};
 
 const SHEET: SheetId = SheetId(0);
-const FORMULAS: [(&str, &str, &str); 2] = [
+const FORMULAS: [(&str, &str, &str); 5] = [
     ("A1", "TEXTAFTER(\"İİİa\",\"İ\",3,1)", "a"),
     ("A2", "TEXTBEFORE(\"ȺȺa\",\"A\",1,1)", "ȺȺ"),
+    // From the end, where the delimiter is the start of the text.
+    ("A3", "TEXTAFTER(\"aXb\",\"a\",-1)", "Xb"),
+    ("A4", "TEXTBEFORE(\"aXb\",\"a\",-1)", ""),
+    ("A5", "TEXTAFTER(\"ABxaby\",\"ab\",-2,1)", "xaby"),
 ];
 
 fn at(a1: &str) -> CellPos {

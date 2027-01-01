@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use crate::expressions::types::CellReferenceIndex;
+use crate::ordered_ranges::RangeNumbers;
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
@@ -8,11 +11,11 @@ impl<'a> Model<'a> {
         &mut self,
         arg: &Node,
         cell: CellReferenceIndex,
-    ) -> Result<Vec<f64>, CalcResult> {
-        let raw = match self.evaluate_node_in_context(arg, cell) {
-            CalcResult::Range { left, right } => self.numbers_from_range(left, right, cell)?,
+    ) -> Result<Arc<Vec<f64>>, CalcResult> {
+        let numbers = match self.evaluate_node_in_context(arg, cell) {
+            CalcResult::Range { left, right } => self.range_numbers(left, right, cell)?,
             CalcResult::Array(arr) => match self.values_from_array(arr) {
-                Ok(v) => v.into_iter().flatten().collect::<Vec<_>>(),
+                Ok(v) => RangeNumbers::AsRead(v.into_iter().flatten().collect()),
                 Err(e) => {
                     return Err(CalcResult::new_error(
                         Error::VALUE,
@@ -21,8 +24,8 @@ impl<'a> Model<'a> {
                     ))
                 }
             },
-            CalcResult::Number(n) => vec![n],
-            CalcResult::EmptyCell | CalcResult::EmptyArg => vec![],
+            CalcResult::Number(n) => RangeNumbers::AsRead(vec![n]),
+            CalcResult::EmptyCell | CalcResult::EmptyArg => RangeNumbers::AsRead(vec![]),
             error @ CalcResult::Error { .. } => return Err(error),
             _ => {
                 return Err(CalcResult::new_error(
@@ -33,9 +36,7 @@ impl<'a> Model<'a> {
             }
         };
 
-        let mut sorted = raw;
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        Ok(sorted)
+        Ok(numbers.in_ascending_order())
     }
 
     // PERCENTILE.INC(array, k) — k ∈ [0, 1] inclusive

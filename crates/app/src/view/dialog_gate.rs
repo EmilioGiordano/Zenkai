@@ -5,8 +5,10 @@ use super::Workspace;
 use super::fill_series::Session as FillSeriesSession;
 use super::goal_seek::Session as GoalSeekSession;
 use super::remove_duplicates::Duplicates;
+use super::title_bar::BAR_HEIGHT;
 use crate::actions::*;
 use crate::document::Document;
+use crate::interface_scale::rem_px;
 
 macro_rules! refuse_while {
     ($root:expr, $cx:expr, $covered:ident; $($action:ty),+ $(,)?) => {{
@@ -60,6 +62,20 @@ impl Workspace {
             || self.note_editor_has_dialog()
     }
 
+    // Drawn under the dialogs, so a press beside one reaches nothing and leaves the focus where it
+    // is. It ends at the title bar, whose palette opens over the dialogs.
+    pub(super) fn render_dialog_cover(&self) -> Option<Div> {
+        self.a_dialog_covers_the_cells().then(|| {
+            div()
+                .absolute()
+                .top(rem_px(BAR_HEIGHT))
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .occlude()
+        })
+    }
+
     fn the_cells_are_covered(
         &mut self,
         _: &dyn Action,
@@ -96,13 +112,15 @@ impl Workspace {
         self.csv_preview.is_some() || self.a_note_waits(action, window, cx)
     }
 
-    // An open note is written before a command acts on the cells under it.
+    // An open note is written before a command acts on the cells under it, and a comment that is
+    // being read gives way to the command.
     fn a_note_waits(
         &mut self,
         action: &dyn Action,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.close_keyboard_note_card(window, cx);
         if self.note_editor.is_none() {
             return false;
         }

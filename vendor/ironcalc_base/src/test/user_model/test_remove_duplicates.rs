@@ -517,14 +517,15 @@ fn a_kept_value_moves_with_the_cells_of_another_workbook_it_came_from() {
         }
         let mut model = Model::from_workbook(book, "en").unwrap();
         model.evaluate_opened().unwrap();
-        // Typed, so it has no value to keep and moves as any formula.
+        // Typed, so it has no value to keep. A removal moves it as any formula, and a sort leaves a
+        // reference with the name of a sheet as it is.
         model
             .set_user_input(0, 3, 6, "=[1]Sheet1!B3".to_string())
             .unwrap();
         model.evaluate();
         UserModel::from_model(model)
     };
-    let assert_moved = |model: &UserModel, row: i32| {
+    let assert_moved = |model: &UserModel, row: i32, typed: i32| {
         for (column, formula) in (2..).zip(cells_of(row, 3)) {
             assert_eq!(model.get_cell_content(0, row, column).unwrap(), formula);
             assert_eq!(
@@ -534,7 +535,7 @@ fn a_kept_value_moves_with_the_cells_of_another_workbook_it_came_from() {
         }
         assert_eq!(
             model.get_cell_content(0, row, 6).unwrap(),
-            format!("=[1]Sheet1!B{row}")
+            format!("=[1]Sheet1!B{typed}")
         );
     };
 
@@ -546,19 +547,19 @@ fn a_kept_value_moves_with_the_cells_of_another_workbook_it_came_from() {
             .reorder_rows(&area(1, 1, 6, 3), &[(1, 3), (3, 1)])
             .unwrap();
     }
-    let commands: [(fn(&mut UserModel), i32); 2] = [(removes, 2), (sorts, 1)];
-    for (command, row) in commands {
+    let commands: [(fn(&mut UserModel), i32, i32); 2] = [(removes, 2, 2), (sorts, 1, 3)];
+    for (command, row, typed) in commands {
         let mut model = opened();
         let before = cells(&model);
         command(&mut model);
-        assert_moved(&model, row);
+        assert_moved(&model, row, typed);
         let after = cells(&model);
         model.undo().unwrap();
         assert_eq!(cells(&model), before);
-        assert_moved(&model, 3);
+        assert_moved(&model, 3, 3);
         model.redo().unwrap();
         assert_eq!(cells(&model), after);
-        assert_moved(&model, row);
+        assert_moved(&model, row, typed);
     }
 }
 

@@ -18,6 +18,8 @@ use zenkai_engine::{
 };
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 
+mod support;
+
 #[path = "save_drops/after_rules.rs"]
 mod after_rules;
 #[path = "save_drops/details.rs"]
@@ -327,8 +329,8 @@ fn assert_sound(saved: &Saved, original: &[u8]) {
 // Checks every save path against the file it wrote. An edit on the sheet holding the
 // content keeps it: the relationships part goes along unchanged, and `element`, the sheet
 // element holding the content or pointing at it, is written back. Of all this only the
-// validations and the notes, whose drawing counts as an image, are written by a save that
-// writes every part.
+// validations, the tables and the notes, whose drawing counts as an image, are written by a
+// save that writes every part.
 fn kept_by_each_path(source: &Path, element: Option<&str>) {
     let original = std::fs::read(source).unwrap();
     let found = scan(&original);
@@ -364,7 +366,7 @@ fn kept_by_each_path(source: &Path, element: Option<&str>) {
     let notes = found.contains(&Unsupported::Comments);
     let (written, lost): (Vec<Unsupported>, Vec<Unsupported>) =
         found.into_iter().partition(|kind| match kind {
-            Unsupported::DataValidation => true,
+            Unsupported::DataValidation | Unsupported::Tables => true,
             Unsupported::Comments | Unsupported::Images => notes,
             _ => false,
         });
@@ -932,8 +934,7 @@ fn a_formula_in_a_table_header_drops_its_tables_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let path = source(dir.path(), with_table);
     let mut book = open_xlsx(&path).unwrap().workbook;
-    book.set_input(SheetId(0), pos("A1"), "=\"Renamed\"")
-        .unwrap();
+    support::lose_header(&mut book, SheetId(0), pos("A1"));
     let saved = save(&book, &dir.path().join("header.xlsx"));
     assert!(
         saved.dropped.contains(&Unsupported::Tables),
