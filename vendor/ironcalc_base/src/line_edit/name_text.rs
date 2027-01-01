@@ -247,6 +247,15 @@ pub(crate) fn reads_lost_cells(formula: &str) -> bool {
     NameText::read(formula).is_some_and(|name| name.lost && !name.calls)
 }
 
+/// Whether a name that is no formula here reads several sheets or areas at once, as
+/// `Sheet1:Sheet3!$A$1` and `Sheet1!$A$1,Sheet1!$C$1` do. One that cannot be read for sure counts.
+pub(crate) fn reads_several_at_once(formula: &str) -> bool {
+    NameText::read(formula).is_none_or(|name| {
+        let of_a_sheet = name.references.iter().filter(|read| read.sheet.is_some());
+        !name.lost && of_a_sheet.count() > 1
+    })
+}
+
 /// Whether the sheet of a reference is one of another workbook, as `[1]Sheet1`: no sheet of this
 /// one has a bracket in its name.
 pub(crate) fn is_of_another_workbook(sheet: &str) -> bool {

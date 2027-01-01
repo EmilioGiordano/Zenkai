@@ -12,7 +12,9 @@ use crate::{
     },
     functions::Function,
     language::get_default_language,
-    line_edit::{is_of_another_workbook, may_read_a_name, reads_another_workbook},
+    line_edit::{
+        is_of_another_workbook, may_read_a_name, reads_another_workbook, reads_several_at_once,
+    },
     model::{Model, ParsedDefinedName},
     name_formulas::NameKey,
     types::FormulaValue,
@@ -35,18 +37,24 @@ enum Step<'n> {
 // names that hold a formula or a LAMBDA, walked once each instead of inside every caller.
 // `unparsed` marks a formula IronCalc could not parse: it would only ever give #ERROR!, so
 // the value the file holds is kept, but there is no function name to report. `reads_link` marks
-// one that reads another workbook, whose cells are not here to evaluate it.
+// one that reads another workbook, whose cells are not here to evaluate it, and `reads_several` one
+// that reads several sheets or areas at once, which the evaluation does not know how to.
 #[derive(Default)]
 struct Calls {
     unknown: Vec<String>,
     names: Vec<NameKey>,
     unparsed: bool,
     reads_link: bool,
+    reads_several: bool,
 }
 
 impl Calls {
     fn keeps_cached_value(&self) -> bool {
-        self.unparsed || self.reads_link || !self.unknown.is_empty()
+        self.is_unread() || self.reads_link || !self.unknown.is_empty()
+    }
+
+    fn is_unread(&self) -> bool {
+        self.unparsed || self.reads_several
     }
 }
 
@@ -56,7 +64,8 @@ pub fn has_parse_error(root: &Node) -> bool {
 }
 
 /// Whether opening a file may keep the value it stores for the formula instead of evaluating it:
-/// the formula did not parse, reads another workbook or calls a function that is not known here.
+/// the formula did not parse, reads another workbook or several sheets at once, or calls a function
+/// that is not known here.
 /// A LAMBDA name counts, as its body may call one.
 pub fn may_keep_stored_value(root: &Node) -> bool {
     calls_in(root, &[], 0, &HashMap::new()).keeps_cached_value()
@@ -75,6 +84,39 @@ pub fn reads_a_name_over_names(root: &Node) -> bool {
         root,
         &|node| matches!(node, Node::DefinedNameKind((_, _, formula)) if may_read_a_name(formula)),
     )
+}
+
+// The first sheet of `Sheet1:Sheet3!A1`, which parses as a range from a name that is not known to a
+// cell of the last sheet.
+fn first_of_several_sheets<'n>(left: &'n Node, right: &Node) -> Option<&'n str> {
+    let names_last_sheet = matches!(
+        right,
+        Node::ReferenceKind {
+            sheet_name: Some(_),
+            structured: None,
+            ..
+        } | Node::RangeKind {
+            sheet_name: Some(_),
+            structured: None,
+            ..
+        } | Node::WrongReferenceKind {
+            sheet_name: Some(_),
+            ..
+        } | Node::WrongRangeKind {
+            sheet_name: Some(_),
+            ..
+        }
+    );
+    match left {
+        Node::NamedVariableKind { name, id: None } if names_last_sheet => Some(name),
+        _ => None,
+    }
+}
+
+// Whether the sheet of a reference is several, `'Sheet1:My Sheet'!A1`: no sheet has a colon in its
+// name.
+fn is_several_sheets(sheet: &str) -> bool {
+    !is_of_another_workbook(sheet) && sheet.contains(':')
 }
 
 // The defined LAMBDA a call by `name` on `sheet` evaluates: the sheet's own name first, as
@@ -201,8 +243,13 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
                     }
                     stack.push(Step::Visit(lambda));
                 }
-                Node::OpRangeKind { left, right }
-                | Node::OpConcatenateKind { left, right }
+                Node::OpRangeKind { left, right } => {
+                    calls.reads_several |= first_of_several_sheets(left, right)
+                        .is_some_and(|sheet| !bound.contains(&sheet));
+                    stack.push(Step::Visit(right));
+                    stack.push(Step::Visit(left));
+                }
+                Node::OpConcatenateKind { left, right }
                 | Node::OpSumKind { left, right, .. }
                 | Node::OpProductKind { left, right, .. }
                 | Node::OpPowerKind { left, right }
@@ -224,6 +271,14 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
                         // A name that is a link has no formula: it reads a sheet that is missing,
                         // or does not parse.
                         calls.reads_link |= reads_another_workbook(formula);
+                        let has_no_cells = matches!(
+                            names.get(&key),
+                            Some(
+                                ParsedDefinedName::MissingReference
+                                    | ParsedDefinedName::InvalidDefinedNameFormula
+                            )
+                        );
+                        calls.reads_several |= has_no_cells && reads_several_at_once(formula);
                     }
                 }
                 Node::WrongReferenceKind {
@@ -233,7 +288,10 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
                 | Node::WrongRangeKind {
                     sheet_name: Some(sheet),
                     ..
-                } => calls.reads_link |= is_of_another_workbook(sheet),
+                } => {
+                    calls.reads_link |= is_of_another_workbook(sheet);
+                    calls.reads_several |= is_several_sheets(sheet);
+                }
                 Node::ParseErrorKind { .. } => calls.unparsed = true,
                 Node::BooleanKind(_)
                 | Node::NumberKind(_)
@@ -283,11 +341,33 @@ fn hold_links(formula: &mut Node, rows: i32) {
     });
 }
 
+// The names of `calls` that `is_marked` tells, and those that call one of them in any chain.
+fn names_that_reach(
+    calls: &HashMap<NameKey, Calls>,
+    callers: &HashMap<&NameKey, Vec<&NameKey>>,
+    is_marked: fn(&Calls) -> bool,
+) -> HashSet<NameKey> {
+    let mut reaching = HashSet::new();
+    let mut pending: Vec<&NameKey> = calls
+        .iter()
+        .filter(|(_, found)| is_marked(found))
+        .map(|(key, _)| key)
+        .collect();
+    while let Some(key) = pending.pop() {
+        if reaching.insert(key.clone()) {
+            pending.extend(callers.get(key).into_iter().flatten().copied());
+        }
+    }
+    reaching
+}
+
 // The names with a formula a sheet's formulas reach through any chain of calls, each body walked
-// once, and those among them that reach a function IronCalc does not know.
+// once, those among them that reach a function IronCalc does not know, and those that reach what
+// it does not read.
 struct NameReach {
     calls: HashMap<NameKey, Calls>,
     tainted: HashSet<NameKey>,
+    unread: HashSet<NameKey>,
 }
 
 impl NameReach {
@@ -311,30 +391,27 @@ impl NameReach {
             );
             calls.insert(key, found);
         }
-        let mut tainted = HashSet::new();
-        {
-            let mut callers: HashMap<&NameKey, Vec<&NameKey>> = HashMap::new();
-            for (key, found) in &calls {
-                for callee in &found.names {
-                    callers.entry(callee).or_default().push(key);
-                }
-            }
-            let mut pending: Vec<&NameKey> = calls
-                .iter()
-                .filter(|(_, found)| found.keeps_cached_value())
-                .map(|(key, _)| key)
-                .collect();
-            while let Some(key) = pending.pop() {
-                if tainted.insert(key.clone()) {
-                    pending.extend(callers.get(key).into_iter().flatten().copied());
-                }
+        let mut callers: HashMap<&NameKey, Vec<&NameKey>> = HashMap::new();
+        for (key, found) in &calls {
+            for callee in &found.names {
+                callers.entry(callee).or_default().push(key);
             }
         }
-        NameReach { calls, tainted }
+        let tainted = names_that_reach(&calls, &callers, Calls::keeps_cached_value);
+        let unread = names_that_reach(&calls, &callers, Calls::is_unread);
+        NameReach {
+            calls,
+            tainted,
+            unread,
+        }
     }
 
     fn keeps_value_of(&self, calls: &Calls) -> bool {
         calls.keeps_cached_value() || calls.names.iter().any(|key| self.tainted.contains(key))
+    }
+
+    fn is_unread(&self, calls: &Calls) -> bool {
+        calls.is_unread() || calls.names.iter().any(|key| self.unread.contains(key))
     }
 
     fn unknown_reached_from<'k>(
@@ -371,9 +448,9 @@ fn calls_of_sheet(
 }
 
 impl Model<'_> {
-    /// Which of `formulas`, of the sheet, lead to a function that is not known here or to another
-    /// workbook, themselves or through names, by index: opening a file keeps the value it holds
-    /// for them. Each name is looked at once.
+    /// Which of `formulas`, of the sheet, lead to a function that is not known here, to another
+    /// workbook or to several sheets or areas at once, themselves or through names, by index:
+    /// opening a file keeps the value it holds for them. Each name is looked at once.
     pub fn formulas_that_keep_file_values(
         &self,
         sheet: u32,
@@ -500,7 +577,7 @@ impl Model<'_> {
                 };
                 if kept {
                     reported.extend(calls.unknown.iter().cloned());
-                    unparsed_formulas += usize::from(calls.unparsed);
+                    unparsed_formulas += usize::from(reach.is_unread(calls));
                     kept_roots.extend(calls.names.iter());
                 }
             }
