@@ -612,20 +612,64 @@ impl UserModel<'_> {
         source: &Area,
         target: &Area,
     ) -> Result<Option<Area>, PaintFormatError> {
-        let painted = painted_area(source, target)?;
-        let plan = {
-            let src_ws = self.model.workbook.worksheet(source.sheet)?;
-            let tgt_ws = self.model.workbook.worksheet(painted.sheet)?;
-            let whole_cols = painted.row == 1 && painted.height == LAST_ROW;
-            let whole_rows = painted.column == 1 && painted.width == LAST_COLUMN;
-            match (whole_cols, whole_rows) {
-                (true, true) => plan_whole_sheet(src_ws, source, tgt_ws)?,
-                (true, false) => plan_whole_columns(src_ws, source, tgt_ws, &painted)?,
-                (false, true) => plan_whole_rows(src_ws, source, tgt_ws, &painted)?,
-                (false, false) => plan_finite(src_ws, source, tgt_ws, &painted)?,
-            }
-        };
+        let (painted, plan) = self.plan_paint(source, target)?;
         self.apply_plan(painted, plan)
+    }
+
+    /// As `paint_format`, but each cell stays a quoted text, or not one, as it was.
+    pub fn paint_format_keeping_quotes(
+        &mut self,
+        source: &Area,
+        target: &Area,
+    ) -> Result<Option<Area>, PaintFormatError> {
+        let (painted, mut plan) = self.plan_paint(source, target)?;
+        self.keep_quotes(&mut plan.cell_changes)?;
+        self.apply_plan(painted, plan)
+    }
+
+    fn plan_paint(
+        &self,
+        source: &Area,
+        target: &Area,
+    ) -> Result<(Area, PaintPlan), PaintFormatError> {
+        let painted = painted_area(source, target)?;
+        let src_ws = self.model.workbook.worksheet(source.sheet)?;
+        let tgt_ws = self.model.workbook.worksheet(painted.sheet)?;
+        let whole_cols = painted.row == 1 && painted.height == LAST_ROW;
+        let whole_rows = painted.column == 1 && painted.width == LAST_COLUMN;
+        let plan = match (whole_cols, whole_rows) {
+            (true, true) => plan_whole_sheet(src_ws, source, tgt_ws)?,
+            (true, false) => plan_whole_columns(src_ws, source, tgt_ws, &painted)?,
+            (false, true) => plan_whole_rows(src_ws, source, tgt_ws, &painted)?,
+            (false, false) => plan_finite(src_ws, source, tgt_ws, &painted)?,
+        };
+        Ok((painted, plan))
+    }
+
+    fn keep_quotes(&mut self, changes: &mut Vec<CellStyleChange>) -> Result<(), String> {
+        let styles = &mut self.model.workbook.styles;
+        let mut turned: HashMap<i32, i32> = HashMap::new();
+        for change in changes.iter_mut() {
+            let Some(new) = change.new else {
+                continue;
+            };
+            let was_quoted = match change.old {
+                Some(old) => styles.get_style(old)?.quote_prefix,
+                None => false,
+            };
+            if styles.get_style(new)?.quote_prefix == was_quoted {
+                continue;
+            }
+            let kept = match turned.get(&new) {
+                Some(kept) => *kept,
+                None if was_quoted => styles.get_style_with_quote_prefix(new)?,
+                None => styles.get_style_without_quote_prefix(new)?,
+            };
+            turned.insert(new, kept);
+            change.new = Some(kept);
+        }
+        changes.retain(|change| change.old != change.new);
+        Ok(())
     }
 
     /// Gives the cells of `target` a format each, in one undo step: that of `styles` at the

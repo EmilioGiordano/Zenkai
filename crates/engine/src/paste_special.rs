@@ -11,7 +11,7 @@ use crate::paste_block::{BlankPaint, corners, past_part};
 use crate::range_set::RangeSet;
 use crate::shared_copies::FilledFormat;
 use crate::workbook::{
-    Copied, Engine, MAX_FILL_CELLS, Workbook, col_i32, is_whole_lines, rejected, row_i32, select,
+    Copied, MAX_FILL_CELLS, Workbook, col_i32, is_whole_lines, rejected, row_i32, select,
     tiled_extent,
 };
 
@@ -226,7 +226,7 @@ pub(crate) fn paste_special(
         }
         let brings_formats = content != PasteContent::Formulas && blanks == Blanks::Paste;
         if brings_formats && !transposed && is_whole_lines(source.block) {
-            book.paint_lines(sheet, pasted, copied)?;
+            book.paint_lines(sheet, pasted, copied, content)?;
         }
         origins.iter().try_for_each(|at| paste_at(book, *at))?;
         if brings_formats {

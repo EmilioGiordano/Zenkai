@@ -473,6 +473,9 @@ pub struct Copied {
     pub(crate) blank_formats: Option<BlankFormats>,
 }
 
+pub(crate) type Painter =
+    fn(&mut UserModel<'static>, &Area, &Area) -> Result<Option<Area>, PaintFormatError>;
+
 pub(crate) fn paint_error(error: PaintFormatError) -> EngineError {
     match error {
         PaintFormatError::PastSheetEdge => EngineError::PastSheetEdge,
@@ -1619,6 +1622,43 @@ impl Workbook {
                 book.clear_formats(sheet, run)?;
             }
             Ok(())
+        })
+    }
+
+    // `paint` is one of the painters of the model, which differ in the quotes of the texts.
+    pub(crate) fn paint_area(
+        &mut self,
+        (source_sheet, source): (SheetId, Range),
+        (target_sheet, target): (SheetId, Range),
+        paint: Painter,
+    ) -> Result<Range, EngineError> {
+        let model = self.model.get_model();
+        model
+            .workbook
+            .worksheet(source_sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(source_sheet))?;
+        model
+            .workbook
+            .worksheet(target_sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(target_sheet))?;
+        let painted = tiled_range(source, target).ok_or(EngineError::PastSheetEdge)?;
+        let src_area = area(source_sheet, source);
+        let tgt_area = area(target_sheet, target);
+        self.sizing_new_columns(target_sheet, painted, |book| {
+            let result = book
+                .model
+                .write_removing_within(target_sheet, painted, |model| {
+                    paint(model, &src_area, &tgt_area)
+                });
+            match result {
+                Ok(Some(_)) => {
+                    book.model.count_number_format_edit();
+                    book.model.count_style_edit();
+                    Ok(painted)
+                }
+                Ok(None) => Ok(painted),
+                Err(error) => Err(paint_error(error)),
+            }
         })
     }
 
@@ -3545,34 +3585,11 @@ impl Engine for Workbook {
         target_sheet: SheetId,
         target: Range,
     ) -> Result<Range, EngineError> {
-        let model = self.model.get_model();
-        model
-            .workbook
-            .worksheet(source_sheet.0)
-            .map_err(|_| EngineError::UnknownSheet(source_sheet))?;
-        model
-            .workbook
-            .worksheet(target_sheet.0)
-            .map_err(|_| EngineError::UnknownSheet(target_sheet))?;
-        let painted = tiled_range(source, target).ok_or(EngineError::PastSheetEdge)?;
-        let src_area = area(source_sheet, source);
-        let tgt_area = area(target_sheet, target);
-        self.sizing_new_columns(target_sheet, painted, |book| {
-            let result = book
-                .model
-                .write_removing_within(target_sheet, painted, |model| {
-                    model.paint_format(&src_area, &tgt_area)
-                });
-            match result {
-                Ok(Some(_)) => {
-                    book.model.count_number_format_edit();
-                    book.model.count_style_edit();
-                    Ok(painted)
-                }
-                Ok(None) => Ok(painted),
-                Err(error) => Err(paint_error(error)),
-            }
-        })
+        self.paint_area(
+            (source_sheet, source),
+            (target_sheet, target),
+            UserModel::paint_format,
+        )
     }
 
     fn set_number_format(

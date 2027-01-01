@@ -7,7 +7,8 @@ use crate::cell_moves::CellMove;
 use crate::error::EngineError;
 use crate::paste_special::{Orientation, PasteContent};
 use crate::workbook::{
-    Copied, Engine, Workbook, area, col_i32, is_whole_lines, paint_error, rejected, row_i32, select,
+    Copied, Engine, Painter, Workbook, area, col_i32, is_whole_lines, paint_error, rejected,
+    row_i32, select,
 };
 
 type Corners = (i32, i32, i32, i32);
@@ -164,8 +165,14 @@ impl Workbook {
         sheet: SheetId,
         target: Range,
         copied: &Copied,
+        content: PasteContent,
     ) -> Result<(), EngineError> {
-        self.paint_format(copied.sheet()?, copied.range, sheet, target)
+        let paint: Painter = if content == PasteContent::Formats {
+            UserModel::paint_format_keeping_quotes
+        } else {
+            UserModel::paint_format
+        };
+        self.paint_area((copied.sheet()?, copied.range), (sheet, target), paint)
             .map_or_else(without_formats, |_| Ok(()))
     }
 
@@ -222,7 +229,7 @@ impl Workbook {
         let paste = |book: &mut Workbook| -> Result<(), EngineError> {
             // A cut moves the formats of its whole lines itself.
             if paints && !cut && is_whole_lines(source) {
-                book.paint_lines(sheet, target, copied)?;
+                book.paint_lines(sheet, target, copied, PasteContent::All)?;
             }
             let pasted = if cut {
                 write(&mut book.model)

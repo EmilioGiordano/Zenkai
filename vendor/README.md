@@ -1871,7 +1871,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `crates/engine/tests/cut_formulas.rs`.
 - `UserModel::paint_styles` gives each cell of an area one of the formats it is given, in one
   `Diff::PaintFormat` step, and can leave the quote of a text: the blank cells of a copy land with
-  the formats of their rows and columns (`src/user_model/paint_format.rs`). Needs the
+  the formats of their rows and columns. `paint_format_keeping_quotes` does as `paint_format` and
+  leaves the quotes of the texts it paints (`src/user_model/paint_format.rs`). Needs the
   `paint_format` patch. Test: `src/test/user_model/test_paint_format.rs`.
 - A paste refuses a formula that would be longer than the 8,192 characters Excel takes, before
   it writes any cell: references grow as a copy moves, and a cut to another sheet adds the name
