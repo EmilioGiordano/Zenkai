@@ -117,7 +117,8 @@ pub mod mock_time;
 pub use functions::{implemented_function_names, Function};
 pub use incremental::Recalculation;
 pub use line_edit::{
-    with_sheet_lost, with_sheet_renamed, with_sheets_renamed, ColumnRenames, LostColumns, RowInsert,
+    with_sheet_lost, with_sheet_renamed, with_sheets_renamed, with_sheets_renamed_among,
+    ColumnRenames, LostColumns, RowInsert,
 };
 pub use locale::get_supported_locales;
 pub use model::get_milliseconds_since_epoch;
@@ -125,7 +126,7 @@ pub use model::FmtSettings;
 pub use model::Model;
 pub use trace::Dependents;
 pub use unknown_functions::{
-    has_parse_error, may_keep_stored_value, reads_a_link, reads_a_name_over_names,
+    has_parse_error, may_keep_stored_value, reads_a_link, reads_a_name_over_names, LeftToExcel,
 };
 pub use user_model::BorderArea;
 pub use user_model::ClipboardData;

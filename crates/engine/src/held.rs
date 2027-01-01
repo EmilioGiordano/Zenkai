@@ -292,6 +292,10 @@ impl Held {
             .is_some_and(|owned| owned.linked.contains(&kind))
     }
 
+    pub(crate) fn any_sheet_links_to(&self, kind: Unsupported) -> bool {
+        self.sheets.iter().any(|owned| owned.linked.contains(&kind))
+    }
+
     // The save links the tables of the sheet again.
     pub(crate) fn link_tables(&mut self, index: usize) {
         if let Some(owned) = self.sheets.get_mut(index) {

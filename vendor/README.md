@@ -950,6 +950,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `fill_formula` and `fill_formula_and_style` patches above. Test:
   `a_fill_that_keeps_the_formats_matches_giving_each_cell_its_own_back` in
   `src/test/user_model/test_fill_formula_random.rs`.
+- `UserModel::repeat_formulas` fills a block of a column with the formulas and whole cell formats
+  of several cells of it, one under the other again and again, as the fill handle does from
+  several rows, as one edit and one diff that keeps nothing per cell over an empty area (new
+  `Diff::RepeatFormulas`). `can_repeat_formulas` says, changing nothing, whether it would; it is
+  refused for what `fill_formula` is in any of its sources (`src/user_model/repeat_formulas.rs`).
+  Depends on the `fill_formula`, `fill_formula_and_style` and redo patches around this one.
+  Tests: `formulas_repeated_from_a_block_match_each_cell_filled_on_its_own` and
+  `a_block_that_cannot_be_repeated_as_formulas_changes_nothing` in
+  `src/test/user_model/test_fill_formula_random.rs`.
 - Redoing a fill never fails for what an array covers or a formula gives at that moment, as
   neither is part of the step: an array in the area gives up its cells as when something is typed
   over them. In a group evaluated between its edits the redo failed there with part of the step
@@ -1332,6 +1341,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   take other bytes in lower case, as `Ⱥ` does, so a match has its place in the text
   (`src/functions/text/util.rs`, `textsplit.rs`, `common.rs`). Stands on its own. Tests:
   `src/test/text_functions/fn_textbefore.rs`, `src/test/text_functions/fn_textsplit.rs`.
+- TEXTBEFORE and TEXTAFTER with a negative instance look at the first letter of the text too, so
+  `TEXTAFTER("aXb","a",-1)` is `Xb` and not `#N/A` (`text_sensitive_reverse` in
+  `src/functions/text/util.rs`). Stands on its own. Tests: the same file and
+  `src/test/text_functions/fn_textbefore.rs`.
 - BASE returns `#NUM!`, as Excel does, for a minimum length past 255 instead of padding its
   result to whatever length a file asks for
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Tests:
@@ -1593,6 +1606,34 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   a line edit does not change (`Names` in `src/unknown_functions.rs`). Needs the patch above.
   Tests: `a_kept_value_goes_when_an_area_of_its_name_is_deleted` and
   `a_kept_value_goes_by_the_text_its_name_has_now` in `src/unknown_functions.rs`.
+- `Model::left_to_excel` tells whether some cell has a formula that Excel calculates and the
+  evaluation here does not: over several sheets or areas at once, or with FORECAST.ETS and its
+  kin, AGGREGATE, BAHTTEXT, DBCS, HYPERLINK, PHONETIC or USDOLLAR, itself or through names. Not
+  when another cell keeps the value of a function that Excel may not know (`called_functions` in
+  `src/line_edit/name_text.rs` looks for them in what does not parse). A kept value of
+  GETPIVOTDATA is told apart, as Excel needs the pivot table in the file.
+  `UserModel::has_cell_edits` tells whether a step that is not undone may have changed a cell, here
+  or in Excel, which hides a row of height 0 (`changes_cells` in
+  `src/user_model/recalculation.rs`). Zenkai asks for `fullCalcOnLoad` with both. Needs the patches of the values kept for several sheets above.
+  Tests: `formulas_left_to_excel_are_told`, `a_kept_value_of_a_pivot_table_is_told_apart` and
+  `formulas_excel_may_not_know_are_not_left_to_it` in `src/unknown_functions.rs`,
+  `the_functions_a_text_calls_are_found` in `src/line_edit/name_text.rs`,
+  `src/test/user_model/test_cell_edits.rs` and `crates/engine/tests/calculation_requests.rs`.
+- A reference over several sheets, `Sheet1:Sheet3!A1`, keeps its text when rows, columns or cells
+  move on one of the sheets, as the one with quotes already did: the parser holds its cells as those
+  of a sheet that is missing (`held_over_several_sheets` in `src/expressions/parser/mod.rs`). Needs
+  the two patches above that read a sheet first and keep the values. Tests:
+  `a_reference_over_several_sheets_stays_when_cells_of_one_of_them_move` in
+  `src/unknown_functions.rs` and `crates/engine/tests/several_sheet_references.rs`.
+- Renaming a sheet follows in the references over several sheets that start or end at it, in the
+  formulas of cells and names, with quotes around both sheets when one needs them
+  (`rename_sheet_at_ends` in `src/sheet_references.rs`, `with_sheets_renamed_among` in
+  `src/line_edit/name_text.rs`, `quote_sheets` in `src/expressions/utils/mod.rs`). Rules and data
+  validations, which cannot hold them, stay. Needs the patch above. Tests:
+  `a_renamed_sheet_is_followed_by_the_references_over_several_sheets` in
+  `src/unknown_functions.rs`,
+  `the_ends_of_a_reference_over_several_sheets_take_their_new_names` in
+  `src/line_edit/name_text.rs` and `crates/engine/tests/several_sheet_references.rs`.
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
   `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.

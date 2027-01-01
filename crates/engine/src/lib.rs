@@ -37,12 +37,15 @@ mod duplicates;
 mod edit_notes_tests;
 mod edit_profile;
 mod error;
+mod excel_request;
 mod extended_rules;
 mod external_links;
 mod file;
 mod fill;
 mod fill_formats;
 mod fill_moments;
+#[cfg(test)]
+mod filled_blocks_property;
 #[cfg(test)]
 mod filled_table_columns_tests;
 mod filter_criteria;

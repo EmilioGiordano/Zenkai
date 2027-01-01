@@ -25,12 +25,12 @@ use crate::workbook::{Copied, Engine, Workbook, col_i32, row_i32};
 
 const ROWS: i64 = 12;
 const COLS: i64 = 6;
-const SHEET: SheetId = SheetId(0);
+pub(crate) const SHEET: SheetId = SheetId(0);
 const OTHER: SheetId = SheetId(1);
 const FORMATS: [&str; 6] = ["$#,##0.00", "0.0%", "d/m/yyyy", "@", "0.00", "General"];
 
 #[derive(Clone, Debug)]
-enum Setup {
+pub(crate) enum Setup {
     Set(SheetId, CellPos, String),
     Bold(Range),
     Fill(Range),
@@ -52,11 +52,11 @@ enum Written {
     PastedSpecial(SheetId, CellPos, PasteContent, Blanks),
 }
 
-fn pos(row: i64, col: i64) -> CellPos {
+pub(crate) fn pos(row: i64, col: i64) -> CellPos {
     CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col))
 }
 
-fn cell() -> impl Strategy<Value = CellPos> {
+pub(crate) fn cell() -> impl Strategy<Value = CellPos> {
     (0..ROWS, 0..COLS).prop_map(|(row, col)| pos(row, col))
 }
 
@@ -83,7 +83,7 @@ fn reference() -> impl Strategy<Value = String> {
     })
 }
 
-fn formula() -> impl Strategy<Value = String> {
+pub(crate) fn formula() -> impl Strategy<Value = String> {
     (reference(), reference(), 0..15usize).prop_map(|(a, b, kind)| match kind {
         0..=2 => format!("={a}*2"),
         3 => format!("={a}+{b}"),
@@ -102,7 +102,7 @@ fn formula() -> impl Strategy<Value = String> {
     })
 }
 
-fn value() -> impl Strategy<Value = String> {
+pub(crate) fn value() -> impl Strategy<Value = String> {
     prop_oneof![
         4 => (0..9i32).prop_map(|n| n.to_string()),
         1 => prop::sample::select(vec!["'007", "text", "12%", "2024-01-15", ""])
@@ -113,7 +113,7 @@ fn value() -> impl Strategy<Value = String> {
     ]
 }
 
-fn setup() -> impl Strategy<Value = Setup> {
+pub(crate) fn setup() -> impl Strategy<Value = Setup> {
     let sheet = prop::sample::select(vec![SHEET, SHEET, SHEET, OTHER]);
     prop_oneof![
         24 => (sheet, cell(), value()).prop_map(|(sheet, at, text)| Setup::Set(sheet, at, text)),
@@ -243,7 +243,7 @@ static TWO_SHEETS: LazyLock<Vec<u8>> = LazyLock::new(|| {
     out.finish().unwrap().into_inner()
 });
 
-fn prepared(setups: &[Setup]) -> Workbook {
+pub(crate) fn prepared(setups: &[Setup]) -> Workbook {
     let mut book = Workbook::from_xlsx_bytes(&TWO_SHEETS, "two sheets").unwrap();
     assert_eq!(book.merged(SHEET).len(), 2);
     for setup in setups {
@@ -276,7 +276,7 @@ fn paste_each(
     book.settled(pasted)
 }
 
-fn cells_of(range: Range) -> impl Iterator<Item = CellPos> {
+pub(crate) fn cells_of(range: Range) -> impl Iterator<Item = CellPos> {
     (0..i64::from(range.rows())).flat_map(move |down| {
         (0..i64::from(range.cols())).map(move |across| {
             CellPos::new(range.start.row.offset(down), range.start.col.offset(across))
@@ -301,7 +301,7 @@ fn frame(book: &Workbook, sheet: SheetId) -> String {
 
 // Everything the sheets hold and show but the numbers of their styles, which can differ, as
 // one of the ways goes through styles no cell keeps. The first line is what is selected.
-fn shown(book: &Workbook) -> Vec<String> {
+pub(crate) fn shown(book: &Workbook) -> Vec<String> {
     let views = |sheet: SheetId| {
         let ws = book.model.get_model().workbook.worksheet(sheet.0).unwrap();
         format!("{:?}", ws.views)
@@ -323,11 +323,11 @@ fn shown(book: &Workbook) -> Vec<String> {
     lines
 }
 
-fn used_ends(book: &Workbook) -> [CellPos; 2] {
+pub(crate) fn used_ends(book: &Workbook) -> [CellPos; 2] {
     [SHEET, OTHER].map(|sheet| book.used_end(sheet))
 }
 
-fn sets_a_format(setup: &Setup) -> bool {
+pub(crate) fn sets_a_format(setup: &Setup) -> bool {
     match setup {
         Setup::Bold(_)
         | Setup::Fill(_)
@@ -422,7 +422,7 @@ fn has_two_arrays_after_a_cell(book: &Workbook) -> bool {
 
 // Whether an array takes part in a circular reference. What each cell of one shows depends on
 // the order they are evaluated in, which writing them all at once and undoing or redoing change.
-fn has_cycle_with_an_array(book: &Workbook) -> bool {
+pub(crate) fn has_cycle_with_an_array(book: &Workbook) -> bool {
     (has_spilling_formula(&book.model) && has_cycle(&values(&book.model)))
         || has_array_sized_by_itself(book)
 }
@@ -434,7 +434,7 @@ fn has_one_result(book: &Workbook) -> bool {
 }
 
 // The text, format and flags of every cell, leaving out only what follows from the values.
-fn entered(book: &Workbook) -> Vec<String> {
+pub(crate) fn entered(book: &Workbook) -> Vec<String> {
     let model = book.model.get_model();
     let mut lines = Vec::new();
     for sheet in [SHEET, OTHER] {
@@ -577,13 +577,13 @@ struct Counts {
 }
 
 #[derive(Default)]
-struct Compared {
-    whole: Cell<u32>,
-    left_out: Cell<u32>,
+pub(crate) struct Compared {
+    pub(crate) whole: Cell<u32>,
+    pub(crate) left_out: Cell<u32>,
 }
 
 impl Compared {
-    fn add(&self, whole: bool) {
+    pub(crate) fn add(&self, whole: bool) {
         add(if whole { &self.whole } else { &self.left_out }, true);
     }
 }
@@ -593,7 +593,7 @@ fn add(count: &Cell<u32>, more: bool) {
 }
 
 // What a workbook holds and shows, to compare with it after undoing or redoing.
-struct State {
+pub(crate) struct State {
     shown: Vec<String>,
     entered: Vec<String>,
     used_ends: [CellPos; 2],
@@ -601,7 +601,7 @@ struct State {
 }
 
 impl State {
-    fn of(book: &Workbook) -> State {
+    pub(crate) fn of(book: &Workbook) -> State {
         State {
             shown: shown(book),
             entered: entered(book),
@@ -611,7 +611,7 @@ impl State {
     }
 
     // Undo and redo do not take back what the copy and the step selected.
-    fn assert_is_back(
+    pub(crate) fn assert_is_back(
         &self,
         book: &Workbook,
         has_formats: bool,
@@ -644,6 +644,23 @@ fn assert_same(once: &Workbook, each: &Workbook, compared: &Compared) -> Result<
     if is_whole {
         prop_assert_eq!(shown(once), shown(each));
         prop_assert_eq!(used_ends(once), used_ends(each));
+    }
+    Ok(())
+}
+
+// What was recalculated is what evaluating every formula gives.
+pub(crate) fn assert_evaluated_whole(
+    book: &Workbook,
+    compared: &Compared,
+) -> Result<(), TestCaseError> {
+    let mut whole = UserModel::from_bytes(&book.model.to_bytes(), "en").unwrap();
+    whole.evaluate();
+    let (evaluated, kept) = (values(&whole), values(&book.model));
+    let is_repeatable = !has_cycle_with_an_array(book)
+        && !(has_spilling_formula(&book.model) && has_cycle(&evaluated));
+    compared.add(is_repeatable);
+    if is_repeatable {
+        prop_assert_eq!(evaluated, kept);
     }
     Ok(())
 }
@@ -693,15 +710,7 @@ fn check(
             continue;
         }
         let after = State::of(&once);
-        let mut whole = UserModel::from_bytes(&once.model.to_bytes(), "en").unwrap();
-        whole.evaluate();
-        let (evaluated, kept) = (values(&whole), values(&once.model));
-        let is_repeatable = !has_cycle_with_an_array(&once)
-            && !(has_spilling_formula(&once.model) && has_cycle(&evaluated));
-        counts.evaluated.add(is_repeatable);
-        if is_repeatable {
-            prop_assert_eq!(evaluated, kept);
-        }
+        assert_evaluated_whole(&once, &counts.evaluated)?;
 
         once.undo().unwrap();
         each.undo().unwrap();
