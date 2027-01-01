@@ -627,6 +627,122 @@ fn the_cells_pasted_over_headers_name_their_columns() {
     }
 }
 
+// Measured in Excel, as the next one: the table stays and the names follow what was pasted.
+#[test]
+fn a_paste_over_a_whole_table_names_its_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let (turned, blanks) = (Orientation::AsCopied, Blanks::Paste);
+    let content = PasteContent::All;
+    for special in [false, true] {
+        let mut book = opened(&path);
+        let rows = [
+            ["t", "t", "t"],
+            ["a", "5", "1"],
+            ["b", "6", "2"],
+            ["c", "7", "3"],
+        ]
+        .map(|row| row.map(str::to_string).to_vec());
+        book.set_inputs(DATA, at("F1"), &rows).unwrap();
+        let depth = book.undo_depth();
+        let copied = book.copy(DATA, range("F1:H4")).unwrap();
+        if special {
+            book.paste_special(DATA, range("A1:C4"), &copied, content, turned, blanks)
+                .unwrap();
+        } else {
+            book.paste(DATA, at("A1"), &copied, false).unwrap();
+        }
+        assert_eq!(book.undo_depth(), depth + 1);
+        for _ in 0..2 {
+            assert_eq!(book.cell(DATA, at("C1")).text, "t3");
+            assert_eq!(book.input(DATA, at("E1")), "=SUM(Ventas[t2])");
+            assert_eq!(book.cell(DATA, at("E1")).text, "18");
+            assert_eq!(book.cell(OTHER, at("A2")).text, "t2");
+            assert_eq!(book.cell(OTHER, at("A3")).text, "18");
+            assert_eq!(save(&book, &path), []);
+            assert_eq!(columns(&path), ["t", "t2", "t3"]);
+            book.undo().unwrap();
+            assert_reads(&book, "Qty", "[Qty]");
+            assert_eq!(save(&book, &path), []);
+            assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
+            book.redo().unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_cut_onto_a_header_names_its_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    for (beside, named) in [
+        (["One", "Two"], ["One", "Two"]),
+        (["Same", "Same"], ["Same", "Same2"]),
+        (["5", "TRUE"], ["5", "TRUE"]),
+    ] {
+        assert_written(&path, beside, named, |book| {
+            let cut = book.copy(DATA, range("F1:G1"))?;
+            book.paste(DATA, at("A1"), &cut, true)
+        });
+    }
+}
+
+#[test]
+fn what_reads_the_cell_cut_onto_a_header_follows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_input(OTHER, at("D1"), "One").unwrap();
+    book.set_input(OTHER, at("D2"), "=D1").unwrap();
+    let cut = book.copy(OTHER, range("D1")).unwrap();
+    let depth = book.undo_depth();
+    book.paste(DATA, at("B1"), &cut, true).unwrap();
+    assert_eq!(book.undo_depth(), depth + 1);
+    for _ in 0..2 {
+        assert_reads(&book, "One", "[One]");
+        assert_eq!(book.input(OTHER, at("D1")), "");
+        assert_eq!(book.input(OTHER, at("D2")), "=Data!B1");
+        assert_eq!(save(&book, &path), []);
+        assert_eq!(columns(&path), ["Name", "One", "Twice"]);
+        book.undo().unwrap();
+        assert_reads(&book, "Qty", "[Qty]");
+        assert_eq!(book.input(OTHER, at("D1")), "One");
+        assert_eq!(book.input(OTHER, at("D2")), "=D1");
+        book.redo().unwrap();
+    }
+}
+
+#[test]
+fn a_whole_column_cut_onto_one_of_a_table_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    let rows = ["One", "5", "6", "7"].map(|input| vec![input.to_string()]);
+    book.set_inputs(DATA, at("G1"), &rows).unwrap();
+    let cut = book.copy(DATA, range("G1:G1048576")).unwrap();
+    book.paste(DATA, at("B1"), &cut, true).unwrap();
+    assert_eq!(book.cell(DATA, at("B1")).text, "One");
+    assert_eq!(book.input(DATA, at("E1")), "=SUM(Ventas[One])");
+    assert_eq!(book.cell(DATA, at("E1")).text, "18");
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Name", "One", "Twice"]);
+    book.undo().unwrap();
+    assert_reads(&book, "Qty", "[Qty]");
+}
+
+// Its own header is left blank, which the save warns about, and no name is made up for the other.
+#[test]
+fn a_header_cut_onto_another_names_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    let cut = book.copy(DATA, range("B1")).unwrap();
+    book.paste(DATA, at("C1"), &cut, true).unwrap();
+    assert_eq!(book.cell(DATA, at("B1")).text, "");
+    assert_eq!(book.cell(DATA, at("C1")).text, "Qty");
+    assert_eq!(book.input(DATA, at("E1")), "=SUM(Ventas[Qty])");
+    assert!(save(&book, &path).contains(&Unsupported::Tables));
+}
+
 #[test]
 fn paste_special_over_headers_names_their_columns() {
     let dir = tempfile::tempdir().unwrap();
@@ -713,16 +829,16 @@ fn formats_pasted_over_a_header_that_lost_its_text_name_nothing() {
     assert!(save(&book, &path).contains(&Unsupported::Tables));
 }
 
-// A cut names nothing yet. What is done next to the blank header it leaves names the column.
+// A cut that takes a header away names nothing. What is done next to the headers it leaves does.
 #[test]
 fn a_header_written_again_with_what_it_holds_gets_its_column_named() {
-    for (left, named) in [("", "Column1"), ("Units", "Units")] {
+    for (cut, onto, left, named) in [("B1", "H1", "", "Column1"), ("A1", "B1", "Name", "Name2")] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         let mut book = opened(&path);
-        book.set_input(DATA, at("F1"), left).unwrap();
-        let moved = book.copy(DATA, range("F1")).unwrap();
-        book.paste(DATA, at("B1"), &moved, true).unwrap();
+        let moved = book.copy(DATA, range(cut)).unwrap();
+        book.paste(DATA, at(onto), &moved, true).unwrap();
+        book.set_input(DATA, at("A1"), "Name").unwrap();
         assert_eq!(book.cell(DATA, at("B1")).text, left);
         let asked = book.save_snapshot(&path, SaveTarget::Document).unwrap();
         assert!(asked.dropped().contains(&Unsupported::Tables), "{named}");
@@ -754,20 +870,17 @@ fn a_paste_taken_back_leaves_the_names_as_they_were() {
     assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
 }
 
-// A cut moves the cells and the formulas that read them, which is not followed yet.
 #[test]
-fn a_cut_or_a_formula_pasted_over_a_header_still_warns() {
-    for (beside, cut) in [("One", true), ("=1/0", false)] {
+fn an_error_pasted_over_a_header_still_warns() {
+    for cut in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         let mut book = opened(&path);
-        book.set_input(DATA, at("F1"), beside).unwrap();
+        book.set_input(DATA, at("F1"), "=1/0").unwrap();
         let copied = book.copy(DATA, range("F1")).unwrap();
         book.paste(DATA, at("B1"), &copied, cut).unwrap();
-        assert!(
-            save(&book, &path).contains(&Unsupported::Tables),
-            "{beside}"
-        );
+        let dropped = save(&book, &path);
+        assert!(dropped.contains(&Unsupported::Tables), "cut: {cut}");
     }
 }
 
