@@ -307,7 +307,7 @@ impl CriteriaRanges {
 
     // Running calls may still hold forgotten values, so their bytes come back only when the
     // evaluation ends. That also bounds how often an area that spills keep reaching is kept
-    // again, and the areas to compare here: `KEPT_BYTES` holds about 4,000 of the smallest.
+    // again, and the areas to compare here: `KEPT_BYTES` holds under 5,000 of the smallest.
     pub(crate) fn forget_reached(&mut self, spill: &SpillWrite) {
         self.spilled = true;
         let kept_before = self.kept.len();
