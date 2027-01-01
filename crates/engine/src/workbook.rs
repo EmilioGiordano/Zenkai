@@ -2282,6 +2282,40 @@ impl Workbook {
         self.settled(written)
     }
 
+    // IronCalc visits every cell of an area it clears, so only the cells holding contents
+    // are cleared, as rectangles of them: the work and the undo record follow the contents,
+    // never the selection (a whole sheet has 17 billion cells), and gaps get no empty cells
+    // that would grow the used area. All rectangles go in one call, so one undo step. As
+    // in Excel, rows a filter hides keep their contents.
+    pub(crate) fn clear_contents(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+    ) -> Result<(), EngineError> {
+        let skipped = self.skipped_rows(sheet, range)?;
+        let mut cells = self.content_cells_in(sheet, range)?;
+        cells.retain(|cell| !skipped.contains(&cell.row.get()));
+        if cells.is_empty() {
+            return Ok(());
+        }
+        let areas: Vec<Area> = covering_rectangles(cells)
+            .into_iter()
+            .map(|rectangle| area(sheet, rectangle))
+            .collect();
+        self.forget_shown_ignores(sheet, range, &skipped);
+        let cleared = self
+            .model
+            .clear_within(sheet, range, |model| {
+                model.range_clear_contents_of_areas(&area(sheet, range), &areas)
+            })
+            .map_err(rejected);
+        // A refused clear writes nothing, and the log would tell the app that it did.
+        if cleared.is_ok() {
+            self.log_bookkeeping(sheet, range);
+        }
+        self.settled(cleared)
+    }
+
     // `set_input` with the edit, the recalculation and the refresh of the used areas timed
     // apart, for the edit benchmark.
     pub fn set_input_profiled(
@@ -3215,34 +3249,8 @@ impl Engine for Workbook {
         self.settled(cleared)
     }
 
-    // IronCalc visits every cell of an area it clears, so only the cells holding contents
-    // are cleared, as rectangles of them: the work and the undo record follow the contents,
-    // never the selection (a whole sheet has 17 billion cells), and gaps get no empty cells
-    // that would grow the used area. All rectangles go in one call, so one undo step. As
-    // in Excel, rows a filter hides keep their contents.
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        let skipped = self.skipped_rows(sheet, range)?;
-        let mut cells = self.content_cells_in(sheet, range)?;
-        cells.retain(|cell| !skipped.contains(&cell.row.get()));
-        if cells.is_empty() {
-            return Ok(());
-        }
-        let areas: Vec<Area> = covering_rectangles(cells)
-            .into_iter()
-            .map(|rectangle| area(sheet, rectangle))
-            .collect();
-        self.forget_shown_ignores(sheet, range, &skipped);
-        let cleared = self
-            .model
-            .clear_within(sheet, range, |model| {
-                model.range_clear_contents_of_areas(&area(sheet, range), &areas)
-            })
-            .map_err(rejected);
-        // A refused clear writes nothing, and the log would tell the app that it did.
-        if cleared.is_ok() {
-            self.log_bookkeeping(sheet, range);
-        }
-        self.settled(cleared)
+        self.clear_naming_headers(sheet, range)
     }
 
     fn apply_style(

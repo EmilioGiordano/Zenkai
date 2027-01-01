@@ -49,7 +49,7 @@ pub(crate) fn inserted_inside(range: Range, op: LineOp) -> Option<usize> {
 }
 
 // `Column1` and so on, as Excel names them, without those a column has in any case.
-fn new_names(columns: &[String], count: u32, language: Language) -> Vec<String> {
+pub(crate) fn new_names(columns: &[String], count: u32, language: Language) -> Vec<String> {
     let taken: HashSet<String> = columns.iter().map(|name| name.to_lowercase()).collect();
     let word = match language {
         Language::English => "Column",
