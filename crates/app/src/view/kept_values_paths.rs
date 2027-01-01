@@ -4,11 +4,13 @@ use std::path::Path;
 
 use gpui_kit::TestAppContext;
 use rust_xlsxwriter::Formula;
-use zenkai_engine::Workbook;
+use zenkai_engine::{Engine, Operation, Workbook};
 use zenkai_i18n::t;
+use zenkai_types::CellPos;
 use zip::write::SimpleFileOptions;
 
 use super::harness::Harness;
+use crate::actions::{ApplyPasteSpecial, Copy, PasteSpecial};
 
 fn notices_on_opening(cx: &mut TestAppContext, formulas: &[&str]) -> Vec<String> {
     let directory = tempfile::tempdir().unwrap();
@@ -46,8 +48,8 @@ fn one_notice_tells_of_unknown_functions_and_of_formulas_that_cannot_be_read(
     );
 }
 
-#[gpui_kit::test]
-fn opening_a_file_tells_how_many_data_tables_keep_their_values(cx: &mut TestAppContext) {
+// A1 is 5 and a data table with the results 6 and 9, or 6 alone, is over `range`.
+fn open_with_a_data_table<'a>(cx: &'a mut TestAppContext, range: &str) -> Harness<'a> {
     let directory = tempfile::tempdir().unwrap();
     let plain = directory.path().join("plain.xlsx");
     let mut source = rust_xlsxwriter::Workbook::new();
@@ -57,17 +59,56 @@ fn opening_a_file_tells_how_many_data_tables_keep_their_values(cx: &mut TestAppC
     }
     source.save(&plain).unwrap();
     let path = directory.path().join("tables.xlsx");
-    with_a_data_table(&plain, &path);
+    with_a_data_table(&plain, &path, range);
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
     app.update_in(|workspace, window, cx| workspace.open_path(path, window, cx));
     app.settle();
+    app
+}
+
+#[gpui_kit::test]
+fn opening_a_file_tells_how_many_data_tables_keep_their_values(cx: &mut TestAppContext) {
+    let mut app = open_with_a_data_table(cx, "C4:C5");
     let told = t!("notice.data_tables", count = 1);
     let notices = app.notice_texts();
     assert!(notices.contains(&told), "{notices:?}");
 }
 
-// Writes the first sheet of `from` with a data table over C4:C5.
-fn with_a_data_table(from: &Path, to: &Path) {
+#[gpui_kit::test]
+fn the_formula_of_a_data_table_is_not_entered_by_ctrl_enter(cx: &mut TestAppContext) {
+    for (range, selected) in [("C4", "C4"), ("C4:C5", "C4:C5"), ("C4", "C4:D6")] {
+        let mut app = open_with_a_data_table(cx, range);
+        app.select(selected);
+        app.press("f2");
+        app.press("ctrl-enter");
+        app.press("escape");
+        assert_eq!(app.input("C4"), "=TABLE(,A1)", "{range} {selected}");
+        let (shown, depth) = app.with_workbook(|book, sheet| {
+            let first = CellPos::parse_a1("C4").unwrap();
+            (book.cell(sheet, first).text, book.undo_depth())
+        });
+        assert_eq!((shown.as_str(), depth), ("6", 0), "{range} {selected}");
+    }
+}
+
+#[gpui_kit::test]
+fn paste_special_adds_nothing_to_a_data_table_of_one_cell(cx: &mut TestAppContext) {
+    let mut app = open_with_a_data_table(cx, "C4");
+    app.select("A1");
+    app.dispatch(Copy);
+    app.select("C4");
+    app.dispatch(PasteSpecial);
+    app.update_in_window(|workspace, window, cx| {
+        workspace.pick_paste_special_operation(Operation::Add, window, cx);
+    });
+    app.dispatch(ApplyPasteSpecial);
+    assert_eq!(app.input("C4"), "=TABLE(,A1)");
+    let told = t!("notice.array_cells_kept").to_string();
+    assert!(app.notice_texts().contains(&told));
+}
+
+// Writes the first sheet of `from` with a data table over `range`, from C4.
+fn with_a_data_table(from: &Path, to: &Path, range: &str) {
     let mut archive = zip::ZipArchive::new(File::open(from).unwrap()).unwrap();
     let mut written = zip::ZipWriter::new(File::create(to).unwrap());
     for index in 0..archive.len() {
@@ -78,7 +119,7 @@ fn with_a_data_table(from: &Path, to: &Path) {
         if name == "xl/worksheets/sheet1.xml" {
             let cell = r#"<c r="C4">"#;
             assert!(body.contains(cell), "{body}");
-            let table = r#"<f t="dataTable" ref="C4:C5" dt2D="0" dtr="0" r1="A1"/>"#;
+            let table = format!(r#"<f t="dataTable" ref="{range}" dt2D="0" dtr="0" r1="A1"/>"#);
             body = body.replace(cell, &format!("{cell}{table}"));
         }
         written
