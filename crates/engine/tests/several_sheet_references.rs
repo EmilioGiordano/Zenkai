@@ -615,3 +615,34 @@ fn cells_that_move_on_one_of_the_sheets_leave_them_as_they_are() {
         }
     }
 }
+
+#[test]
+fn deleting_a_sheet_between_the_ends_leaves_them_as_they_are() {
+    for reader in READERS {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("totals.xlsx");
+        write_totals(&path);
+        let mut book = open(&path, reader);
+        book.move_sheet(NOTES, 1).unwrap();
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+
+        let mut book = open(&path, reader);
+        let assert_as_opened = |book: &Workbook, total: SheetId| {
+            for (cell, formula, value) in TOTALS {
+                let input = book.input(total, at(cell));
+                assert_eq!(input, format!("={formula}"), "{reader:?}");
+                assert_eq!(book.cell(total, at(cell)).text, value, "{reader:?} {cell}");
+            }
+        };
+        let total_after_notes = SheetId(4);
+        assert_as_opened(&book, total_after_notes);
+        book.delete_sheet(SheetId(1)).unwrap();
+        assert_as_opened(&book, TOTAL);
+        book.undo().unwrap();
+        assert_as_opened(&book, total_after_notes);
+        book.redo().unwrap();
+        assert_as_opened(&book, TOTAL);
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        assert_values_kept(&path, reader);
+    }
+}

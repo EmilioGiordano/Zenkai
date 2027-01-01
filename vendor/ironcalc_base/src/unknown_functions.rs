@@ -1315,6 +1315,17 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_over_several_sheets_stays_when_one_between_its_ends_is_deleted() {
+        let mut user = book_over_several_sheets();
+        user.delete_sheet(2).unwrap();
+        assert_as_opened_from(&user, 1, "deleted");
+        user.undo().unwrap();
+        assert_as_opened_from(&user, 1, "undone");
+        user.redo().unwrap();
+        assert_as_opened_from(&user, 1, "done again");
+    }
+
+    #[test]
     fn a_renamed_sheet_is_followed_by_the_references_over_several_sheets() {
         let mut seed = Model::new_empty("renamed", "en", "UTC", "en").unwrap();
         for name in ["Sheet2", "Sheet3", "My Sheet", "Total"] {
