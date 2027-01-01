@@ -174,6 +174,13 @@ fn lose_one_link(app: &mut Harness<'_>) {
     });
 }
 
+fn assert_lacks_only_a_link(app: &mut Harness<'_>) {
+    app.update(|workspace, _| {
+        let document = workspace.documents.active().unwrap();
+        assert_eq!(document.unseen_losses(), [Unsupported::Hyperlinks]);
+    });
+}
+
 #[gpui_kit::test]
 fn save_after_a_restart_writes_the_file_when_its_copy_lacks_nothing(
     before: &mut TestAppContext,
@@ -202,10 +209,7 @@ fn save_after_a_restart_still_asks_when_one_of_two_links_is_gone(
     let session = desk.leave(&mut app, "autosave-1-1-7.xlsx");
 
     let mut app = desk.start(session, "mine", after);
-    app.update(|workspace, _| {
-        let document = workspace.documents.active().unwrap();
-        assert_eq!(document.unseen_losses(), [Unsupported::Hyperlinks]);
-    });
+    assert_lacks_only_a_link(&mut app);
     desk.assert_save_asks(&mut app);
     app.dispatch(actions::SaveAs);
     app.choose_new_path(&desk.file());
@@ -241,6 +245,7 @@ fn a_normal_close_records_what_its_copy_lacks(
     let session = desk.close(&mut app, "autosave-1-1-7.xlsx");
 
     let mut app = desk.start(session, "mine", after);
+    assert_lacks_only_a_link(&mut app);
     desk.assert_save_asks(&mut app);
 }
 
