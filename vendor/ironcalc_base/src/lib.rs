@@ -90,6 +90,7 @@ mod range_cells;
 mod range_totals;
 mod reference_operand;
 mod sheet_references;
+mod sorted_formulas;
 mod spill_reads;
 mod styles;
 mod table_names;

@@ -2873,6 +2873,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   a name. A range with one corner off the sheet is `#REF!` whole, as in Excel, and not `#REF!:C3`
   (`stringify_reference` and `range_of_corners` in `src/expressions/parser/stringify.rs`). Stands on
   its own. Tests: `src/expressions/parser/tests/test_general.rs`.
+- A formula that `UserModel::reorder_rows` moves is written as a sort of Excel writes it, and no
+  longer as a copy: a reference with the name of a sheet, its own one too, goes on reading the
+  cells it read, and a range that is partly off the sheet where the formula lands keeps the part
+  that is on it (`Model::sorted_formula` in `src/sorted_formulas.rs`, `MovedBy` in
+  `src/user_model/remove_duplicates.rs`). Needs the `reorder_rows` patch. Tests:
+  `src/test/user_model/test_reorder_rows.rs`.
 - `UserModel::push_empty_step` records an undo step with no cell changes, or marks an open edit
   group to record one even when no cell diff was added, without evaluating the model;
   `end_edit_group` no longer evaluates a group with no diffs and nothing pending

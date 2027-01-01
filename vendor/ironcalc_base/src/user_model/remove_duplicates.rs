@@ -165,6 +165,12 @@ impl EmptyStyles {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MovedBy {
+    Sort,
+    Removal,
+}
+
 struct PreparedRowMove {
     target: i32,
     moved: Vec<(i32, Option<String>, Cell)>,
@@ -618,7 +624,8 @@ impl UserModel<'_> {
         let mut known_formulas = None;
         let mut freed = block.row;
         for (source, target) in moves(block, removed) {
-            let prepared = self.prepare_row_move(block, (source, target), &styles)?;
+            let prepared =
+                self.prepare_row_move(block, (source, target), &styles, MovedBy::Removal)?;
             self.apply_row_move(block, prepared, &mut known_formulas)?;
             freed = target + 1;
         }
@@ -639,7 +646,9 @@ impl UserModel<'_> {
         let styles = EmptyStyles::of(self.model.workbook.worksheet(block.sheet)?, block)?;
         let prepared: Vec<PreparedRowMove> = moves
             .iter()
-            .map(|&(source, target)| self.prepare_row_move(block, (source, target), &styles))
+            .map(|&(source, target)| {
+                self.prepare_row_move(block, (source, target), &styles, MovedBy::Sort)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut known_formulas = None;
         for row_move in prepared {
@@ -737,6 +746,7 @@ impl UserModel<'_> {
         block: &Area,
         (source, target): (i32, i32),
         styles: &EmptyStyles,
+        moved_by: MovedBy,
     ) -> Result<PreparedRowMove, String> {
         let sheet = block.sheet;
         let columns = block.column..block.column + block.width;
@@ -748,18 +758,20 @@ impl UserModel<'_> {
             .row_cells(source)
             .filter(|(column, _)| columns.contains(column))
             .map(|(column, cell)| {
-                let formula = if cell.is_cached_value() && !cell.is_circular_value() {
+                let formula = if !cell.has_formula() {
+                    None
+                } else if moved_by == MovedBy::Sort {
+                    Some(self.model.sorted_formula(sheet, source, column, target)?)
+                } else if cell.is_cached_value() && !cell.is_circular_value() {
                     Some(
                         self.model
                             .formula_moved_with_kept_value(sheet, source, column, target)?,
                     )
-                } else if cell.has_formula() {
+                } else {
                     Some(
                         self.model
                             .extend_to(sheet, source, column, target, column)?,
                     )
-                } else {
-                    None
                 };
                 Ok((column, formula, cell.clone()))
             })
