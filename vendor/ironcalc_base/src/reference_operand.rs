@@ -22,14 +22,22 @@ impl<'a> Model<'a> {
             Node::FunctionKind {
                 kind: Function::Index,
                 args,
-            } => self.index_reference(args, cell),
+            } => {
+                let held = self.live_bytes;
+                let mut value = self.index_reference(args, cell);
+                self.leave_only(held, &mut value, cell);
+                value
+            }
             node @ Node::DefinedNameKind((name, scope, _)) => {
                 match self.get_parsed_defined_name(name, *scope) {
                     Ok(Some(ParsedDefinedName::CellReference(reference))) => {
                         self.reference_range(reference, reference)
                     }
                     Ok(Some(ParsedDefinedName::Formula(formula))) => {
-                        self.evaluate_name(&formula, NameReading::Reference, cell)
+                        let held = self.live_bytes;
+                        let mut value = self.evaluate_name(&formula, NameReading::Reference, cell);
+                        self.leave_only(held, &mut value, cell);
+                        value
                     }
                     _ => self.evaluate_node_with_reference(node, cell),
                 }
@@ -62,16 +70,22 @@ impl<'a> Model<'a> {
                     None => self.evaluate_node_in_context(node, cell),
                 }
             }
-            Node::FunctionKind { kind, args } => match kind {
-                Function::Index => self.index_reference(args, cell),
-                Function::If => self.if_reading(args, cell, Self::evaluate_argument),
-                Function::Ifs => self.ifs_reading(args, cell, Self::evaluate_argument),
-                Function::Switch => self.switch_reading(args, cell, Self::evaluate_argument),
-                Function::Choose => self.choose_reading(args, cell, Self::evaluate_argument),
-                // Deliberate Excel quirk: IFERROR and IFNA give the value of a cell, not the cell.
-                Function::Xlookup => self.xlookup_reading(args, cell, Self::evaluate_argument),
-                _ => self.evaluate_node_in_context(node, cell),
-            },
+            Node::FunctionKind { kind, args } => {
+                let held = self.live_bytes;
+                let mut value = match kind {
+                    Function::Index => self.index_reference(args, cell),
+                    Function::If => self.if_reading(args, cell, Self::evaluate_argument),
+                    Function::Ifs => self.ifs_reading(args, cell, Self::evaluate_argument),
+                    Function::Switch => self.switch_reading(args, cell, Self::evaluate_argument),
+                    Function::Choose => self.choose_reading(args, cell, Self::evaluate_argument),
+                    // Deliberate Excel quirk: IFERROR and IFNA give the value of a cell, not the
+                    // cell.
+                    Function::Xlookup => self.xlookup_reading(args, cell, Self::evaluate_argument),
+                    _ => return self.evaluate_node_in_context(node, cell),
+                };
+                self.leave_only(held, &mut value, cell);
+                value
+            }
             Node::ImplicitIntersection { child, .. }
                 if matches!(
                     child.without_parentheses(),

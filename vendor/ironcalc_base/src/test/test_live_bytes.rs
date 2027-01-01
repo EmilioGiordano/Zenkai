@@ -2,8 +2,11 @@
 
 use std::mem::size_of;
 
+use crate::calc_result::CalcResult;
 use crate::expressions::parser::ArrayNode;
+use crate::expressions::types::{CellReferenceIndex, CellReferenceRC};
 use crate::incremental::Recalculation;
+use crate::reference_operand::ReadArgument;
 use crate::test::util::{edits_of, new_empty_model};
 use crate::Model;
 
@@ -314,6 +317,10 @@ fn a_refused_array_never_gives_another_value() {
         // Its size is that of the branch refused, though no element is read from it.
         "SUM(IF({TRUE,TRUE},{1,2},SEQUENCE(99)))",
         "SUM(IFERROR({1,2},SEQUENCE(99)))",
+        "AVERAGE(IF({TRUE,TRUE},{1,2},SEQUENCE(99)))",
+        "AND(IF({TRUE,TRUE},{1,2},SEQUENCE(99)))",
+        "OR(CHOOSE(1,ISNUMBER(SUM(SEQUENCE(99)))))",
+        "XOR(IFS(ISNUMBER(SUM(SEQUENCE(99))),TRUE,TRUE,FALSE))",
         "COUNT(SUM(SEQUENCE(99)))",
         "COUNTA(SEQUENCE(99))",
         "TYPE(SEQUENCE(99))",
@@ -460,6 +467,129 @@ fn a_refusal_comes_and_goes_as_its_cells_change() {
         model.evaluate();
         assert_eq!(values(&model), expected, "in full for {first} and {second}");
         model.evaluate_indexed();
+    }
+}
+
+// AVERAGE, AND, OR and XOR read the cell that a function gives, and not its value.
+#[test]
+fn an_argument_read_as_a_cell_holds_what_any_other_does() {
+    let column = numbers(3, 1);
+    check(&[
+        (
+            "AVERAGE(IF({TRUE;TRUE;TRUE},{1;2;3}),IF({TRUE;TRUE;TRUE},{4;5;6}))",
+            3 * column,
+        ),
+        (
+            "AND(IF({TRUE;TRUE;TRUE},{1;2;3}),IF({TRUE;TRUE;TRUE},{4;5;6}))",
+            3 * column,
+        ),
+        ("AVERAGE(CHOOSE(1,{1;2;3}),CHOOSE(1,{4;5;6}))", column),
+        ("OR(CHOOSE(1,{1;2;3}),CHOOSE(1,{4;5;6}))", column),
+        (
+            "XOR(INDEX({1,2;3,4;5,6},0,1),INDEX({1,2;3,4;5,6},0,2))",
+            numbers(3, 2) + column,
+        ),
+        (
+            "AVERAGE(XLOOKUP(2,{1,2,3},{1,2,3;4,5,6}),XLOOKUP(3,{1,2,3},{1,2,3;4,5,6}))",
+            numbers(1, 3) + numbers(2, 3) + numbers(2, 1),
+        ),
+    ]);
+}
+
+// Each way a function has to read an argument.
+const READINGS: [(&str, ReadArgument<'static>); 5] = [
+    ("the value", Model::evaluate_node_in_context),
+    ("the noted cell", Model::evaluate_to_noted_cell),
+    ("the argument", Model::evaluate_argument),
+    ("the operand", Model::evaluate_reference_operand),
+    ("the first cells", Model::read_first_cells),
+];
+
+fn read_with(
+    read: ReadArgument<'static>,
+    expression: &str,
+    limit: Option<usize>,
+) -> (CalcResult, Model<'static>) {
+    let mut model = new_empty_model();
+    if let Some(limit) = limit {
+        model.max_array_bytes = limit;
+    }
+    model._set("B2", "5");
+    model
+        .new_defined_name("Several", None, "{1;2;3}+{4;5;6}")
+        .unwrap();
+    let context = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 9,
+        column: 9,
+    };
+    let node = model.parse_internal_formula(expression, &context);
+    let cell = CellReferenceIndex {
+        sheet: 0,
+        row: 9,
+        column: 9,
+    };
+    let value = read(&mut model, &node, cell);
+    (value, model)
+}
+
+// What is left counted would be taken from the arguments that follow.
+#[test]
+fn every_way_to_read_an_argument_leaves_only_its_value() {
+    for expression in [
+        "{1;2;3}+{4;5;6}",
+        "IF({TRUE;FALSE;TRUE},{1;2;3},{4;5;6})",
+        "IF(SUM({1;2})=3,{1;2;3}+{4;5;6})",
+        "IFS(SUM({1;2})>9,1,TRUE,{1;2;3}+{4;5;6})",
+        "SWITCH(SUM({1;2}),3,{1;2;3}+{4;5;6})",
+        "CHOOSE({1;2;1},4,5)",
+        "CHOOSE(SUM({1;0}),{1;2;3}+{4;5;6})",
+        "INDEX({1,2;3,4},0,1)",
+        "INDEX({1,2;3,4},2,1)",
+        "INDEX(A1:C4,SUM({1;1}),2)",
+        "XLOOKUP(2,{1,2,3},{1,2,3;4,5,6})",
+        "XLOOKUP(2,{1,2,3},A1:C4)",
+        "IFERROR(IF({TRUE;FALSE},{1;2},{3;4}),0)",
+        "LET(v,{1;2;3},v+{4;5;6})",
+        "Several",
+        "IF(TRUE,Several)",
+        "IF(TRUE,OFFSET(A1,{0,1,2},0))",
+        "OFFSET(A1,{0,1,2},0)",
+    ] {
+        for (way, read) in READINGS {
+            let (value, model) = read_with(read, expression, None);
+            let held = match &value {
+                CalcResult::Array(rows) => numbers(rows.len(), rows[0].len()),
+                _ => 0,
+            };
+            assert_eq!(model.live_bytes, held, "{way} of {expression}");
+        }
+    }
+}
+
+#[test]
+fn every_way_to_read_an_argument_keeps_a_refusal() {
+    let limit = Some(numbers(10, 1));
+    for expression in [
+        "IF({TRUE,TRUE},{1,2},SEQUENCE(99))",
+        "IF(ISNUMBER(SUM(SEQUENCE(99))),A1,B2)",
+        "IFS(ISNUMBER(SUM(SEQUENCE(99))),A1,TRUE,B2)",
+        "SWITCH(COUNT(SUM(SEQUENCE(99))),1,A1,B2)",
+        "CHOOSE(1+COUNT(SUM(SEQUENCE(99))),B2,A1)",
+        "INDEX(A1:C4,2,1+COUNT(SEQUENCE(99))/99)",
+        "XLOOKUP(COUNT(SUM(SEQUENCE(99))),{1,0},A2:B2)",
+    ] {
+        for (way, read) in READINGS {
+            let (_, model) = read_with(read, expression, limit);
+            assert!(model.is_array_refused, "{way} of {expression}");
+            let taken = format!("IFERROR({expression},7)");
+            let (value, model) = read_with(read, &taken, limit);
+            assert!(!model.is_array_refused, "{way} of {taken}");
+            assert!(
+                matches!(value, CalcResult::Number(number) if number == 7.0),
+                "{way} of {taken}"
+            );
+        }
     }
 }
 

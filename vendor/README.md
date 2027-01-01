@@ -1326,15 +1326,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - The 1 GiB is for the arrays that a formula holds at once, and not for each one: `live_bytes` in
   `src/model.rs` counts them, the arrays of LET variables, waiting operands and the result being
   built included. `Model::evaluate_node_in_context` leaves only the value of a node counted once
-  it ends (`leave_only` in `src/array_room.rs`), and `Model::evaluate_formula_node` starts each
+  it ends (`leave_only` in `src/array_room.rs`), and so must any other way to read an argument
+  (`src/reference_operand.rs`, `evaluate_noting_cell` in `src/functions/logical/let.rs`,
+  `read_first_cells` in `src/functions/one_value.rs`). `Model::evaluate_formula_node` starts each
   cell from 0, so a value does not depend on which formula evaluated the cell. What a node takes
   is counted until it ends, so a function that is done with an argument before the next one (SUM,
-  MAX, AND, CONCAT and the like), with a step (REDUCE, SCAN, MAP, BYROW, BYCOL, MAKEARRAY,
-  CHOOSE) or with an element (`Model::lift_values`) must set `live_bytes` back, or formulas that
-  fit are refused. A refused array makes its formula `#VALUE!` whatever the functions around it do
-  with the error (`is_array_refused` in `src/model.rs`), as COUNT would skip it and ISNUMBER give
-  a value for it. Only IFERROR, ISERROR, ISERR and ERROR.TYPE take it (`Model::take_refusal`), and
-  a refused variable of LET or LAMBDA counts only where it is read. SORT, SORTBY, UNIQUE, FILTER,
+  MAX, AND, CONCAT and the like), with a step (REDUCE, SCAN, MAP, BYROW, BYCOL, MAKEARRAY, CHOOSE)
+  or with an element (`Model::lift_values`) must set `live_bytes` back, or formulas that fit are
+  refused. A refused array makes its formula `#VALUE!` whatever the functions around it do with
+  the error (`is_array_refused` in `src/model.rs`), as COUNT would skip it and ISNUMBER give a
+  value for it. Only IFERROR, ISERROR, ISERR and ERROR.TYPE take it (`Model::take_refusal`), and a
+  refused variable of LET or LAMBDA counts only where it is read. SORT, SORTBY, UNIQUE, FILTER,
   TAKE, DROP and TRIMRANGE move the rows they keep, and INDEX and XLOOKUP count what they copy.
   MULTINOMIAL and XIRR count one number for each cell of a range, blank or not. Other limits hold
   elsewhere. Needs the patch above. Tests: `src/test/test_live_bytes.rs`.
