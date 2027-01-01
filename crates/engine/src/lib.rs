@@ -99,6 +99,8 @@ mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
 #[cfg(test)]
+mod sort_properties;
+#[cfg(test)]
 mod spare_room_tests;
 mod stale_temps;
 mod stored_rows;
