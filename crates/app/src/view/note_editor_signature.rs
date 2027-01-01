@@ -54,6 +54,7 @@ pub(super) fn render_signature_row(
 ) -> Stateful<Div> {
     let calm = Calm::of(cx);
     let ring = keyboard_focus(focus, window, cx);
+    // These buttons have no fill, and a ring around them would show through.
     let (wash, active, ink) = (calm.row_wash, calm.secondary_active, calm.ink);
     let row = h_flex()
         .id("note-editor-signature")
@@ -81,13 +82,7 @@ pub(super) fn render_signature_row(
                 .h(px(BUTTON_SIZE))
                 .flex_none()
                 .rounded(px(BUTTON_RADIUS))
-                .border_1()
-                .border_color(if ring {
-                    calm.keyboard_border()
-                } else {
-                    transparent_black()
-                })
-                .when(ring, |button| button.shadow(calm.flush_focus()))
+                .when(ring, |button| button.shadow(calm.inset_focus()))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -130,13 +125,7 @@ pub(super) fn render_signature_row(
                 .max_w_full()
                 .min_w_0()
                 .rounded(px(BUTTON_RADIUS))
-                .border_1()
-                .border_color(if ring {
-                    calm.keyboard_border()
-                } else {
-                    transparent_black()
-                })
-                .when(ring, |button| button.shadow(calm.flush_focus()))
+                .when(ring, |button| button.shadow(calm.inset_focus()))
                 .flex()
                 .items_center()
                 .cursor_pointer()
