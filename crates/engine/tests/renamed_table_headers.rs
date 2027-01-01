@@ -642,7 +642,8 @@ fn a_header_written_again_with_what_it_holds_gets_its_column_named() {
         let moved = book.copy(DATA, range("F1")).unwrap();
         book.paste(DATA, at("B1"), &moved, true).unwrap();
         assert_eq!(book.cell(DATA, at("B1")).text, left);
-        assert!(save(&book, &path).contains(&Unsupported::Tables), "{named}");
+        let asked = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+        assert!(asked.dropped().contains(&Unsupported::Tables), "{named}");
         if left.is_empty() {
             book.clear(DATA, range("B1")).unwrap();
         } else {
