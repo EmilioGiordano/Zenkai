@@ -205,7 +205,10 @@ mod tests {
             // The columns from 5 to 7 are hidden.
             let shown = [Range::new(at(3), at(4)), Range::new(at(8), at(9))];
             let mut cells = read_cells(workbook, SHEET, &shown, false);
-            cells.get_mut(&at(8)).unwrap().style.align = seen;
+            // A blank cell without the alignment is not read, so it is put there as the rules show it.
+            let mut ruled = cells[&at(9)].clone();
+            ruled.style.align = seen;
+            cells.insert(at(8), ruled);
             let runs = center_runs_for(workbook, SHEET, &window(0, 3, 9), &shown, &cells, false);
             assert_eq!(runs.len(), 1);
             assert_eq!(runs[0].run.start, at(1).col);
