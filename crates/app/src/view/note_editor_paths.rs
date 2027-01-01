@@ -2,7 +2,7 @@ use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::{Pixels, Point, TestAppContext, point, px};
+use gpui_kit::{Focusable as _, Pixels, Point, TestAppContext, point, px};
 use zenkai_engine::{Engine, Opened, Unsupported, Workbook, XlsxReader, open_xlsx_with};
 use zenkai_grid::MenuTarget;
 use zenkai_i18n::t;
@@ -906,4 +906,56 @@ fn notes_a_save_would_drop_are_shown_and_not_edited(cx: &mut TestAppContext) {
         app.notice_texts().first().map(String::as_str),
         Some(t!("note.not_saved"))
     );
+}
+
+#[gpui_kit::test]
+fn a_toggle_under_the_editor_reads_the_cell_after_the_note_is_written(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, plain_notes_book());
+    let bold =
+        |app: &mut Harness<'_>| app.with_workbook(|wb, sheet| wb.cell(sheet, pos("C2")).style.bold);
+    app.select("C2");
+    app.press("ctrl-b");
+    assert!(bold(&mut app));
+    app.press("shift-f2");
+    app.type_text(" first");
+    app.press("ctrl-b");
+    assert!(!bold(&mut app));
+    assert_eq!(
+        note_text_at(&mut app, "C2").as_deref(),
+        Some("Plain note first")
+    );
+}
+
+#[gpui_kit::test]
+fn a_click_outside_closes_the_editor_without_the_focus_except_from_its_menu(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, plain_notes_book());
+    let leave = |app: &mut Harness<'_>| {
+        app.update_in_window(|ws, window, cx| {
+            let focus = ws.grid.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+    };
+    app.select("B2");
+    app.press("shift-f2");
+    app.type_text(" kept");
+    leave(&mut app);
+    let elsewhere = cell_center(&mut app, "A8");
+    app.click_at(elsewhere);
+    assert!(!editor_open(&mut app));
+    assert_eq!(
+        note_text_at(&mut app, "B2").as_deref(),
+        Some("Check total kept")
+    );
+
+    app.select("B2");
+    app.press("shift-f2");
+    app.type_text(" twice");
+    app.update(|ws, _| ws.note_editor.as_mut().unwrap().menu_asked = true);
+    leave(&mut app);
+    app.click_at(elsewhere);
+    assert!(editor_open(&mut app));
+    app.click_at(elsewhere);
+    assert!(!editor_open(&mut app));
 }
