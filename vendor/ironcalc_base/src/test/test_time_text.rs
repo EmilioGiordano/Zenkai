@@ -169,7 +169,8 @@ fn numbervalue_reads_a_date_or_a_time() {
         ("=NUMBERVALUE(\"1/1/2020\")", "43831"),
         ("=NUMBERVALUE(\"12:30\",\",\",\".\")", "0.520833333"),
         ("=NUMBERVALUE(\"12:30%\")", "#VALUE!"),
-        ("=NUMBERVALUE(\"\")", "#VALUE!"),
+        ("=NUMBERVALUE(\"\")", "0"),
+        ("=NUMBERVALUE(Z9)", "0"),
         ("=NUMBERVALUE(\"1,234.5\")", "1234.5"),
     ] {
         assert_eq!(value_of(&mut model, formula), value, "{formula}");

@@ -172,6 +172,11 @@ impl<'a> Model<'a> {
             return CalcResult::new_error(Error::VALUE, cell, "Invalid separators".to_string());
         }
 
+        // The documented result of an empty text, which VALUE does not share.
+        if text.is_empty() {
+            return CalcResult::Number(0.0);
+        }
+
         let trimmed = text.trim();
 
         // Handle percentage suffix
