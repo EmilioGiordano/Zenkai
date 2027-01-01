@@ -647,6 +647,17 @@ impl Elements {
         }
     }
 
+    // Whether the page setup was read and points at no printer settings a save could lose.
+    pub(crate) fn points_at_no_printer_settings(&self) -> bool {
+        matches!(
+            &self.linked,
+            Linked::Kept {
+                printer: PrinterLink::Nowhere,
+                ..
+            }
+        )
+    }
+
     // What an undo that brings these elements back must report when a save cannot write
     // them: the kinds, and what the relationships point at, which no element names a kind for.
     pub(crate) fn restored_kinds(&self) -> BTreeSet<Unsupported> {

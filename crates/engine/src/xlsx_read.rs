@@ -357,6 +357,9 @@ fn read_streaming(
         if settings.elements.links_unread() {
             held.element_found(index, Unsupported::Hyperlinks);
         }
+        if settings.elements.points_at_no_printer_settings() {
+            held.printer_settings_unused(index);
+        }
     }
     for (index, config) in opened.sheet_configs.iter().enumerate() {
         if reads_several_sheets(config) {

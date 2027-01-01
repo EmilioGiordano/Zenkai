@@ -290,6 +290,14 @@ impl Held {
         }
     }
 
+    // The relationships of the sheet may lead to printer settings, and its page setup to none:
+    // no save of the sheet can lose them.
+    pub(crate) fn printer_settings_unused(&mut self, index: usize) {
+        if let Some(owned) = self.sheets.get_mut(index) {
+            owned.linked.remove(&Unsupported::PrinterSettings);
+        }
+    }
+
     pub(crate) fn several_sheets_found(&mut self, index: usize) {
         if let Some(owned) = self.sheets.get_mut(index) {
             owned.several_sheets = true;
@@ -530,11 +538,17 @@ mod tests {
             assert_eq!(held.all(), settings);
         }
 
-        let mut held = read;
+        let mut held = read.clone();
         held.rewrite(0, settings.clone(), Relationships::Kept)
             .unwrap();
-        let told = held.rewrite(0, none, Relationships::Dropped);
+        let told = held.rewrite(0, none.clone(), Relationships::Dropped);
         assert_eq!(told.unwrap(), settings);
+
+        let mut unused = read;
+        unused.printer_settings_unused(0);
+        assert_eq!(unused.all(), settings);
+        let told = unused.rewrite(0, none.clone(), Relationships::Kept);
+        assert_eq!(told.unwrap(), none);
     }
 
     #[test]
