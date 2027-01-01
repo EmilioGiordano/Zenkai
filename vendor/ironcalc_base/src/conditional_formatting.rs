@@ -17,7 +17,7 @@ use crate::{
         types::{CellReferenceIndex, CellReferenceRC},
     },
     functions::util::compare_values,
-    types::{Color, DateSystem, Dxf},
+    types::{Color, DateSystem, Dxf, Style},
     Model,
 };
 
@@ -1199,20 +1199,15 @@ impl<'a> Model<'a> {
         column: i32,
     ) -> Result<ExtendedStyle, String> {
         let base = self.get_style_for_cell(sheet, row, column)?;
-        let extended = self.cf_results(sheet, row, column);
-        if extended.is_empty() {
-            return Ok(ExtendedStyle {
-                style: base,
-                icon: None,
-                data_bar: None,
-                rating: None,
-            });
-        }
+        Ok(self.extended_style(base, &self.cf_results(sheet, row, column)))
+    }
+
+    pub(crate) fn extended_style(&self, base: Style, extended: &[&CfCellResult]) -> ExtendedStyle {
         let mut style = base;
         let mut icon = None;
         let mut data_bar = None;
         let mut rating = None;
-        // `extended` contains the cached conditional-formatting results for this cell in the
+        // `extended` contains the cached conditional-formatting results for the cell in the
         // order produced by the evaluator. Dxf results accumulate as we iterate; for exclusive
         // types (ColorScale, DataBar, Icon, Rating), the last assignment in this evaluated
         // result order wins.
@@ -1271,12 +1266,12 @@ impl<'a> Model<'a> {
                 }
             }
         }
-        Ok(ExtendedStyle {
+        ExtendedStyle {
             style,
             icon,
             data_bar,
             rating,
-        })
+        }
     }
 
     // -----------------------------------------------------------------------

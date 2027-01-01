@@ -86,7 +86,7 @@ pub(super) fn sorted_cells(case: &Case, before: &SheetState) -> BTreeMap<(i32, i
                     formula: cell
                         .formula
                         .as_ref()
-                        .map(|formula| landed_on(formula, *target)),
+                        .map(|formula| landed_on(formula, *source, *target)),
                     ..cell.clone()
                 },
                 // Row formats stay with the sheet, so an empty slot takes along what it shows.

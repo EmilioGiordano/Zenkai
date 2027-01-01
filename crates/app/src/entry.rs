@@ -350,9 +350,11 @@ impl Document {
     }
 
     // A restored workbook stands on a recovery copy, whose own stamp says nothing about the
-    // file, so the guard it was restored with is what carries on.
+    // file, so the guard it was restored with is what carries on. A copy older than the last save
+    // goes with the file before it.
     fn file_seen(&self) -> FileSeen {
-        self.file_guard().unwrap_or_else(|| {
+        let known = self.file_before_save().or(self.file_guard());
+        known.unwrap_or_else(|| {
             FileSeen::from_stamp(self.workbook().and_then(|workbook| workbook.file_stamp()))
         })
     }

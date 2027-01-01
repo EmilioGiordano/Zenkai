@@ -178,3 +178,28 @@ fn a_formula_reading_a_spill_past_the_moved_columns_follows_it() {
     assert_eq!(model.get_formatted_cell_value(0, 5, 6).unwrap(), "3");
     assert_eq!(grid(&model, 5, 6), grid(&fully_evaluated(&model), 5, 6));
 }
+
+// As measured in Excel, which does not do so in a copy.
+#[test]
+fn a_moved_range_keeps_its_part_on_the_sheet_and_a_named_sheet_its_cells() {
+    for (formula, moved) in [
+        ("=SUM(C1:C2)", "=SUM(C1:C1)"),
+        ("=SUM(C1:C$5)", "=SUM(C1:C$5)"),
+        ("=SUM(C$5:C1)", "=SUM(C1:C$5)"),
+        ("=SUM(C1:D1)", "=SUM(#REF!)"),
+        ("=C1", "=#REF!"),
+        ("=C2+Sheet1!C2", "=C1+Sheet1!C2"),
+        ("=SUM(Sheet1!C1:C2)", "=SUM(Sheet1!C1:C2)"),
+    ] {
+        let mut model = table(&[&["b"], &["a", formula]]);
+        let typed = model.get_cell_content(0, 2, 2).unwrap();
+        model
+            .reorder_rows(&area(1, 1, 2, 2), &[(2, 1), (1, 2)])
+            .unwrap();
+        assert_eq!(column(&model, 2, 2), [moved, ""], "{formula}");
+        model.undo().unwrap();
+        assert_eq!(column(&model, 2, 2), ["", typed.as_str()]);
+        model.redo().unwrap();
+        assert_eq!(column(&model, 2, 2), [moved, ""], "{formula}");
+    }
+}

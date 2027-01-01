@@ -300,16 +300,28 @@ impl<'a> Model<'a> {
         cell: CellReferenceIndex,
     ) -> Result<Vec<f64>, CalcResult> {
         let mut numbers = Vec::new();
+        self.visit_numbers(left, right, cell, |_, number| numbers.push(number))?;
+        self.room_for::<f64>(1, numbers.len(), cell)?;
+        Ok(numbers)
+    }
+
+    /// Gives `visit` each number of the reference with its cell, row by row, up to the first error.
+    pub(crate) fn visit_numbers(
+        &mut self,
+        left: CellReferenceIndex,
+        right: CellReferenceIndex,
+        cell: CellReferenceIndex,
+        mut visit: impl FnMut(CellReferenceIndex, f64),
+    ) -> Result<(), CalcResult> {
         let mut cells = RangeCells::new(self, left, right, cell)?;
         while let Some(reference) = cells.next(self, RangeWalk::Occupied) {
             match self.evaluate_cell(reference) {
-                CalcResult::Number(number) => numbers.push(number),
+                CalcResult::Number(number) => visit(reference, number),
                 error @ CalcResult::Error { .. } => return Err(error),
                 _ => {}
             }
         }
-        self.room_for::<f64>(1, numbers.len(), cell)?;
-        Ok(numbers)
+        Ok(())
     }
 
     pub(crate) fn values_from_array(

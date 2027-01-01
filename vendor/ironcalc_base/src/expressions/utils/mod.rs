@@ -375,3 +375,42 @@ mod tests {
         }
     }
 }
+
+/// Decodes Excel's `_xXXXX_` escape sequences for characters that are invalid in XML 1.0.
+/// For example, `_x0001_` → U+0001 (SOH).
+pub fn decode_xlsx_escapes(s: &str) -> String {
+    if !s.contains("_x") {
+        return s.to_string();
+    }
+
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut result = String::with_capacity(len);
+    let mut i = 0;
+
+    while i < len {
+        // Look for _xHHHH_ pattern (7 bytes: '_', 'x', 4 hex digits, '_')
+        if i + 6 < len && bytes[i] == b'_' && bytes[i + 1] == b'x' && bytes[i + 6] == b'_' {
+            let hex = &s[i + 2..i + 6];
+
+            if hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                if let Ok(code) = u32::from_str_radix(hex, 16) {
+                    if let Some(c) = char::from_u32(code) {
+                        result.push(c);
+                        i += 7;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        if let Some(c) = s[i..].chars().next() {
+            result.push(c);
+            i += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    result
+}
