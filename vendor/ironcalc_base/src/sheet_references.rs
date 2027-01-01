@@ -1,4 +1,4 @@
-//! What deleting or renaming a sheet does to the references to it.
+//! What deleting, renaming or moving a sheet does to the references to it.
 //!
 //! A cell whose formula changes is pointed at another one, and the formula it had stays in the
 //! list as it was, since the history holds cells by the number of their formula. Undo needs
@@ -16,8 +16,8 @@ use crate::expressions::parser::structured_reference::{
 use crate::expressions::parser::Node;
 use crate::expressions::token::Error;
 use crate::line_edit::{
-    rule_formulas, with_sheet_lost, with_sheet_renamed, with_sheet_renamed_among, LostColumns,
-    LostName,
+    rule_formulas, with_sheet_renamed, with_sheet_renamed_among, EndsLeft, LostColumns, LostName,
+    SheetTaken,
 };
 use crate::model::Model;
 use crate::types::Worksheet;
@@ -42,8 +42,8 @@ pub(crate) struct LostRuleFormula {
     pub(crate) formula: String,
 }
 
-/// The references a deletion or a rename wrote over. After a deletion the sheets are numbered
-/// without the deleted one.
+/// The references that a deletion, a rename or a move wrote over, with the sheets numbered as they
+/// are after it.
 #[derive(Clone, Default, Encode, Decode)]
 pub(crate) struct SheetLosses {
     pub(crate) formulas: Vec<FormulaRun>,
@@ -51,6 +51,28 @@ pub(crate) struct SheetLosses {
     pub(crate) rules: Vec<LostRuleFormula>,
     /// The tables of the deleted sheet, by their key in the workbook.
     pub(crate) tables: Vec<String>,
+}
+
+impl SheetLosses {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.formulas.is_empty()
+            && self.names.is_empty()
+            && self.rules.is_empty()
+            && self.tables.is_empty()
+    }
+
+    /// The formula the cell had, by its number in the sheet, when it was written over.
+    pub(crate) fn formula_before(&self, sheet: u32, row: i32, column: i32) -> Option<i32> {
+        // `rewrite_formulas` lists them in this order.
+        let after = self
+            .formulas
+            .partition_point(|run| (run.sheet, run.column, run.row) <= (sheet, column, row));
+        after
+            .checked_sub(1)
+            .and_then(|last| self.formulas.get(last))
+            .filter(|run| (run.sheet, run.column) == (sheet, column) && row - run.row < run.count)
+            .map(|run| run.formula)
+    }
 }
 
 // A structured reference names its table and not the sheet, and follows the table.
@@ -101,22 +123,32 @@ fn unread_sheet(reference: &Node) -> Option<&str> {
     }
 }
 
+// The first and the last sheet of a reference over several, and its cells on the last.
+fn ends_of(node: &Node) -> Option<(&str, &str, &Node)> {
+    if let Node::OpRangeKind { left, right } = node {
+        let first = first_of_several_sheets(left, right)?;
+        return Some((first, unread_sheet(right)?, right.as_ref()));
+    }
+    let sheets = unread_sheet(node).filter(|sheets| is_several_sheets(sheets))?;
+    let (first, last) = sheets.split_once(':')?;
+    Some((first, last, node))
+}
+
+fn on_sheets(cells: &Node, sheets: String) -> Node {
+    let mut reference = cells.clone();
+    if let Node::WrongReferenceKind { sheet_name, .. } | Node::WrongRangeKind { sheet_name, .. } =
+        &mut reference
+    {
+        *sheet_name = Some(sheets);
+    }
+    reference
+}
+
 // A reference over several sheets that starts or ends at the sheet `old`, once it is called `new`:
 // as one of a sheet called `First:Last`, which is how it is read with quotes. The parser holds the
 // cells of `First:Last!A1` as unread, unlike those of a range as `total:Last!A1`.
 fn with_end_renamed(node: &Node, old: &str, new: &str) -> Option<Node> {
-    let (first, last, cells) = match node {
-        Node::OpRangeKind { left, right } => (
-            first_of_several_sheets(left, right)?,
-            unread_sheet(right)?,
-            right.as_ref(),
-        ),
-        node => {
-            let sheets = unread_sheet(node).filter(|sheets| is_several_sheets(sheets))?;
-            let (first, last) = sheets.split_once(':')?;
-            (first, last, node)
-        }
-    };
+    let (first, last, cells) = ends_of(node)?;
     let old = old.to_uppercase();
     let renamed = |sheet| match str::to_uppercase(sheet) == old {
         true => new,
@@ -126,25 +158,42 @@ fn with_end_renamed(node: &Node, old: &str, new: &str) -> Option<Node> {
     if sheets == (first, last) {
         return None;
     }
-    let mut reference = cells.clone();
-    if let Node::WrongReferenceKind { sheet_name, .. } | Node::WrongRangeKind { sheet_name, .. } =
-        &mut reference
-    {
-        *sheet_name = Some(format!("{}:{}", sheets.0, sheets.1));
-    }
-    Some(reference)
+    Some(on_sheets(cells, format!("{}:{}", sheets.0, sheets.1)))
 }
 
-/// Gives the sheet `old` the name `new` where a reference over several sheets starts or ends at it.
-pub(crate) fn rename_sheet_at_ends(formula: &mut Node, old: &str, new: &str) {
+// A reference over several sheets once one of them is taken, `None` when it stays.
+fn with_end_taken(node: &Node, taken: &SheetTaken) -> Option<Node> {
+    let (first, last, cells) = ends_of(node)?;
+    Some(match taken.ends_left(first, last)? {
+        EndsLeft::Several(first, last) => on_sheets(cells, format!("{first}:{last}")),
+        EndsLeft::One(sheet) => on_sheets(cells, sheet.to_string()),
+        EndsLeft::Nothing => Node::ErrorKind(Error::REF),
+    })
+}
+
+// Whether a reference over several sheets starts or ends at the one that is taken.
+fn ends_at(node: &Node, taken: &SheetTaken) -> bool {
+    ends_of(node).is_some_and(|(first, last, _)| taken.is_named(first) || taken.is_named(last))
+}
+
+// Returns whether one changed.
+fn change_references(formula: &mut Node, changed: &dyn Fn(&Node) -> Option<Node>) -> bool {
+    let mut any = false;
     let mut pending = vec![formula];
     while let Some(node) = pending.pop() {
-        if let Some(renamed) = with_end_renamed(node, old, new) {
-            *node = renamed;
+        if let Some(reference) = changed(node) {
+            *node = reference;
+            any = true;
         } else {
             push_children_mut(node, &mut |child| pending.push(child));
         }
     }
+    any
+}
+
+/// Gives the sheet `old` the name `new` where a reference over several sheets starts or ends at it.
+pub(crate) fn rename_sheet_at_ends(formula: &mut Node, old: &str, new: &str) {
+    change_references(formula, &|node| with_end_renamed(node, old, new));
 }
 
 impl Model<'_> {
@@ -183,34 +232,111 @@ impl Model<'_> {
         &mut self,
         sheet: u32,
     ) -> Result<(Worksheet, SheetLosses), String> {
+        let sheets = self.workbook.get_worksheet_names();
+        let taken = SheetTaken::deleted(&sheets, sheet as usize);
         let deleted = self.take_sheet(sheet)?;
         // The formulas were parsed with the sheet there, so they still name it by its number.
         let missing = deleted.name.to_uppercase();
         let is_lost = |node: &Node| reads_sheet(node, sheet) || names_missing_sheet(node, &missing);
         let formulas = self.rewrite_formulas(&|node| {
             if let Node::ParseErrorKind { formula, .. } = node {
-                return with_sheet_lost(formula, &deleted.name);
+                return taken.in_formula(formula);
             }
-            if !any_node(node, &is_lost) {
+            if !any_node(node, &|node| is_lost(node) || ends_at(node, &taken)) {
                 return None;
             }
             let mut node = node.clone();
+            let mut changed = change_references(&mut node, &|node| with_end_taken(node, &taken));
             change_leaves(&mut node, &mut |leaf| {
                 if is_lost(leaf) {
                     *leaf = Node::ErrorKind(Error::REF);
+                    changed = true;
                 }
             });
-            Some(to_rc_format(&node))
+            changed.then(|| to_rc_format(&node))
         });
         let losses = SheetLosses {
             formulas,
             // Before the tables lose their sheet, which tells whose they are.
-            names: self.lose_sheet_in_names(&deleted.name),
-            rules: self.rewrite_rules(&|formula| with_sheet_lost(formula, &deleted.name)),
+            names: self.lose_sheet_in_names(&deleted.name, &taken),
+            rules: self.rewrite_rules(&|formula| taken.in_formula(formula)),
             tables: self.lose_tables_of(&deleted.name),
         };
         self.reset_parsed_structures();
         Ok((deleted, losses))
+    }
+
+    /// Moves the sheet from the place `from` to `to`. As in Excel, a reference over several
+    /// sheets leaves out an end that goes past the other one.
+    pub(crate) fn move_sheet_and_references(
+        &mut self,
+        from: u32,
+        to: u32,
+    ) -> Result<SheetLosses, String> {
+        let sheets = self.workbook.get_worksheet_names();
+        self.put_sheet_at(from, to)?;
+        if from == to {
+            return Ok(SheetLosses::default());
+        }
+        let taken = SheetTaken::moved(&sheets, from as usize, to as usize);
+        let formulas = self.rewrite_formulas(&|node| {
+            if let Node::ParseErrorKind { formula, .. } = node {
+                return taken.in_formula(formula);
+            }
+            if !any_node(node, &|node| ends_at(node, &taken)) {
+                return None;
+            }
+            let mut node = node.clone();
+            change_references(&mut node, &|node| with_end_taken(node, &taken))
+                .then(|| to_rc_format(&node))
+        });
+        let mut names = Vec::new();
+        for (place, name) in (0u32..).zip(&mut self.workbook.defined_names) {
+            if let Some(formula) = taken.in_formula(&name.formula) {
+                names.push(LostName::new(place, name));
+                name.formula = formula;
+            }
+        }
+        let losses = SheetLosses {
+            formulas,
+            names,
+            rules: self.rewrite_rules(&|formula| taken.in_formula(formula)),
+            tables: Vec::new(),
+        };
+        self.reset_parsed_structures();
+        Ok(losses)
+    }
+
+    /// Undoes a move of the sheet from the place `from` to `to`.
+    pub(crate) fn restore_moved_sheet(
+        &mut self,
+        from: u32,
+        to: u32,
+        losses: &SheetLosses,
+    ) -> Result<(), String> {
+        self.put_references_back(losses)?;
+        self.put_sheet_at(to, from)?;
+        self.reset_parsed_structures();
+        Ok(())
+    }
+
+    // The parsed structures still have to be reset.
+    fn put_sheet_at(&mut self, from: u32, to: u32) -> Result<(), String> {
+        let (from, to) = (from as usize, to as usize);
+        let worksheets = &mut self.workbook.worksheets;
+        if from >= worksheets.len() {
+            return Err("Sheet index too large".to_string());
+        }
+        if to >= worksheets.len() {
+            return Err("Target sheet index too large".to_string());
+        }
+        let worksheet = worksheets.remove(from);
+        worksheets.insert(to, worksheet);
+        if from.max(to) < self.parsed_formulas.len() {
+            let parsed = self.parsed_formulas.remove(from);
+            self.parsed_formulas.insert(to, parsed);
+        }
+        Ok(())
     }
 
     // They stay in the workbook without a sheet, so none that takes the name later takes them.
@@ -332,7 +458,7 @@ impl Model<'_> {
         runs
     }
 
-    fn lose_sheet_in_names(&mut self, sheet: &str) -> Vec<LostName> {
+    fn lose_sheet_in_names(&mut self, sheet: &str, taken: &SheetTaken) -> Vec<LostName> {
         let mut tables = LostColumns::default();
         for table in self.workbook.tables.values() {
             if table.sheet_name == sheet {
@@ -341,7 +467,7 @@ impl Model<'_> {
         }
         let mut lost = Vec::new();
         for (place, name) in (0u32..).zip(&mut self.workbook.defined_names) {
-            let left = with_sheet_lost(&name.formula, sheet);
+            let left = taken.in_formula(&name.formula);
             let read = left.as_deref().unwrap_or(&name.formula);
             if let Some(formula) = tables.taken_out(read, None).or(left) {
                 lost.push(LostName::new(place, name));
@@ -379,7 +505,7 @@ impl Model<'_> {
         lost
     }
 
-    /// Puts back what a deletion or a rename wrote over. The parsed structures still have to
+    /// Puts back what a deletion, a rename or a move wrote over. The parsed structures still have to
     /// be reset.
     pub(crate) fn put_references_back(&mut self, losses: &SheetLosses) -> Result<(), String> {
         for run in &losses.formulas {

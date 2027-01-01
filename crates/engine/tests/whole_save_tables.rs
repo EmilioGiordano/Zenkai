@@ -113,6 +113,16 @@ fn part(path: &Path, name: &str) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
+// Wherever it is once the sheets are in another order.
+fn part_of_first(path: &Path) -> String {
+    parts(path)
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("xl/tables/"))
+        .map(|(_, bytes)| String::from_utf8(bytes).unwrap())
+        .find(|xml| xml.contains(r#"displayName="First""#))
+        .unwrap()
+}
+
 fn edit_part(path: &Path, edited: &str, edit: impl Fn(&str) -> String) {
     let held = parts(path);
     let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
@@ -462,15 +472,40 @@ fn a_table_whose_formula_cannot_follow_its_sheets_is_left_out() {
     let span = "SUM(Data:Other!$H$1)";
     let mut renamed = calculated(span);
     renamed.rename_sheet(OTHER, "Another").unwrap();
-    let mut deleted = calculated(span);
+    let from_a_name = "SUM(Total:Other!$H$1)";
+    let mut deleted = calculated(from_a_name);
     deleted.delete_sheet(OTHER).unwrap();
-    for (mut book, left) in [(renamed, &ALL[1..]), (deleted, &ALL[1..2])] {
+    for (mut book, left, formula) in [
+        (renamed, &ALL[1..], span),
+        (deleted, &ALL[1..2], from_a_name),
+    ] {
         assert!(save(&book, &path).contains(&Unsupported::Tables));
         assert_linked(&path, left);
         book.undo().unwrap();
         assert!(!save(&book, &path).contains(&Unsupported::Tables));
         assert_linked(&path, &ALL);
         let first = part(&path, FIRST);
-        assert!(first.contains(">SUM(Data:Other!$H$1)</calc"), "{first}");
+        assert!(first.contains(&format!(">{formula}</calc")), "{first}");
+    }
+
+    let mut moved_out = calculated(span);
+    moved_out.add_sheet().unwrap();
+    moved_out.move_sheet(OTHER, 2).unwrap();
+    let mut moved_past = calculated(span);
+    moved_past.move_sheet(OTHER, 0).unwrap();
+    let mut deleted = calculated(span);
+    deleted.delete_sheet(OTHER).unwrap();
+    for (mut book, left) in [
+        (moved_out, span),
+        (moved_past, "SUM(Data!$H$1)"),
+        (deleted, "SUM(Data!$H$1)"),
+    ] {
+        assert!(!save(&book, &path).contains(&Unsupported::Tables));
+        let first = part_of_first(&path);
+        assert!(first.contains(&format!(">{left}</calc")), "{first}");
+        book.undo().unwrap();
+        assert!(!save(&book, &path).contains(&Unsupported::Tables));
+        let first = part_of_first(&path);
+        assert!(first.contains(&format!(">{span}</calc")), "{first}");
     }
 }
