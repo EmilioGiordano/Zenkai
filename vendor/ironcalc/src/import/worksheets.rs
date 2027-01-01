@@ -1158,6 +1158,9 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
             // Those are hints Excel uses to always calculate volatiles
             // We do not use those in IronCalc
             let fs: Vec<Node> = cell.children().filter(|n| n.has_tag_name("f")).collect();
+            if fs.len() > 1 && fs.iter().any(|f| f.attribute("t") == Some("dataTable")) {
+                return Err(unread_data_table());
+            }
             let mut formula_index = -1;
             let mut array_kind = CellArrayKind::None;
             if fs.len() == 1 {
