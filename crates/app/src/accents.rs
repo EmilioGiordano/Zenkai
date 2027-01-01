@@ -55,7 +55,7 @@ impl Query {
     }
 
     pub fn is_in(&self, text: &str) -> bool {
-        without_accents(text).contains(&self.plain)
+        self.is_empty() || without_accents(text).contains(&self.plain)
     }
 
     pub fn starts(&self, text: &str) -> bool {
