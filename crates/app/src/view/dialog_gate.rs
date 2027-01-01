@@ -5,8 +5,10 @@ use super::Workspace;
 use super::fill_series::Session as FillSeriesSession;
 use super::goal_seek::Session as GoalSeekSession;
 use super::remove_duplicates::Duplicates;
+use super::title_bar::BAR_HEIGHT;
 use crate::actions::*;
 use crate::document::Document;
+use crate::interface_scale::rem_px;
 
 macro_rules! refuse_while {
     ($root:expr, $cx:expr, $covered:ident; $($action:ty),+ $(,)?) => {{
@@ -58,6 +60,20 @@ impl Workspace {
                 FillSeriesSession::Entry(_) | FillSeriesSession::Warning(_)
             )
             || self.note_editor_has_dialog()
+    }
+
+    // Drawn under the dialogs, so a press beside one reaches nothing and leaves the focus where it
+    // is. It ends at the title bar, whose palette opens over the dialogs.
+    pub(super) fn render_dialog_cover(&self) -> Option<Div> {
+        self.a_dialog_covers_the_cells().then(|| {
+            div()
+                .absolute()
+                .top(rem_px(BAR_HEIGHT))
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .occlude()
+        })
     }
 
     fn the_cells_are_covered(
