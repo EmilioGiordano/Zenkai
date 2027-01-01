@@ -72,6 +72,40 @@ fn a_letter_that_takes_other_bytes_in_lower_case_moves_no_match() {
     }
 }
 
+// By the page of Microsoft on each: a negative instance counts from the end.
+#[test]
+fn a_search_from_the_end_reaches_the_start_of_the_text() {
+    let mut model = new_empty_model();
+    for (arguments, before, after) in [
+        ("\"aXb\",\"a\",-1", "", "Xb"),
+        ("\"aXb\",\"a\",-2", "#N/A", "#N/A"),
+        ("\"aXb\",\"X\",-1", "a", "b"),
+        ("\"aXa\",\"a\",-1", "aX", ""),
+        ("\"aXa\",\"a\",-2", "", "Xa"),
+        // Delimiters of several letters, one of them the whole text.
+        ("\"abXab\",\"ab\",-2", "", "Xab"),
+        ("\"ab\",\"ab\",-1", "", ""),
+        ("\"éaXb\",\"éa\",-1", "", "Xb"),
+        ("\"😀Xb\",\"😀\",-1", "", "Xb"),
+        // Without case.
+        ("\"AXb\",\"a\",-1", "#N/A", "#N/A"),
+        ("\"AXb\",\"a\",-1,1", "", "Xb"),
+        // A delimiter that is there comes before the end of the text and if_not_found.
+        ("\"aXb\",\"a\",-1,0,1", "", "Xb"),
+        ("\"aXb\",\"c\",-1,0,1", "", "aXb"),
+        ("\"aXb\",\"a\",-1,0,0,\"none\"", "", "Xb"),
+        ("\"aXb\",\"c\",-1,0,0,\"none\"", "none", "none"),
+        // An empty delimiter is found at the end at once.
+        ("\"aXb\",\"\",-1", "aXb", ""),
+    ] {
+        model._set("A1", &format!("=TEXTBEFORE({arguments})"));
+        model._set("A2", &format!("=TEXTAFTER({arguments})"));
+        model.evaluate();
+        assert_eq!(model._get_text("A1"), *before, "TEXTBEFORE({arguments})");
+        assert_eq!(model._get_text("A2"), *after, "TEXTAFTER({arguments})");
+    }
+}
+
 #[test]
 fn search_counts_the_letters_of_the_text_and_not_of_its_lower_case() {
     let mut model = new_empty_model();

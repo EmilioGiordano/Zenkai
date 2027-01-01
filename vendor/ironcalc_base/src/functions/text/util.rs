@@ -128,7 +128,25 @@ fn text_sensitive_reverse(
 #[cfg(test)]
 mod tests {
 
-    use super::{text_after, text_before, Case};
+    use super::{text_after, text_before, text_sensitive, text_sensitive_reverse, Case};
+
+    // Also those that overlap: both ways count the same ones.
+    #[test]
+    fn the_matches_from_the_end_are_the_ones_from_the_start() {
+        for text in ["a", "aa", "aaa", "abab", "babab", "éaé", "abcab"] {
+            for delimiter in ["a", "aa", "ab", "aba", "é", "éa", "c", "abcab"] {
+                let all = |search: fn(&str, &str, i32) -> Option<(usize, usize)>| {
+                    (1..)
+                        .map_while(|instance| search(text, delimiter, instance))
+                        .collect::<Vec<_>>()
+                };
+                let mut from_end = all(text_sensitive_reverse);
+                from_end.reverse();
+                assert_eq!(from_end, all(text_sensitive), "{delimiter} in {text}");
+            }
+        }
+    }
+
     #[test]
     fn test_text_after_sensitive() {
         assert_eq!(
