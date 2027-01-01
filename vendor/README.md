@@ -265,6 +265,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `workbook_pr_date1904_sets_the_date_system` in `src/import/workbook.rs` and
   `the_1904_date_system_round_trips_and_the_1900_one_writes_nothing` in
   `src/export/test/test_export.rs`.
+- The xlsx import reads the compatibility version of Excel, an extension of the workbook part, into
+  `WorkbookSettings::compatibility_version` (`load_compatibility_version` in
+  `src/import/workbook.rs`, `src/import/worksheets.rs`, `src/import/mod.rs`). The export does not
+  write it: Zenkai carries the extension from the file. Needs the patch of LEN and the others in
+  `ironcalc_base`. Tests: `the_extension_of_excel_sets_the_compatibility_version` in
+  `src/import/workbook.rs` and `crates/engine/tests/text_count_versions.rs`.
 - The xlsx import reads the options of `calcPr` into `WorkbookSettings::calculation` and the
   export writes those that differ from the defaults of the schema, where it wrote a bare
   `<calcPr/>`: `calcMode`, `fullCalcOnLoad`, `refMode`, `iterate`, `iterateCount`,
@@ -1331,6 +1337,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   a `pub(crate)` `math_and_trigonometry`), limits Excel does not have (`src/text_limit.rs`,
   `src/arithmetic.rs`, `src/functions/text/common.rs`). Stands on its own. Tests:
   `src/test/test_text_limit.rs`, `src/text_limit.rs`.
+- LEN, MID, FIND, SEARCH and REPLACE count a character outside the Basic Multilingual Plane, such
+  as an emoji, as two in a workbook of Excel's compatibility Version 1, the one of a file that says
+  nothing, and as one in Version 2 (`CompatibilityVersion`, `WorkbookSettings::compatibility_version`
+  in `src/types.rs`). They counted it as one always. In both versions LENB counts it as two and a `?`
+  of SEARCH stands for half of it, as in Excel; LEFT and RIGHT never did and stay. Version 1 lets MID
+  and REPLACE cut it in two, and U+FFFD stands for each half, which a text here cannot hold
+  (`src/functions/text/counting.rs`). The bitcode encoding of `WorkbookSettings` changed, so `.ic`
+  files written by earlier builds do not load. Needs the text limit patch above, for `text_length`;
+  the import in `ironcalc` needs it. Tests: `src/test/text_functions/compatibility_version.rs`,
+  `src/functions/text/counting.rs`.
 - `evaluate_cell` reads a value cell, or a formula cell already evaluated, in place instead
   of cloning it first (`src/model.rs`). Stands on its own.
 - `Model::parsed_formulas` holds each sheet's formulas behind an `Arc`, so evaluating a

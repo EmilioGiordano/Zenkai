@@ -314,7 +314,7 @@ mod tests {
         let path = dump_in(dir.path(), b"some cells");
         let mut bytes = fs::read(&path).unwrap();
         assert_eq!(bytes[MAGIC.len() - 1], 14);
-        for older in [7, 8, 11] {
+        for older in [7, 8, 11, 13] {
             bytes[MAGIC.len() - 1] = older;
             fs::write(&path, &bytes).unwrap();
             assert!(matches!(
