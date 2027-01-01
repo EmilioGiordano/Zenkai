@@ -899,7 +899,6 @@ fn same_entry<T: PartialEq>(items: &[T], a: i32, b: i32) -> bool {
         .is_some_and(|(left, right)| left == right)
 }
 
-// The Text format `@` and quote prefix are how a CSV Text column stores its strings, not
 // Whether a cell of each looks the same, their number formats apart.
 pub(crate) fn same_look(styles: &Styles, one: &CellXfs, two: &CellXfs) -> bool {
     one.alignment == two.alignment
@@ -907,8 +906,8 @@ pub(crate) fn same_look(styles: &Styles, one: &CellXfs, two: &CellXfs) -> bool {
         && same_entry(&styles.fills, one.fill_id, two.fill_id)
         && same_entry(&styles.borders, one.border_id, two.border_id)
 }
-// The Text format `@` and quote prefix are how a CSV Text column stores its strings, not
 
+// The Text format `@` and quote prefix are how a CSV Text column stores its strings, not
 // formatting that saving back to CSV would lose.
 fn style_is_beyond_text_format(styles: &Styles, style_id: i32) -> bool {
     if style_id == 0 {
@@ -1634,6 +1633,23 @@ impl Workbook {
         })
     }
 
+    pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
+        if range.cell_count() > MAX_FILL_CELLS {
+            return Err(EngineError::SortTooManyCells);
+        }
+        // Excel refuses too: merged areas would stay put while their contents move.
+        if self
+            .merged(sheet)
+            .iter()
+            .any(|merge| merge.intersects(&range))
+        {
+            return Err(rejected(
+                "cells in the range are merged; unmerge them before sorting".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     // Pairs of 1-based `(source, target)` rows reordering `rows` (which lie in `range`) by
     // the `key` column with Excel's order: numbers, text (ignoring case), logicals, errors,
     // and blanks always last; ties keep their order. `None` when nothing moves.
@@ -1647,15 +1663,18 @@ impl Workbook {
     ) -> Result<Option<Vec<(i32, i32)>>, EngineError> {
         if rows.len() < 2 {
             return Ok(None);
+        }
         let workbook = &self.model.get_model().workbook;
         let sheet_data = &workbook
             .worksheet(sheet.0)
             .map_err(|_| EngineError::UnknownSheet(sheet))?
             .sheet_data;
-        }
         let keys: Vec<SortKey> = rows
             .iter()
-            .map(|row| SortKey::of(&self.cell(sheet, CellPos::new(*row, key))))
+            .map(|row| {
+                let cell = sheet_data.get(row_i32(*row), col_i32(key));
+                SortKey::of(cell, &workbook.shared_strings)
+            })
             .collect();
         let mut order: Vec<usize> = (0..rows.len()).collect();
         order.sort_by(|a, b| SortKey::compare(&keys[*a], &keys[*b], descending));
@@ -4417,58 +4436,6 @@ impl Engine for Workbook {
         descending: bool,
     ) -> Result<(), EngineError> {
         Workbook::sort_filter(self, sheet, col, descending)
-    }
-}
-
-enum SortKey {
-    Number(f64),
-    Text(String),
-    Bool(bool),
-    Error,
-    Blank,
-}
-
-impl SortKey {
-    fn of(view: &CellView) -> SortKey {
-        match view.kind {
-            ValueKind::Number => view.number.map_or(SortKey::Blank, SortKey::Number),
-            ValueKind::Text => SortKey::Text(view.text.to_lowercase()),
-            ValueKind::Bool => SortKey::Bool(view.text.eq_ignore_ascii_case("true")),
-            ValueKind::Error => SortKey::Error,
-            ValueKind::Empty => SortKey::Blank,
-        }
-    }
-
-    fn rank(&self) -> u8 {
-        match self {
-            SortKey::Number(_) => 0,
-            SortKey::Text(_) => 1,
-            SortKey::Bool(_) => 2,
-            SortKey::Error => 3,
-            SortKey::Blank => 4,
-        }
-    }
-
-    fn compare(a: &SortKey, b: &SortKey, descending: bool) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-        // Blanks stay last in both directions, as in Excel.
-        match (a, b) {
-            (SortKey::Blank, SortKey::Blank) => return Ordering::Equal,
-            (SortKey::Blank, _) => return Ordering::Greater,
-            (_, SortKey::Blank) => return Ordering::Less,
-            _ => {}
-        }
-        let ascending = match (a, b) {
-            (SortKey::Number(x), SortKey::Number(y)) => x.total_cmp(y),
-            (SortKey::Text(x), SortKey::Text(y)) => x.cmp(y),
-            (SortKey::Bool(x), SortKey::Bool(y)) => x.cmp(y),
-            _ => a.rank().cmp(&b.rank()),
-        };
-        if descending {
-            ascending.reverse()
-        } else {
-            ascending
-        }
     }
 }
 
