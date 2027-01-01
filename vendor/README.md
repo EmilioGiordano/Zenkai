@@ -2693,9 +2693,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   both suffixes. In a plain formula they read one cell of a range they compute on, as SUM does,
   which needs the reference arguments (`is_reference_argument`) of the plain formulas above. Tests:
   `src/test/engineering/test_complex.rs`, `src/test/test_arrays_in_one_value_arguments.rs`.
+- An `@` inside a function leaves one cell of a range or one value of an array, as it does at the
+  start of a formula (`Model::intersect` in `src/reference_operand.rs`), so `SUM(IF(TRUE,@A1:A3))`
+  reads one cell. SUBTOTAL refuses any other value under it. LET gives the cell its last argument
+  names, also to FORMULATEXT and ISFORMULA, and a plain ISFORMULA of a range is read whole with the
+  `@` before it. INDEX takes a reference of one cell and a single value too. Tests in
+  `src/test/test_intersection_in_functions.rs`.
 - FORMULATEXT, MUNIT, INFO, the first argument of CELL and the field of the D functions give one
   answer for each element, as in Excel, which refuses a range as the field; FORMULATEXT takes the
-  `@` of a plain formula on the whole call (`static_analysis_formulatext` in
+  `@` of a plain formula on the whole call (`static_analysis_of_each_cell` in
   `src/expressions/parser/static_analysis.rs`, `src/functions/one_value.rs`). LEFTB, RIGHTB and
   MIDB are known to spill. Tests: `src/test/test_functions_over_ranges.rs`.
 

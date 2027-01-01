@@ -147,6 +147,7 @@ mod test_hidden_rows_recalculation;
 mod test_implicit_intersection;
 mod test_incremental;
 mod test_incremental_cycles;
+mod test_intersection_in_functions;
 mod test_issue_155;
 mod test_issue_483;
 mod test_language;

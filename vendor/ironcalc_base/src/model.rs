@@ -34,7 +34,6 @@ use crate::{
         format::{format_number, format_number_with_date_system, parse_formatted_number},
         lexer::{is_likely_date_number_format, is_likely_percent_number_format},
     },
-    implicit_intersection::implicit_intersection,
     language::{get_default_language, get_language, Language},
     locale::{get_default_locale, get_locale, Locale},
     types::*,
@@ -452,14 +451,15 @@ impl<'a> Model<'a> {
                     },
                 )
             }
-            // `@` over something that is not a reference gives that value, as in a value
-            // context; an import adds `@` to any argument that may be one.
             Node::ImplicitIntersection {
                 automatic: _,
                 child,
             } => match self.first_of_reference(child, cell) {
                 Some(first) => first,
-                None => self.evaluate_node_with_reference(child, cell),
+                None => {
+                    let operand = self.evaluate_node_with_reference(child, cell);
+                    self.intersect(operand, cell)
+                }
             },
             Node::ParenthesesKind { child } => self.evaluate_node_with_reference(child, cell),
             _ => self.evaluate_node_in_context(node, cell),
@@ -981,28 +981,11 @@ impl<'a> Model<'a> {
                 if let Some(first) = self.first_of_reference(child, cell) {
                     return first;
                 }
-                match self.evaluate_node_with_reference(child, cell) {
-                    CalcResult::Range { left, right } => {
-                        match implicit_intersection(&cell, &Range { left, right }) {
-                            Some(cell_reference) => self.evaluate_cell(cell_reference),
-                            None => CalcResult::new_error(
-                                Error::VALUE,
-                                cell,
-                                format!("Error with Implicit Intersection in cell {cell:?}"),
-                            ),
-                        }
-                    }
-                    // Excel takes the top left value of an array, whatever the cell's position.
-                    CalcResult::Array(array) => match array.first().and_then(|row| row.first()) {
-                        Some(value) => self.array_node_value(value, cell),
-                        None => CalcResult::new_error(
-                            Error::CALC,
-                            cell,
-                            "Implicit intersection of an empty array".to_string(),
-                        ),
-                    },
-                    // Not evaluated again: a LAMBDA that calls itself, or a chain of names, would
-                    // double it at each one.
+                // Evaluated once: a LAMBDA that calls itself, or a chain of names, would double it
+                // at each one.
+                let operand = self.evaluate_node_with_reference(child, cell);
+                match self.intersect(operand, cell) {
+                    CalcResult::Range { left, .. } => self.evaluate_cell(left),
                     value => value,
                 }
             }
@@ -1027,7 +1010,11 @@ impl<'a> Model<'a> {
         Ok(format!("{}!{}{}", sheet.name, column, cell_reference.row))
     }
 
-    fn array_node_value(&self, node: &ArrayNode, cell: CellReferenceIndex) -> CalcResult {
+    pub(crate) fn array_node_value(
+        &self,
+        node: &ArrayNode,
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
         match node {
             ArrayNode::Number(n) => CalcResult::Number(*n),
             ArrayNode::Boolean(b) => CalcResult::Boolean(*b),
