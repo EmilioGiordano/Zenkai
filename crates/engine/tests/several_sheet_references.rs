@@ -366,6 +366,7 @@ fn assert_total_shows(book: &Workbook, values: &[(&str, &str)], context: &str) {
 #[test]
 fn deleting_what_they_do_not_read_keeps_their_values() {
     type Deletion = fn(&mut Workbook);
+    type Shown<'a> = &'a [(&'a str, &'a str)];
     let stay = TOTALS.map(|(cell, _, value)| (cell, value));
     // Without the rows of A3 and A4.
     let moved_up = [
@@ -376,7 +377,7 @@ fn deleting_what_they_do_not_read_keeps_their_values() {
         ("A5", "8"),
         ("A6", "8"),
     ];
-    let deletions: [(&str, Deletion, &[(&str, &str)]); 3] = [
+    let deletions: [(&str, Deletion, Shown); 3] = [
         (
             "rows",
             |book| book.delete_rows(TOTAL, RowIdx::clamped(2), 2).unwrap(),
