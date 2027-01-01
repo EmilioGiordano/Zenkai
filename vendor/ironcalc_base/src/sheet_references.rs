@@ -195,7 +195,10 @@ impl Model<'_> {
 
     // Points the cells at the formula `rewritten` gives for theirs, `None` for one that stays,
     // and returns the ones they had. The new formulas are not parsed.
-    fn rewrite_formulas(&mut self, rewritten: &dyn Fn(&Node) -> Option<String>) -> Vec<FormulaRun> {
+    pub(crate) fn rewrite_formulas(
+        &mut self,
+        rewritten: &dyn Fn(&Node) -> Option<String>,
+    ) -> Vec<FormulaRun> {
         let mut runs: Vec<FormulaRun> = Vec::new();
         let sheets = self
             .workbook

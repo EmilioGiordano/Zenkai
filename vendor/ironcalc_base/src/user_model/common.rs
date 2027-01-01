@@ -25,7 +25,7 @@ use crate::{
         types::{Area, CellReferenceIndex},
         utils::{is_valid_column_number, is_valid_row},
     },
-    line_edit::{Axis, EditedLines, LineEdit, LineLosses, RowInsert},
+    line_edit::{Axis, ColumnRenames, EditedLines, LineEdit, LineLosses, RowInsert},
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
@@ -1249,6 +1249,20 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    /// Gives columns of a table new names, which the formulas and the defined names that read
+    /// them follow. The cells of the header are the caller's, as are the tables of the workbook:
+    /// only those of the parser change (see [UserModel::set_parser_tables]).
+    pub fn rename_table_columns(&mut self, renames: &ColumnRenames) {
+        let mut diff_list = self.release_circles_sheets_reach(None);
+        let losses = self.model.rename_table_columns(renames);
+        diff_list.push(Diff::RenameTableColumns {
+            renames: Box::new(renames.clone()),
+            losses: Box::new(losses),
+        });
+        self.push_diff_list(diff_list);
+        self.evaluate_if_not_paused();
+    }
+
     /// Moves the worksheet at `sheet_index` to `new_index` within the workbook,
     /// shifting the other sheets to accommodate. The moved worksheet ends up at
     /// exactly `new_index`.
@@ -1512,6 +1526,7 @@ impl<'a> UserModel<'a> {
                 | Diff::DuplicateSheet { .. }
                 | Diff::DeleteSheet { .. }
                 | Diff::RenameSheet { .. }
+                | Diff::RenameTableColumns { .. }
                 | Diff::MoveSheet { .. } => {
                     // What it changes was released before, and the index has the old places.
                     self.model.dependencies = None;

@@ -13,7 +13,7 @@ use crate::{
     cf_types::CfRule,
     cut_paste::FormulaChange,
     expressions::{parser::structured_reference::TableMoves, types::Area},
-    line_edit::{LineLosses, LostName},
+    line_edit::{ColumnRenames, LineLosses, LostName},
     name_rename::RenamedTexts,
     sheet_references::SheetLosses,
     types::{
@@ -338,6 +338,10 @@ pub(crate) enum Diff {
         index: u32,
         old_value: String,
         new_value: String,
+        losses: Box<SheetLosses>,
+    },
+    RenameTableColumns {
+        renames: Box<ColumnRenames>,
         losses: Box<SheetLosses>,
     },
     MoveSheet {
@@ -889,6 +893,7 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
             | Diff::NewSheet { .. }
             | Diff::DuplicateSheet { .. }
             | Diff::RenameSheet { .. }
+            | Diff::RenameTableColumns { .. }
             | Diff::MoveSheet { .. }
             | Diff::SetTheme { .. }
             | Diff::CreateDefinedName { .. }
