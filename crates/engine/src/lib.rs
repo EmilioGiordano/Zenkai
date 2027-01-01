@@ -25,6 +25,8 @@ mod delete_notes_tests;
 #[cfg(test)]
 mod deleted_table_columns_tests;
 mod duplicates;
+#[cfg(test)]
+mod edit_notes_tests;
 mod edit_profile;
 mod error;
 mod extended_rules;
