@@ -2,6 +2,7 @@
 
 mod alignment;
 mod auto_filter;
+mod blank_stretch;
 mod carried_moves;
 mod cell_entry;
 mod cell_moves;

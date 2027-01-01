@@ -2664,9 +2664,14 @@ impl Workbook {
         else {
             return HAlign::default();
         };
+        self.style_align(index)
+    }
+
+    pub(crate) fn style_align(&self, index: i32) -> HAlign {
+        let styles = &self.model.get_model().workbook.styles;
         let xf = usize::try_from(index)
             .ok()
-            .and_then(|index| model.workbook.styles.cell_xfs.get(index));
+            .and_then(|index| styles.cell_xfs.get(index));
         h_align_of(xf.and_then(|xf| xf.alignment.as_ref()))
     }
 
