@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use zenkai_engine::Unfollowed;
 use zenkai_i18n::t;
 use zenkai_types::{CellNote, CellPos, NoteKind, Range};
 
@@ -74,49 +75,36 @@ fn matches_original(note: &CellNote, author: Option<&str>, text: &str) -> bool {
     note.kind == NoteKind::Note && note.text.as_ref() == text && note_author(note) == author
 }
 
-// Finds the note the editor opened on in the refreshed list: first at the cell the
-// document's move log points to, else by its original author and text.
+// `place` is where the moves since say its cell is now. When they cannot tell, as after a sort,
+// only a note like no other on the sheet is taken for it.
 pub fn relocate_note(
     notes: &[CellNote],
-    current: CellPos,
-    moved: Option<CellPos>,
+    place: Result<CellPos, Unfollowed>,
     original_author: Option<&str>,
     original_text: &str,
 ) -> NoteFollow {
-    if let Some(target) = moved {
-        let Some(note) = find_note(notes, target).filter(|note| note.kind == NoteKind::Note) else {
-            return NoteFollow::Gone;
-        };
-        if matches_original(note, original_author, original_text) {
-            return NoteFollow::At(note.at);
+    let is_original = |note: &&CellNote| matches_original(note, original_author, original_text);
+    let at = match place {
+        Ok(at) => at,
+        Err(Unfollowed::Gone) => return NoteFollow::Gone,
+        Err(Unfollowed::Lost) => {
+            let mut alike = notes.iter().filter(is_original);
+            return match (alike.next(), alike.next()) {
+                (Some(note), None) => NoteFollow::At(note.at),
+                _ => NoteFollow::Gone,
+            };
         }
-        return NoteFollow::ChangedMeanwhile {
-            at: note.at,
+    };
+    match find_note(notes, at).filter(|note| note.kind == NoteKind::Note) {
+        None => NoteFollow::Gone,
+        Some(note) if is_original(&note) => NoteFollow::At(at),
+        Some(note) => NoteFollow::ChangedMeanwhile {
+            at,
             text: Arc::clone(&note.text),
             author: note.author.clone(),
             styled: note.styled,
-        };
+        },
     }
-    if let Some(note) = find_note(notes, current)
-        && matches_original(note, original_author, original_text)
-    {
-        return NoteFollow::At(note.at);
-    }
-    if let Some(note) = notes
-        .iter()
-        .find(|note| matches_original(note, original_author, original_text))
-    {
-        return NoteFollow::At(note.at);
-    }
-    if let Some(note) = find_note(notes, current).filter(|note| note.kind == NoteKind::Note) {
-        return NoteFollow::ChangedMeanwhile {
-            at: note.at,
-            text: Arc::clone(&note.text),
-            author: note.author.clone(),
-            styled: note.styled,
-        };
-    }
-    NoteFollow::Gone
 }
 
 pub fn find_note(notes: &[CellNote], pos: CellPos) -> Option<&CellNote> {
@@ -551,6 +539,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use zenkai_engine::Unfollowed;
     use zenkai_types::{CellNote, CellPos, NoteKind, Range};
 
     use super::{
@@ -834,39 +823,32 @@ mod tests {
     }
 
     #[test]
-    fn relocate_note_follows_moved_cell_sort_fallback_agent_edit_and_delete() {
-        let make = |a1: &str, author: Option<&str>, text: &str| CellNote {
+    fn relocate_note_follows_its_cell_and_never_takes_a_twin() {
+        let make = |a1: &str, text: &str| CellNote {
             at: pos(a1),
-            author: author.map(Arc::from),
+            author: Some(Arc::from("Alice")),
             text: Arc::from(text),
             kind: NoteKind::Note,
             styled: false,
         };
-        let shifted = [make("B4", Some("Alice"), "old")];
+        let follow = |notes: &[CellNote], place| relocate_note(notes, place, Some("Alice"), "old");
+        let twins = [make("B2", "old"), make("B4", "old")];
+        assert_eq!(follow(&twins, Ok(pos("B4"))), NoteFollow::At(pos("B4")));
+        assert_eq!(follow(&twins, Err(Unfollowed::Gone)), NoteFollow::Gone);
+        assert_eq!(follow(&twins, Err(Unfollowed::Lost)), NoteFollow::Gone);
         assert_eq!(
-            relocate_note(&shifted, pos("B2"), Some(pos("B4")), Some("Alice"), "old"),
+            follow(&twins[1..], Err(Unfollowed::Lost)),
             NoteFollow::At(pos("B4"))
         );
-        // Sort loses exact move mapping, so original author and text locate it.
+        assert_eq!(follow(&[], Ok(pos("B2"))), NoteFollow::Gone);
         assert_eq!(
-            relocate_note(&shifted, pos("B2"), None, Some("Alice"), "old"),
-            NoteFollow::At(pos("B4"))
-        );
-        // Agent changed the text at the tracked cell.
-        let edited = [make("B2", Some("Alice"), "theirs")];
-        assert_eq!(
-            relocate_note(&edited, pos("B2"), Some(pos("B2")), Some("Alice"), "old"),
+            follow(&[make("B2", "theirs")], Ok(pos("B2"))),
             NoteFollow::ChangedMeanwhile {
                 at: pos("B2"),
                 text: Arc::from("theirs"),
                 author: Some(Arc::from("Alice")),
                 styled: false,
             }
-        );
-        // Note deleted at tracked cell.
-        assert_eq!(
-            relocate_note(&[], pos("B2"), Some(pos("B2")), Some("Alice"), "old"),
-            NoteFollow::Gone
         );
     }
 }
