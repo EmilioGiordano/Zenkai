@@ -6,6 +6,8 @@ use super::{DATA, pos};
 use crate::error::EngineError;
 use crate::workbook::{Engine, Workbook};
 
+type Sort = fn(&mut Workbook) -> Result<(), EngineError>;
+
 const RECORDS: [[&str; 2]; 5] = [
     ["5", "r1"],
     ["4", "r2"],
@@ -61,7 +63,7 @@ fn a_row_hidden_by_hand_stays_in_place() {
 #[test]
 fn a_row_hidden_by_hand_stays_in_place_under_a_filter_that_hides_nothing() {
     let rows = [&[["Key", "Record"]][..], &RECORDS].concat();
-    let sorts: [fn(&mut Workbook) -> Result<(), EngineError>; 3] = [
+    let sorts: [Sort; 3] = [
         |book| sort(book, 0, 5),
         |book| sort(book, 1, 5),
         |book| book.sort_filter(DATA, pos(0, 0).col, false),
