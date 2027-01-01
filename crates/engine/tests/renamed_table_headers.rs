@@ -574,6 +574,63 @@ fn a_fill_over_a_header_names_its_column() {
     });
 }
 
+// What Ctrl+Enter and a single pasted value write, which have ways of their own.
+#[test]
+fn a_value_entered_in_several_headers_names_their_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let dates = YearlessDates {
+        language: Language::English,
+        this_year: 2026,
+    };
+    assert_written(&path, ["", ""], ["50%", "50%2"], |book| {
+        book.fill_typed(DATA, at("A1"), "50%", range("A1:B1"), dates)
+    });
+    assert_written(&path, ["", ""], ["Same", "Same2"], |book| {
+        book.fill_with_text(DATA, "Same", range("A1:B1"))
+    });
+}
+
+#[test]
+fn several_areas_over_a_table_name_its_columns_in_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    assert_written(&path, ["", ""], ["Column1", "Column2"], |book| {
+        book.clear_all_areas(DATA, &[range("B1"), range("A1")])
+    });
+}
+
+#[test]
+fn a_header_the_paste_skips_keeps_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    assert_written(&path, ["One", ""], ["One", "Qty"], |book| {
+        let copied = book.copy(DATA, range("F1:G1"))?;
+        let (content, turned) = (PasteContent::All, Orientation::AsCopied);
+        book.paste_special(DATA, range("A1:B1"), &copied, content, turned, Blanks::Skip)
+            .map(|_| ())
+    });
+}
+
+// The cut leaves B1 blank and the column with its name, which the save warns about.
+#[test]
+fn formats_pasted_over_a_header_that_lost_its_text_name_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    let header = book.copy(DATA, range("B1")).unwrap();
+    book.paste(DATA, at("H1"), &header, true).unwrap();
+    let sum = book.input(DATA, at("E1"));
+    let formats = book.copy(DATA, range("F1")).unwrap();
+    let (turned, blanks) = (Orientation::AsCopied, Blanks::Paste);
+    let content = PasteContent::Formats;
+    book.paste_special(DATA, range("B1"), &formats, content, turned, blanks)
+        .unwrap();
+    assert_eq!(book.cell(DATA, at("B1")).text, "");
+    assert_eq!(book.input(DATA, at("E1")), sum);
+    assert!(save(&book, &path).contains(&Unsupported::Tables));
+}
+
 #[test]
 fn a_paste_taken_back_leaves_the_names_as_they_were() {
     let dir = tempfile::tempdir().unwrap();

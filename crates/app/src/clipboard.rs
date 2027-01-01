@@ -356,7 +356,10 @@ mod tests {
         book.set_input(sheet, sum, "=SUM(Sales[Qty])").unwrap();
         let depth = book.undo_depth();
 
-        let rows = vec![vec![text("Units"), text("Sold")], vec![text("a")]];
+        let rows = vec![
+            vec![text("Units"), text("Sold")],
+            vec![text("a"), typed("7")],
+        ];
         enter_values(&mut book, sheet, CellPos::default(), rows).unwrap();
         assert_eq!(book.undo_depth(), depth + 1);
         assert_eq!(book.input(sheet, sum), "=SUM(Sales[Sold])");
