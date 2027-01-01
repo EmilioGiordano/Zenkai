@@ -13,9 +13,9 @@ use crate::actions;
 use crate::close_prompt::CloseGoal;
 use crate::recovery;
 
-const CSV: &str = "a,b\n1,2\n";
+pub(super) const CSV: &str = "a,b\n1,2\n";
 
-fn open_text<'a>(cx: &'a mut TestAppContext, path: &Path, text: &str) -> Harness<'a> {
+pub(super) fn open_text<'a>(cx: &'a mut TestAppContext, path: &Path, text: &str) -> Harness<'a> {
     std::fs::write(path, text).unwrap();
     let path = path.to_path_buf();
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
@@ -35,7 +35,7 @@ fn type_in_a_new_sheet(app: &mut Harness<'_>, text: &str) {
     assert_eq!(app.input("A1"), "a");
 }
 
-fn save_keeping_the_csv(app: &mut Harness<'_>) {
+pub(super) fn save_keeping_the_csv(app: &mut Harness<'_>) {
     app.dispatch(actions::Save);
     app.answer_prompt(t!("button.keep_csv"));
 }

@@ -525,6 +525,11 @@ impl<'a> Harness<'a> {
         self.settle();
     }
 
+    pub(super) fn prompt_detail(&mut self) -> Option<String> {
+        self.settle();
+        self.cx.pending_prompt().map(|(_, detail)| detail)
+    }
+
     pub(super) fn opened_url(&self) -> Option<String> {
         self.cx.opened_url()
     }
