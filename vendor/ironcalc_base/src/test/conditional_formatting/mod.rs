@@ -12,6 +12,7 @@ mod range;
 mod result_limit;
 mod stop_if_true;
 mod text;
+mod threshold_cells;
 mod time_period;
 mod top_bottom;
 
