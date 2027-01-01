@@ -312,22 +312,25 @@ fn ns_binding(root: Node, uri: &str, fallback: &str) -> (String, Option<String>)
 const SHAPE_IDS_IN_A_BLOCK: u32 = 1024;
 const LAST_BLOCK: u32 = 1 << 20;
 
+// Read as text, as the drawings of other programs are not always well-formed XML.
+pub(crate) fn blocks_of(vml: &str) -> impl Iterator<Item = u32> + '_ {
+    vml.split("idmap")
+        .skip(1)
+        .filter_map(|map| map.split('>').next()?.split("data=").nth(1))
+        .filter_map(|value| {
+            let list = value.trim_start_matches(['"', '\'']);
+            list.split(['"', '\'']).next()
+        })
+        .flat_map(|list| list.split(','))
+        .filter_map(|block| block.trim().parse().ok())
+}
+
 #[derive(Default)]
 pub(crate) struct ShapeBlocks(BTreeSet<u32>);
 
 impl ShapeBlocks {
-    // Read as text, as the drawings of other programs are not always well-formed XML.
     pub(crate) fn take_those_of(&mut self, vml: &str) {
-        for map in vml.split("idmap").skip(1) {
-            let tag = map.split('>').next().unwrap_or_default();
-            let Some(value) = tag.split("data=").nth(1) else {
-                continue;
-            };
-            let list = value.trim_start_matches(['"', '\'']);
-            let list = list.split(['"', '\'']).next().unwrap_or_default();
-            self.0
-                .extend(list.split(',').filter_map(|n| n.trim().parse::<u32>().ok()));
-        }
+        self.0.extend(blocks_of(vml));
     }
 
     pub(crate) fn take_free(&mut self) -> u32 {

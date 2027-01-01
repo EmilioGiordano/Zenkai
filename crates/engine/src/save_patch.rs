@@ -1717,7 +1717,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
                 .get_or_insert_with(SheetSettings::default)
                 .elements
                 .with_legacy_drawing(&drawing_rel_id);
-            let shape_block = blocks.take_free();
+            let shape_block = sheet_notes.shape_block(&mut blocks);
             new_parts.extend(sheet_notes.parts_as(&comments_part, &drawing_part, shape_block)?);
             added_types.push((comments_part.clone(), drawing_part.clone()));
             refused.allocated_notes.push((

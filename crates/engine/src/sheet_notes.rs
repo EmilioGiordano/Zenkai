@@ -23,7 +23,7 @@ use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts, decoded_xlsx_chars};
 use crate::error::EngineError;
 use crate::kept_beside::Weight;
 use crate::new_notes::{
-    CreatedNote, ShapeBlocks, empty_comments_text, empty_vml_text, normalize_new_note,
+    CreatedNote, ShapeBlocks, blocks_of, empty_comments_text, empty_vml_text, normalize_new_note,
     splice_added_comments, splice_added_shapes, vml_has_relationships, with_shape_block,
 };
 use crate::note_drawing::{Replaced, is, only_child, shapes};
@@ -501,6 +501,14 @@ impl Notes {
         if !self.is_new() {
             blocks.take_those_of(&self.drawing.text);
         }
+    }
+
+    pub(crate) fn shape_block(&self, blocks: &mut ShapeBlocks) -> u32 {
+        let read = match self.is_new() {
+            true => None,
+            false => blocks_of(&self.drawing.text).next(),
+        };
+        read.unwrap_or_else(|| blocks.take_free())
     }
 
     fn render_parts(
