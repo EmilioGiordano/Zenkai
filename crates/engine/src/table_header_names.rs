@@ -1,7 +1,7 @@
-// As in Excel, the text typed over the header of a table names its column, and a header left blank
-// gets a name of its own. Everything that reads the column by its name follows, in the undo step of
-// the edit. A header that gets no name here keeps the table out of the next save, which warns (see
-// `table_headers`).
+// As in Excel, the text written over the header of a table names its column, and a header left
+// blank gets a name of its own. Everything that reads the column by its name follows, in the undo
+// step of the edit. A header that gets no name here keeps the table out of the next save, which
+// warns (see `table_headers`).
 
 use std::collections::HashSet;
 
@@ -18,7 +18,7 @@ use crate::workbook::{DroppedTables, Workbook, col_i32, row_i32};
 // In the characters Excel counts, which are UTF-16 units.
 const MAX_NAME_UNITS: usize = 255;
 
-// A table with a header row, as it was before the edit.
+// A table with a header row, and the names its columns have before they get new ones.
 struct Header {
     table: String,
     table_range: Range,
@@ -34,14 +34,6 @@ impl Header {
         }
     }
 
-    fn column_at(&self, pos: CellPos) -> Option<usize> {
-        let offset = pos
-            .col
-            .get()
-            .checked_sub(self.table_range.start.col.get())?;
-        Some(usize::from(offset))
-    }
-
     fn cell_of(&self, column: usize) -> CellPos {
         let offset = i64::try_from(column).unwrap_or(i64::MAX);
         CellPos::new(
@@ -52,58 +44,40 @@ impl Header {
 }
 
 impl Workbook {
-    // Types `text` into a cell, which names a column when it is the header of a table.
-    pub(crate) fn enter_input(
+    // Runs `edit`, which writes the sheet only inside `areas` and moves no cell, and names the
+    // columns of the headers it wrote.
+    pub fn naming_headers<T>(
         &mut self,
         sheet: SheetId,
-        pos: CellPos,
-        text: &str,
-    ) -> Result<(), EngineError> {
-        let header = self.headers_in(sheet, Range::single(pos)).pop();
-        let typed_over = header.and_then(|header| Some((header.column_at(pos)?, header)));
-        let Some((at, header)) = typed_over else {
-            return self.enter_in_cell(sheet, pos, text);
-        };
-        self.as_one_undo_step_or_nothing(|book| {
-            book.enter_in_cell(sheet, pos, text)?;
-            if book.is_blank(sheet, pos) {
-                return book.name_blank_headers(sheet, &header, Range::single(pos));
-            }
-            match book.header_text(sheet, pos) {
-                Some(typed) => {
-                    let names = names_with(&header.columns, at, &typed);
-                    book.name_columns(sheet, &header, &names, &[at])
-                }
-                None => Ok(()),
-            }
-        })
-    }
-
-    // Clears the contents of `range`. A table cleared whole keeps its headers blank, and with them
-    // the warning of the save: what Excel does with one is not known yet.
-    pub(crate) fn clear_naming_headers(
-        &mut self,
-        sheet: SheetId,
-        range: Range,
-    ) -> Result<(), EngineError> {
-        let mut headers = self.headers_in(sheet, range);
-        headers
-            .retain(|header| header.table_range.intersection(&range) != Some(header.table_range));
-        if headers.is_empty() {
-            return self.clear_contents(sheet, range);
+        areas: &[Range],
+        edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        if areas
+            .iter()
+            .all(|&area| self.headers_in(sheet, area).is_empty())
+        {
+            return edit(self);
         }
         self.as_one_undo_step_or_nothing(|book| {
-            book.clear_contents(sheet, range)?;
-            headers
-                .iter()
-                .try_for_each(|header| book.name_blank_headers(sheet, header, range))
+            let edited = edit(book)?;
+            for &area in areas {
+                for header in book.headers_in(sheet, area) {
+                    book.name_written_headers(sheet, &header, area)?;
+                }
+            }
+            Ok(edited)
         })
     }
 
+    // The tables with headers in `range`. One covered whole is left out: Excel drops it when it is
+    // cleared, and keeping its headers as written keeps the warning of the save.
     fn headers_in(&self, sheet: SheetId, range: Range) -> Vec<Header> {
         self.sheet_key(sheet).map_or_else(Vec::new, |id| {
             let tables = self.carried.tables_with_header_in(id, range);
-            tables.map(Header::of).collect()
+            tables
+                .filter(|table| table.range.intersection(&range) != Some(table.range))
+                .map(Header::of)
+                .collect()
         })
     }
 
@@ -117,24 +91,33 @@ impl Workbook {
         })
     }
 
-    // Names the columns of the headers `range` left blank.
-    fn name_blank_headers(
+    fn name_written_headers(
         &mut self,
         sheet: SheetId,
         header: &Header,
-        range: Range,
+        area: Range,
     ) -> Result<(), EngineError> {
-        let blank: Vec<usize> = (0..header.columns.len())
+        let written: Vec<usize> = (0..header.columns.len())
             .filter(|&column| {
                 let cell = header.cell_of(column);
-                range.contains(cell) && self.is_blank(sheet, cell)
+                area.contains(cell)
+                    && self.cell_text(sheet, cell).as_ref() != Some(&header.columns[column])
             })
             .collect();
-        if blank.is_empty() {
+        if written.is_empty() {
             return Ok(());
         }
-        let names = names_without(&header.columns, &blank, self.display_language);
-        self.name_columns(sheet, header, &names, &blank)
+        let (blank, filled): (Vec<usize>, Vec<usize>) = written
+            .iter()
+            .partition(|&&column| self.is_blank(sheet, header.cell_of(column)));
+        let mut names = names_without(&header.columns, &blank, self.display_language);
+        for column in filled {
+            let Some(text) = self.header_text(sheet, header.cell_of(column)) else {
+                return Ok(());
+            };
+            names = names_with(&names, column, &text);
+        }
+        self.name_columns(sheet, header, &names, &written)
     }
 
     // The name the cell gives its column: its text, or what it shows of a number or a boolean.

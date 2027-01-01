@@ -218,11 +218,13 @@ impl Workbook {
                 let runs = lines.iter().flat_map(|line| line.runs.iter().copied());
                 self.forget_ignores(sheet, &RangeSet::of(runs));
                 // Formats go first: a cell formatted as text would keep a number as text.
-                let filled = self.in_fill_group(sheet, written, |book| {
-                    book.write_number_formats(sheet, &formats)?;
-                    blocks
-                        .iter()
-                        .try_for_each(|(origin, rows)| book.set_inputs(sheet, *origin, rows))
+                let filled = self.naming_headers(sheet, &[written], |book| {
+                    book.in_fill_group(sheet, written, |book| {
+                        book.write_number_formats(sheet, &formats)?;
+                        blocks
+                            .iter()
+                            .try_for_each(|(origin, rows)| book.set_inputs(sheet, *origin, rows))
+                    })
                 });
                 self.settled(filled)?;
                 let runs = lines.iter().flat_map(|line| line.runs.iter().copied());

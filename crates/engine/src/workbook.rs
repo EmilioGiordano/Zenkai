@@ -1440,12 +1440,14 @@ impl Workbook {
         let styles = self.fill_styles(sheet, &written, format_at)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
-        let filled = self.in_fill_group(sheet, rest, |book| {
-            book.give_styles(sheet, rest, &styles.before, |pos| {
-                format_at(pos).entered_under
-            })?;
-            book.write_lines(sheet, prepared)?;
-            book.give_styles(sheet, rest, &styles.after, |pos| format_at(pos).style)
+        let filled = self.naming_headers(sheet, &[rest], |book| {
+            book.in_fill_group(sheet, rest, |book| {
+                book.give_styles(sheet, rest, &styles.before, |pos| {
+                    format_at(pos).entered_under
+                })?;
+                book.write_lines(sheet, prepared)?;
+                book.give_styles(sheet, rest, &styles.after, |pos| format_at(pos).style)
+            })
         });
         self.settled(filled).inspect(|()| {
             if styled {
@@ -2718,14 +2720,16 @@ impl Workbook {
 
     // One undo step for every area, or nothing when one of them is refused.
     pub fn clear_all_areas(&mut self, sheet: SheetId, areas: &[Range]) -> Result<(), EngineError> {
-        self.as_one_undo_step_or_nothing(|book| {
-            let mut skipped = HashSet::new();
-            for &range in areas {
-                let here = book.skipped_rows(sheet, range)?;
-                book.clear_all_cells(sheet, range, &here)?;
-                skipped.extend(here);
-            }
-            book.clear_notes(sheet, areas, &skipped)
+        self.naming_headers(sheet, areas, |book| {
+            book.as_one_undo_step_or_nothing(|book| {
+                let mut skipped = HashSet::new();
+                for &range in areas {
+                    let here = book.skipped_rows(sheet, range)?;
+                    book.clear_all_cells(sheet, range, &here)?;
+                    skipped.extend(here);
+                }
+                book.clear_notes(sheet, areas, &skipped)
+            })
         })
     }
 
@@ -2941,7 +2945,9 @@ impl Engine for Workbook {
     }
 
     fn set_input(&mut self, sheet: SheetId, pos: CellPos, text: &str) -> Result<(), EngineError> {
-        self.enter_input(sheet, pos, text)
+        self.naming_headers(sheet, &[Range::single(pos)], |book| {
+            book.enter_in_cell(sheet, pos, text)
+        })
     }
 
     // One engine paste, so a whole paste, import or fill is a single undo step.
@@ -3110,13 +3116,15 @@ impl Engine for Workbook {
         if range.cell_count() > MAX_FILL_CELLS {
             return Err(EngineError::FillTooManyCells);
         }
-        if self.share_typed(sheet, from, text, range)? {
-            return Ok(());
-        }
-        let rows = tracing::info_span!("fill_texts")
-            .in_scope(|| self.extended_inputs(sheet, from, text, range))?;
-        let skipped = self.skipped_rows(sheet, range)?;
-        self.fill_rows(sheet, range, &rows, &skipped)
+        self.naming_headers(sheet, &[range], |book| {
+            if book.share_typed(sheet, from, text, range)? {
+                return Ok(());
+            }
+            let rows = tracing::info_span!("fill_texts")
+                .in_scope(|| book.extended_inputs(sheet, from, text, range))?;
+            let skipped = book.skipped_rows(sheet, range)?;
+            book.fill_rows(sheet, range, &rows, &skipped)
+        })
     }
 
     fn extend(
@@ -3235,11 +3243,15 @@ impl Engine for Workbook {
             )
         };
         let pasted = if cut {
-            write(&mut self.model)
+            write(&mut self.model).map_err(rejected)
         } else {
-            self.model.write_within(sheet, target, write)
+            self.naming_headers(sheet, &[target], |book| {
+                book.model
+                    .write_within(sheet, target, write)
+                    .map_err(rejected)
+            })
         };
-        let pasted = pasted.map_err(rejected).inspect(|()| {
+        let pasted = pasted.inspect(|()| {
             if copied.styled {
                 self.model.count_copy_edit();
             }
@@ -3396,7 +3408,9 @@ impl Engine for Workbook {
         self.check_lines(sheet, &prepared)?;
         self.log_bookkeeping(sheet, rest);
         self.forget_shown_ignores(sheet, rest, &skipped);
-        let filled = self.fill_lines(sheet, rest, prepared);
+        let filled = self.naming_headers(sheet, &[rest], |book| {
+            book.fill_lines(sheet, rest, prepared)
+        });
         self.settled(filled).inspect(|()| {
             if styled {
                 self.model.count_copy_edit();
@@ -3425,7 +3439,7 @@ impl Engine for Workbook {
     }
 
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.clear_naming_headers(sheet, range)
+        self.naming_headers(sheet, &[range], |book| book.clear_contents(sheet, range))
     }
 
     fn apply_style(
