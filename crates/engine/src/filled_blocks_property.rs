@@ -636,9 +636,9 @@ fn formulas_repeated_up_keep_their_places_in_the_block() {
     assert_fills_as_one(&mut book, &fill, &cells);
 }
 
-// Rows 6, 7 and 10 are filtered out, and the cells of B in them hold a text.
+// Rows 6, 7 and 10 are filtered out, and the cells of D in them hold a text.
 fn filtered() -> Workbook {
-    let mut setups: Vec<Setup> = (1..=ROWS_FILTERED)
+    let mut setups: Vec<Setup> = (1..=12u32)
         .flat_map(|row| {
             let shown = if matches!(row, 6 | 7 | 10) { "y" } else { "x" };
             [
@@ -649,48 +649,46 @@ fn filtered() -> Workbook {
         .collect();
     for row in [6, 7, 10] {
         let kept = "kept".to_string();
-        setups.push(Setup::Set(SHEET, at(&format!("B{row}")), kept));
+        setups.push(Setup::Set(SHEET, at(&format!("D{row}")), kept));
     }
     setups.push(Setup::Filter(at("F1").col));
     let book = book_of(&setups, None);
-    let skipped = book.skipped_rows(SHEET, range("B1:B12")).unwrap();
+    let skipped = book.skipped_rows(SHEET, range("D1:D12")).unwrap();
     let mut skipped: Vec<u32> = skipped.into_iter().collect();
     skipped.sort_unstable();
     assert_eq!(skipped, [5, 6, 9]);
     book
 }
 
-const ROWS_FILTERED: u32 = 12;
-
 // The rows a filter hides keep their cells, and count in the pattern.
 #[test]
 fn a_block_dragged_across_filtered_rows_keeps_its_places_and_their_cells() {
     let down = (
-        ["B4", "B5"],
-        "B4:B12",
+        ["D4", "D5"],
+        "D4:D12",
         [
-            ("B6", "kept"),
-            ("B7", "kept"),
-            ("B8", "=A8*2"),
-            ("B9", "=A9+1"),
-            ("B10", "kept"),
-            ("B11", "=A11+1"),
-            ("B12", "=A12*2"),
-            ("B2", ""),
+            ("D6", "kept"),
+            ("D7", "kept"),
+            ("D8", "=A8*2"),
+            ("D9", "=A9+1"),
+            ("D10", "kept"),
+            ("D11", "=A11+1"),
+            ("D12", "=A12*2"),
+            ("D2", ""),
         ],
     );
     let up = (
-        ["B11", "B12"],
-        "B2:B12",
+        ["D11", "D12"],
+        "D2:D12",
         [
-            ("B10", "kept"),
-            ("B9", "=A9*2"),
-            ("B8", "=A8+1"),
-            ("B7", "kept"),
-            ("B6", "kept"),
-            ("B5", "=A5*2"),
-            ("B3", "=A3*2"),
-            ("B2", "=A2+1"),
+            ("D10", "kept"),
+            ("D9", "=A9*2"),
+            ("D8", "=A8+1"),
+            ("D7", "kept"),
+            ("D6", "kept"),
+            ("D5", "=A5*2"),
+            ("D3", "=A3*2"),
+            ("D2", "=A2+1"),
         ],
     );
     for ([first, second], target, cells) in [down, up] {
@@ -702,7 +700,7 @@ fn a_block_dragged_across_filtered_rows_keeps_its_places_and_their_cells() {
         let filled = || {
             let mut book = filtered();
             for (a1, formula) in [(first, "*2"), (second, "+1")] {
-                let row = a1.trim_start_matches('B');
+                let row = a1.trim_start_matches('D');
                 book.set_input(SHEET, at(a1), &format!("=A{row}{formula}"))
                     .unwrap();
             }
