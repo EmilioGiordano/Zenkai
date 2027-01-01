@@ -307,6 +307,34 @@ fn ns_binding(root: Node, uri: &str, fallback: &str) -> (String, Option<String>)
     )
 }
 
+// Excel gives the shapes of each drawing of a workbook their own block of 1024 ids, which the
+// drawing names. Its part number tells the one of a new drawing apart from the others.
+const SHAPE_IDS_IN_A_BLOCK: u32 = 1024;
+const LAST_BLOCK: u32 = 1 << 20;
+
+pub(crate) fn with_shape_ids_of(vml: &str, drawing_part: &str) -> String {
+    let stem = drawing_part.strip_suffix(".vml").unwrap_or(drawing_part);
+    let digits = stem.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let block = digits
+        .parse::<u32>()
+        .ok()
+        .filter(|block| (1..=LAST_BLOCK).contains(block))
+        .unwrap_or(1);
+    vml.replacen(r#"data="1""#, &format!(r#"data="{block}""#), 1)
+}
+
+fn first_shape_id(root: Node) -> u32 {
+    let block = root
+        .descendants()
+        .find(|node| is(*node, OFFICE, "idmap"))
+        .and_then(|node| node.attribute("data"))
+        .and_then(|blocks| blocks.split(',').next())
+        .and_then(|block| block.trim().parse::<u32>().ok())
+        .filter(|block| (1..=LAST_BLOCK).contains(block))
+        .unwrap_or(1);
+    block * SHAPE_IDS_IN_A_BLOCK + 1
+}
+
 fn next_free_shape_id(taken: &mut HashSet<String>, next: &mut u32) -> String {
     loop {
         let candidate = format!("_x0000_s{next}");
@@ -392,7 +420,7 @@ pub(crate) fn splice_added_shapes(vml: &str, added: &[CreatedNote<'_>]) -> Optio
         o_decl.as_deref().unwrap_or(""),
         x_decl.as_deref().unwrap_or(""),
     );
-    let mut next_id = 1025u32;
+    let mut next_id = first_shape_id(root);
     for (offset, note) in added.iter().enumerate() {
         let shape_id = next_free_shape_id(&mut taken_ids, &mut next_id);
         let z_index = existing_shape_count + offset + 1;

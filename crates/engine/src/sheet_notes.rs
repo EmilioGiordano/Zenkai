@@ -24,7 +24,7 @@ use crate::error::EngineError;
 use crate::kept_beside::Weight;
 use crate::new_notes::{
     CreatedNote, empty_comments_text, empty_vml_text, normalize_new_note, splice_added_comments,
-    splice_added_shapes, vml_has_relationships,
+    splice_added_shapes, vml_has_relationships, with_shape_ids_of,
 };
 use crate::note_drawing::{Replaced, is, only_child, shapes};
 use crate::row_moves::RowMoves;
@@ -584,6 +584,9 @@ pub(crate) fn reorder_shown(shown: &[CellNote], moves: &RowMoves) -> Option<Arc<
     moved_shown_if_changed(shown, |at| moves.cell(at))
 }
 
+        if self.is_new() {
+            drawing_xml = with_shape_ids_of(&drawing_xml, drawing_name);
+        }
 pub(crate) fn delete_shown(
     shown: &[CellNote],
     areas: &[zenkai_types::Range],
