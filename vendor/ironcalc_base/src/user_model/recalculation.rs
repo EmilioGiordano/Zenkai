@@ -28,7 +28,7 @@ impl Edits {
         self.cells.is_empty() && self.areas.is_empty()
     }
 
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.cells.len() + self.areas.iter().map(CellArea::count).sum::<usize>()
     }
 }

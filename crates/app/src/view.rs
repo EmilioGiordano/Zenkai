@@ -206,6 +206,9 @@ mod remove_duplicates_warning;
 mod rotation;
 #[cfg(test)]
 mod rotation_paths;
+mod rules_notice;
+#[cfg(test)]
+mod rules_notice_paths;
 mod save_flow;
 #[cfg(test)]
 mod save_session_paths;
@@ -1886,7 +1889,7 @@ impl Workspace {
         }
         let started = Instant::now();
         cx.spawn(async move |this, cx| {
-            let (errors, layouts, wrote_nothing, sheet_after_batch) = cx
+            let (errors, layouts, wrote_nothing, sheet_after_batch, rules_left_out) = cx
                 .background_executor()
                 .spawn(async move {
                     let count = edits.len();
@@ -1896,7 +1899,14 @@ impl Workspace {
                     let wrote_nothing = before.nothing_written(&workbook, count, &errors);
                     layouts.follow(&workbook);
                     let sheet_after_batch = sheet_to_show.take(&workbook);
-                    (errors, layouts, wrote_nothing, sheet_after_batch)
+                    let rules_left_out = workbook.conditional_formatting_rules_left_out() != 0;
+                    (
+                        errors,
+                        layouts,
+                        wrote_nothing,
+                        sheet_after_batch,
+                        rules_left_out,
+                    )
                 })
                 .await;
             let update = this.update(cx, |this, cx| {
@@ -1968,6 +1978,8 @@ impl Workspace {
                 }
                 this.last_recalc = Some(started.elapsed());
                 this.close_sheet_dialogs_gone_stale(generation, sheets_version);
+                // Before the error of an edit, which takes the card.
+                this.follow_rules_left_out(id, rules_left_out, cx);
                 if let Some(name) = left_hidden {
                     this.notify(
                         Severity::Info,

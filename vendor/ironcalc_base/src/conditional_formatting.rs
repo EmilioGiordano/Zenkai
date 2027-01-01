@@ -400,8 +400,19 @@ impl<'a> Model<'a> {
         }
     }
 
-    fn record_cf_result(&mut self, row: i32, col: i32, result: CfCellResult, stop_if_true: bool) {
-        self.cf_sink.push((row, col, result, stop_if_true));
+    // Whether the rule still fits in the memory for the results. Once one does not, the rule is
+    // left out whole, so evaluating the rest of its cells would be for nothing.
+    #[must_use]
+    fn record_cf_result(
+        &mut self,
+        row: i32,
+        col: i32,
+        result: CfCellResult,
+        stop_if_true: bool,
+    ) -> bool {
+        #[cfg(test)]
+        crate::cf_room::offered::count();
+        self.cf_sink.add((row, col), (result, stop_if_true))
     }
 
     /// Collects all numeric values from the given set of ranges on `sheet`.
@@ -481,12 +492,14 @@ impl<'a> Model<'a> {
                     if let Ok(CellValue::Number(v)) = self.get_cell_value_by_index(sheet, row, col)
                     {
                         let color = interpolate_color(v, &stops, &colors);
-                        self.record_cf_result(
+                        if !self.record_cf_result(
                             row,
                             col,
                             CfCellResult::ColorScale(Color::Rgb(color)),
                             false,
-                        );
+                        ) {
+                            return;
+                        }
                     }
                 }
             }
@@ -529,7 +542,7 @@ impl<'a> Model<'a> {
                     if let Ok(CellValue::Number(v)) = self.get_cell_value_by_index(sheet, row, col)
                     {
                         let proportion = ((v - min_val) / span).clamp(0.0, 1.0);
-                        self.record_cf_result(
+                        if !self.record_cf_result(
                             row,
                             col,
                             CfCellResult::DataBar {
@@ -541,7 +554,9 @@ impl<'a> Model<'a> {
                                 show_value,
                             },
                             false,
-                        );
+                        ) {
+                            return;
+                        }
                     }
                 }
             }
@@ -571,7 +586,7 @@ impl<'a> Model<'a> {
                     if let Ok(CellValue::Number(v)) = self.get_cell_value_by_index(sheet, row, col)
                     {
                         let idx = (compute_icon_index(v, &stops) as usize).min(n - 1);
-                        self.record_cf_result(
+                        if !self.record_cf_result(
                             row,
                             col,
                             CfCellResult::Icon {
@@ -580,7 +595,9 @@ impl<'a> Model<'a> {
                                 show_value,
                             },
                             false,
-                        );
+                        ) {
+                            return;
+                        }
                     }
                 }
             }
@@ -633,7 +650,7 @@ impl<'a> Model<'a> {
                         if reversed {
                             count = max + 1 - count.clamp(1, max);
                         }
-                        self.record_cf_result(
+                        if !self.record_cf_result(
                             row,
                             col,
                             CfCellResult::Rating {
@@ -644,7 +661,9 @@ impl<'a> Model<'a> {
                                 show_value,
                             },
                             false,
-                        );
+                        ) {
+                            return;
+                        }
                     }
                 }
             }
@@ -682,8 +701,15 @@ impl<'a> Model<'a> {
                         }
                         None => continue,
                     };
-                    if cell_is_matches(operator, &value, &bounds) {
-                        self.record_cf_result(row, column, CfCellResult::Dxf(dxf_id), stop_if_true);
+                    if cell_is_matches(operator, &value, &bounds)
+                        && !self.record_cf_result(
+                            row,
+                            column,
+                            CfCellResult::Dxf(dxf_id),
+                            stop_if_true,
+                        )
+                    {
+                        return;
                     }
                 }
             }
@@ -766,13 +792,15 @@ impl<'a> Model<'a> {
                 for col in c1..=c2 {
                     if let Ok(CellValue::Number(v)) = self.get_cell_value_by_index(sheet, row, col)
                     {
-                        if (above && v > avg) || (!above && v < avg) {
-                            self.record_cf_result(
+                        if ((above && v > avg) || (!above && v < avg))
+                            && !self.record_cf_result(
                                 row,
                                 col,
                                 CfCellResult::Dxf(dxf_id),
                                 stop_if_true,
-                            );
+                            )
+                        {
+                            return;
                         }
                     }
                 }
@@ -820,13 +848,15 @@ impl<'a> Model<'a> {
                         } else {
                             v >= threshold
                         };
-                        if matches {
-                            self.record_cf_result(
+                        if matches
+                            && !self.record_cf_result(
                                 row,
                                 col,
                                 CfCellResult::Dxf(dxf_id),
                                 stop_if_true,
-                            );
+                            )
+                        {
+                            return;
                         }
                     }
                 }
@@ -859,8 +889,15 @@ impl<'a> Model<'a> {
                         }
                         None => continue,
                     };
-                    if text_rule_matches(operator, &cell_value, &search) {
-                        self.record_cf_result(row, column, CfCellResult::Dxf(dxf_id), stop_if_true);
+                    if text_rule_matches(operator, &cell_value, &search)
+                        && !self.record_cf_result(
+                            row,
+                            column,
+                            CfCellResult::Dxf(dxf_id),
+                            stop_if_true,
+                        )
+                    {
+                        return;
                     }
                 }
             }
@@ -897,7 +934,9 @@ impl<'a> Model<'a> {
                         };
                         if matches {
                             let result = CfCellResult::Dxf(dxf_id);
-                            model.record_cf_result(row, column, result, stop_if_true);
+                            if !model.record_cf_result(row, column, result, stop_if_true) {
+                                return;
+                            }
                         }
                     }
                 }
@@ -929,13 +968,15 @@ impl<'a> Model<'a> {
                 for col in c1..=c2 {
                     if let Ok(v) = self.get_cell_value_by_index(sheet, row, col) {
                         if let Some(k) = cell_value_key(&v) {
-                            if counts.get(&k).copied().unwrap_or(0) == 1 {
-                                self.record_cf_result(
+                            if counts.get(&k).copied().unwrap_or(0) == 1
+                                && !self.record_cf_result(
                                     row,
                                     col,
                                     CfCellResult::Dxf(dxf_id),
                                     stop_if_true,
-                                );
+                                )
+                            {
+                                return;
                             }
                         }
                     }
@@ -1079,13 +1120,15 @@ impl<'a> Model<'a> {
                     {
                         let day = date_system.to_1900(v.floor() as i64) as f64;
                         let inside = day >= range.0 && day <= range.1;
-                        if inside != negate {
-                            self.record_cf_result(
+                        if inside != negate
+                            && !self.record_cf_result(
                                 row,
                                 col,
                                 CfCellResult::Dxf(dxf_id),
                                 stop_if_true,
-                            );
+                            )
+                        {
+                            return;
                         }
                     }
                 }
@@ -1118,13 +1161,15 @@ impl<'a> Model<'a> {
                 for col in c1..=c2 {
                     if let Ok(v) = self.get_cell_value_by_index(sheet, row, col) {
                         if let Some(k) = cell_value_key(&v) {
-                            if counts.get(&k).copied().unwrap_or(0) > 1 {
-                                self.record_cf_result(
+                            if counts.get(&k).copied().unwrap_or(0) > 1
+                                && !self.record_cf_result(
                                     row,
                                     col,
                                     CfCellResult::Dxf(dxf_id),
                                     stop_if_true,
-                                );
+                                )
+                            {
+                                return;
                             }
                         }
                     }
@@ -1148,8 +1193,10 @@ impl<'a> Model<'a> {
                         self.get_cell_value_by_index(sheet, row, col),
                         Ok(CellValue::None)
                     );
-                    if is_blank != invert {
-                        self.record_cf_result(row, col, CfCellResult::Dxf(dxf_id), stop_if_true);
+                    if is_blank != invert
+                        && !self.record_cf_result(row, col, CfCellResult::Dxf(dxf_id), stop_if_true)
+                    {
+                        return;
                     }
                 }
             }
@@ -1174,8 +1221,10 @@ impl<'a> Model<'a> {
                         .ok()
                         .and_then(|ws| ws.cell(row, col))
                         .is_some_and(|c| c.get_type() == CellType::ErrorValue);
-                    if is_error != invert {
-                        self.record_cf_result(row, col, CfCellResult::Dxf(dxf_id), stop_if_true);
+                    if is_error != invert
+                        && !self.record_cf_result(row, col, CfCellResult::Dxf(dxf_id), stop_if_true)
+                    {
+                        return;
                     }
                 }
             }

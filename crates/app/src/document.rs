@@ -148,6 +148,8 @@ pub struct Document {
     // Its warnings about `unsupported` and `read_only` were shown, so they are no news when it
     // comes back from rest.
     pub announced: bool,
+    // The user knows that some of its conditional formatting is not shown.
+    pub rules_left_out_told: bool,
     // Set for every document whose path is a delimited text file: Save writes that file as a
     // CSV, never the workbook as xlsx.
     pub csv: Option<CsvBinding>,
@@ -334,6 +336,7 @@ impl Document {
             copy_lacks: None,
             read_only: false,
             announced: false,
+            rules_left_out_told: false,
             csv,
             origin: FileOrigin::Local,
             pending: Vec::new(),
