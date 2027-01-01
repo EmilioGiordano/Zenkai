@@ -27,7 +27,11 @@ fn dxf(index: u32) -> Dxf {
     }
 }
 
-pub(super) fn cell_is(operator: ValueOperator, formula: &str, formula2: Option<&str>) -> CfRuleInput {
+pub(super) fn cell_is(
+    operator: ValueOperator,
+    formula: &str,
+    formula2: Option<&str>,
+) -> CfRuleInput {
     CfRuleInput::CellIs {
         operator,
         formula: formula.to_string(),
