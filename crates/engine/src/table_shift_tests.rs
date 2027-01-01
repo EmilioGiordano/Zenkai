@@ -3,6 +3,7 @@
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
+use ironcalc::base::UserModel;
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ValueKind};
 use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
 
@@ -1473,9 +1474,13 @@ fn a_history_with_structured_references_leaves_what_a_full_evaluation_gives() {
             }
             let model = book.model.get_model();
             let was_incremental = model.full_evaluations() == before;
-            let mut full = ironcalc::base::Model::from_bytes(&model.to_bytes(), "en").unwrap();
+            // As a workbook wakes: a file opened with the columns it had would keep the values of
+            // the formulas that name a column typed since.
+            let dump = book.model.to_bytes_with_history().unwrap();
+            let mut full = UserModel::from_bytes_with_history(&dump, "en").unwrap();
             full.set_parser_tables(model.parser_tables().clone());
             full.evaluate();
+            let full = full.get_model();
             let sheets = model.workbook.worksheets.iter();
             for (sheet, (kept, full)) in (0..).zip(sheets.zip(&full.workbook.worksheets)) {
                 for (row, column, cell) in full.sheet_data.iter() {
