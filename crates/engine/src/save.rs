@@ -699,17 +699,21 @@ fn choose(
                 }
             }
         }
+        let writes_notes = |storage: NotesStorage| {
+            sheets
+                .iter()
+                .filter_map(|job| job.settings.as_ref()?.elements.notes())
+                .any(|notes| !notes.is_empty() && notes.storage() == storage)
+        };
+        let writes_read_notes = writes_notes(NotesStorage::InFile);
+        if source.is_none() && !notes_lost && writes_read_notes {
+            left_out.remove(&Unsupported::Comments);
+        }
         if loses_error_values(sheets, source.as_deref()) {
             lost.insert(Unsupported::ErrorValues);
         }
         let mut fate = Fate::full(left_out, lost, &written);
-        let wrote_notes = sheets.iter().any(|job| {
-            job.settings
-                .as_ref()
-                .and_then(|settings| settings.elements.notes())
-                .is_some_and(|notes| !notes.is_empty())
-        });
-        if wrote_notes {
+        if writes_read_notes || writes_notes(NotesStorage::New) {
             fate.also_hold_notes();
         }
         if carried.links().kept() {

@@ -651,7 +651,7 @@ pub(crate) fn patch_plan(
             if sheet_notes.is_none() && in_model.is_some_and(Notes::holds_written_text) {
                 dropped.insert(Unsupported::Comments);
             }
-            let mut read_notes_rewritten = false;
+            let mut read_notes_rewritten = None;
             if let Some(alloc) = alloc {
                 job.settings
                     .get_or_insert_with(SheetSettings::default)
@@ -695,13 +695,16 @@ pub(crate) fn patch_plan(
                         notes.push(sheet_notes);
                     }
                 } else if !sheet_notes.is_empty() {
-                    read_notes_rewritten = !sheet_notes.is_new();
+                    read_notes_rewritten = (!sheet_notes.is_new()).then(|| sheet_notes.clone());
                     new_notes.push((job.part.clone(), sheet_notes));
                 }
             }
             let mut lost = held.rewrite(index, written, relationships)?;
-            if read_notes_rewritten {
+            if let Some(notes) = read_notes_rewritten {
                 lost.remove(&Unsupported::Comments);
+                if notes.own_the_only_drawing() {
+                    lost.remove(&Unsupported::Images);
+                }
             }
             dropped.extend(lost);
             if let Some(sheet) = data.book.worksheets.get(index) {
@@ -1657,9 +1660,6 @@ pub(crate) fn write_patch<W: Write + Seek>(
         if new_styles.is_some() {
             taken.insert(normalized_part_name(STYLES_PART));
         }
-        let mut added_types = Vec::with_capacity(plan.new_notes.len());
-        for (sheet_part, sheet_notes) in plan.new_notes {
-            let (comments_part, drawing_part) = allocate_note_parts(&mut taken);
         let mut blocks = ShapeBlocks::default();
         for (_, sheet_notes) in &plan.new_notes {
             sheet_notes.take_read_blocks(&mut blocks);
@@ -1675,6 +1675,9 @@ pub(crate) fn write_patch<W: Write + Seek>(
                 }
             }
         }
+        let mut added_types = Vec::with_capacity(plan.new_notes.len());
+        for (sheet_part, sheet_notes) in plan.new_notes {
+            let (comments_part, drawing_part) = allocate_note_parts(&mut taken);
             let rels_name = base
                 .entry_name(&relationships_part(&sheet_part))
                 .map_err(read_failed)?;
@@ -1724,10 +1727,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
                     drawing: drawing_part,
                     drawing_rel_id,
                     comments_rel_id,
+                    shape_block,
                     storage: sheet_notes.storage(),
                 },
             ));
-                    shape_block,
         }
         let (types_name, types_xml) = base
             .text_of(CONTENT_TYPES_PART, &rewritten)
