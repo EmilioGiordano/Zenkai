@@ -1,11 +1,9 @@
 use crate::{
-    constants::{DEFAULT_ROW_HEIGHT, ROW_HEIGHT_FACTOR},
     expressions::types::Area,
     model::StoredFormula,
     user_model::{
         fill_formula::{formula_cell, is_in_sheet, Holding},
         history::{Diff, HeldCells},
-        set_inputs::entered_height,
     },
     UserModel,
 };
@@ -30,8 +28,7 @@ impl UserModel<'_> {
     /// Fills `target` with the formulas and the whole cell formats of `source`, repeated from the
     /// block on, references shifted as when each is copied, as one undo step. Both are blocks of
     /// one column. Returns false, changing nothing, when the cells have to be filled as text: for
-    /// what [UserModel::fill_formula] does in any of the cells of `source`, and when entering a
-    /// copy would make its row taller.
+    /// what [UserModel::fill_formula] does in any of the cells of `source`.
     pub fn repeat_formulas(&mut self, source: &Area, target: &Area) -> Result<bool, String> {
         let Some(formulas) = self.formulas_to_repeat(source, target)? else {
             return Ok(false);
@@ -71,33 +68,10 @@ impl UserModel<'_> {
                     .cell(row, source.column)
                     .is_some_and(|cell| self.model.may_spill(source.sheet, cell))
         });
-        if may_be_an_array
-            || self.has_array_or_spill(target)?
-            || self.needs_taller_rows(source, target)?
-        {
+        if may_be_an_array || self.has_array_or_spill(target)? {
             return Ok(None);
         }
         Ok(Some(formulas))
-    }
-
-    // As the fill handle enters formulas: in the default format, which is not theirs yet.
-    fn needs_taller_rows(&self, source: &Area, target: &Area) -> Result<bool, String> {
-        let worksheet = self.model.workbook.worksheet(target.sheet)?;
-        let lowest = worksheet
-            .row_entries_in_force(target.row, target.row + target.height - 1)
-            .filter(|entry| !entry.custom_height && !entry.hidden)
-            .map(|entry| entry.height * ROW_HEIGHT_FACTOR)
-            .fold(DEFAULT_ROW_HEIGHT, f64::min);
-        let font_size = self.model.workbook.styles.get_style(0)?.font.sz;
-        for row in repeated_rows(source, target) {
-            let text =
-                self.model
-                    .extend_to(source.sheet, row, source.column, row, source.column)?;
-            if entered_height(&text, font_size) > lowest {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     // The formula and the style of each of the first cells of `target`, the others repeating

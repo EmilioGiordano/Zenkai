@@ -459,38 +459,6 @@ fn formulas_repeated_from_a_block_match_each_cell_filled_on_its_own() {
 }
 
 #[test]
-fn a_block_whose_copies_would_make_a_row_taller_is_not_repeated_as_formulas() {
-    let block = |row, height| Area {
-        sheet: 0,
-        row,
-        column: 1,
-        width: 1,
-        height,
-    };
-    for (second, height, by_hand, repeats) in [
-        ("=B2", None, false, true),
-        ("=B2&\"a\nb\"", None, false, false),
-        ("=B2&\"a\nb\"", Some(100.0), false, false),
-        ("=B2", Some(10.0), false, false),
-        ("=B2", Some(10.0), true, true),
-    ] {
-        let mut model = new_empty_user_model();
-        model.set_user_input(0, 1, 1, "=B1").unwrap();
-        model.set_user_input(0, 2, 1, second).unwrap();
-        match height {
-            Some(height) if by_hand => model.set_row_heights(0, &[(4, height)]).unwrap(),
-            Some(height) => model.fit_row_heights(0, &[(4, height)]).unwrap(),
-            None => {}
-        }
-        assert_eq!(
-            model.can_repeat_formulas(&block(1, 2), &block(3, 4)),
-            Ok(repeats),
-            "{second:?} {height:?} {by_hand}"
-        );
-    }
-}
-
-#[test]
 fn a_block_that_cannot_be_repeated_as_formulas_changes_nothing() {
     let mut model = new_empty_user_model();
     for (row, text) in [(5, "=A5*2"), (6, "=A6+1"), (7, "=A1"), (8, "text")] {

@@ -808,29 +808,32 @@ fn a_cell_in_the_way_of_rows_filled_sideways_takes_undo_memory_only_for_its_row(
     }
 }
 
-// Entering a text of two lines makes its row taller, and so does a drag that repeats it.
+// Typing a text of two lines makes its row taller, but a fill never did, line by line or not.
 #[test]
-fn a_formula_with_a_line_break_dragged_down_in_a_block_makes_its_rows_taller() {
-    let setups = [
-        Setup::Set(SHEET, at("B5"), "=A5&\"a\nb\"".to_string()),
-        Setup::Set(SHEET, at("B6"), "=A6*2".to_string()),
-    ];
+fn a_formula_with_a_line_break_dragged_down_in_a_block_leaves_the_row_heights() {
+    let formulas = ["=A5&\"a\nb\"", "=A6*2"].map(str::to_string);
     let fill = Fill::Handle {
         source: range("B5:B6"),
         target: range("B5:B10"),
         mode: FillMode::Auto,
     };
-    let height = |book: &Workbook, row: i32| book.model.get_row_height(0, row).unwrap();
-    let mut book = book_of(&setups, None);
-    let plain = height(&book, 8);
+    let mut book = book_of(&[], None);
+    give_contents(
+        &mut book,
+        range("B5:B6"),
+        &Contents::Each(formulas.to_vec()),
+    );
+    let heights = |book: &Workbook| -> Vec<f64> {
+        (5..=10)
+            .map(|row| book.model.get_row_height(0, row).unwrap())
+            .collect()
+    };
+    let before = heights(&book);
+    assert!(before[0] > before[2]);
     fill.write(&mut book).unwrap();
-    for (row, is_taller) in [(7, true), (8, false), (9, true), (10, false), (11, false)] {
-        assert_eq!(height(&book, row) > plain, is_taller, "row {row}");
-    }
-    assert_eq!(height(&book, 7), height(&book, 5));
-    book.undo().unwrap();
-    assert_eq!(height(&book, 7), plain);
-    let contents = Contents::Each(vec!["=A5&\"a\nb\"".to_string(), "=A6*2".to_string()]);
+    assert_eq!(book.input(SHEET, at("B9")), "=A9&\"a\nb\"");
+    assert_eq!(heights(&book), before);
+    let contents = Contents::Each(formulas.to_vec());
     check(&[], None, &[(fill, contents)], &Counts::default()).unwrap();
 }
 
