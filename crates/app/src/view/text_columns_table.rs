@@ -8,9 +8,8 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::text_columns::{Wizard, order_label};
-use super::text_columns_widgets::{ROW_HEIGHT, TEXT_CONTRAST};
+use super::text_columns_widgets::ROW_HEIGHT;
 use crate::calm::Calm;
-use crate::contrast::readable;
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 use crate::scroll_thumb;
@@ -119,12 +118,7 @@ fn cell(text: String, note: Option<&'static str>, look: &CellLook, calm: &Calm) 
         header,
     } = *look;
     let muted_text = if selected {
-        readable(
-            calm.muted_text,
-            calm.secondary_active,
-            calm.ink,
-            TEXT_CONTRAST,
-        )
+        calm.muted_on_fill()
     } else {
         calm.muted_text
     };

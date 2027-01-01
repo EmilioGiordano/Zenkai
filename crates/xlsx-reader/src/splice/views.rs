@@ -1,7 +1,11 @@
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::ops::Range;
 
-use super::{Markup, Scanner, attribute_span, cannot_splice, head, scanner, tag_name};
+use super::{
+    Markup, Scanner, attribute_span, cannot_splice, check_encoding, head, root_prefix, scanner,
+    tag_name,
+};
 
 // A sheet has one view per window of its workbook, each with a few selections; past this they
 // are not written in place.
@@ -14,19 +18,41 @@ pub struct ViewZoom {
     pub attributes: &'static [&'static str],
 }
 
-// Excel edits every sheet whose tab is selected at once, so a sheet that is no longer the active
-// one must not stay selected.
+// Whether the tab of a sheet is selected in a window, told by its place in the workbook. Excel
+// edits every sheet whose tab is selected at once, so a sheet that is no longer the active one must
+// not stay selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TabMark {
-    Selected,
-    Unselected,
+pub struct TabMark {
+    pub window: usize,
+    pub selected: bool,
 }
 
 // What changes in the views of a sheet.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ViewEdit {
     pub zoom: Option<ViewZoom>,
-    pub tab: Option<TabMark>,
+    pub tabs: Vec<TabMark>,
+}
+
+const FIRST_WINDOW: usize = 0;
+
+fn window_named(view: &[u8]) -> Option<usize> {
+    let (start, end) = attribute_span(view, b"workbookViewId")?;
+    let id = std::str::from_utf8(&view[start..end]).ok()?;
+    id.trim().parse().ok()
+}
+
+// The view the sheet is opened with, the first of those that name the first window or else the
+// first of all, which then counts as the one of that window.
+fn main_view(windows: &mut [Option<usize>]) -> usize {
+    let main = windows
+        .iter()
+        .position(|window| *window == Some(FIRST_WINDOW))
+        .unwrap_or(0);
+    if let Some(window) = windows.get_mut(main) {
+        *window = Some(FIRST_WINDOW);
+    }
+    main
 }
 
 fn with_attribute(tag: &[u8], name: &str, value: &str) -> Vec<u8> {
@@ -42,7 +68,7 @@ fn with_attribute(tag: &[u8], name: &str, value: &str) -> Vec<u8> {
 
 impl ViewEdit {
     pub fn is_empty(&self) -> bool {
-        self.zoom.is_none() && self.tab.is_none()
+        self.zoom.is_none() && self.tabs.is_empty()
     }
 
     fn on_main(&self, tag: &[u8]) -> Vec<u8> {
@@ -52,18 +78,14 @@ impl ViewEdit {
                 tag = with_attribute(&tag, name, &zoom.percent.to_string());
             }
         }
-        match self.tab {
-            Some(TabMark::Selected) => with_attribute(&tag, "tabSelected", "1"),
-            Some(TabMark::Unselected) => with_attribute(&tag, "tabSelected", "0"),
-            None => tag,
-        }
+        self.with_tab(&tag, Some(FIRST_WINDOW))
     }
 
-    // The view of another window of the workbook.
-    fn on_other(&self, tag: &[u8]) -> Vec<u8> {
-        match self.tab {
-            Some(TabMark::Unselected) => with_attribute(tag, "tabSelected", "0"),
-            Some(TabMark::Selected) | None => tag.to_vec(),
+    fn with_tab(&self, tag: &[u8], window: Option<usize>) -> Vec<u8> {
+        match self.tabs.iter().find(|mark| Some(mark.window) == window) {
+            Some(mark) if mark.selected => with_attribute(tag, "tabSelected", "1"),
+            Some(_) => with_attribute(tag, "tabSelected", "0"),
+            None => tag.to_vec(),
         }
     }
 
@@ -75,8 +97,8 @@ impl ViewEdit {
         [&b"<"[..], &list, &view, b"</", &list].concat()
     }
 
-    // `scan` has just read the start tag of `<sheetViews>`. The view changed is the one of the
-    // first workbook window, else the first, the one the sheet is opened with.
+    // `scan` has just read the start tag of `<sheetViews>`. The zoom changes in the main view, and
+    // the tab in the view of each window marked.
     pub(super) fn on_views<R: Read>(
         &self,
         scan: &mut Scanner<R>,
@@ -88,7 +110,7 @@ impl ViewEdit {
         }
         let mut held = scan.tag.clone();
         let mut views: Vec<Range<usize>> = Vec::new();
-        let mut first_window = None;
+        let mut windows = Vec::new();
         let mut holds_children = false;
         let mut depth = 1usize;
         while depth > 0 {
@@ -105,11 +127,7 @@ impl ViewEdit {
                 .strip_prefix(prefix)
                 .is_some_and(|name| name == b"sheetView");
             if is_child && is_own_view {
-                let of_first_window = attribute_span(&scan.tag, b"workbookViewId")
-                    .is_some_and(|(start, end)| scan.tag[start..end].trim_ascii() == b"0");
-                if of_first_window && first_window.is_none() {
-                    first_window = Some(views.len());
-                }
+                windows.push(window_named(&scan.tag));
                 views.push(held.len()..held.len() + scan.tag.len());
             }
             held.extend_from_slice(&scan.tag);
@@ -126,15 +144,15 @@ impl ViewEdit {
             }
             return Ok(self.new_views(prefix));
         }
-        let main = first_window.unwrap_or(0);
+        let main = main_view(&mut windows);
         let mut written = Vec::with_capacity(held.len());
         let mut copied = 0;
-        for (index, view) in views.into_iter().enumerate() {
+        for (index, (view, window)) in views.into_iter().zip(windows).enumerate() {
             written.extend_from_slice(&held[copied..view.start]);
             let tag = &held[view.clone()];
             written.extend(match index == main {
                 true => self.on_main(tag),
-                false => self.on_other(tag),
+                false => self.with_tab(tag, window),
             });
             copied = view.end;
         }
@@ -160,31 +178,81 @@ pub(crate) fn check_views<R: Read>(part: R, views: &ViewEdit) -> io::Result<()> 
     head(&mut scanner(part), &mut io::sink(), None, Some(views)).map(|_| ())
 }
 
-// Whether a view of the sheet, in any window, has its tab selected.
-pub(crate) fn tab_is_selected<R: Read>(part: R) -> io::Result<bool> {
+// A chart sheet with only its views changed. It has no sheet data, and always has views. Any other
+// part is refused, as a damaged file can name one as a chart sheet.
+pub(crate) fn copy_chart_sheet_with_views<R: Read, W: Write>(
+    part: R,
+    views: &ViewEdit,
+    out: &mut W,
+) -> io::Result<()> {
     let mut scan = scanner(part);
+    let mut depth = 0usize;
+    let mut prefix = Vec::new();
     loop {
-        if !scan.text(None)? {
-            return Err(cannot_splice("the sheet has no sheet data"));
+        if !scan.text(Some(&mut *out))? {
+            return Err(cannot_splice("the chart sheet has no views"));
         }
         let kind = scan.markup()?;
-        if !matches!(kind, Markup::Start | Markup::Empty) {
-            continue;
+        let name = tag_name(&scan.tag);
+        match kind {
+            Markup::Other if name == b"?xml" => check_encoding(&scan.tag)?,
+            Markup::Other => {}
+            Markup::Start if depth == 0 => {
+                prefix = root_prefix(&scan.tag, b"chartsheet")
+                    .ok_or_else(|| cannot_splice("the part is not a chart sheet"))?;
+                depth = 1;
+            }
+            Markup::Start | Markup::Empty
+                if depth == 1
+                    && name.strip_prefix(prefix.as_slice()) == Some(&b"sheetViews"[..]) =>
+            {
+                out.write_all(&views.on_views(&mut scan, kind, &prefix)?)?;
+                return scan.rest(out);
+            }
+            Markup::Start => depth += 1,
+            Markup::End => depth = depth.saturating_sub(1),
+            Markup::Empty => {}
         }
+        out.write_all(&scan.tag)?;
+    }
+}
+
+// The windows a worksheet or a chart sheet has a view for, and whether its tab is selected there.
+pub(crate) fn tab_by_window<R: Read>(part: R) -> io::Result<BTreeMap<usize, bool>> {
+    let mut scan = scanner(part);
+    let mut windows = Vec::new();
+    let mut selected = Vec::new();
+    let mut read = 0;
+    loop {
+        if !scan.text(None)? {
+            return Err(cannot_splice("the sheet has no views and no sheet data"));
+        }
+        let kind = scan.markup()?;
         let name = tag_name(&scan.tag);
         let local = name.rsplit(|byte| *byte == b':').next().unwrap_or(name);
-        match local {
-            b"sheetData" => return Ok(false),
-            b"sheetView" => {
-                let selected = attribute_span(&scan.tag, b"tabSelected")
-                    .map(|(start, end)| scan.tag[start..end].trim_ascii());
-                if matches!(selected, Some(b"1" | b"true")) {
-                    return Ok(true);
+        match (kind, local) {
+            (Markup::Start | Markup::Empty, b"sheetData") | (Markup::End, b"sheetViews") => break,
+            (Markup::Start | Markup::Empty, b"sheetView") => {
+                read += scan.tag.len();
+                if read > MAX_VIEWS_BYTES {
+                    return Err(cannot_splice("the sheet's views are larger than Excel's"));
                 }
+                windows.push(window_named(&scan.tag));
+                let mark = attribute_span(&scan.tag, b"tabSelected")
+                    .map(|(start, end)| scan.tag[start..end].trim_ascii());
+                selected.push(matches!(mark, Some(b"1" | b"true")));
             }
             _ => {}
         }
     }
+    main_view(&mut windows);
+    let mut tabs = BTreeMap::new();
+    for (window, selected) in windows.into_iter().zip(selected) {
+        if let Some(window) = window {
+            *tabs.entry(window).or_default() |= selected;
+        }
+    }
+    Ok(tabs)
 }
 
 #[cfg(test)]
@@ -201,24 +269,15 @@ mod tests {
             percent: 150,
             attributes: &["zoomScale", "zoomScaleNormal"],
         }),
-        tab: None,
+        tabs: Vec::new(),
     };
     const PAGE: ViewEdit = ViewEdit {
         zoom: Some(ViewZoom {
             percent: 150,
             attributes: &["zoomScaleNormal"],
         }),
-        tab: None,
+        tabs: Vec::new(),
     };
-    const SELECTED: ViewEdit = ViewEdit {
-        zoom: None,
-        tab: Some(TabMark::Selected),
-    };
-    const UNSELECTED: ViewEdit = ViewEdit {
-        zoom: None,
-        tab: Some(TabMark::Unselected),
-    };
-
     fn zoomed(views: &ViewEdit, xml: &str) -> io::Result<String> {
         check_views(xml.as_bytes(), views)?;
         let mut out = Vec::new();
@@ -255,6 +314,18 @@ mod tests {
     }
 
     #[test]
+    fn new_views_go_after_the_head_of_a_sheet_that_mixes_two_prefixes() {
+        let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        let sheet = |views: &str| {
+            format!(
+                r#"<worksheet xmlns="{main}" xmlns:x="{main}"><x:sheetPr><x:tabColor rgb="FF00FF00"/></x:sheetPr><x:dimension ref="A1"/>{views}<x:sheetFormatPr defaultRowHeight="15"/><sheetData/></worksheet>"#
+            )
+        };
+        let views = r#"<sheetViews><sheetView zoomScaleNormal="150" zoomScale="150" workbookViewId="0"/></sheetViews>"#;
+        assert_eq!(zoomed(&NORMAL, &sheet("")).unwrap(), sheet(views));
+    }
+
+    #[test]
     fn a_page_view_keeps_its_own_zooms() {
         assert_zoomed(
             &PAGE,
@@ -272,32 +343,97 @@ mod tests {
         );
     }
 
+    fn tabs(marks: &[(usize, bool)]) -> ViewEdit {
+        let marks = marks.iter();
+        ViewEdit {
+            zoom: None,
+            tabs: marks
+                .map(|&(window, selected)| TabMark { window, selected })
+                .collect(),
+        }
+    }
+
     #[test]
-    fn a_tab_is_selected_in_the_first_window_and_unselected_in_all() {
-        let views = |first: &str, second: &str| {
+    fn a_tab_is_marked_in_the_view_of_its_window() {
+        let views = |second: &str, first: &str| {
             format!(
                 r#"<sheetViews><sheetView{second} workbookViewId="1"/><sheetView{first} zoomScale="70" workbookViewId="0"><selection sqref="B2"/></sheetView></sheetViews>"#
             )
         };
         let (on, off) = (r#" tabSelected="1""#, r#" tabSelected="0""#);
-        assert_zoomed(&UNSELECTED, &views(on, on), &views(off, off));
-        assert_zoomed(&UNSELECTED, &views("", on), &views(off, off));
-        assert_zoomed(&SELECTED, &views("", ""), &views(on, ""));
-        assert_zoomed(&SELECTED, &views(off, off), &views(on, off));
+        assert_zoomed(&tabs(&[(0, false)]), &views(on, on), &views(on, off));
+        assert_zoomed(&tabs(&[(1, true)]), &views("", on), &views(on, on));
+        assert_zoomed(
+            &tabs(&[(0, true), (1, false)]),
+            &views(on, ""),
+            &views(off, on),
+        );
+        assert_zoomed(&tabs(&[(2, true)]), &views("", on), &views("", on));
     }
 
     #[test]
-    fn a_tab_selected_in_any_window_is_found() {
-        let selected = |views: &str| {
+    fn the_only_view_is_the_one_of_the_first_window_whatever_it_names() {
+        for id in ["", r#" workbookViewId="7""#, r#" workbookViewId="x""#] {
+            assert_zoomed(
+                &tabs(&[(0, false)]),
+                &format!(r#"<sheetViews><sheetView tabSelected="1"{id}/></sheetViews>"#),
+                &format!(r#"<sheetViews><sheetView tabSelected="0"{id}/></sheetViews>"#),
+            );
+        }
+    }
+
+    #[test]
+    fn the_tab_is_read_in_each_window() {
+        let tabs = |views: &str| {
             let sheet = format!("{ROOT}<sheetViews>{views}</sheetViews><sheetData/></worksheet>");
-            tab_is_selected(sheet.as_bytes()).unwrap()
+            let tabs = tab_by_window(sheet.as_bytes()).unwrap();
+            tabs.into_iter().collect::<Vec<_>>()
         };
-        assert!(selected(
-            r#"<sheetView tabSelected="0"/><sheetView tabSelected="true"/>"#
-        ));
-        assert!(!selected(r#"<sheetView/><sheetView tabSelected="0"/>"#));
-        let error = tab_is_selected(ROOT.as_bytes()).unwrap_err();
+        let second = r#"<sheetView tabSelected="true" workbookViewId="1"/>"#;
+        let first = |mark: &str| format!(r#"<sheetView{mark} workbookViewId="0"/>"#);
+        assert_eq!(
+            tabs(&format!("{second}{}", first(""))),
+            [(0, false), (1, true)]
+        );
+        let on = first(r#" tabSelected="1""#);
+        assert_eq!(tabs(&format!("{second}{on}")), [(0, true), (1, true)]);
+        assert_eq!(tabs(&format!("{on}{}", first(""))), [(0, true)]);
+        assert_eq!(tabs(second), [(0, true)]);
+        assert_eq!(tabs(""), []);
+        assert_eq!(
+            tabs(r#"<sheetView/><sheetView tabSelected="0"/>"#),
+            [(0, false)]
+        );
+        let error = tab_by_window(ROOT.as_bytes()).unwrap_err();
         assert!(is_cannot_splice(&error), "{error}");
+    }
+
+    #[test]
+    fn a_chart_sheet_changes_only_its_views() {
+        let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        for prefix in ["", "x:"] {
+            let sheet = |mark: &str| {
+                format!(
+                    r#"<?xml version="1.0"?><{prefix}chartsheet xmlns="{main}" xmlns:x="{main}"><{prefix}sheetPr/><{prefix}sheetViews><{prefix}sheetView tabSelected="{mark}" zoomScale="85" workbookViewId="0" zoomToFit="1"/></{prefix}sheetViews><{prefix}pageMargins left="0.7"/></{prefix}chartsheet>"#
+                )
+            };
+            let mut out = Vec::new();
+            let views = tabs(&[(0, false)]);
+            copy_chart_sheet_with_views(sheet("1").as_bytes(), &views, &mut out).unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), sheet("0"));
+        }
+        let views = r#"<sheetViews><sheetView tabSelected="1"/></sheetViews>"#;
+        for refused in [
+            format!(r#"<chartsheet xmlns="{main}"><sheetPr/></chartsheet>"#),
+            format!(r#"<chartsheet xmlns="{main}"><sheetPr>{views}</sheetPr></chartsheet>"#),
+            format!(r#"<worksheet xmlns="{main}">{views}<sheetData/></worksheet>"#),
+            format!(r#"<chartsheet xmlns="urn:other">{views}</chartsheet>"#),
+            format!(r#"<Relationships xmlns="{main}">{views}</Relationships>"#),
+        ] {
+            let mark = tabs(&[(0, false)]);
+            let error = copy_chart_sheet_with_views(refused.as_bytes(), &mark, &mut Vec::new());
+            assert!(is_cannot_splice(&error.unwrap_err()), "{refused}");
+        }
     }
 
     #[test]

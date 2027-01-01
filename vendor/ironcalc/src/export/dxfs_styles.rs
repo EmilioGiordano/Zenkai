@@ -1,21 +1,20 @@
-use crate::export::styles_util::{get_alignment, get_border_xml, get_dxf_fill_xml};
+use crate::export::styles_util::{get_alignment, get_dxf_border_xml, get_dxf_fill_xml};
 use ironcalc_base::types::{Color, Dxf, DxfFont, NumFmt, Styles};
 
 use super::escape::escape_xml;
 
 fn get_dxf_font_xml(font: &DxfFont) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if font.b == Some(true) {
-        parts.push("<b/>".to_string());
-    }
-    if font.i == Some(true) {
-        parts.push("<i/>".to_string());
-    }
-    if font.u == Some(true) {
-        parts.push("<u/>".to_string());
-    }
-    if font.strike == Some(true) {
-        parts.push("<strike/>".to_string());
+    // One that is off takes away what the cell has, so it is written too.
+    for (switch, on, off) in [
+        (font.b, "<b/>", r#"<b val="0"/>"#),
+        (font.i, "<i/>", r#"<i val="0"/>"#),
+        (font.u, "<u/>", r#"<u val="none"/>"#),
+        (font.strike, "<strike/>", r#"<strike val="0"/>"#),
+    ] {
+        if let Some(is_on) = switch {
+            parts.push(if is_on { on } else { off }.to_string());
+        }
     }
     if let Some(sz) = font.sz {
         parts.push(format!("<sz val=\"{sz}\"/>"));
@@ -63,7 +62,7 @@ pub(crate) fn get_dxf_xml(dxf: &Dxf) -> String {
         parts.push(get_alignment(alignment));
     }
     if let Some(border) = &dxf.border {
-        parts.push(get_border_xml(border));
+        parts.push(get_dxf_border_xml(border));
     }
     format!("<dxf>{}</dxf>", parts.join(""))
 }
@@ -81,7 +80,7 @@ pub(crate) fn get_dxfs_xml(styles: &Styles) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use ironcalc_base::types::{Alignment, Border, Fill};
+    use ironcalc_base::types::{Alignment, DxfBorder, Fill};
 
     use super::*;
 
@@ -95,7 +94,7 @@ mod tests {
             fill: Some(Fill {
                 color: Color::Rgb("#FF0000".to_string()),
             }),
-            border: Some(Border::default()),
+            border: Some(DxfBorder::default()),
             num_fmt: Some(NumFmt {
                 num_fmt_id: 164,
                 format_code: "0.0".to_string(),

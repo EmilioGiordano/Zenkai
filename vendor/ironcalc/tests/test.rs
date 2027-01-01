@@ -4,7 +4,8 @@
 use ironcalc::export::save_to_xlsx;
 use ironcalc::import::{load_from_xlsx, load_from_xlsx_bytes};
 use ironcalc_base::types::{
-    Color, FontScheme, FontUnderline, HorizontalAlignment, VerticalAlignment,
+    Border, BorderItem, BorderStyle, Color, FontScheme, FontUnderline, HorizontalAlignment, Style,
+    VerticalAlignment,
 };
 use ironcalc_base::{Model, UserModel, ROW_HEIGHT_FACTOR};
 use std::fs;
@@ -1013,6 +1014,140 @@ fn test_underline_kinds_survive_a_round_trip() {
     assert_eq!(kinds, expected);
 }
 
+fn saved_and_read(workbook: ironcalc_base::types::Workbook) -> ironcalc_base::types::Workbook {
+    let mut model = Model::from_workbook(workbook, "en").unwrap();
+    model.evaluate();
+    let saved = ironcalc::export::save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    load_from_xlsx_bytes(&saved, "home", "en", "UTC").unwrap()
+}
+
+// `<b val="0"/>` says the text is not bold, as LibreOffice and others write it.
+#[test]
+fn test_a_font_says_what_it_is_not() {
+    let fonts = r#"<fonts count="5"><font><b val="0"/><i val="false"/><strike val="0"/></font><font><b val="1"/></font><font><i/></font><font><strike val="true"/></font><font/></fonts>"#;
+    let edited = example_with_style_list_replaced("fonts", fonts);
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let expected = [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (false, false, false),
+    ];
+    let of = |workbook: &ironcalc_base::types::Workbook| -> Vec<(bool, bool, bool)> {
+        let fonts = workbook.styles.fonts.iter();
+        fonts.map(|font| (font.b, font.i, font.strike)).collect()
+    };
+    assert_eq!(of(&workbook), expected);
+    assert_eq!(of(&saved_and_read(workbook)), expected);
+}
+
+// The Regular font style of a rule: it takes away what the cell has.
+#[test]
+fn test_the_font_of_a_rule_says_what_it_is_not() {
+    let dxfs = r#"<dxfs count="4"><dxf><font><b val="0"/><i val="0"/><strike val="0"/><u val="none"/></font></dxf><dxf><font><b/><i val="0"/><u/></font></dxf><dxf><font><strike/><u val="double"/></font></dxf><dxf><font><color rgb="FFFF0000"/></font></dxf></dxfs>"#;
+    let edited = example_with_part_edited("xl/styles.xml", |text| {
+        assert!(text.contains(r#"<dxfs count="0"/>"#));
+        text.replace(r#"<dxfs count="0"/>"#, dxfs)
+    });
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let expected = [
+        [Some(false); 4],
+        [Some(true), Some(false), None, Some(true)],
+        [None, None, Some(true), Some(true)],
+        [None; 4],
+    ];
+    let of = |workbook: &ironcalc_base::types::Workbook| -> Vec<[Option<bool>; 4]> {
+        let fonts = workbook.styles.dxfs.iter();
+        fonts
+            .map(|dxf| dxf.font.clone().unwrap())
+            .map(|font| [font.b, font.i, font.strike, font.u])
+            .collect()
+    };
+    assert_eq!(of(&workbook), expected);
+    assert_eq!(of(&saved_and_read(workbook)), expected);
+}
+
+// What Excel shows for a cell with a green box or with no border, whose rules are written here
+// from the first in priority on. `r`, `g` and `b` are the colours of the lines, left, right, top
+// and bottom.
+#[test]
+fn test_each_side_of_a_rule_border_is_decided_on_its_own() {
+    let red = |side: &str| format!(r#"<{side} style="thin"><color rgb="FFFF0000"/></{side}>"#);
+    let blue = |side: &str| red(side).replace("FFFF0000", "FF0000FF");
+    let empty = "<left/><right/><top/><bottom/>";
+    let cases = [
+        (true, vec![red("left")], "rggg"),
+        (true, vec![red("left") + "<right/><top/><bottom/>"], "r---"),
+        (true, vec![String::new()], "gggg"),
+        (true, vec![empty.to_string()], "----"),
+        (
+            true,
+            vec![empty.replace("/>", r#" style="none"/>"#)],
+            "----",
+        ),
+        (false, vec![red("left"), blue("right")], "rb--"),
+        (false, vec![red("left") + "<right/>", blue("right")], "r---"),
+        (
+            false,
+            vec![red("left"), blue("left") + &blue("top")],
+            "r-b-",
+        ),
+    ];
+    let rules: Vec<&String> = cases.iter().flat_map(|(_, rules, _)| rules).collect();
+    let dxfs: String = rules
+        .iter()
+        .map(|sides| format!("<dxf><border>{sides}</border></dxf>"))
+        .collect();
+    let edited = example_with_part_edited("xl/styles.xml", |text| {
+        assert!(text.contains(r#"<dxfs count="0"/>"#));
+        let list = format!(r#"<dxfs count="{}">{dxfs}</dxfs>"#, rules.len());
+        text.replace(r#"<dxfs count="0"/>"#, &list)
+    });
+    let read = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let line = |rgb: &str| {
+        Some(BorderItem {
+            style: BorderStyle::Thin,
+            color: Color::Rgb(rgb.to_string()),
+        })
+    };
+    let boxed = Border {
+        left: line("#00FF00"),
+        right: line("#00FF00"),
+        top: line("#00FF00"),
+        bottom: line("#00FF00"),
+        ..Border::default()
+    };
+    let shown = |side: &Option<BorderItem>| match side {
+        None => '-',
+        side if *side == line("#FF0000") => 'r',
+        side if *side == line("#00FF00") => 'g',
+        side if *side == line("#0000FF") => 'b',
+        side => panic!("{side:?}"),
+    };
+    for workbook in [saved_and_read(read.clone()), read] {
+        let mut dxfs = workbook.styles.dxfs.iter();
+        for (has_box, rules, expected) in &cases {
+            let mut style = Style::default();
+            if *has_box {
+                style.border = boxed.clone();
+            }
+            let of_cell: Vec<_> = dxfs.by_ref().take(rules.len()).collect();
+            for dxf in of_cell.into_iter().rev() {
+                style = dxf.apply_to(&style);
+            }
+            let border = &style.border;
+            let sides: String = [&border.left, &border.right, &border.top, &border.bottom]
+                .into_iter()
+                .map(shown)
+                .collect();
+            assert_eq!(sides, *expected, "{rules:?}");
+        }
+    }
+}
+
 #[test]
 fn test_fractional_font_sizes_survive_a_round_trip() {
     let fonts = r#"<fonts count="5"><font><sz val="10.5"/></font><font><sz val="NaN"/></font><font><sz val="-3"/></font><font><sz val="inf"/></font><font><sz val="0"/></font></fonts>"#;
@@ -1046,7 +1181,9 @@ fn test_row_heights_outside_excels_range_are_bounded() {
         let mut inserted = String::new();
         for (index, ht) in heights.iter().enumerate() {
             let row = 1_048_570 + index as i32;
-            inserted.push_str(&format!("<row r=\"{row}\" ht=\"{ht}\" customHeight=\"1\"/>"));
+            inserted.push_str(&format!(
+                "<row r=\"{row}\" ht=\"{ht}\" customHeight=\"1\"/>"
+            ));
         }
         format!("{}{}{}", &text[..end], inserted, &text[end..])
     });
@@ -1233,7 +1370,7 @@ fn test_parts_read_by_name_load_under_another_spelling() {
     let expected =
         load_from_xlsx_bytes(&example_with_entries(&[], &[]), "home", "en", "UTC").unwrap();
     assert!(!expected.shared_strings.is_empty());
-    let spellings: [&[(&str, &str)]; 4] = [
+    let spellings: [&[(&str, &str)]; 5] = [
         &[("xl/sharedStrings.xml", "xl/SharedStrings.xml")],
         &[("xl/styles.xml", "XL/Styles.xml")],
         &[
@@ -1244,6 +1381,7 @@ fn test_parts_read_by_name_load_under_another_spelling() {
             ("docProps/core.xml", "docProps/Core.xml"),
             ("docProps/app.xml", "docProps//app.xml"),
         ],
+        &[("docProps/core.xml", "xl/media/../../docProps/core.xml")],
     ];
     for spelling in spellings {
         let bytes = example_with_entries(spelling, &[]);

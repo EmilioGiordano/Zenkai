@@ -181,6 +181,7 @@ fn main() -> Result<()> {
         let (recalculation, mode) = match edit.recalculation {
             Some((duration, RecalcMode::Full)) => (duration, "full"),
             Some((duration, RecalcMode::Incremental)) => (duration, "incremental"),
+            Some((duration, RecalcMode::Nothing)) => (duration, "none"),
             None => (Duration::ZERO, "none"),
         };
         let step = match edit.step {

@@ -23,6 +23,7 @@ impl<'a> Model<'a> {
             },
             CalcResult::Number(n) => vec![n],
             CalcResult::EmptyCell | CalcResult::EmptyArg => vec![],
+            error @ CalcResult::Error { .. } => return Err(error),
             _ => {
                 return Err(CalcResult::new_error(
                     Error::VALUE,

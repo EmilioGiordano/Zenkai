@@ -9,7 +9,7 @@ use zenkai_engine::{
     Engine, EngineError, Unsupported, Workbook, XlsxReader, open_xlsx_cancellable,
     run_with_engine_stack,
 };
-use zenkai_formats::Delimiter;
+use zenkai_formats::{Delimiter, SheetValues};
 use zenkai_i18n::t;
 use zenkai_pdf_host::process::host_next_to_exe;
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
@@ -17,7 +17,7 @@ use zenkai_values_host::client::{HOST_FILE, ReadError, ValuesClient};
 use zenkai_values_host::wire::FailureKind;
 
 use crate::entry::CsvLoad;
-use crate::memory::budget_mb;
+use crate::memory::budget_bytes;
 use crate::text_document::DocumentKind;
 
 pub const SPREADSHEET_EXTENSIONS: [&str; 7] = ["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv"];
@@ -82,6 +82,11 @@ pub fn probe_target(source: Option<&Path>, target: &Path) -> TargetProbe {
 }
 
 pub fn is_remote_or_device(path: &Path) -> bool {
+    // `\??\` is Windows' own spelling of `\\?\`, which Rust does not read as a prefix.
+    let system = Component::Normal("??".as_ref());
+    if cfg!(windows) && path.components().any(|part| part == system) {
+        return true;
+    }
     matches!(
         path.components().next(),
         Some(Component::Prefix(prefix)) if matches!(
@@ -283,34 +288,36 @@ pub fn open_values(path: &Path, cancel: &AtomicBool) -> Result<Workbook, String>
     if size > MAX_VALUES_FILE_BYTES {
         return Err(t!("file.too_large", path = path.display()));
     }
-    let ceiling = usize::try_from(budget_mb().saturating_mul(1024 * 1024)).unwrap_or(usize::MAX);
+    let ceiling = usize::try_from(budget_bytes()).unwrap_or(usize::MAX);
     let sheets = ValuesClient::new(host_next_to_exe(HOST_FILE), ceiling)
         .read(path, cancel)
         .map_err(|error| {
             tracing::warn!(%error, ceiling, "values host read failed");
             values_error_text(&error)
         })?;
-    run_with_engine_stack(move || {
-        let mut workbook = Workbook::new_empty()?;
-        for (index, sheet) in (0u32..).zip(&sheets) {
-            if index > 0 {
-                workbook.add_sheet()?;
-            }
-            if let Err(error) = workbook.rename_sheet(SheetId(index), &sheet.name) {
-                tracing::warn!(%error, name = %sheet.name, "kept the default sheet name");
-            }
-            for block in &sheet.blocks {
-                let origin = CellPos::new(
-                    RowIdx::clamped(i64::from(block.first_row)),
-                    ColIdx::clamped(i64::from(block.first_col)),
-                );
-                workbook.set_inputs(SheetId(index), origin, &block.rows)?;
-            }
+    run_with_engine_stack(move || workbook_of_values(&sheets)).map_err(|e| e.to_string())
+}
+
+fn workbook_of_values(sheets: &[SheetValues]) -> Result<Workbook, EngineError> {
+    let mut workbook = Workbook::new_empty()?;
+    for (index, sheet) in (0u32..).zip(sheets) {
+        if index > 0 {
+            workbook.add_sheet()?;
         }
-        workbook.warm_used_areas();
-        Ok(workbook)
-    })
-    .map_err(|e| e.to_string())
+        if let Err(error) = workbook.rename_sheet(SheetId(index), &sheet.name) {
+            tracing::warn!(%error, name = %sheet.name, "kept the default sheet name");
+        }
+        for block in &sheet.blocks {
+            let origin = CellPos::new(
+                RowIdx::clamped(i64::from(block.first_row)),
+                ColIdx::clamped(i64::from(block.first_col)),
+            );
+            workbook.set_inputs(SheetId(index), origin, &block.rows)?;
+        }
+    }
+    workbook.select_sheet(SheetId(0));
+    workbook.warm_used_areas();
+    Ok(workbook)
 }
 
 #[cfg(test)]
@@ -325,6 +332,17 @@ mod tests {
         assert!(!opens_as_itself(Path::new("a.txt")));
         assert!(is_delimited_text(Path::new("a.txt")));
         assert!(is_openable(Path::new("a.txt")));
+    }
+
+    #[test]
+    fn a_workbook_read_for_its_values_opens_on_its_first_sheet() {
+        let sheets = ["One", "Two"].map(|name| SheetValues {
+            name: name.to_string(),
+            blocks: Vec::new(),
+        });
+        let workbook = workbook_of_values(&sheets).unwrap();
+        assert_eq!(workbook.sheets().len(), 2);
+        assert_eq!(workbook.selected_sheet(), SheetId(0));
     }
 
     #[test]
@@ -375,6 +393,9 @@ mod tests {
     fn network_and_device_paths_are_not_probed() {
         assert!(is_remote_or_device(Path::new(r"\\host\share\a.xlsx")));
         assert!(is_remote_or_device(Path::new(r"\\.\pipe\x")));
+        assert!(is_remote_or_device(Path::new(r"\??\UNC\host\share\a.xlsx")));
+        assert!(is_remote_or_device(Path::new("/??/pipe/x")));
+        assert!(is_remote_or_device(Path::new("/a/../??/pipe/x")));
         assert!(!is_remote_or_device(Path::new(r"C:\data\a.xlsx")));
     }
 

@@ -106,26 +106,25 @@ impl Workspace {
     }
 
     // A cell being edited is committed first, as clicking another cell commits it. When
-    // the commit is refused the edit stays open and the caller opens nothing.
+    // the commit is refused the edit stays open and the caller goes no further.
     pub(super) fn commit_open_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.grid.read(cx).editor().is_none() && self.formula_bar.is_none() {
             return true;
         }
-        if self.prompts.blocks_input() || self.editing_blocked() {
-            return false;
-        }
-        let Some(document) = self.documents.active() else {
-            return false;
-        };
-        if document.read_only {
+        if !self.can_enter_text() {
             return false;
         }
         self.commit_edit_text(window, cx);
-        true
+        // Open again with a text the engine refuses.
+        self.grid.read(cx).editor().is_none()
     }
 
     pub(super) fn commit_edit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_formula_bar(true, window, cx);
+        if self.formula_bar.is_some() {
+            self.close_formula_bar(true, window, cx);
+            // Any editor open now holds the text of the bar, already refused.
+            return;
+        }
         if let Some(sheet) = self.active_sheet()
             && let Some((pos, text)) = self.grid.update(cx, |grid, cx| grid.take_edit(cx))
         {
@@ -137,7 +136,7 @@ impl Workspace {
     // the caller does nothing.
     pub(super) fn enter_typed_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let entered = self.commit_open_edit(window, cx);
-        if !entered {
+        if !entered && !self.can_enter_text() {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
         }
         entered
@@ -185,26 +184,26 @@ impl Workspace {
         let listed = dialog.listed_ids();
         let sheets = document.sheets.len();
         let (from, row) = (dialog.sheet, dialog.selected);
+        let to_show = document.sheet_to_show();
         if dialog.copy {
             let to = sheet_tabs::copy_slot(&listed, sheets, row);
-            if self.edit_on(from, window, cx, move |wb, from| {
+            self.edit_on(from, window, cx, move |wb, from| {
                 wb.as_one_undo_step(|wb| {
                     wb.duplicate_sheet(from)?;
                     wb.move_sheet(SheetId(from.0 + 1), to)
-                })
-            }) && let Some(document) = self.documents.active_mut()
-            {
-                document.show_sheet_after_edit(SheetId(to));
-            }
+                })?;
+                to_show.note(wb, SheetId(to));
+                Ok(())
+            });
         } else {
             let Some(to) = sheet_tabs::move_slot(&listed, from, sheets, row) else {
                 return;
             };
-            if self.edit_on(from, window, cx, move |wb, from| wb.move_sheet(from, to))
-                && let Some(document) = self.documents.active_mut()
-            {
-                document.show_sheet_after_edit(SheetId(to));
-            }
+            self.edit_on(from, window, cx, move |wb, from| {
+                wb.move_sheet(from, to)?;
+                to_show.note(wb, SheetId(to));
+                Ok(())
+            });
         }
     }
 

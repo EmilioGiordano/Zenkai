@@ -12,25 +12,47 @@ pub enum DateOrder {
 }
 
 /// The order the dates prove (a part above 12), or `None` when every date
-/// reads both ways.
+/// reads both ways. Dates with a time count only when no date alone proves one.
 pub fn detect_date_order(rows: &[Vec<String>]) -> Option<DateOrder> {
-    let mut found = None;
+    let proven = match orders_proven(rows, |field| field) {
+        (false, false) => orders_proven(rows, without_time),
+        proven => proven,
+    };
+    match proven {
+        (true, false) => Some(DateOrder::DayFirst),
+        (false, true) => Some(DateOrder::MonthFirst),
+        _ => None,
+    }
+}
+
+// Whether a date proves the day first, and whether one proves the month first.
+fn orders_proven(rows: &[Vec<String>], date_of: impl Fn(&str) -> &str) -> (bool, bool) {
+    let (mut day_first, mut month_first) = (false, false);
     for field in rows.iter().flatten() {
-        let Some((first, second, _)) = parts(field) else {
-            continue;
-        };
-        let order = match (first > 12, second > 12) {
-            (true, false) => DateOrder::DayFirst,
-            (false, true) => DateOrder::MonthFirst,
-            _ => continue,
-        };
-        match found {
-            None => found = Some(order),
-            Some(seen) if seen != order => return None,
-            Some(_) => {}
+        if let Some((first, second, _)) = parts(date_of(field)) {
+            day_first |= first > 12 && second <= 12;
+            month_first |= second > 12 && first <= 12;
+        }
+        if day_first && month_first {
+            break;
         }
     }
-    found
+    (day_first, month_first)
+}
+
+// The date of a field that holds a time too, before or after it, and any other field as it is.
+fn without_time(field: &str) -> &str {
+    let is_time = |text: &str| {
+        text.contains(':')
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b": apmAPM".contains(&b))
+    };
+    match field.split_once(' ') {
+        Some((date, time)) if is_time(time) => date,
+        Some((time, date)) if is_time(time) => date.trim_start_matches(' '),
+        _ => field,
+    }
 }
 
 // What the import makes of a day-first date, so a save can tell what it turned a field of the
@@ -161,6 +183,19 @@ mod tests {
             Some(DateOrder::MonthFirst)
         );
         assert_eq!(detect_date_order(&rows(&["08/10/2026", "x"])), None);
+        for dated in [
+            "25/10/2026 9:05",
+            "25/10/2026 10:30 PM",
+            "10:30:15  25/10/2026",
+        ] {
+            let order = detect_date_order(&rows(&["08/10/2026 10:30", dated]));
+            assert_eq!(order, Some(DateOrder::DayFirst), "{dated}");
+        }
+        assert_eq!(detect_date_order(&rows(&["25/10/2026 at 9:05"])), None);
+        assert_eq!(
+            detect_date_order(&rows(&["10/25/2026 10:30", "25/10/2026"])),
+            Some(DateOrder::DayFirst)
+        );
         assert_eq!(
             detect_date_order(&rows(&["25/10/2026", "10/25/2026"])),
             None

@@ -292,6 +292,56 @@ fn the_formats_of_rules_do_not_pile_up() {
 }
 
 #[test]
+fn a_rule_added_in_each_session_adds_only_its_own_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), OwnRule::Held);
+    rewrite(&path, READER_PART, |reader| {
+        reader.replace(
+            "<conditionalFormatting ",
+            r#"<conditionalFormatting sqref="D1"><cfRule type="expression" priority="9"><formula>D1</formula></cfRule></conditionalFormatting><conditionalFormatting "#,
+        )
+    });
+    let mut held = Vec::new();
+    for cell in ["B1", "B2", "B3", "C1"] {
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        add_rule(&mut book, DATA, cell, Preset::LightRedFill);
+        assert_eq!(save(&book, &path), []);
+        assert_charts_and_formats(&path);
+        held.push(formats(&path));
+    }
+    // The first save adds those of the other sheet too.
+    let first = held[0];
+    assert_eq!(held, [first, first + 1, first + 2, first + 3]);
+    let book = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(fill(&book, READER, "A1"), Some(OWN));
+    assert_eq!(fill(&book, READER, "B1"), Some(EXTENDED));
+    assert_eq!(fill(&book, READER, "D1"), None);
+    assert_eq!(fill(&book, DATA, "C1"), Some(PRESET));
+}
+
+// The model reads no gradient, so it takes this format for an empty one.
+#[test]
+fn a_rule_with_no_format_does_not_take_one_the_model_cannot_read_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), OwnRule::Held);
+    rewrite(&path, STYLES_PART, |styles| {
+        let start = styles.find("<dxf>").unwrap();
+        let end = styles.find("</dxf>").unwrap();
+        let gradient = r#"<dxf><fill><gradientFill><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FF00FF00"/></stop></gradientFill></fill>"#;
+        format!("{}{gradient}{}", &styles[..start], &styles[end..])
+    });
+    rewrite(&path, READER_PART, |reader| {
+        reader.replace("dxfId=\"0\"", "")
+    });
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(READER, at("D1"), "7").unwrap();
+    save(&book, &path);
+    let reader = text(&path, READER_PART);
+    assert!(reader.contains("dxfId=\"1\""), "{reader}");
+    assert!(!reader.contains("dxfId=\"0\""), "{reader}");
+}
+
+#[test]
 fn undoing_a_rule_saves_without_it_and_a_redo_brings_it_back() {
     let dir = tempfile::tempdir().unwrap();
     let path = source(dir.path(), OwnRule::Held);

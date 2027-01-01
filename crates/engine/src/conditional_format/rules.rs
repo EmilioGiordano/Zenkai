@@ -1,5 +1,7 @@
 use ironcalc::base::cf_types::{CfRule, CfRuleInput, TextOperator, ValueOperator};
-use ironcalc::base::types::{Border, BorderItem, BorderStyle, Color, Dxf, DxfFont, Fill};
+use ironcalc::base::types::{
+    BorderItem, BorderStyle, Color, Dxf, DxfBorder, DxfBorderSide, DxfFont, Fill,
+};
 use ironcalc::export::NumberText;
 use zenkai_types::CellPos;
 
@@ -99,10 +101,10 @@ impl Preset {
     // The differential format Excel writes for each preset.
     pub(crate) fn format(self) -> Dxf {
         let side = || {
-            Some(BorderItem {
+            Some(DxfBorderSide::Line(BorderItem {
                 style: BorderStyle::Thin,
                 color: rgb(DARK_RED),
-            })
+            }))
         };
         match self {
             Preset::LightRedFillDarkRedText => Dxf {
@@ -129,12 +131,11 @@ impl Preset {
                 ..Dxf::default()
             },
             Preset::RedBorder => Dxf {
-                border: Some(Border {
+                border: Some(DxfBorder {
                     left: side(),
                     right: side(),
                     top: side(),
                     bottom: side(),
-                    ..Border::default()
                 }),
                 ..Dxf::default()
             },

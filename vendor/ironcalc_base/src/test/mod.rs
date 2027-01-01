@@ -182,6 +182,7 @@ mod test_sheet_names;
 mod test_small_numbers;
 mod test_spill_functions;
 mod test_structured_references;
+mod test_text_of_a_given_cell;
 mod test_today;
 mod test_trigonometric_reciprocals;
 mod test_typed_formula_kind;

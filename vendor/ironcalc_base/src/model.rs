@@ -303,6 +303,8 @@ pub struct Model<'a> {
     pub(crate) result_text: ResultText,
     /// Unknown function names whose cached values were kept on open, deduplicated, uppercase, sorted.
     pub(crate) unknown_functions: Vec<String>,
+    /// How many cells kept their cached value on open because their formula did not parse.
+    pub(crate) unparsed_formulas: usize,
     /// Whether any formula, when the model was made, was one whose cells may keep the value of
     /// the file. It stays set, as undoing brings such cells back.
     pub(crate) keeps_file_values: bool,
@@ -2057,6 +2059,7 @@ impl<'a> Model<'a> {
             open_allowance: Some(open_allowance),
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
+            unparsed_formulas: 0,
             keeps_file_values: false,
             table_moves: None,
         };
@@ -2073,6 +2076,12 @@ impl<'a> Model<'a> {
     /// deduplicated, uppercase, and sorted.
     pub fn unknown_functions(&self) -> &[String] {
         &self.unknown_functions
+    }
+
+    /// How many cells kept their cached value when the workbook was opened because their formula
+    /// did not parse.
+    pub fn unparsed_formulas(&self) -> usize {
+        self.unparsed_formulas
     }
 
     /// Parses a reference like "Sheet1!B4" into {0, 2, 4}
@@ -2595,6 +2604,29 @@ impl<'a> Model<'a> {
         }
     }
 
+    // What the cell is part of, unless it is an array that has to stay whole.
+    pub(crate) fn structure_to_write_over(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+    ) -> Result<CellStructure, String> {
+        let structure = self.get_cell_structure(sheet, row, column)?;
+        let is_kept_whole = match &structure {
+            CellStructure::ArrayFormula { range } => *range != (1, 1),
+            CellStructure::SpillArray { .. } => true,
+            // A cached array cannot spill again, so it stays whole, like a CSE array.
+            CellStructure::SpillDynamic { anchor, .. } => {
+                self.is_cached_anchor(sheet, anchor.0, anchor.1)?
+            }
+            CellStructure::SingleCell | CellStructure::DynamicFormula { .. } => false,
+        };
+        if is_kept_whole {
+            return Err("Cannot write in a cell that is part of an array formula".to_string());
+        }
+        Ok(structure)
+    }
+
     // If we are writing in (sheet, row, column). If it is:
     // - A single cell => do nothing
     // - Part of an array formula => we bail
@@ -2602,24 +2634,17 @@ impl<'a> Model<'a> {
     // - Part of a dynamic array formula => we delete the formula and we clear the spill
     // - Anchor of a dynamic array formula
     //     => we clear the spill and we set an unevaluated dynamic formula.
-    fn prepare_cell_for_user_input(
+    pub(crate) fn prepare_cell_for_user_input(
         &mut self,
         sheet: u32,
         row: i32,
         column: i32,
     ) -> Result<(), String> {
-        match self.get_cell_structure(sheet, row, column)? {
-            CellStructure::SingleCell => {
+        match self.structure_to_write_over(sheet, row, column)? {
+            CellStructure::SingleCell
+            | CellStructure::ArrayFormula { .. }
+            | CellStructure::SpillArray { .. } => {
                 // noop
-            }
-            CellStructure::ArrayFormula { range } => {
-                // We cannot write in a cell that is part of an array formula
-                let (width, height) = range;
-                if width > 1 || height > 1 {
-                    return Err(
-                        "Cannot write in a cell that is part of an array formula".to_string()
-                    );
-                }
             }
             CellStructure::DynamicFormula { range } => {
                 // clear the spill of the dynamic formula
@@ -2627,15 +2652,6 @@ impl<'a> Model<'a> {
                 ws.clear_spill_of((row, column), range);
                 // We ignore errors here
                 let _ = ws.cell_clear_contents(row, column);
-            }
-            CellStructure::SpillArray { .. } => {
-                return Err("Cannot write in a cell that is part of an array formula".to_string());
-            }
-            CellStructure::SpillDynamic { anchor, .. }
-                if self.is_cached_anchor(sheet, anchor.0, anchor.1)? =>
-            {
-                // A cached array cannot spill again, so it stays whole, like a CSE array.
-                return Err("Cannot write in a cell that is part of an array formula".to_string());
             }
             CellStructure::SpillDynamic { anchor, range } => {
                 // It is part of a dynamic array formula, but it is not the anchor.
@@ -3531,6 +3547,15 @@ impl<'a> Model<'a> {
     /// [Model::get_formatted_cell_value] does without looking it up again.
     pub fn get_formatted_value_of(&self, cell: &Cell) -> Result<String, String> {
         self.formatted_text(cell, self.locale)
+    }
+
+    /// As [Model::get_formatted_value_of], with the names and symbols of `locale`.
+    pub fn get_formatted_value_of_with_locale(
+        &self,
+        cell: &Cell,
+        locale: &Locale,
+    ) -> Result<String, String> {
+        self.formatted_text(cell, locale)
     }
 
     fn formatted_text(&self, cell: &Cell, locale: &Locale) -> Result<String, String> {
@@ -4646,12 +4671,13 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// Returns the style object of a row, if any
+    /// Returns the style object of a row, if any. One with `customFormat="0"` is not applied,
+    /// so a format of the row does not start from it.
     pub fn get_row_style(&self, sheet: u32, row: i32) -> Result<Option<Style>, String> {
         if let Some(worksheet) = self.workbook.worksheets.get(sheet as usize) {
             match worksheet.row_entry(row) {
-                Some(r) => Ok(Some(self.workbook.styles.get_style(r.s)?)),
-                None => Ok(None),
+                Some(r) if r.custom_format => Ok(Some(self.workbook.styles.get_style(r.s)?)),
+                _ => Ok(None),
             }
         } else {
             Err("Invalid sheet".to_string())

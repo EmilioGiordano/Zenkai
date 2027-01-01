@@ -400,6 +400,98 @@ fn a_fill_over_cells_an_edit_of_its_group_freed_is_done_again() {
     }
 }
 
+// D2 gives E2 up when K1 is written, holds it again once the step is undone, and wants it as soon
+// as E1 is written again.
+fn with_an_array_that_wants_cells_back() -> UserModel<'static> {
+    let mut model = model_with("1");
+    model.set_user_input(0, 1, 11, "1").unwrap();
+    model
+        .set_user_input(0, 2, 4, "=SEQUENCE(1,IF(OR(K1=1,ISNUMBER(E1)),2,1))")
+        .unwrap();
+    model
+}
+
+fn fill_the_cells_it_wants(model: &mut UserModel) {
+    model.begin_edit_group().unwrap();
+    model.resume_evaluation();
+    model.set_user_input(0, 1, 11, "=$A1*0").unwrap();
+    model.pause_evaluation();
+    model.set_user_input(0, 1, 5, "=$A1*0").unwrap();
+    assert!(model.fill_formula((1, 5), &area(2, 5, 1, 4)).unwrap());
+    model.resume_evaluation();
+    model.evaluate();
+    model.end_edit_group().unwrap();
+}
+
+fn size_of_array(model: &UserModel, row: i32, column: i32) -> Option<(i32, i32)> {
+    let worksheet = model.model.workbook.worksheet(0).unwrap();
+    worksheet.cell(row, column).and_then(Cell::dynamic_range)
+}
+
+#[test]
+fn a_fill_over_cells_an_array_wants_back_is_done_again() {
+    let mut model = with_an_array_that_wants_cells_back();
+    let before = content(&model);
+    fill_the_cells_it_wants(&mut model);
+    let after = snapshot(&model);
+    assert_eq!(model.get_formatted_cell_value(0, 2, 4).unwrap(), "#SPILL!");
+
+    for _ in 0..2 {
+        model.undo().unwrap();
+        assert_eq!(content(&model), before);
+        model.redo().unwrap();
+        assert_eq!(snapshot(&model), after);
+    }
+}
+
+#[test]
+fn an_array_gives_up_its_cells_before_a_fill_is_done_again() {
+    let mut model = with_an_array_that_wants_cells_back();
+    fill_the_cells_it_wants(&mut model);
+    model.undo().unwrap();
+    assert_eq!(size_of_array(&model, 2, 4), Some((2, 1)));
+    model.pause_evaluation();
+    model.redo().unwrap();
+    assert_eq!(size_of_array(&model, 2, 4), Some((1, 1)));
+}
+
+#[test]
+fn a_fill_that_is_not_done_again_leaves_the_arrays_as_they_were() {
+    let mut model = with_an_array_that_wants_cells_back();
+    fill_the_cells_it_wants(&mut model);
+    model.undo().unwrap();
+    model
+        .model
+        .set_user_array_formula(0, 4, 5, 1, 2, "=A1:A2")
+        .unwrap();
+    model.pause_evaluation();
+    assert!(model.redo().is_err());
+    assert_eq!(size_of_array(&model, 2, 4), Some((2, 1)));
+}
+
+#[test]
+fn a_fill_from_a_formula_that_shows_the_error_of_a_blocked_array_is_done_again() {
+    let mut model = model_with("1");
+    model.set_user_input(0, 1, 9, "=SEQUENCE(1,2)").unwrap();
+    model.set_user_input(0, 1, 10, "x").unwrap();
+    model.set_user_input(0, 1, 12, "=SUM(ABS(I1:I2))").unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 1, 12).unwrap(), "#SPILL!");
+    let target = area(2, 12, 1, 3);
+    assert!(!model.fill_formula((1, 12), &target).unwrap());
+    let before = content(&model);
+    model.begin_edit_group().unwrap();
+    model.resume_evaluation();
+    model.set_user_input(0, 1, 10, "").unwrap();
+    assert!(model.fill_formula((1, 12), &target).unwrap());
+    model.end_edit_group().unwrap();
+    let after = snapshot(&model);
+
+    model.undo().unwrap();
+    assert_eq!(content(&model), before);
+    model.redo().unwrap();
+    assert_eq!(snapshot(&model), after);
+}
+
 #[test]
 fn evaluation_is_paused_by_a_pause_or_a_group() {
     let mut model = new_empty_user_model();

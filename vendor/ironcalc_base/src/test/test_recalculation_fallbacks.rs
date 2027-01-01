@@ -291,6 +291,24 @@ fn abandoning_rule_changes_evaluates_only_what_the_group_evaluated() {
 }
 
 #[test]
+fn abandoning_what_cannot_be_undone_evaluates_what_is_left() {
+    let mut model = evaluated_model();
+    model.resume_evaluation();
+    let passes = |model: &UserModel| model.get_model().conditional_formatting_evaluations();
+    let before = passes(&model);
+
+    model.begin_edit_group().unwrap();
+    model.delete_conditional_formatting(0, 1).unwrap();
+    // Without the rule before it, the deleted one has no place to go back to.
+    model.model.workbook.worksheets[0]
+        .conditional_formatting
+        .clear();
+    assert!(model.abandon_edit_group().is_err());
+    assert_eq!(passes(&model), before + 1);
+    assert!(model.pending_recalculation.is_nothing());
+}
+
+#[test]
 fn undoing_a_structural_change() {
     let mut model = evaluated_model();
     model.resume_evaluation();

@@ -546,6 +546,46 @@ fn a_chart_is_kept_when_its_sheet_is_edited() {
     kept_by_each_path(&path, Some("drawing"));
 }
 
+fn with_chart(held: &mut Worksheet) {
+    let mut chart = Chart::new(ChartType::Column);
+    chart.add_series().set_values("Held!$A$1:$A$3");
+    held.insert_chart(8, 4, &chart).unwrap();
+}
+
+// Each copy lands right after the sheet it was made from.
+#[test]
+fn a_copy_of_a_copy_tells_the_chart_it_lacks_when_the_first_copy_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), with_chart);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.duplicate_sheet(SheetId(0)).unwrap();
+    let copied = save(&book, &dir.path().join("copied.xlsx")).dropped;
+    assert!(copied.contains(&Unsupported::Charts), "{copied:?}");
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    for source in 0..3 {
+        book.duplicate_sheet(SheetId(source)).unwrap();
+    }
+    for _ in 0..2 {
+        book.delete_sheet(SheetId(1)).unwrap();
+    }
+    assert_eq!(save(&book, &path).dropped, copied);
+    // Told once, as the file no longer holds it for that sheet.
+    book.set_input(SheetId(1), pos("D10"), "5").unwrap();
+    assert_eq!(save(&book, &path).dropped, []);
+}
+
+#[test]
+fn a_copy_of_a_saved_copy_does_not_tell_its_chart_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), with_chart);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.duplicate_sheet(SheetId(0)).unwrap();
+    assert!(save(&book, &path).dropped.contains(&Unsupported::Charts));
+    book.duplicate_sheet(SheetId(1)).unwrap();
+    assert_eq!(save(&book, &path).dropped, []);
+}
+
 // The file gets the shared strings part it lacks, so nothing around the cells is lost.
 #[test]
 fn the_first_text_in_a_file_without_shared_strings_keeps_the_rest_of_the_file() {

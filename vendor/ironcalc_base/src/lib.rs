@@ -67,6 +67,7 @@ mod constants;
 mod criteria_ranges;
 mod criteria_totals;
 mod cut_paste;
+mod cut_rules;
 mod dependency_index;
 mod exact_sum;
 mod formula_runs;

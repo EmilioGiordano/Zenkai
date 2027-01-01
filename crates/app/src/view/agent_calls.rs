@@ -14,7 +14,7 @@ use zenkai_agent::tools::{
 };
 
 use super::agent_review::AgentWrite;
-use super::dialog_button::{ButtonLook, bar_button};
+use super::dialog_button::{ButtonLook, bar_button, ignoring_early_keys};
 use super::{Severity, Workspace};
 use crate::actions::{AllowAgentChange, DenyAgentChange, ShowAgentChange};
 use crate::agent_review::{Written, cells_in, changes_since};
@@ -342,7 +342,7 @@ impl Workspace {
             call,
             change,
             serial,
-            asked_at: Instant::now(),
+            asked_at: cx.background_executor().now(),
             focus,
             return_focus,
         });
@@ -364,7 +364,9 @@ impl Workspace {
                     if pending.serial != serial {
                         return true;
                     }
-                    let timed_out = pending.asked_at.elapsed() >= APPROVAL_TIMEOUT;
+                    let now = cx.background_executor().now();
+                    let waited = now.saturating_duration_since(pending.asked_at);
+                    let timed_out = waited >= APPROVAL_TIMEOUT;
                     if !timed_out && !pending.call.is_abandoned() {
                         return false;
                     }
@@ -592,6 +594,7 @@ impl Workspace {
                 consequence: text.consequence,
                 sample: text.sample,
                 offer_show: !text.on_screen,
+                asked_at: pending.asked_at,
                 focus: pending.focus.clone(),
             }
         });
@@ -630,7 +633,7 @@ impl Workspace {
         let deny = bar_button(
             "agent-deny",
             t!("approval.deny"),
-            ButtonLook::CompactPrimary,
+            ButtonLook::CompactPrimaryOnWash,
             window,
             cx,
             || Box::new(DenyAgentChange),
@@ -643,6 +646,7 @@ impl Workspace {
             cx,
             || Box::new(AllowAgentChange),
         );
+        let allow = ignoring_early_keys(allow, pending.asked_at);
         let ring = pending.focus.is_focused(window);
         Some(
             calm.band(v_flex(), Rule::Bottom)
@@ -778,6 +782,10 @@ impl Workspace {
             return;
         }
         let target = previous.unwrap_or_else(|| self.grid.focus_handle(cx));
+        let target = self
+            .shown_pdf_view()
+            .and_then(|view| view.read(cx).focus_instead_of(&target, cx))
+            .unwrap_or(target);
         window.focus(&target, cx);
     }
 

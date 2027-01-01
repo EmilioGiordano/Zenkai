@@ -3,7 +3,7 @@
 use std::io::{Cursor, Read};
 
 use ironcalc::base::cf_types::{CfRuleInput, Cfvo, ColorScaleThreshold};
-use ironcalc::base::types::Color;
+use ironcalc::base::types::{BorderItem, BorderStyle, Color, Dxf, DxfBorder, DxfBorderSide};
 use ironcalc::base::{Model, UserModel};
 use proptest::prelude::*;
 use rust_xlsxwriter::{
@@ -253,6 +253,49 @@ fn a_rules_border_is_not_replaced_by_a_darker_neighbour_side() {
     .unwrap();
     let shown = book.shown_style(SHEET, pos("A1")).unwrap();
     assert_eq!(shown.border_colors.right, Some(Rgb(0x9C_00_06)));
+}
+
+#[test]
+fn a_side_a_rule_leaves_alone_shows_as_it_did() {
+    let mut book = column_a(&["1"]);
+    for (cell, color) in [("A1", "#808080"), ("B1", "#000000")] {
+        let line: ironcalc::base::BorderArea = serde_json::from_value(serde_json::json!({
+            "item": { "style": "thin", "color": color },
+            "type": "All",
+        }))
+        .unwrap();
+        book.model
+            .set_area_with_border(
+                &crate::workbook::area(SHEET, Range::single(pos(cell))),
+                &line,
+            )
+            .unwrap();
+    }
+    let before = book.shown_style(SHEET, pos("A1")).unwrap().border_colors;
+    let red_left = Dxf {
+        border: Some(DxfBorder {
+            left: Some(DxfBorderSide::Line(BorderItem {
+                style: BorderStyle::Thin,
+                color: Color::Rgb("#FF0000".to_string()),
+            })),
+            ..DxfBorder::default()
+        }),
+        ..Dxf::default()
+    };
+    let rule = CfRuleInput::Formula {
+        formula: "A1=1".to_string(),
+        format: red_left,
+        stop_if_true: false,
+    };
+    book.model
+        .add_conditional_formatting(SHEET.0, "A1", rule)
+        .unwrap();
+    let shown = book.shown_style(SHEET, pos("A1")).unwrap().border_colors;
+    assert_eq!(shown.left, Some(Rgb(0xFF_00_00)));
+    assert_eq!(
+        [shown.right, shown.top, shown.bottom],
+        [before.right, before.top, before.bottom]
+    );
 }
 
 #[test]

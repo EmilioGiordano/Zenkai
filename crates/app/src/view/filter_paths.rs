@@ -7,7 +7,7 @@ use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::registry::Registry;
 use zenkai_engine::{Engine, Workbook};
 use zenkai_grid::{FilterBar, Layout};
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ShownValues};
+use zenkai_types::{CellPos, ColIdx, Language, Range, RowIdx, SheetId, ShownValues};
 
 use super::Workspace;
 use super::harness::Harness;
@@ -200,6 +200,32 @@ fn a_filter_applied_from_its_list_shows_a_matching_row_hidden_by_hand(cx: &mut T
     assert_eq!(shown, [5, 25]);
     app.undo();
     assert_eq!(hidden_rows_drawn(&mut app, ROWS), [25]);
+}
+
+#[gpui_kit::test]
+fn a_date_is_found_by_the_month_name_its_cells_show(cx: &mut TestAppContext) {
+    let mut book = Workbook::new_empty().unwrap();
+    let rows = ["Day", "2026-01-01", "2026-02-01", "2026-03-01"].map(|day| vec![day.to_string()]);
+    book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+    book.set_number_format(SHEET, Range::parse_a1("A2:A4").unwrap(), "d-mmm")
+        .unwrap();
+    book.toggle_auto_filter(SHEET, Range::parse_a1("A1:A4").unwrap())
+        .unwrap();
+    let mut app = Harness::open(cx, book);
+    app.update(|workspace, _| {
+        let document = workspace.documents.active().unwrap();
+        let mut workbook = document.workbook_mut().unwrap();
+        workbook.set_display_language(Language::Spanish);
+    });
+    app.select("A1");
+    app.dispatch(actions::OpenFilterList);
+    app.type_text("ene");
+    app.advance(std::time::Duration::from_millis(500));
+    app.press("enter");
+    assert!(app.update(|workspace, _| workspace.filter_list.is_none()));
+    assert_eq!(hidden_rows_drawn(&mut app, 3), [2, 3]);
+    app.undo();
+    assert!(hidden_rows_drawn(&mut app, 3).is_empty());
 }
 
 fn filtered_amounts() -> Workbook {

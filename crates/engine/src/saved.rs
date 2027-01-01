@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -8,7 +8,7 @@ use ironcalc::base::types::{SheetState, Workbook};
 use ironcalc::export::{LoadCalculation, ValueMetadata, names_a_sheet};
 use zenkai_types::SheetZoom;
 use zenkai_xlsx_reader::{
-    EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings, TextUsers,
+    EndSpaces, NamesPlace, PackageLayout, PartNames, SharedStrings, TakenItems, TextUsers,
 };
 
 use crate::error::EngineError;
@@ -73,6 +73,8 @@ pub(crate) struct FileStrings {
     // The numbers, in order, of the strings no cell held, which are empty in it. A save that
     // copies the part writes back those a cell holds again.
     pub(crate) emptied: Arc<[usize]>,
+    // The items of `emptied` that held fonts or readings, which the model does not have.
+    pub(crate) taken: Arc<BTreeMap<usize, Arc<str>>>,
 }
 
 // Whether the file holds the metadata part a dynamic array formula's cm="1" points into.
@@ -237,6 +239,18 @@ impl Contents {
         (found == places.len()).then_some(origins)
     }
 
+    // The ids of the sheets of the file that another sheet of `book` has now: the next one added
+    // takes that of a sheet whose adding was undone after the save.
+    pub(crate) fn reused_ids(&self, book: &Workbook, carried: &Carried) -> HashSet<u32> {
+        let sources = carried.copy_sources();
+        let in_file: HashSet<u32> = self.sheet_ids.iter().copied().collect();
+        sheet_ids(book)
+            .into_iter()
+            .filter(|id| in_file.contains(id))
+            .filter(|id| self.copy_sources.get(id) != sources.get(id))
+            .collect()
+    }
+
     // As if the file held the sheets of `data` where they are now, the new ones visible, empty and
     // in the parts a save writes them to, and none of `deleted`. `prints` are those of the sheets
     // of `data`.
@@ -299,18 +313,20 @@ impl Contents {
     }
 
     // What the copies made since lack of the sheets they were made from, as the file holds them.
+    // For a copy of a sheet the file does not hold, itself a copy, that is the one before it.
     pub(crate) fn left_out_of_copies(&self, carried: &Carried) -> BTreeSet<Unsupported> {
         let made_since = carried
             .copy_sources()
             .iter()
-            .filter(|(copy, source)| self.copy_sources.get(copy) != Some(source))
-            .filter(|(_, source)| carried.copied_from_file(source, self.deletion));
+            .filter(|(copy, source)| self.copy_sources.get(copy) != Some(source));
         made_since
             .filter_map(|(copy, source)| {
-                let source = self
-                    .sheet_ids
-                    .iter()
-                    .position(|id| *id == source.sheet_id)?;
+                let source = source
+                    .chain()
+                    .filter(|source| carried.copied_from_file(source, self.deletion))
+                    .find_map(|source| {
+                        self.sheet_ids.iter().position(|id| *id == source.sheet_id)
+                    })?;
                 let written = carried.kinds_written_whole(*copy);
                 Some(&self.held.of_sheet(source) - &written)
             })
@@ -366,6 +382,17 @@ impl Contents {
         self.stored_errors.get(index).copied()
     }
 
+    pub(crate) fn keep_taken_items(&mut self, items: TakenItems) {
+        if let Strings::Aligned(file) = &mut self.strings
+            && !items.is_empty()
+        {
+            let items = items
+                .into_iter()
+                .map(|(number, item)| (number, item.into()));
+            Arc::make_mut(&mut file.taken).extend(items);
+        }
+    }
+
     // For the sheets in `parts`, whose zoom could not be written over that of `file`.
     pub(crate) fn keep_zooms_of(&mut self, file: &Contents, parts: &[String]) {
         for (index, part) in self.worksheets.iter().enumerate() {
@@ -376,6 +403,13 @@ impl Contents {
                 *zoom = *in_file;
             }
         }
+    }
+
+    // The sheet on screen could not take the place of the one `file` has in front.
+    pub(crate) fn keep_front_of(&mut self, file: &Contents) {
+        let in_file = file.sheet_ids.get(file.selected);
+        let place = self.sheet_ids.iter().position(|id| Some(id) == in_file);
+        self.selected = place.unwrap_or(self.selected);
     }
 
     // What the file holds that a save writing every part leaves out. Excel deletes a sheet's
@@ -420,9 +454,10 @@ impl Contents {
         written: &[BTreeSet<Unsupported>],
     ) -> bool {
         let kind = Unsupported::DataValidation;
+        let reused = self.reused_ids(data.book, carried);
         let in_file: HashMap<u32, bool> = (0..)
             .zip(&self.sheet_ids)
-            .filter(|(_, id)| !carried.deleted_since(**id, self.deletion))
+            .filter(|(_, id)| !carried.deleted_since(**id, self.deletion) && !reused.contains(id))
             .map(|(index, id)| (*id, self.held.has_element(index, kind)))
             .collect();
         self.held.in_other_parts(kind)
@@ -515,6 +550,9 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
 struct Remembered {
     file: Option<Arc<SavedFile>>,
     known: Option<Arc<KnownFile>>,
+    // The file whose folder the relative links are read from, None when it is not known. A
+    // copy for recovery has those of the file it was made from.
+    links_of: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -553,12 +591,62 @@ impl SavedSlot {
         }
     }
 
+    pub(crate) fn links_of(&self) -> Option<PathBuf> {
+        self.lock().links_of.clone()
+    }
+
+    pub(crate) fn read_links_of(&self, file: Option<&Path>) {
+        self.lock().links_of = file.map(Path::to_path_buf);
+    }
+
+    // Links that nobody knows where to read from stay so.
+    pub(crate) fn links_moved_to(&self, file: &Path) {
+        let mut held = self.lock();
+        if held.links_of.is_some() {
+            held.links_of = Some(file.to_path_buf());
+        }
+    }
+
     pub(crate) fn known(&self) -> Option<Arc<KnownFile>> {
         self.lock().known.clone()
     }
 
     pub(crate) fn set_known(&self, known: Option<KnownFile>) {
         self.lock().known = known.map(Arc::new);
+    }
+
+    // The file at `from` can be found at `to` from now on, unchanged.
+    pub(crate) fn moved(&self, from: &Path, to: &Path) {
+        let mut held = self.lock();
+        if let Some(file) = held.file.as_ref().filter(|file| file.path == from) {
+            let file = SavedFile {
+                path: to.to_path_buf(),
+                stamp: file.stamp,
+                contents: file.contents.clone(),
+                unspliceable: file.unspliceable.clone(),
+                sheet_list: file.sheet_list,
+            };
+            held.file = Some(Arc::new(file));
+        }
+        if let Some(known) = held.known.as_ref().filter(|known| known.path == from) {
+            let known = KnownFile {
+                path: to.to_path_buf(),
+                stamp: known.stamp,
+            };
+            held.known = Some(Arc::new(known));
+        }
+    }
+
+    // A slot that holds another file than `base` by now is left alone.
+    pub(crate) fn forget(&self, base: &Arc<SavedFile>) {
+        let mut held = self.lock();
+        if held
+            .file
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, base))
+        {
+            held.file = None;
+        }
     }
 
     // Keeps the file `base` for later saves, minus the splice of `part`. A slot that holds
@@ -680,6 +768,7 @@ pub(crate) fn opened(
             bytes,
             users,
             emptied: Arc::default(),
+            taken: Arc::default(),
         }),
         SharedStrings::Unaligned => {
             tracing::info!("the shared strings do not line up; the first save writes everything");
