@@ -1,5 +1,5 @@
 use crate::cf_types::{CfCellResult, CfRule};
-use crate::types::{Dxf, Font};
+use crate::types::{Dxf, DxfBorder, DxfFont, Font};
 
 /// What a result of a rule changes of how its cell looks, a bit for each thing that two rules may
 /// differ on. The last result that changes a thing decides it, so no other one needs applying.
@@ -55,28 +55,58 @@ fn parts_of_dxf(id: u32, dxfs: &[Dxf]) -> Parts {
     ANY | dxfs.get(id as usize).map_or(0, parts_of_format)
 }
 
-// What `Dxf::apply_to` changes.
+// What `Dxf::apply_to` changes. Every field is named, so that a new one cannot be left out.
 fn parts_of_format(dxf: &Dxf) -> Parts {
-    let font = dxf.font.as_ref();
-    let border = dxf.border.as_ref();
-    [
-        (dxf.fill.is_some(), FILL),
-        (
-            font.is_some_and(|font| font.color != Font::default().color),
-            FONT_COLOR,
-        ),
-        (font.is_some_and(|font| font.b.is_some()), BOLD),
-        (font.is_some_and(|font| font.i.is_some()), ITALIC),
-        (font.is_some_and(|font| font.u.is_some()), UNDERLINE),
-        (font.is_some_and(|font| font.strike.is_some()), STRIKE),
-        (border.is_some_and(|border| border.left.is_some()), LEFT),
-        (border.is_some_and(|border| border.right.is_some()), RIGHT),
-        (border.is_some_and(|border| border.top.is_some()), TOP),
-        (border.is_some_and(|border| border.bottom.is_some()), BOTTOM),
-        (dxf.num_fmt.is_some(), NUMBER_FORMAT),
-        (dxf.alignment.is_some(), ALIGNMENT),
-    ]
-    .into_iter()
-    .filter(|(changes, _)| *changes)
-    .fold(0, |parts, (_, part)| parts | part)
+    let Dxf {
+        font,
+        fill,
+        border,
+        num_fmt,
+        alignment,
+    } = dxf;
+    parts_changed(&[
+        (fill.is_some(), FILL),
+        (num_fmt.is_some(), NUMBER_FORMAT),
+        (alignment.is_some(), ALIGNMENT),
+    ]) | font.as_ref().map_or(0, parts_of_font)
+        | border.as_ref().map_or(0, parts_of_border)
+}
+
+fn parts_of_font(font: &DxfFont) -> Parts {
+    let DxfFont {
+        strike,
+        u,
+        b,
+        i,
+        // A cell keeps its own, as in Excel.
+        sz: _,
+        color,
+    } = font;
+    parts_changed(&[
+        (*color != Font::default().color, FONT_COLOR),
+        (b.is_some(), BOLD),
+        (i.is_some(), ITALIC),
+        (u.is_some(), UNDERLINE),
+        (strike.is_some(), STRIKE),
+    ])
+}
+
+fn parts_of_border(border: &DxfBorder) -> Parts {
+    let DxfBorder {
+        left,
+        right,
+        top,
+        bottom,
+    } = border;
+    parts_changed(&[
+        (left.is_some(), LEFT),
+        (right.is_some(), RIGHT),
+        (top.is_some(), TOP),
+        (bottom.is_some(), BOTTOM),
+    ])
+}
+
+fn parts_changed(parts: &[(bool, Parts)]) -> Parts {
+    let changed = parts.iter().filter(|(is_changed, _)| *is_changed);
+    changed.fold(0, |all, (_, part)| all | part)
 }
