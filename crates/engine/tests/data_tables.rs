@@ -9,8 +9,8 @@ use std::sync::atomic::AtomicBool;
 use rust_xlsxwriter::{Table, TableColumn};
 use zenkai_engine::find::{Case, Extent, Matcher, Scope, replace_all};
 use zenkai_engine::{
-    Blanks, Engine, EngineError, FillMode, MathPaste, Operand, Operation, Orientation, SaveTarget,
-    Workbook, XlsxReader, YearlessDates, open_xlsx_with, save_xlsx,
+    Blanks, CellEntry, Engine, EngineError, FillMode, MathPaste, Operand, Operation, Orientation,
+    SaveTarget, Workbook, XlsxReader, YearlessDates, open_xlsx_with, save_xlsx,
 };
 use zenkai_types::{CellPos, ColIdx, Language, Range, RowIdx, SheetId};
 
@@ -876,6 +876,30 @@ fn a_fill_continues_the_results_of_a_table_as_numbers() {
             assert_tables(&book);
             book.undo().unwrap();
             assert_tables_written(&saved(&book));
+        }
+    }
+}
+
+// As the app puts back what an agent wrote over.
+#[test]
+fn a_table_written_over_is_put_back_from_its_entries() {
+    for reader in READERS {
+        for (sheet, area) in [(one_cell_table(), "C5"), (three_tables(), "S2:T4")] {
+            let mut book = try_open(&sheet, reader).unwrap();
+            let (before, area) = (saved(&book), range(area));
+            let cells: Vec<CellPos> = area.positions().collect();
+            let entries: Vec<Vec<CellEntry>> = book
+                .cell_entries(SHEET, cells)
+                .chunks(usize::from(area.cols()))
+                .map(<[CellEntry]>::to_vec)
+                .collect();
+            book.fill_with(SHEET, area.start, "1", area).unwrap();
+            assert_ne!(saved(&book), before);
+            book.restore_entries(SHEET, area.start, &entries).unwrap();
+            assert_eq!(saved(&book), before);
+            book.undo().unwrap();
+            book.undo().unwrap();
+            assert_eq!(saved(&book), before);
         }
     }
 }

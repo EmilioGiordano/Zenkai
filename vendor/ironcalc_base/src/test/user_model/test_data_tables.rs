@@ -199,6 +199,25 @@ fn paste(
 }
 
 #[test]
+fn a_kept_data_table_is_not_put_back_without_its_inputs() {
+    let mut model = data_table();
+    let kept = cells(&model)[&(5, 3)].clone();
+    let before = cells(&model);
+    for formula in ["=TABLE(#REF!,B2)", "=TABLE(B1,)", "=TABLE(B1,Other!B2)"] {
+        let other = Cell::new_number(5.0, 0);
+        let put = vec![
+            (5, 1, None, other),
+            (5, 3, Some(formula.to_string()), kept.clone()),
+        ];
+        assert!(model.set_kept_cells(0, put).is_err(), "{formula}");
+        assert_eq!(cells(&model), before, "{formula}");
+    }
+    let put = vec![(5, 3, Some("=TABLE(B1,B2)".to_string()), kept)];
+    model.set_kept_cells(0, put).unwrap();
+    assert_eq!(places(&model, 5, 3), ["C5:E7", "B1", "B2"]);
+}
+
+#[test]
 fn a_cut_input_is_still_the_one_of_the_table() {
     let mut model = data_table();
     cut(&mut model, [1, 2, 1, 2], (1, 8)).unwrap();
