@@ -142,6 +142,11 @@ fn at(a1: &str) -> CellPos {
     CellPos::parse_a1(a1).unwrap()
 }
 
+// The `@` that the app shows before INDEX is not in the file.
+fn formula_at(book: &Workbook, sheet: SheetId, cell: &str) -> String {
+    book.input(sheet, at(cell)).replace('@', "")
+}
+
 fn open(path: &Path, reader: XlsxReader) -> Workbook {
     let opened = open_xlsx_with(path, reader).unwrap();
     assert_eq!(opened.fallback, None);
@@ -202,7 +207,7 @@ fn the_text_of_references_over_several_sheets_is_saved_as_it_was() {
             let saved = saved_as(folder.path(), name, target, reader, |_| {});
             let reopened = open(&saved, reader);
             for (cell, formula, _) in TOTALS {
-                let text = reopened.input(TOTAL, at(cell));
+                let text = formula_at(&reopened, TOTAL, cell);
                 assert_eq!(text, format!("={formula}"), "{reader:?} {name} {cell}");
             }
         }
@@ -593,7 +598,7 @@ fn cells_that_move_on_one_of_the_sheets_leave_them_as_they_are() {
                 let mut book = open(&path, reader);
                 let assert_as_opened = |book: &Workbook| {
                     for (cell, formula, value) in TOTALS {
-                        let input = book.input(TOTAL, at(cell));
+                        let input = formula_at(book, TOTAL, cell);
                         assert_eq!(input, format!("={formula}"), "{context}");
                         assert_eq!(book.cell(TOTAL, at(cell)).text, value, "{context} {cell}");
                     }
@@ -631,7 +636,7 @@ fn deleting_a_sheet_between_the_ends_leaves_them_as_they_are() {
         let mut book = open(&path, reader);
         let assert_as_opened = |book: &Workbook, total: SheetId| {
             for (cell, formula, value) in TOTALS {
-                let input = book.input(total, at(cell));
+                let input = formula_at(book, total, cell);
                 assert_eq!(input, format!("={formula}"), "{reader:?}");
                 assert_eq!(book.cell(total, at(cell)).text, value, "{reader:?} {cell}");
             }
