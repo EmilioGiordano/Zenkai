@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::cell::CellValue;
 use crate::test::util::new_empty_model;
-use crate::types::Cell;
 use crate::Model;
 
 const SHEETS: usize = 4;
@@ -110,14 +110,25 @@ fn pair() -> [Model<'static>; 2] {
     models
 }
 
-fn cells(model: &Model) -> Vec<(usize, i32, i32, Cell)> {
-    (0..)
-        .zip(&model.workbook.worksheets)
-        .flat_map(|(sheet, worksheet)| {
-            let cells = worksheet.sheet_data.iter();
-            cells.map(move |(row, column, cell)| (sheet, row, column, cell.clone()))
-        })
-        .collect()
+// The value of each cell, the size of its spill and the anchor of the spill it is in. An error
+// by its text: where it says it comes from follows which formula read it first.
+type Shown = (
+    (u32, i32, i32),
+    CellValue,
+    Option<(i32, i32)>,
+    Option<(i32, i32)>,
+);
+
+fn cells(model: &Model) -> Vec<Shown> {
+    let mut shown = Vec::new();
+    for (sheet, worksheet) in (0..).zip(&model.workbook.worksheets) {
+        for (row, column, cell) in worksheet.sheet_data.iter() {
+            let value = model.get_cell_value_by_index(sheet, row, column).unwrap();
+            let at = (sheet, row, column);
+            shown.push((at, value, cell.dynamic_range(), cell.spill_anchor()));
+        }
+    }
+    shown
 }
 
 fn check([indexed, reading]: &[Model<'static>; 2], when: &str) {
