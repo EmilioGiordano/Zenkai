@@ -13,6 +13,7 @@ use zenkai_xlsx_reader::Written;
 use super::tests::edit_part;
 use super::{Plan, SaveTarget, save_xlsx, write_plan};
 use crate::file::open_xlsx;
+use crate::old_parts::no_threads;
 use crate::save_patch::{PatchPlan, Refused};
 use crate::workbook::{Engine, Workbook};
 
@@ -153,6 +154,25 @@ fn a_sheet_that_cannot_follow_a_rename_is_refused_while_it_is_written() {
     assert_eq!(meanwhile.outcome, Err(refusal));
     assert!(!names_the_reader(&before.bytes));
     assert!(names_the_reader(&meanwhile.bytes));
+}
+
+#[test]
+fn without_room_for_a_thread_the_old_sheet_is_looked_through_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    for is_refused in [false, true] {
+        match is_refused {
+            true => write_source_that_cannot_follow_a_rename(&path),
+            false => write_source(&path, &[plain(1), plain(1), plain(40)]),
+        }
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        book.rename_sheet(SheetId(0), "Sales").unwrap();
+        let before = save_reading_beside(&book, &path, BEFORE);
+        let alone = no_threads::with(|| save_reading_beside(&book, &path, MEANWHILE));
+        assert_eq!(before.outcome.is_err(), is_refused);
+        assert_eq!(alone.outcome, before.outcome);
+        assert!(alone.bytes == before.bytes, "refused: {is_refused}");
+    }
 }
 
 // Saves over the file the book was opened from, and gives the error once it is seen that the file
