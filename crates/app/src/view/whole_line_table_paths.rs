@@ -270,6 +270,41 @@ fn deleting_the_middle_and_an_end_of_a_table_span_together_gives_ref(cx: &mut Te
     assert_eq!(shown(&mut app, "D1"), "#REF!");
 }
 
+#[gpui_kit::test]
+fn a_header_deleted_or_typed_over_names_its_column(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sales.xlsx");
+    let mut app = sales_with_a_span(cx, &path, |_| {});
+    let written = |app: &mut Harness<'_>| {
+        let saved = save(app, &dir.path().join("check.xlsx"), SaveTarget::Copy);
+        assert_eq!(saved.dropped, []);
+        let table = part(&saved.bytes, TABLE_PART).expect("the table is written");
+        attributes(&table, "tableColumn", "name")
+    };
+    app.select("A1");
+    app.press("delete");
+    let named = app.input("A1");
+    assert!(
+        ["Column1", "Columna1"].contains(&named.as_str()),
+        "{named:?}"
+    );
+    assert_eq!(app.input("F1"), SPAN.replace("Quantity", &named));
+    assert_eq!(shown(&mut app, "F1"), "8");
+    assert_eq!(written(&mut app), [named.as_str(), "Tax", "Rate", "Price"]);
+    app.undo();
+    assert_eq!(app.input("F1"), SPAN);
+
+    app.select("D1");
+    app.type_text("Cost");
+    app.press("enter");
+    assert_eq!(app.input("F1"), SPAN.replace("Price", "Cost"));
+    assert_eq!(shown(&mut app, "F1"), "8");
+    assert_eq!(written(&mut app), ["Quantity", "Tax", "Rate", "Cost"]);
+    app.undo();
+    assert_eq!(app.input("F1"), SPAN);
+    assert_eq!(written(&mut app), ["Quantity", "Tax", "Rate", "Price"]);
+}
+
 // Column C is deleted first and the array over A10:B10 then refuses the delete of column A.
 #[gpui_kit::test]
 fn a_refused_run_takes_back_the_table_columns_deleted_before_it(cx: &mut TestAppContext) {

@@ -1309,18 +1309,27 @@ impl Carried {
         });
     }
 
-    // The table whose header row holds the cell. None that names two columns alike, which Excel
-    // never writes.
-    pub(crate) fn table_with_header(&self, sheet_id: u32, pos: CellPos) -> Option<&CarriedTable> {
-        let table = self.sheet_tables(sheet_id)?.list().iter().find(|table| {
-            table.header_rows == 1 && table.range.start.row == pos.row && table.range.contains(pos)
-        })?;
-        let names: HashSet<String> = table
-            .columns
-            .iter()
-            .map(|name| name.to_lowercase())
-            .collect();
-        (names.len() == table.columns.len()).then_some(table)
+    // The tables with cells of their header row in `range`. None that names two columns alike,
+    // which Excel never writes.
+    pub(crate) fn tables_with_header_in(
+        &self,
+        sheet_id: u32,
+        range: Range,
+    ) -> impl Iterator<Item = &CarriedTable> {
+        let tables = self
+            .sheet_tables(sheet_id)
+            .map_or(&[][..], SheetTables::list);
+        tables.iter().filter(move |table| {
+            let header = Range::new(
+                table.range.start,
+                CellPos::new(table.range.start.row, table.range.end.col),
+            );
+            let alike = || {
+                let names = table.columns.iter().map(|name| name.to_lowercase());
+                names.collect::<HashSet<String>>().len() < table.columns.len()
+            };
+            table.header_rows == 1 && header.intersects(&range) && !alike()
+        })
     }
 
     // Whether the part of the table can hold the new names.

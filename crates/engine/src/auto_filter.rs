@@ -51,7 +51,7 @@ pub(crate) fn worksheet<'a>(
         .map_err(|_| EngineError::UnknownSheet(sheet))
 }
 
-fn slice_in(sorted: &[i32], rows: RangeInclusive<i32>) -> &[i32] {
+pub(crate) fn slice_in(sorted: &[i32], rows: RangeInclusive<i32>) -> &[i32] {
     if rows.is_empty() {
         return &[];
     }
@@ -837,13 +837,7 @@ impl Workbook {
     ) -> Result<(), EngineError> {
         let filter = self.existing_filter(sheet)?.clone();
         Workbook::column_offset(&filter, col)?;
-        let hidden = worksheet(self.model.get_model(), sheet)?.hidden_rows();
-        let visible: Vec<RowIdx> = filter
-            .data_rows()
-            .filter(|row| hidden.binary_search(row).is_err())
-            .map(row_index)
-            .collect();
-        if visible.is_empty() {
+        if filter.data_rows().is_empty() {
             return Ok(());
         }
         let sorted = Range::new(
@@ -853,12 +847,12 @@ impl Workbook {
             ),
             CellPos::new(row_index(filter.last_row), col_index(filter.last_column)),
         );
+        let (visible, skipped) = self.shown_and_hidden_rows(sheet, sorted)?;
+        if visible.is_empty() {
+            return Ok(());
+        }
         self.check_sort_range(sheet, sorted)?;
         let moved = self.sorted_moves(sheet, sorted, &visible, col, descending)?;
-        let skipped: HashSet<u32> = hidden
-            .iter()
-            .filter_map(|row| u32::try_from(*row - 1).ok())
-            .collect();
         let mut remembered = filter.clone();
         remembered.sort_state = Some(SortState {
             first_row: filter.first_row + 1,
