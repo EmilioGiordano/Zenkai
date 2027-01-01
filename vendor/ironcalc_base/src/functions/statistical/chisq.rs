@@ -299,17 +299,29 @@ impl<'a> Model<'a> {
         right: CellReferenceIndex,
         cell: CellReferenceIndex,
     ) -> Result<Vec<f64>, CalcResult> {
-        let mut numbers = Vec::new();
-        let mut cells = RangeCells::new(self, left, right, cell)?;
-        while let Some(reference) = cells.next(self, RangeWalk::Occupied) {
-            match self.evaluate_cell(reference) {
-                CalcResult::Number(number) => numbers.push(number),
-                error @ CalcResult::Error { .. } => return Err(error),
-                _ => {}
-            }
+        let cells = RangeCells::new(self, left, right, cell)?;
+        let (numbers, error) = self.read_numbers(cells);
+        if let Some((_, error)) = error {
+            return Err(error);
         }
         self.room_for::<f64>(1, numbers.len(), cell)?;
         Ok(numbers)
+    }
+
+    /// The numbers of the cells up to the first error, and that error with the cell it is in.
+    pub(crate) fn read_numbers(
+        &mut self,
+        mut cells: RangeCells,
+    ) -> (Vec<f64>, Option<(CellReferenceIndex, CalcResult)>) {
+        let mut numbers = Vec::new();
+        while let Some(reference) = cells.next(self, RangeWalk::Occupied) {
+            match self.evaluate_cell(reference) {
+                CalcResult::Number(number) => numbers.push(number),
+                error @ CalcResult::Error { .. } => return (numbers, Some((reference, error))),
+                _ => {}
+            }
+        }
+        (numbers, None)
     }
 
     pub(crate) fn values_from_array(

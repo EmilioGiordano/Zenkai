@@ -53,7 +53,6 @@ use crate::name_formulas::{can_be_a_name, gives_one_value_by_names, NameFormula,
 use crate::name_rename::RenamedTexts;
 use crate::name_use::{NameReading, NameUse};
 use crate::open_budget::{OpenAllowance, ResultText};
-#[cfg(test)]
 use crate::ordered_ranges::OrderedRanges;
 use crate::range_totals::RangeTotals;
 use crate::spill_reads::SpillReads;
@@ -293,7 +292,6 @@ pub struct Model<'a> {
     pub(crate) criteria_ranges: CriteriaRanges,
     pub(crate) lookup_indexes: LookupIndexes,
     pub(crate) range_totals: RangeTotals,
-    #[cfg(test)]
     pub(crate) ordered_ranges: OrderedRanges,
     /// How many SUMIF(S) and COUNTIF(S) totals were updated by what changed.
     pub(crate) criteria_deltas: u64,
@@ -2047,7 +2045,6 @@ impl<'a> Model<'a> {
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),
             range_totals: RangeTotals::new(),
-            #[cfg(test)]
             ordered_ranges: OrderedRanges::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
@@ -3848,6 +3845,7 @@ impl<'a> Model<'a> {
             self.criteria_ranges.start_full();
             self.lookup_indexes.start();
             self.range_totals.start();
+            self.ordered_ranges.start();
             self.clear_variable_stack();
             self.clear_lambdas();
 
@@ -3893,6 +3891,7 @@ impl<'a> Model<'a> {
         self.criteria_ranges.finish();
         self.lookup_indexes.finish();
         self.range_totals.finish();
+        self.ordered_ranges.finish();
     }
 
     /// Removes the content of every cell in the range but leaves the style.

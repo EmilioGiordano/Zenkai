@@ -446,6 +446,7 @@ impl Model<'_> {
         self.cf_runs = Vec::new();
         // Working out a rule changes no cell, so the ranges its formulas read are shared too.
         self.range_totals.start();
+        self.ordered_ranges.start();
         let today = self.cf_today();
         let sheet_count = self.workbook.worksheets.len();
         let mut sheets = Vec::with_capacity(sheet_count);
@@ -486,6 +487,7 @@ impl Model<'_> {
         }
         self.cf_runs = sheets;
         self.range_totals.finish();
+        self.ordered_ranges.finish();
     }
 
     // Whether finding what the `changed` cells change costs clearly more than applying every rule.
@@ -538,6 +540,7 @@ impl Model<'_> {
         let today = self.cf_today();
         let mut sheets = std::mem::take(&mut self.cf_runs);
         self.range_totals.start();
+        self.ordered_ranges.start();
         for (sheet, cf_sheet) in sheets.iter_mut().enumerate() {
             if cf_sheet.runs.is_empty() {
                 continue;
@@ -562,6 +565,7 @@ impl Model<'_> {
         }
         self.cf_runs = sheets;
         self.range_totals.finish();
+        self.ordered_ranges.finish();
     }
 
     fn refresh_cf_run(
@@ -710,8 +714,10 @@ impl Model<'_> {
         };
         let stored = std::mem::take(&mut self.cf_sink);
         self.range_totals.start();
+        self.ordered_ranges.start();
         self.apply_cf_rule(sheet, rule, &visits, &ranges);
         self.range_totals.finish();
+        self.ordered_ranges.finish();
         let found = std::mem::replace(&mut self.cf_sink, stored);
         let mut cells: HashSet<(i32, i32)> = found
             .into_iter()

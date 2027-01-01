@@ -1,6 +1,6 @@
 use crate::{cell_areas::CellArea, expressions::types::CellReferenceIndex, model::Model};
 
-/// The most indexes, and the most totals, that a spill is compared with, a few nanoseconds each:
+/// The most indexes, totals or ordered ranges that a spill is compared with, a few nanoseconds each:
 /// this many cost about what evaluating a formula that spills does. Past it the spill drops them all.
 pub(crate) const MAX_COMPARED: usize = 4096;
 
@@ -50,6 +50,7 @@ impl Model<'_> {
         };
         self.criteria_ranges.forget_reached(&spill);
         self.lookup_indexes.forget_reached(&spill);
+        self.ordered_ranges.forget_reached(&spill);
         // Whole: it also keeps the last used row, which a spill below it moves.
         self.range_totals.forget();
     }

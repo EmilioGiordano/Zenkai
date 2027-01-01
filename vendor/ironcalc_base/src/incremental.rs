@@ -328,12 +328,14 @@ impl Model<'_> {
         );
         self.lookup_indexes.start();
         self.range_totals.start();
+        self.ordered_ranges.start();
         for cell in dirty {
             self.evaluate_cell(reference(*cell));
         }
         self.criteria_ranges.finish();
         self.lookup_indexes.finish();
         self.range_totals.finish();
+        self.ordered_ranges.finish();
         // A formula that now spills writes into cells nothing was watching.
         if self.circular_hits != circular_hits || self.computes_array(dirty, affected.areas()) {
             return false;
