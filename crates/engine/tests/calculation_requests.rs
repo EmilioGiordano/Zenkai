@@ -411,11 +411,14 @@ fn a_change_of_the_sheets_alone_asks_for_what_reads_several() {
                 let mut book = open(&path, reader);
                 assert!(!asks_every_way(&book, &path), "{reader:?} {name}");
                 let part = workbook_part(&path);
+                // The first save of a file that IronCalc's reader opened writes it whole.
                 let copied = matches!(reader, XlsxReader::Fast);
                 assert_eq!(part.contains(OPTIONS), copied, "{reader:?} {part}");
                 edit(&mut book);
                 let asks = asks_every_way(&book, &path);
                 assert_eq!(asks, asked, "{reader:?} {name} {formulas:?}");
+                let part = workbook_part(&path);
+                assert_eq!(part.contains(COPIED), copied, "{reader:?} {name}: {part}");
                 book.undo().unwrap();
                 assert!(!asks_every_way(&book, &path), "{reader:?} {name} undone");
             }
