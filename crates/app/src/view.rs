@@ -3873,18 +3873,17 @@ impl Workspace {
         }
     }
 
-    // With a single cell selected, Excel sorts its current region.
+    // With a single cell selected, Excel sorts its current region and leaves the cell selected.
     fn sort(&mut self, descending: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        // Taken before the region is selected, which moves the active cell to its corner.
         let key = self.grid.read(cx).selection().active.col;
         let Some(range) = self.single_area(cx) else {
             return;
         };
         if range.cell_count() == 1 {
-            self.select_current_region_then(
+            self.find_current_region_then(
                 window,
                 cx,
                 sort_verdict,
@@ -5182,7 +5181,10 @@ impl Render for Workspace {
                 this.style(StyleChange::Borders(BorderPreset::None), window, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectCurrentRegion, window, cx| {
-                this.select_current_region_then(window, cx, any_time, |_, _, _, _| {});
+                this.find_current_region_then(window, cx, any_time, |this, region, _, cx| {
+                    this.grid
+                        .update(cx, |grid, cx| grid.select(region.start, region.end, cx));
+                });
             }))
             // The palette is a sibling of the grid, so its commands reach the workspace, not the grid.
             .on_action(cx.listener(|this, _: &ScrollToActive, _, cx| {

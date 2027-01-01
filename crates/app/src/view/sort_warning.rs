@@ -173,8 +173,6 @@ impl Workspace {
             self.notify(Severity::Warning, t!("sort.warning.stale"), cx);
             return;
         }
-        // Excel selects the expanded range. Here that would move the active cell, always a corner
-        // of the selection, and the next sort would take another column as its key.
         self.sort_range(sort.sheet, range, sort.key, sort.descending, window, cx);
     }
 }
