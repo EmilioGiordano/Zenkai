@@ -338,6 +338,8 @@ mod title_bar_paths;
 mod undo_limit_paths;
 mod waiting_paste;
 #[cfg(test)]
+mod whats_new_paths;
+#[cfg(test)]
 mod whole_line_edit_paths;
 #[cfg(test)]
 mod whole_line_insert_paths;
