@@ -3891,8 +3891,9 @@ impl Workspace {
                 cx,
                 sort_verdict,
                 move |this, region, window, cx| {
-                    this.sort_range(sheet, region, key, descending, window, cx);
+                    // First, as the edit keeps the rows in view to draw them while it runs.
                     this.grid.update(cx, |grid, cx| grid.scroll_to_active(cx));
+                    this.sort_range(sheet, region, key, descending, window, cx)
                 },
             );
         } else {
