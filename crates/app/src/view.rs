@@ -168,6 +168,8 @@ mod paste_special_letter_paths;
 mod paste_special_letters;
 mod paste_special_render;
 mod paste_special_run;
+#[cfg(test)]
+mod paste_special_sheet_paths;
 mod paste_special_warning;
 mod paste_special_write;
 mod paste_tiled;
@@ -3416,6 +3418,7 @@ impl Workspace {
         self.tab_color = None;
         self.unhide = None;
         self.move_copy = None;
+        self.drop_paste_special_windows();
         self.duplicates = remove_duplicates::Duplicates::Idle;
         self.reset_text_columns();
         self.reset_goal_seek(window, cx);
