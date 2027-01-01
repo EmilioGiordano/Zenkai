@@ -304,11 +304,10 @@ pub fn quote_name(name: &str) -> String {
 }
 
 /// The sheets of a reference over several, `Sheet1:Sheet3`, with quotes around both when one needs
-/// them. A first sheet called as a column is, as in `Jan:Dec!A1`, is read here only with them.
+/// them.
 pub fn quote_sheets(first: &str, last: &str) -> String {
     let sheets = format!("{first}:{last}");
-    let reads_as_column = is_valid_column(&first.to_uppercase());
-    if reads_as_column || name_needs_quoting(first) || name_needs_quoting(last) {
+    if name_needs_quoting(first) || name_needs_quoting(last) {
         return format!("'{}'", sheets.replace('\'', "''"));
     }
     sheets
@@ -366,7 +365,10 @@ mod tests {
             ("Sheet1", "My Sheet", "'Sheet1:My Sheet'"),
             ("Bob's", "Sheet3", "'Bob''s:Sheet3'"),
             ("Q1", "Q4", "'Q1:Q4'"),
-            ("Jan", "Total", "'Jan:Total'"),
+            ("R1", "Sheet3", "'R1:Sheet3'"),
+            ("C", "Sheet3", "'C:Sheet3'"),
+            ("2027", "Sheet3", "'2027:Sheet3'"),
+            ("Jan", "Total", "Jan:Total"),
             ("Total", "Jan", "Total:Jan"),
         ] {
             assert_eq!(quote_sheets(first, last), quoted);

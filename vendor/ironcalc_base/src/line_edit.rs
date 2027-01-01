@@ -31,6 +31,7 @@ mod merges;
 mod name_text;
 mod names;
 mod renamed_columns;
+mod sheet_taken;
 
 pub use formats::RowInsert;
 pub use lost_columns::LostColumns;
@@ -38,11 +39,11 @@ pub(crate) use name_text::{
     is_of_another_workbook, may_read_a_name, reads_another_workbook, reads_lost_cells,
     reads_several_at_once, with_sheet_renamed_among,
 };
-pub use name_text::{
-    with_sheet_lost, with_sheet_renamed, with_sheets_renamed, with_sheets_renamed_among,
-};
+pub use name_text::{with_sheet_renamed, with_sheets_renamed, with_sheets_renamed_among};
 pub(crate) use names::LostName;
 pub use renamed_columns::ColumnRenames;
+pub(crate) use sheet_taken::EndsLeft;
+pub use sheet_taken::{ends_over_several_sheets, with_sheet_lost, SheetTaken};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Axis {

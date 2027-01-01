@@ -480,6 +480,16 @@ fn holds_no_references(part: &str) -> bool {
             .any(|extension| part.ends_with(extension))
 }
 
+// Of the parts that are no worksheets. What a pivot table keeps of its source names one sheet and
+// can be long, and pictures hold no text.
+pub fn may_read_several_sheets(part: &str) -> bool {
+    let lower = part.trim_start_matches('/').to_ascii_lowercase();
+    !holds_no_references(part)
+        && !["xl/pivotcache/", "xl/pivottables/", "xl/media/"]
+            .iter()
+            .any(|folder| lower.starts_with(folder))
+}
+
 // Hands `write` the worksheet `part` naming the sheets as `renames` says.
 fn with_renames<T>(
     mut part: impl Read,
@@ -531,7 +541,7 @@ impl BasePackage {
         named
     }
 
-    pub(crate) fn names_any_sheet_of(
+    pub fn names_any_sheet_of(
         &mut self,
         renames: &SheetRenames,
         part: &str,
