@@ -6,6 +6,7 @@ mod add_notes_loss_tests;
 mod add_notes_tests;
 mod alignment;
 mod auto_filter;
+mod blank_formats;
 mod blank_stretch;
 mod carried_moves;
 mod cell_entry;
@@ -22,6 +23,7 @@ mod content_cells_property;
 mod copy;
 #[cfg(test)]
 mod copy_tests;
+mod data_table_formula;
 mod data_validations;
 mod date_names;
 mod date_system;
@@ -36,6 +38,7 @@ mod duplicates;
 mod edit_notes_tests;
 mod edit_profile;
 mod error;
+mod excel_request;
 mod extended_rules;
 mod external_links;
 mod file;
@@ -62,6 +65,8 @@ mod kept_beside;
 mod line_styles;
 mod model;
 #[cfg(test)]
+mod name_attributes_tests;
+#[cfg(test)]
 mod name_fill_tests;
 #[cfg(test)]
 mod name_recalculation_tests;
@@ -74,6 +79,7 @@ mod number_text;
 mod old_parts;
 #[cfg(test)]
 mod paint_format_tests;
+mod paste_block;
 #[cfg(test)]
 mod paste_conditional_format_tests;
 mod paste_operation;
@@ -184,6 +190,7 @@ pub use ironcalc::base::implemented_function_names as function_names;
 pub use ironcalc::base::with_large_stack;
 pub use model::FormatEdits;
 pub use number_text::{ENGLISH, SPANISH, Separators};
+pub use paste_block::past_part;
 pub use paste_operation::{Loss, MathPaste, MathPasted, NAMED_CELLS, Operand, Operation};
 pub use paste_special::{Blanks, Orientation, PasteContent};
 pub use preflight::run_with_engine_stack;

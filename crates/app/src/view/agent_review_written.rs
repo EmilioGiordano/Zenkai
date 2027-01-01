@@ -2,6 +2,7 @@
 // they are left as the agent wrote them.
 use gpui_kit::{Action, ClipboardItem, TestAppContext};
 use zenkai_engine::{Engine, Operation, Workbook};
+use zenkai_i18n::t;
 use zenkai_types::SheetId;
 
 use super::agent_review_moves::{
@@ -216,26 +217,83 @@ fn copied_past_the_used_area<'a>(cx: &'a mut TestAppContext, copy: impl Action) 
     app
 }
 
-fn assert_only_the_first_is_settled(app: &mut Harness<'_>) {
-    assert_eq!(inputs(app, ["A1", "A2", "A3"]), ["x", "x", "x"]);
-    assert_eq!(marked(app), ["A2", "A3"]);
-    reject_all(app);
-    assert_eq!(inputs(app, ["A1", "A2", "A3"]), ["x", "2", "3"]);
+// Measured in Excel: the blank cells of a copy and of a cut clear what they land on.
+fn assert_all_are_settled(app: &mut Harness<'_>) {
+    assert_eq!(inputs(app, ["A1", "A2", "A3"]), ["x", "", ""]);
+    assert!(marked(app).is_empty());
 }
 
 #[gpui_kit::test]
-fn a_paste_settles_nothing_past_the_used_area_of_the_copy(cx: &mut TestAppContext) {
+fn a_paste_settles_what_the_blank_cells_of_the_copy_clear(cx: &mut TestAppContext) {
     let mut app = copied_past_the_used_area(cx, Copy);
     app.dispatch(Paste);
-    assert_only_the_first_is_settled(&mut app);
+    assert_all_are_settled(&mut app);
 }
 
 #[gpui_kit::test]
-fn a_cut_settles_nothing_past_the_used_area_of_its_source(cx: &mut TestAppContext) {
+fn a_cut_settles_what_its_blank_cells_clear(cx: &mut TestAppContext) {
     let mut app = copied_past_the_used_area(cx, Cut);
     app.dispatch(PasteSpecial);
     app.dispatch(ApplyPasteSpecial);
-    assert_only_the_first_is_settled(&mut app);
+    assert_all_are_settled(&mut app);
+}
+
+// F1 and F2 are the only cells with contents of the second sheet. An agent wrote `x` over 4, 5
+// and 6 in A4:A6 of the first one, and a filter hides row 5.
+fn assert_values_of_a_column_are_refused_over_a_hidden_row(
+    cx: &mut TestAppContext,
+    paste: impl FnOnce(&mut Harness<'_>),
+) {
+    let mut book = filtered(6, |row| row == 5);
+    book.add_sheet().unwrap();
+    for cell in ["F1", "F2"] {
+        book.set_input(SheetId(1), at(cell), "f").unwrap();
+    }
+    let (mut app, mut calls) = opened(cx, book, 1);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A4", &["x", "x", "x"]);
+    app.update_in_window(|workspace, window, cx| {
+        assert!(workspace.show_sheet(SheetId(1), window, cx));
+    });
+    app.select("F1:F1048576");
+    app.dispatch(Copy);
+    app.update_in_window(|workspace, window, cx| {
+        assert!(workspace.show_sheet(SHEET, window, cx));
+    });
+    app.select("A1");
+    let depth = app.with_workbook(|workbook, _| workbook.undo_depth());
+    paste(&mut app);
+    assert!(
+        app.notice_texts()
+            .contains(&t!("filter.paste_refused").to_string())
+    );
+    assert_eq!(
+        inputs(&mut app, ["A1", "A2", "A3", "A4", "A5", "A6"]),
+        ["1", "2", "3", "x", "x", "x"]
+    );
+    assert_eq!(
+        app.with_workbook(|workbook, _| workbook.undo_depth()),
+        depth
+    );
+    assert_eq!(marked(&mut app), ["A4", "A5", "A6"]);
+    assert!(app.update(|workspace, _| workspace.clipboard_source.is_some()));
+}
+
+#[gpui_kit::test]
+fn the_values_of_a_whole_column_are_refused_over_a_hidden_row(cx: &mut TestAppContext) {
+    assert_values_of_a_column_are_refused_over_a_hidden_row(cx, |app| app.dispatch(PasteValues));
+}
+
+#[gpui_kit::test]
+fn the_values_of_a_whole_column_from_the_dialog_are_refused_over_a_hidden_row(
+    cx: &mut TestAppContext,
+) {
+    assert_values_of_a_column_are_refused_over_a_hidden_row(cx, |app| {
+        app.dispatch(PasteSpecial);
+        app.update_in_window(|workspace, window, cx| {
+            workspace.pick_paste_special(Content::Values, window, cx);
+        });
+        app.dispatch(ApplyPasteSpecial);
+    });
 }
 
 fn an_agent_write_in_a4<'a>(cx: &'a mut TestAppContext, written: &str) -> Harness<'a> {

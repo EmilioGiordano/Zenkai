@@ -270,7 +270,8 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::super::name_text::{with_sheet_lost, with_sheet_renamed};
+    use super::super::name_text::with_sheet_renamed;
+    use super::super::sheet_taken::{with_sheet_lost, SheetTaken};
     use super::*;
 
     fn rows(formula: &str, edit: LineEdit) -> String {
@@ -337,6 +338,7 @@ mod tests {
             let mut sheets = references.iter().filter_map(|r| r.sheet.as_ref());
             sheets.any(|sheet| sheet.to_uppercase() == "DATA")
         };
+        let sheets = ["Data", "B2", "Other"].map(str::to_string);
         let pieces: Vec<&str> = PIECES.split('|').collect();
         for _ in 0..50_000 {
             let text: String = (0..=next(12)).map(|_| pieces[next(pieces.len())]).collect();
@@ -357,6 +359,8 @@ mod tests {
             if let Some(lost) = with_sheet_lost(&text, "Data") {
                 assert!(!names_data(&lost), "{text} {lost}");
             }
+            SheetTaken::deleted(&sheets, 0).in_formula(&text);
+            SheetTaken::moved(&sheets, 0, 2).in_formula(&text);
         }
     }
 

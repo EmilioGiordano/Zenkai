@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
@@ -13,12 +12,14 @@ use ironcalc::base::types::{
     HorizontalAlignment, SpillValue, Style, Styles, VerticalAlignment,
 };
 use ironcalc::base::{
-    BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
+    BorderArea, LeftToExcel, Model, PaintFormatError, Recalculation, SheetTaken, UserModel,
 };
 use ironcalc::import::{LoadedWorkbook, load_from_xlsx_bytes_reporting};
 
+use crate::blank_formats::BlankFormats;
 use crate::cell_moves::CellMove;
 use crate::column_units;
+use crate::data_table_formula::calls_table;
 use crate::data_validations::SheetEdit;
 use crate::date_system::DateSystem;
 use crate::duplicates::{HeaderRow, RemovedRows, engine_error};
@@ -38,6 +39,7 @@ use crate::number_text::{
     Affix, ENGLISH, ParsedNumber, Separators, SkipReason, is_ambiguous_text, parse_number_text,
     skip_reason,
 };
+use crate::paste_block::BlankPaint;
 use crate::paste_operation::{self, Loss, MathPaste, MathPasted};
 use crate::paste_special::{self, Blanks, Orientation, PasteContent};
 use crate::range_set::RangeSet;
@@ -383,6 +385,7 @@ pub trait Engine: Send {
     fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> DirectDependents;
     fn unknown_functions(&self) -> &[String];
     fn unparsed_formulas(&self) -> usize;
+    fn data_tables(&self) -> usize;
     // The rules of lowest priority, whose formats would take too much memory to show.
     fn conditional_formatting_rules_left_out(&self) -> usize;
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos>;
@@ -469,8 +472,22 @@ pub struct Copied {
     pub text: String,
     pub(crate) payload: serde_json::Value,
     pub(crate) styled: bool,
-    // The whole rows or columns asked for, of which the payload holds the used part.
-    pub(crate) lines: Option<Range>,
+    // What was asked for. The payload holds the part of it inside the used area of the sheet, and
+    // `blank_formats` is there when that is not all, unless these are whole lines.
+    pub(crate) range: Range,
+    pub(crate) blank_formats: Option<BlankFormats>,
+}
+
+pub(crate) type Painter =
+    fn(&mut UserModel<'static>, &Area, &Area) -> Result<Option<Area>, PaintFormatError>;
+
+pub(crate) fn paint_error(error: PaintFormatError) -> EngineError {
+    match error {
+        PaintFormatError::PastSheetEdge => EngineError::PastSheetEdge,
+        PaintFormatError::PatternNotSupported => EngineError::PaintPatternNotSupported,
+        PaintFormatError::TooManyCells => EngineError::PaintTooManyCells,
+        PaintFormatError::Model(message) => rejected(message),
+    }
 }
 
 pub(crate) fn is_whole_lines(range: Range) -> bool {
@@ -499,6 +516,16 @@ pub(crate) fn select(
 // Typed, pasted and imported text reaches the engine parser without going through
 // the file preflight, so formulas get the same limits here.
 pub(crate) fn check_input(text: &str) -> Result<(), EngineError> {
+    check_formula_size(text)?;
+    // As Excel: entered, the formula of a data table would take the place of the table.
+    if text.starts_with('=') && calls_table(text) {
+        return Err(EngineError::DataTableFunction);
+    }
+    Ok(())
+}
+
+// For a formula that is already in a file or in a cell, which can have any function.
+pub(crate) fn check_formula_size(text: &str) -> Result<(), EngineError> {
     // The engine, like Excel, turns "+1+2" and "-1+2" into formulas too.
     if text.starts_with(['=', '+', '-']) {
         zenkai_xlsx_reader::limits::check_formula_text(text)?;
@@ -1190,6 +1217,14 @@ impl Workbook {
             .any(|&style| style_is_beyond_text_format(styles, style))
     }
 
+    // What a fill takes of a cell: as `input`, but the value of a cell of a data table.
+    pub(crate) fn copied_input(&self, sheet: SheetId, pos: CellPos) -> String {
+        self.model
+            .get_model()
+            .get_copied_cell_content(sheet.0, row_i32(pos.row), col_i32(pos.col))
+            .unwrap_or_default()
+    }
+
     // Whether each line shares its source formula is settled here and every other line's
     // texts are built, all before a fill opens its undo step, so a cancel seen by `watch`
     // leaves nothing written.
@@ -1285,7 +1320,7 @@ impl Workbook {
                         col_i32(line.end.col),
                     )
                     .map_err(rejected)?;
-                check_input(&longest)
+                check_formula_size(&longest)
             }
             PreparedLine::Repeated { source, line } => {
                 let model = self.model.get_model();
@@ -1617,6 +1652,43 @@ impl Workbook {
         })
     }
 
+    // `paint` is one of the painters of the model, which differ in the quotes of the texts.
+    pub(crate) fn paint_area(
+        &mut self,
+        (source_sheet, source): (SheetId, Range),
+        (target_sheet, target): (SheetId, Range),
+        paint: Painter,
+    ) -> Result<Range, EngineError> {
+        let model = self.model.get_model();
+        model
+            .workbook
+            .worksheet(source_sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(source_sheet))?;
+        model
+            .workbook
+            .worksheet(target_sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(target_sheet))?;
+        let painted = tiled_range(source, target).ok_or(EngineError::PastSheetEdge)?;
+        let src_area = area(source_sheet, source);
+        let tgt_area = area(target_sheet, target);
+        self.sizing_new_columns(target_sheet, painted, |book| {
+            let result = book
+                .model
+                .write_removing_within(target_sheet, painted, |model| {
+                    paint(model, &src_area, &tgt_area)
+                });
+            match result {
+                Ok(Some(_)) => {
+                    book.model.count_number_format_edit();
+                    book.model.count_style_edit();
+                    Ok(painted)
+                }
+                Ok(None) => Ok(painted),
+                Err(error) => Err(paint_error(error)),
+            }
+        })
+    }
+
     // Cells holding contents (not just a style) inside `range`, read straight from the
     // sheet data: cheaper than `filled_cells`, which formats every input of the sheet.
     fn content_cells_in(&self, sheet: SheetId, range: Range) -> Result<Vec<CellPos>, EngineError> {
@@ -1642,7 +1714,7 @@ impl Workbook {
             return None;
         }
         let cells: Vec<(String, CellView)> = line
-            .map(|pos| (self.input(sheet, pos), self.cell(sheet, pos)))
+            .map(|pos| (self.copied_input(sheet, pos), self.cell(sheet, pos)))
             .collect();
         if cells.iter().any(|(input, _)| input.starts_with('=')) {
             return None;
@@ -1871,7 +1943,7 @@ impl Workbook {
         for row in rows {
             for (col_index, field) in row.iter().enumerate() {
                 if !text_cols.get(col_index).copied().unwrap_or(false) {
-                    check_input(field)?;
+                    check_formula_size(field)?;
                 }
             }
         }
@@ -2384,6 +2456,13 @@ impl Workbook {
         self.save_snapshot_within(path, target, TextLimits::OF_AN_OPEN)
     }
 
+    fn left_to_excel(&self) -> LeftToExcel {
+        match self.model.has_cell_edits() {
+            true => self.model.get_model().left_to_excel(),
+            false => LeftToExcel::Nothing,
+        }
+    }
+
     pub(crate) fn save_snapshot_within(
         &self,
         path: &std::path::Path,
@@ -2401,6 +2480,7 @@ impl Workbook {
                 target,
                 history,
                 text_limits,
+                left: self.left_to_excel(),
             },
             model,
             &self.carried,
@@ -2775,7 +2855,7 @@ impl Workbook {
 
     // One undo step for every area, or nothing when one of them is refused.
     pub fn clear_all_areas(&mut self, sheet: SheetId, areas: &[Range]) -> Result<(), EngineError> {
-        self.naming_headers(sheet, areas, |book| {
+        self.naming_cleared_headers(sheet, areas, |book| {
             book.as_one_undo_step_or_nothing(|book| {
                 let mut skipped = HashSet::new();
                 for &range in areas {
@@ -3170,6 +3250,7 @@ impl Engine for Workbook {
         text: &str,
         range: Range,
     ) -> Result<(), EngineError> {
+        check_input(text)?;
         // Refused before anything is written, so a huge selection leaves no partial edit.
         if range.cell_count() > MAX_FILL_CELLS {
             return Err(EngineError::FillTooManyCells);
@@ -3245,87 +3326,14 @@ impl Engine for Workbook {
         copied: &Copied,
         cut: bool,
     ) -> Result<(), EngineError> {
-        let field = |name: &str| {
-            copied
-                .payload
-                .get(name)
-                .cloned()
-                .ok_or_else(|| rejected(format!("clipboard payload lacks {name}")))
-        };
-        let parse = |e: serde_json::Error| rejected(e.to_string());
-        let data: ClipboardData = serde_json::from_value(field("data")?).map_err(parse)?;
-        let source_sheet: u32 = serde_json::from_value(field("sheet")?).map_err(parse)?;
-        let source_range: (i32, i32, i32, i32) =
-            serde_json::from_value(field("range")?).map_err(parse)?;
-        let conditional_formats: Vec<(String, CfRule)> =
-            serde_json::from_value(field("conditional_formats")?).map_err(parse)?;
-        let (first_row, first_col, last_row, last_col) = source_range;
-        let corner = |row: i32, col: i32| {
-            CellPos::new(
-                RowIdx::clamped(i64::from(row) - 1),
-                ColIdx::clamped(i64::from(col) - 1),
-            )
-        };
-        let copied_part = Range::new(corner(first_row, first_col), corner(last_row, last_col));
-        let lines = copied.lines.filter(|_| cut);
-        let source = lines.unwrap_or(copied_part);
-        let target = Range::new(
+        self.paste_block(
+            sheet,
             at,
-            CellPos::new(
-                at.row.offset(i64::from(source.rows()) - 1),
-                at.col.offset(i64::from(source.cols()) - 1),
-            ),
-        );
-        self.check_paste_rows(sheet, target)?;
-        self.model
-            .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;
-        self.log_content(sheet, target);
-        if cut {
-            self.log_content(SheetId(source_sheet), source);
-        }
-        let brings_rules = !conditional_formats.is_empty();
-        let write = |model: &mut UserModel<'static>| {
-            if let Some(lines) = lines {
-                let first = (row_i32(lines.start.row), col_i32(lines.start.col));
-                let last = (row_i32(lines.end.row), col_i32(lines.end.col));
-                let lines = (first.0, first.1, last.0, last.1);
-                return model.paste_cut_lines(source_sheet, source_range, &data, lines);
-            }
-            model.paste_from_clipboard_with_conditional_formats(
-                source_sheet,
-                source_range,
-                &data,
-                &conditional_formats,
-                cut,
-            )
-        };
-        let pasted = if cut {
-            write(&mut self.model).map_err(rejected)
-        } else {
-            self.naming_headers(sheet, &[target], |book| {
-                book.model
-                    .write_within(sheet, target, write)
-                    .map_err(rejected)
-            })
-        };
-        let pasted = pasted.inspect(|()| {
-            if copied.styled {
-                self.model.count_copy_edit();
-            }
-            // The formats and sizes of whole lines, and the rules over the cells, came too.
-            if lines.is_some() || brings_rules {
-                self.model.count_style_edit();
-            }
-            // Other cells' formulas that pointed into the cut range were rewritten too,
-            // and none of them is logged.
-            if cut {
-                self.model.record_unknown();
-                self.log_move(SheetId(source_sheet), CellMove::Mixed(source));
-                self.log_overwritten(sheet, [target]);
-                self.log_move(sheet, CellMove::Cut);
-            }
-        });
-        self.settled(pasted)
+            copied,
+            copied.range,
+            BlankPaint::WithTheBlock,
+            cut,
+        )
     }
 
     fn paste_special(
@@ -3493,7 +3501,7 @@ impl Engine for Workbook {
     }
 
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.naming_headers(sheet, &[range], |book| book.clear_contents(sheet, range))
+        self.naming_cleared_headers(sheet, &[range], |book| book.clear_contents(sheet, range))
     }
 
     fn apply_style(
@@ -3602,39 +3610,11 @@ impl Engine for Workbook {
         target_sheet: SheetId,
         target: Range,
     ) -> Result<Range, EngineError> {
-        let model = self.model.get_model();
-        model
-            .workbook
-            .worksheet(source_sheet.0)
-            .map_err(|_| EngineError::UnknownSheet(source_sheet))?;
-        model
-            .workbook
-            .worksheet(target_sheet.0)
-            .map_err(|_| EngineError::UnknownSheet(target_sheet))?;
-        let painted = tiled_range(source, target).ok_or(EngineError::PastSheetEdge)?;
-        let src_area = area(source_sheet, source);
-        let tgt_area = area(target_sheet, target);
-        self.sizing_new_columns(target_sheet, painted, |book| {
-            let result = book
-                .model
-                .write_removing_within(target_sheet, painted, |model| {
-                    model.paint_format(&src_area, &tgt_area)
-                });
-            match result {
-                Ok(Some(_)) => {
-                    book.model.count_number_format_edit();
-                    book.model.count_style_edit();
-                    Ok(painted)
-                }
-                Ok(None) => Ok(painted),
-                Err(PaintFormatError::PastSheetEdge) => Err(EngineError::PastSheetEdge),
-                Err(PaintFormatError::PatternNotSupported) => {
-                    Err(EngineError::PaintPatternNotSupported)
-                }
-                Err(PaintFormatError::TooManyCells) => Err(EngineError::PaintTooManyCells),
-                Err(PaintFormatError::Model(message)) => Err(rejected(message)),
-            }
-        })
+        self.paint_area(
+            (source_sheet, source),
+            (target_sheet, target),
+            UserModel::paint_format,
+        )
     }
 
     fn set_number_format(
@@ -4466,6 +4446,10 @@ impl Engine for Workbook {
         self.model.unparsed_formulas()
     }
 
+    fn data_tables(&self) -> usize {
+        self.model.data_tables()
+    }
+
     fn conditional_formatting_rules_left_out(&self) -> usize {
         self.model.conditional_formatting_rules_left_out()
     }
@@ -4537,7 +4521,7 @@ impl Engine for Workbook {
             ));
         }
         let id = self.sheet_key(sheet);
-        let name = self.sheet_name(sheet);
+        let names = self.model.get_model().workbook.get_worksheet_names();
         let tables = self.table_names(sheet);
         let before = self.sheet_states();
         let depth = self.model.undo_depth();
@@ -4550,13 +4534,11 @@ impl Engine for Workbook {
             }
             self.carried.sheet_deleted(id, depth);
         }
-        if let Some(name) = name {
-            let change = SheetEdit::Deleted {
-                name: &name,
-                tables: &tables,
-            };
-            self.carried.sheet_changed(change, depth);
-        }
+        let change = SheetEdit::Taken {
+            sheet: &SheetTaken::deleted(&names, sheet.0 as usize),
+            tables: &tables,
+        };
+        self.carried.sheet_changed(change, depth);
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.
         self.model.record_unknown();
@@ -4568,9 +4550,17 @@ impl Engine for Workbook {
     }
 
     fn move_sheet(&mut self, sheet: SheetId, to: u32) -> Result<(), EngineError> {
+        let names = self.model.get_model().workbook.get_worksheet_names();
+        let depth = self.model.undo_depth();
         self.model.move_sheet(sheet.0, to).map_err(rejected)?;
         if sheet.0 != to {
+            let change = SheetEdit::Taken {
+                sheet: &SheetTaken::moved(&names, sheet.0 as usize, to as usize),
+                tables: &[],
+            };
+            self.carried.sheet_changed(change, depth);
             self.last_sheet_change = SheetChangeCause::Command;
+            self.settle_step();
         }
         Ok(())
     }
@@ -4662,7 +4652,8 @@ impl Engine for Workbook {
     }
 
     fn to_xlsx(&self) -> Result<Vec<u8>, EngineError> {
-        let plan = crate::save::full_plan(self.model.get_model(), &self.carried)?;
+        let left = self.left_to_excel();
+        let plan = crate::save::full_plan(self.model.get_model(), left, &self.carried)?;
         let (xlsx, _) = crate::save::write_full(plan, Cursor::new(Vec::new()))?;
         Ok(xlsx.into_inner())
     }

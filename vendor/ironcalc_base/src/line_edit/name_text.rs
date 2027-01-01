@@ -11,7 +11,7 @@ pub(super) struct Written {
     /// The sheet it names, without quotes.
     pub(super) sheet: Option<String>,
     /// The last sheet of one over several, whose first is `sheet`.
-    last_sheet: Option<String>,
+    pub(super) last_sheet: Option<String>,
     pub(super) start: usize,
     /// Where the cells start, after the sheet. Nothing is there in `Sheet1!#REF!`.
     pub(super) cells: usize,
@@ -164,7 +164,7 @@ impl NameText {
     }
 
     // As `read`, with the references over several sheets.
-    fn read_with_several_sheets(text: &str) -> Option<NameText> {
+    pub(super) fn read_with_several_sheets(text: &str) -> Option<NameText> {
         let mut read = NameText::default();
         let mut before = Before::Other;
         let mut at = 0;
@@ -358,9 +358,25 @@ pub(crate) fn may_read_a_name(formula: &str) -> bool {
     false
 }
 
-fn names_sheet(reference: &Written, sheet: &str) -> bool {
-    let named = reference.sheet.as_ref();
-    named.is_some_and(|named| named.to_uppercase() == sheet.to_uppercase())
+/// The functions that a text calls, by the name it has for them. `None` when it leaves something
+/// open, as they are not known for sure then.
+pub(crate) fn called_functions(formula: &str) -> Option<Vec<&str>> {
+    let mut called = Vec::new();
+    let mut at = 0;
+    while let Some(c) = formula[at..].chars().next() {
+        let rest = &formula[at..];
+        let name = word(rest);
+        let length = match c {
+            '"' | '\'' => quoted(rest, c)?,
+            '[' => bracketed(rest)?,
+            _ => name.len().max(c.len_utf8()),
+        };
+        if !name.is_empty() && rest[name.len()..].starts_with('(') {
+            called.push(name);
+        }
+        at += length;
+    }
+    Some(called)
 }
 
 /// The formula of a rule or a validation, or of a name that does not parse, once a sheet is
@@ -440,48 +456,9 @@ pub fn with_sheets_renamed_among<'f, 'n>(
     Some(Cow::Owned(renamed))
 }
 
-/// The formula of a name, a rule or a validation once `sheet` is deleted, `None` when it does
-/// not name it.
-pub fn with_sheet_lost(formula: &str, sheet: &str) -> Option<String> {
-    let mut left = String::new();
-    let mut copied = 0;
-    for reference in NameText::read(formula)?.references {
-        if !names_sheet(&reference, sheet) {
-            continue;
-        }
-        left.push_str(&formula[copied..reference.start]);
-        left.push_str(LOST);
-        // The sheet goes with what followed it: `Sheet1!#REF!`, `Sheet1!Total`, `Sheet1!Sales[Qty]`.
-        // A word before a `!` is the next reference instead.
-        let after = &formula[reference.end..];
-        let name = word(after).len();
-        // A short name of a table, as `Tax`, was read as cells.
-        let is_named = reference.end + name > reference.cells;
-        let columns = match is_named && after[name..].starts_with('[') {
-            true => bracketed(&after[name..])?,
-            false => 0,
-        };
-        // In `Sheet1!Sales[1]Sheet1!A1` the brackets are of the next reference, and tell that it
-        // reads another workbook.
-        let is_of_next =
-            after[name + columns..].starts_with(|c| matches!(c, '\'' | '!') || is_in_word(c));
-        copied = reference.end
-            + match after.starts_with(LOST) {
-                true => LOST.len(),
-                false if after[name..].starts_with('!') => 0,
-                false if is_of_next => name,
-                false => name + columns,
-            };
-    }
-    if copied == 0 {
-        return None;
-    }
-    left.push_str(&formula[copied..]);
-    Some(left)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::sheet_taken::with_sheet_lost;
     use super::*;
 
     #[test]
@@ -603,6 +580,25 @@ mod tests {
         }
         let external = with_sheets_renamed("[1]!Total+Data!A1", |_| Some("New"));
         assert_eq!(external.as_deref(), Some("[1]!Total+New!A1"));
+    }
+
+    #[test]
+    fn the_functions_a_text_calls_are_found() {
+        for (text, called) in [
+            (
+                "SUM(D1:D2 D2:D3)+_xll.MY.ADDIN(1)",
+                vec!["SUM", "_xll.MY.ADDIN"],
+            ),
+            ("'My (Sheet'!A1+(B1)+\"F(1)\"", vec![]),
+            ("Book.xlam!Mine(Año(2))", vec!["Mine", "Año"]),
+            ("Sales[Net (total)]+ABS(1)", vec!["ABS"]),
+            ("", vec![]),
+        ] {
+            assert_eq!(called_functions(text), Some(called), "{text}");
+        }
+        for open in ["SUM(\"A1)", "SUM('My Sheet!A1)", "SUM(Sales[Net)"] {
+            assert_eq!(called_functions(open), None, "{open}");
+        }
     }
 
     #[test]

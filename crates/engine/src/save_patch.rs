@@ -10,17 +10,19 @@ use std::sync::Arc;
 use ironcalc::base::types::{DefinedName, SheetState, Workbook, Worksheet};
 use ironcalc::export::{LoadCalculation, get_defined_name_formulas, get_filter_database_xml};
 use zenkai_xlsx_reader::{
-    AddedSheet, BaseFacts, BasePackage, CONTENT_TYPES_PART, ChartSheet, EndSpaces, ExternalLink,
-    FILTER_DATABASE, MovedLinks, NameFormula, NamesPlace, PackageLists, ReadError, Removal,
-    RemovedSheet, RenamedSheet, RowFormulas, SHARED_STRINGS_PART, STYLES_PART, SheetStates,
-    StringChanges, StyleAppendix, TabMark, TakenItems, TextUsers, ViewEdit, WORKBOOK_PART, Written,
-    active_sheets, allocate_note_parts, cannot_splice, content_types_with_notes, is_cannot_splice,
-    normalized_part_name, relationships_part, shared_strings_part, sheet_rels_with_notes,
-    with_first_window_on, with_full_calculation, with_sheets_in_order,
+    AddedSheet, BaseFacts, BasePackage, CONTENT_TYPES_PART, EndSpaces, ExternalLink,
+    FILTER_DATABASE, MovedLinks, NameFormula, NamesPlace, OtherSheet, PackageLists, ReadError,
+    Removal, RemovedSheet, RenamedSheet, RowFormulas, SHARED_STRINGS_PART, STYLES_PART,
+    SheetRenames, SheetStates, StringChanges, StyleAppendix, TabMark, TakenItems, TextUsers,
+    ViewEdit, WORKBOOK_PART, Written, active_sheets, allocate_note_parts, cannot_splice,
+    content_types_with_notes, is_cannot_splice, may_read_several_sheets, normalized_part_name,
+    relationships_part, shared_strings_part, sheet_rels_with_notes, with_first_window_on,
+    with_full_calculation, with_sheets_in_order,
 };
 
-use crate::circular_errors::{changed_load, load_calculation};
+use crate::circular_errors::{CircularErrors, changed_load, load_calculation};
 use crate::error::EngineError;
+use crate::excel_request::{PivotTables, asked_load};
 use crate::external_links::NamedLinks;
 use crate::file::Unsupported;
 use crate::fingerprint::{BookPrint, DynamicArrays, SheetPrint, filter_areas, name_formulas};
@@ -64,7 +66,7 @@ enum SheetPatch {
     // Nothing but its views changed: the part is copied with them.
     Views { part: String, views: ViewEdit },
     // Its views were checked, and nothing else of it changes.
-    ChartSheet { part: String, views: ViewEdit },
+    OtherSheet { part: String, views: ViewEdit },
 }
 
 impl SheetPatch {
@@ -72,13 +74,13 @@ impl SheetPatch {
         match self {
             SheetPatch::Whole(job) => &job.part,
             SheetPatch::Rows(job) => &job.part,
-            SheetPatch::Views { part, .. } | SheetPatch::ChartSheet { part, .. } => part,
+            SheetPatch::Views { part, .. } | SheetPatch::OtherSheet { part, .. } => part,
         }
     }
 
     fn views_in_place(&self) -> Option<(&str, &ViewEdit)> {
         match self {
-            SheetPatch::Whole(_) | SheetPatch::ChartSheet { .. } => None,
+            SheetPatch::Whole(_) | SheetPatch::OtherSheet { .. } => None,
             SheetPatch::Rows(job) => Some((job.part.as_str(), &job.views)),
             SheetPatch::Views { part, views } => Some((part.as_str(), views)),
         }
@@ -89,7 +91,7 @@ impl SheetPatch {
         match self {
             SheetPatch::Whole(job) => Some(&job.sheet),
             SheetPatch::Rows(job) => Some(&job.sheet),
-            SheetPatch::Views { .. } | SheetPatch::ChartSheet { .. } => None,
+            SheetPatch::Views { .. } | SheetPatch::OtherSheet { .. } => None,
         }
     }
 
@@ -128,6 +130,7 @@ pub(crate) struct PatchPlan {
     links: Vec<ExternalLink>,
     // What the file asks of Excel on opening, once it is not what it asked before.
     load: Option<LoadCalculation>,
+    circular_errors: CircularErrors,
     // The sheets the file holds under another name.
     renamed: Vec<RenamedSheet>,
     // The sheets it holds and the workbook does not.
@@ -925,7 +928,7 @@ pub(crate) fn patch_plan(
         let formulas = match sheet {
             SheetPatch::Whole(job) => &mut job.formulas,
             SheetPatch::Rows(job) => &mut job.formulas,
-            SheetPatch::Views { .. } | SheetPatch::ChartSheet { .. } => continue,
+            SheetPatch::Views { .. } | SheetPatch::OtherSheet { .. } => continue,
         };
         forget_dropped_tables(formulas, data.book, &kept);
     }
@@ -935,7 +938,7 @@ pub(crate) fn patch_plan(
         match sheet {
             SheetPatch::Whole(job) => named_links.add_formulas(&job.formulas),
             SheetPatch::Rows(job) => named_links.add_formulas(&job.formulas),
-            SheetPatch::Views { .. } | SheetPatch::ChartSheet { .. } => {}
+            SheetPatch::Views { .. } | SheetPatch::OtherSheet { .. } => {}
         }
     }
     let links = named_links.missing_from(saved.links);
@@ -947,7 +950,7 @@ pub(crate) fn patch_plan(
                 match sheet {
                     SheetPatch::Whole(job) => job.add_links_in_cells(&mut written),
                     SheetPatch::Rows(job) => written.add_formulas(&job.formulas),
-                    SheetPatch::Views { .. } | SheetPatch::ChartSheet { .. } => {}
+                    SheetPatch::Views { .. } | SheetPatch::OtherSheet { .. } => {}
                 }
             }
             written
@@ -961,7 +964,20 @@ pub(crate) fn patch_plan(
         );
         return Ok(None);
     }
-    let load_now = load_calculation(prints.iter().map(SheetPrint::circular_errors));
+    let mut circular_errors = CircularErrors::default();
+    for print in prints {
+        circular_errors.join(print.circular_errors());
+    }
+    let pivot_tables = match dropped.contains(&Unsupported::PivotTables) {
+        true => PivotTables::Missing,
+        false => saved.pivot_tables,
+    };
+    // Only the 0 written for a circle is worth a save that writes everything.
+    let asked_now = match (asked_load(asked.left, pivot_tables), base.sheet_list) {
+        (LoadCalculation::Full, SheetList::Refused) => saved.load,
+        (load, _) => load,
+    };
+    let load_now = load_calculation(asked_now, [circular_errors]);
     let load = changed_load(saved, data.book, load_now);
     if load.is_some() && base.sheet_list == SheetList::Refused {
         tracing::info!("the options of the file cannot be edited; the save writes everything");
@@ -1010,6 +1026,7 @@ pub(crate) fn patch_plan(
         stored_errors,
         links: saved.links.saturating_add(links.len()),
         load: load_now,
+        pivot_tables,
     };
     Ok(Some(Patched {
         plan: PatchPlan {
@@ -1031,6 +1048,7 @@ pub(crate) fn patch_plan(
             new_notes,
             links,
             load,
+            circular_errors,
             renamed,
             removed,
             added,
@@ -1266,6 +1284,8 @@ pub(crate) struct Refused {
     pub(crate) zooms: Vec<String>,
     // The sheet on screen as the one in front: the save went on, and the file keeps its own.
     pub(crate) front: bool,
+    // The request for a calculation on opening: the save went on, and the file does not have it.
+    pub(crate) load: bool,
     // The new, moved, renamed, hidden or shown sheets, or the shared strings part the file lacks:
     // the save failed, and the next one writes everything.
     pub(crate) sheet_list: SheetList,
@@ -1285,6 +1305,48 @@ fn list_failed(base: &SavedFile, refused: &mut Refused, error: &std::io::Error) 
         path: base.path.clone(),
         reason: error.to_string(),
     }
+}
+
+// Of the `copied` parts, the ones that may read several sheets at once. The model tells it of the
+// rows of a worksheet, and the open of what is around them, so most are not read here.
+fn parts_over_several<'a>(
+    worksheets: &[String],
+    held: &Held,
+    copied: impl Iterator<Item = &'a String>,
+) -> Vec<(&'a str, RowFormulas)> {
+    let worksheets = worksheets.iter().map(String::as_str);
+    let places: HashMap<&str, usize> = worksheets.zip(0..).collect();
+    copied
+        .filter_map(|part| match places.get(part.as_str()) {
+            Some(place) => held
+                .reads_several_sheets(*place)
+                .then_some((part.as_str(), RowFormulas::OfTheModel)),
+            None => {
+                may_read_several_sheets(part).then_some((part.as_str(), RowFormulas::OfThePart))
+            }
+        })
+        .collect()
+}
+
+// An error when a part goes on reading several sheets whose first and last went past each other
+// on the way to `order`.
+fn check_ends_in_order<'a>(
+    base: &mut BasePackage,
+    contents: &Contents,
+    order: &[u32],
+    copied: impl Iterator<Item = &'a String>,
+) -> std::io::Result<()> {
+    let sheet_names = contents.sheet_names.iter().map(String::as_str);
+    let in_file = contents.sheet_ids.iter().copied().zip(sheet_names);
+    let moved = SheetRenames::moved(in_file, order);
+    for (part, rows) in parts_over_several(&contents.worksheets, &contents.held, copied) {
+        if base.names_any_sheet_of(&moved, part, rows)? {
+            return Err(cannot_splice(
+                "a part reads several sheets whose ends passed",
+            ));
+        }
+    }
+    Ok(())
 }
 
 // The lists as `rewritten` holds them or as they are, with the names of their parts.
@@ -1350,19 +1412,19 @@ impl Windows {
             .collect())
     }
 
-    // `None` when the chart sheet stays as it is.
-    fn chart_sheet(
+    // `None` when the sheet stays as it is.
+    fn other_sheet(
         &self,
         base: &mut BasePackage,
-        sheet: &ChartSheet,
+        sheet: &OtherSheet,
     ) -> std::io::Result<Option<SheetPatch>> {
         let tabs = self.marks_in(base, sheet.sheet_id, &sheet.part, false)?;
         if tabs.is_empty() {
             return Ok(None);
         }
         let views = ViewEdit { zoom: None, tabs };
-        base.copy_chart_sheet_with_views(&sheet.part, &views, &mut std::io::sink())?;
-        Ok(Some(SheetPatch::ChartSheet {
+        base.copy_other_sheet_with_views(&sheet.part, &views, &mut std::io::sink())?;
+        Ok(Some(SheetPatch::OtherSheet {
             part: sheet.part.clone(),
             views,
         }))
@@ -1408,7 +1470,7 @@ struct WrittenList<'a> {
     removed: &'a HashSet<u32>,
     // The parts of the worksheets left, by their ids.
     in_file: &'a HashMap<u32, String>,
-    chart_sheets: &'a [ChartSheet],
+    other_sheets: &'a [OtherSheet],
 }
 
 // What a save writes for the sheets the windows open on.
@@ -1416,7 +1478,7 @@ struct Fronts {
     workbook: String,
     // By worksheet part.
     tabs: HashMap<String, Vec<TabMark>>,
-    chart_sheets: Vec<SheetPatch>,
+    other_sheets: Vec<SheetPatch>,
     // Of the first window.
     active: Option<u32>,
 }
@@ -1446,15 +1508,15 @@ impl WrittenList<'_> {
                 tabs.insert(part.clone(), marks);
             }
         }
-        let mut chart_sheets = Vec::new();
-        for sheet in self.chart_sheets {
-            match windows.chart_sheet(base, sheet) {
-                Ok(tabs) => chart_sheets.extend(tabs),
+        let mut other_sheets = Vec::new();
+        for sheet in self.other_sheets {
+            match windows.other_sheet(base, sheet) {
+                Ok(tabs) => other_sheets.extend(tabs),
                 // It would stay grouped with the sheet that takes its place.
                 Err(error) if front.is_some() && is_cannot_splice(&error) => return Err(error),
-                // A tab is no reason to write everything, which would lose the chart.
+                // A tab is no reason to write everything, which would lose the sheet.
                 Err(error) => {
-                    tracing::warn!(%error, part = %sheet.part, "the tab of a chart sheet stays as it is");
+                    tracing::warn!(%error, part = %sheet.part, "the tab of a sheet that is not shown stays as it is");
                 }
             }
         }
@@ -1462,7 +1524,7 @@ impl WrittenList<'_> {
             active: windows.active.first().copied().flatten(),
             workbook,
             tabs,
-            chart_sheets,
+            other_sheets,
         })
     }
 }
@@ -1670,7 +1732,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
             states: relisted.then_some(&plan.states),
             removed: &removed_ids,
             in_file: &in_file,
-            chart_sheets: &facts.chart_sheets,
+            other_sheets: &facts.other_sheets,
         };
         if plan.front.is_some() {
             let written = list.fronts(&mut base, plan.front).and_then(|fronts| {
@@ -1697,7 +1759,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
     if let Some((name, fronts)) = fronts {
         active = fronts.active;
         tabs = fronts.tabs;
-        plan.sheets.extend(fronts.chart_sheets);
+        plan.sheets.extend(fronts.other_sheets);
         rewritten.insert(name, fronts.workbook.into_bytes());
     } else if plan
         .sheets
@@ -1758,9 +1820,19 @@ pub(crate) fn write_patch<W: Write + Seek>(
         let (name, workbook) = base
             .text_of(WORKBOOK_PART, &rewritten)
             .map_err(read_failed)?;
-        let workbook = with_full_calculation(&workbook, load == LoadCalculation::Full)
-            .map_err(|error| list_failed(saved, refused, &error))?;
-        rewritten.insert(name, workbook.into_bytes());
+        match with_full_calculation(&workbook, load == LoadCalculation::Full) {
+            Ok(workbook) => {
+                rewritten.insert(name, workbook.into_bytes());
+            }
+            Err(error)
+                if load == LoadCalculation::Full
+                    && plan.circular_errors == CircularErrors::Absent =>
+            {
+                tracing::warn!(%error, "the file cannot be marked to ask for a calculation");
+                refused.load = true;
+            }
+            Err(error) => return Err(list_failed(saved, refused, &error)),
+        }
     }
     if relists {
         match base.properties_without_sheet_titles() {
@@ -1926,7 +1998,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
             SheetPatch::Views { part, views } => {
                 views.tabs = tabs.remove(part).unwrap_or_default();
             }
-            SheetPatch::ChartSheet { .. } => {}
+            SheetPatch::OtherSheet { .. } => {}
         }
     }
     let marked = tabs.into_iter().map(|(part, tabs)| SheetPatch::Views {
@@ -1950,7 +2022,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
             refused.zooms.push(part.to_string());
             match &mut job {
                 SheetPatch::Rows(rows) => rows.views = ViewEdit::default(),
-                SheetPatch::Views { .. } | SheetPatch::ChartSheet { .. } | SheetPatch::Whole(_) => {
+                SheetPatch::Views { .. } | SheetPatch::OtherSheet { .. } | SheetPatch::Whole(_) => {
                     continue;
                 }
             }
@@ -1964,6 +2036,16 @@ pub(crate) fn write_patch<W: Write + Seek>(
     }
     for (part, bytes) in plan.note_parts {
         notes.insert(normalized_part_name(&part), bytes);
+    }
+    if let Some(order) = &plan.order {
+        let copied = names.iter().filter(|name| {
+            !rewritten.contains_key(*name)
+                && !rels.contains(*name)
+                && !dropped.iter().any(|gone| gone.eq_ignore_ascii_case(name))
+                && !matches!(sheets.get(*name), Some(SheetPatch::Whole(_)))
+        });
+        check_ends_in_order(&mut base, &saved.contents, order, copied)
+            .map_err(|error| list_failed(saved, refused, &error))?;
     }
     let mut parts = PartWriter::new(writer)?;
     for (index, name) in names.into_iter().enumerate() {
@@ -2022,13 +2104,16 @@ pub(crate) fn write_patch<W: Write + Seek>(
                         })?;
                     buffered.flush().map_err(rejected)?;
                 }
-                SheetPatch::ChartSheet { views, .. } => {
+                SheetPatch::OtherSheet { views, .. } => {
                     let _span =
                         tracing::debug_span!("save_part", kind = "views", part = %name).entered();
                     parts.start_generated(&name)?;
                     let mut buffered = BufWriter::new(&mut parts);
-                    base.copy_chart_sheet_with_views(&name, &views, &mut buffered)
-                        .map_err(copy_failed)?;
+                    base.copy_other_sheet_with_views(&name, &views, &mut buffered)
+                        .map_err(|error| match is_cannot_splice(&error) {
+                            true => list_failed(saved, refused, &error),
+                            false => copy_failed(error),
+                        })?;
                     buffered.flush().map_err(rejected)?;
                 }
             }
@@ -2138,10 +2223,11 @@ mod tests {
     use std::sync::Arc;
 
     use ironcalc::base::Model;
-    use zenkai_xlsx_reader::{EndSpaces, TextUsers};
+    use zenkai_xlsx_reader::{EndSpaces, RowFormulas, TextUsers};
 
-    use super::patch_plan;
+    use super::{parts_over_several, patch_plan};
     use crate::error::EngineError;
+    use crate::excel_request::PivotTables;
     use crate::fingerprint::{book_print, filter_areas, name_formulas};
     use crate::held::Held;
     use crate::save::{Asked, History, ModelData, SaveTarget};
@@ -2152,6 +2238,32 @@ mod tests {
     use crate::sheet_settings::Carried;
     use crate::style_growth::StylesBase;
     use crate::unused_texts::TextLimits;
+
+    #[test]
+    fn a_moved_sheet_reads_again_only_what_may_read_several_at_once() {
+        let worksheets = [1, 2, 3].map(|n| format!("xl/worksheets/sheet{n}.xml"));
+        let others = [
+            "customXml/item1.xml",
+            "xl/media/image1.png",
+            "xl/pivotCache/pivotCacheRecords1.xml",
+            "xl/charts/chart1.xml",
+        ];
+        let others = others.map(str::to_string);
+        let copied = || worksheets.iter().chain(&others);
+        let mut held = Held::written_whole(vec![BTreeSet::new(); 3]);
+        let chart = ("xl/charts/chart1.xml", RowFormulas::OfThePart);
+        assert_eq!(parts_over_several(&worksheets, &held, copied()), [chart]);
+        held.several_sheets_found(1);
+        let held = held.arranged(&[Some(1), None, Some(0)]);
+        assert_eq!(
+            parts_over_several(&worksheets, &held, copied()),
+            [
+                (worksheets[0].as_str(), RowFormulas::OfTheModel),
+                (worksheets[1].as_str(), RowFormulas::OfTheModel),
+                chart
+            ]
+        );
+    }
 
     #[test]
     fn a_changed_sheet_missing_from_the_saved_parts_fails_the_save() {
@@ -2203,6 +2315,7 @@ mod tests {
                 stored_errors: Vec::new(),
                 links: 0,
                 load: ironcalc::export::LoadCalculation::AsSet,
+                pivot_tables: PivotTables::Missing,
             },
             unspliceable: Vec::new(),
             sheet_list: SheetList::Editable,
@@ -2218,6 +2331,7 @@ mod tests {
                 target: SaveTarget::Document,
                 history: History::Edited,
                 text_limits: TextLimits::OF_AN_OPEN,
+                left: ironcalc::base::LeftToExcel::Nothing,
             },
             &carried,
         ) else {

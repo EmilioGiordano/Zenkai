@@ -806,3 +806,32 @@ fn a_paste_over_the_copied_cells_does_not_change_which_are_texts(cx: &mut TestAp
         "TRUE"
     );
 }
+
+// The sheet ends at row 2, and the copied block goes on past it.
+#[gpui_kit::test]
+fn blank_cells_past_the_data_clear_where_they_land_once_or_repeated(cx: &mut TestAppContext) {
+    let cells = ["A1", "A2", "B1", "B2", "C1", "C2"];
+    for (source, target, left) in [
+        ("E1:F2", "A1", ["", "", "", "", "c1", "c2"]),
+        ("E1:E2", "A1:B2", ["", "", "", "", "c1", "c2"]),
+        ("C1:D2", "A1", ["c1", "c2", "", "", "c1", "c2"]),
+    ] {
+        let filled = ["a1", "a2", "b1", "b2", "c1", "c2"];
+        let typed: Vec<(&str, &str)> = cells.into_iter().zip(filled).collect();
+        let mut app = Harness::open(cx, book_with(&typed));
+        copy_and_paste(&mut app, source, target);
+        assert_eq!(inputs(&mut app, &cells), left, "{source}");
+        app.undo();
+        assert_eq!(inputs(&mut app, &cells), filled, "{source}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_block_over_a_selection_of_its_size_lands_once_with_its_blank_rows(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "1"), ("A2", "2")]));
+    copy_and_paste(&mut app, "A1:A4", "C1:C4");
+    assert_eq!(
+        inputs(&mut app, &["C1", "C2", "C3", "C4"]),
+        ["1", "2", "", ""]
+    );
+}

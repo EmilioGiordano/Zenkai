@@ -1,7 +1,9 @@
 use std::io::Read;
 
+use ironcalc_base::expressions::utils::decode_formula_escapes;
 use ironcalc_base::types::{
-    CalculationMode, CalculationSettings, DateSystem, DefinedName, ReferenceStyle, SheetState,
+    CalculationMode, CalculationSettings, CompatibilityVersion, DateSystem, DefinedName,
+    ReferenceStyle, SheetState,
 };
 use roxmltree::Node;
 
@@ -67,7 +69,7 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
             .filter_map(|text| text.text())
             .collect::<String>();
         // A range is only known as one when nothing follows it.
-        let formula = formula.trim_end();
+        let formula = decode_formula_escapes(formula.trim_end());
         // NOTE: In Excel the `localSheetId` is just the index of the worksheet and unrelated to the sheetId
         let sheet_id = match node.attribute("localSheetId") {
             Some(s) => {
@@ -83,8 +85,9 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
         };
         defined_names.push(DefinedName {
             name,
-            formula: formula.to_string(),
+            formula,
             sheet_id,
+            attributes: load_name_attributes(&node),
         })
     }
     // A window that names no tab has the first one in front.
@@ -105,6 +108,7 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
         defined_names,
         date_system,
         calculation: load_calculation(&doc),
+        compatibility_version: load_compatibility_version(&doc),
     })
 }
 
@@ -121,6 +125,70 @@ fn load_date_system(doc: &roxmltree::Document) -> Result<DateSystem, XlsxError> 
         Some("1") | Some("true") => Ok(DateSystem::Date1904),
         Some(value) => Err(XlsxError::Xml(format!("Unknown date1904 value: {value}"))),
     }
+}
+
+const COMPATIBILITY_VERSION: &str =
+    "http://schemas.microsoft.com/office/spreadsheetml/2024/workbookCompatibilityVersion";
+
+// A later version is taken to count as the second does.
+fn load_compatibility_version(doc: &roxmltree::Document) -> CompatibilityVersion {
+    let version = doc
+        .root_element()
+        .children()
+        .filter(|node| node.has_tag_name("extLst"))
+        .flat_map(|list| list.children())
+        .flat_map(|extension| extension.children())
+        .find(|node| node.has_tag_name((COMPATIBILITY_VERSION, "version")))
+        .and_then(|node| node.attribute("setVersion")?.trim().parse::<u32>().ok());
+    match version {
+        Some(2..) => CompatibilityVersion::Version2,
+        _ => CompatibilityVersion::Version1,
+    }
+}
+
+type IsValid = fn(&str) -> bool;
+
+// Of a `<definedName>` in the schema, besides its name and its sheet. Those about macros are not
+// exported, but a caller that copies the part of the file has to know that it holds them.
+const NAME_ATTRIBUTES: [(&str, IsValid); 13] = [
+    ("comment", is_text),
+    ("customMenu", is_text),
+    ("description", is_text),
+    ("help", is_text),
+    ("statusBar", is_text),
+    ("hidden", is_flag),
+    ("function", is_flag),
+    ("vbProcedure", is_flag),
+    ("xlm", is_flag),
+    ("functionGroupId", is_count),
+    ("shortcutKey", is_text),
+    ("publishToServer", is_flag),
+    ("workbookParameter", is_flag),
+];
+
+fn is_text(_: &str) -> bool {
+    true
+}
+
+fn is_flag(value: &str) -> bool {
+    matches!(value.trim(), "0" | "1" | "false" | "true")
+}
+
+fn is_count(value: &str) -> bool {
+    value.trim().parse::<u32>().is_ok()
+}
+
+// Excel refuses a file with one outside the schema, so those are not kept.
+fn load_name_attributes(node: &Node) -> Vec<(String, String)> {
+    node.attributes()
+        .filter(|attribute| attribute.namespace().is_none())
+        .filter(|attribute| {
+            NAME_ATTRIBUTES
+                .iter()
+                .any(|(name, is_valid)| *name == attribute.name() && is_valid(attribute.value()))
+        })
+        .map(|attribute| (attribute.name().to_string(), attribute.value().to_string()))
+        .collect()
 }
 
 // A value outside the schema, or past what Excel takes, reads as the default. `calcId` and
@@ -175,9 +243,9 @@ fn load_calculation(doc: &roxmltree::Document) -> CalculationSettings {
 mod tests {
     use std::io::{Cursor, Write};
 
-    use ironcalc_base::types::DateSystem;
+    use ironcalc_base::types::{CompatibilityVersion, DateSystem};
 
-    use super::load_workbook;
+    use super::{load_workbook, COMPATIBILITY_VERSION};
 
     fn archive_with_workbook(workbook: &str) -> zip::ZipArchive<Cursor<Vec<u8>>> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -194,6 +262,43 @@ mod tests {
         assert!(load_workbook(&mut archive_with_workbook(workbook), "xl/workbook.xml").is_err());
         let inside = workbook.replace("localSheetId=\"1\"", "localSheetId=\"0\"");
         assert!(load_workbook(&mut archive_with_workbook(&inside), "xl/workbook.xml").is_ok());
+    }
+
+    #[test]
+    fn the_extension_of_excel_sets_the_compatibility_version() {
+        let version = |inside: &str| {
+            let workbook = format!("<workbook><sheets/><extLst><ext xmlns:v=\"{COMPATIBILITY_VERSION}\" uri=\"{{D14903EA-33C4-47F7-8F05-3474C54BE107}}\">{inside}</ext></extLst></workbook>");
+            load_workbook(&mut archive_with_workbook(&workbook), "xl/workbook.xml")
+                .unwrap()
+                .compatibility_version
+        };
+        for first in [
+            "",
+            "<v:version/>",
+            "<v:version setVersion=\"1\"/>",
+            "<v:version setVersion=\"0\"/>",
+            "<v:version setVersion=\"two\"/>",
+            "<v:version setVersion=\"99999999999\"/>",
+            "<version setVersion=\"2\"/>",
+        ] {
+            assert_eq!(version(first), CompatibilityVersion::Version1, "{first}");
+        }
+        for second in ["2", "3"] {
+            let inside = format!("<v:version warnBelowVersion=\"2\" setVersion=\"{second}\"/>");
+            assert_eq!(version(&inside), CompatibilityVersion::Version2);
+        }
+    }
+
+    #[test]
+    fn an_attribute_of_a_name_outside_the_schema_is_not_kept() {
+        let workbook = "<workbook><definedNames><definedName name=\"N\" xmlns:m=\"urn:m\" m:help=\"h\" hidden=\"yes\" xlm=\"true\" functionGroupId=\"-1\" unknown=\"1\" comment=\"\">1</definedName></definedNames></workbook>";
+        let read = load_workbook(&mut archive_with_workbook(workbook), "xl/workbook.xml").unwrap();
+        let kept: Vec<(&str, &str)> = read.defined_names[0]
+            .attributes
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(kept, [("xlm", "true"), ("comment", "")]);
     }
 
     #[test]

@@ -597,10 +597,12 @@ impl<'a> UserModel<'a> {
                 Diff::MoveSheet {
                     sheet_index,
                     new_index,
+                    losses,
                 } => {
                     // Undo a move by moving the sheet back to its original index.
                     let selected = self.get_selected_sheet();
-                    self.model.move_sheet(*new_index, *sheet_index)?;
+                    self.model
+                        .restore_moved_sheet(*sheet_index, *new_index, losses)?;
                     self.set_selected_sheet(selected_sheet_after_move(
                         selected,
                         *new_index,
@@ -685,9 +687,11 @@ impl<'a> UserModel<'a> {
                     name,
                     scope,
                     old_value,
+                    old_attributes,
                 } => {
                     needs_evaluation = true;
-                    self.model.restore_defined_name(name, *scope, old_value)?;
+                    self.model
+                        .restore_defined_name(name, *scope, old_value, old_attributes)?;
                 }
                 Diff::UpdateDefinedName {
                     name,
@@ -1341,6 +1345,7 @@ impl<'a> UserModel<'a> {
                 Diff::MoveSheet {
                     sheet_index,
                     new_index,
+                    losses: _,
                 } => {
                     let selected = self.get_selected_sheet();
                     self.model.move_sheet(*sheet_index, *new_index)?;
@@ -1419,12 +1424,13 @@ impl<'a> UserModel<'a> {
                 }
                 Diff::CreateDefinedName { name, scope, value } => {
                     needs_evaluation = true;
-                    self.model.restore_defined_name(name, *scope, value)?;
+                    self.model.restore_defined_name(name, *scope, value, &[])?;
                 }
                 Diff::DeleteDefinedName {
                     name,
                     scope,
                     old_value: _,
+                    old_attributes: _,
                 } => {
                     needs_evaluation = true;
                     self.model.delete_defined_name(name, *scope)?;

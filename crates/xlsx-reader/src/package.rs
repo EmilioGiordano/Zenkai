@@ -3,6 +3,7 @@ use std::io::{Cursor, Read, Seek, Write};
 use std::num::NonZeroU64;
 
 use ironcalc::base::expressions::parser::DefinedNameS;
+use ironcalc::base::expressions::utils::decode_formula_escapes;
 use ironcalc::import::{PartEntries, RichErrors, relationship_part_name, relationships_part};
 
 use crate::ReadError;
@@ -62,8 +63,8 @@ pub enum TextUsers {
     OtherSheetsToo,
 }
 
-// The model does not hold these.
-pub struct ChartSheet {
+// A chart sheet, a macro sheet or a dialog sheet, which the model does not hold.
+pub struct OtherSheet {
     pub sheet_id: u32,
     pub part: String,
 }
@@ -77,7 +78,7 @@ pub(crate) struct Package {
     pub(crate) defined_names: Vec<DefinedNameS>,
     pub(crate) names_place: NamesPlace,
     pub(crate) worksheets: Vec<WorksheetPart>,
-    pub(crate) chart_sheets: Vec<ChartSheet>,
+    pub(crate) other_sheets: Vec<OtherSheet>,
     pub(crate) shared_strings: Option<String>,
     pub(crate) text_users: TextUsers,
     pub(crate) importer_sheets: ImporterSheets,
@@ -213,12 +214,13 @@ pub(crate) fn read_package<R: Read + Seek>(
             name.to_string(),
             scope,
             // A comment inside the element splits its text in several nodes.
-            node.children()
-                .filter(|child| child.is_text())
-                .filter_map(|text| text.text())
-                .collect::<String>()
-                .trim_end()
-                .to_string(),
+            decode_formula_escapes(
+                node.children()
+                    .filter(|child| child.is_text())
+                    .filter_map(|text| text.text())
+                    .collect::<String>()
+                    .trim_end(),
+            ),
         ));
     }
 
@@ -251,8 +253,8 @@ pub(crate) fn read_package<R: Read + Seek>(
         entries.entry_name(archive, part).map_err(ReadError::from)
     };
     let mut worksheets: Vec<WorksheetPart> = Vec::new();
-    let mut chart_sheets = Vec::new();
-    let mut chart_parts = std::collections::HashSet::new();
+    let mut other_sheets = Vec::new();
+    let mut other_parts = std::collections::HashSet::new();
     let mut importer_sheets = ImporterSheets {
         themes: theme_parts(targets.values()),
         ..ImporterSheets::default()
@@ -266,15 +268,14 @@ pub(crate) fn read_package<R: Read + Seek>(
         if !kind.ends_with("worksheet") {
             if !kind.ends_with("chartsheet") {
                 text_users = TextUsers::OtherSheetsToo;
-            } else {
-                match entry_of(part) {
-                    Ok(part) if chart_parts.insert(part.clone()) => chart_sheets.push(ChartSheet {
-                        sheet_id: sheet.sheet_id,
-                        part,
-                    }),
-                    Ok(_) => {}
-                    Err(error) => tracing::debug!(%error, "a chart sheet has no part"),
-                }
+            }
+            match entry_of(part) {
+                Ok(part) if other_parts.insert(part.clone()) => other_sheets.push(OtherSheet {
+                    sheet_id: sheet.sheet_id,
+                    part,
+                }),
+                Ok(_) => {}
+                Err(error) => tracing::debug!(%error, "a sheet that is not read has no part"),
             }
             continue;
         }
@@ -291,7 +292,7 @@ pub(crate) fn read_package<R: Read + Seek>(
         });
     }
     // A save writes the cells of a worksheet, which a copy with other marks must not take the place of.
-    chart_sheets.retain(|sheet: &ChartSheet| !seen_paths.contains(&sheet.part));
+    other_sheets.retain(|sheet: &OtherSheet| !seen_paths.contains(&sheet.part));
     let shared_strings = targets
         .values()
         .find(|(kind, _)| kind.ends_with("/sharedStrings"))
@@ -303,7 +304,7 @@ pub(crate) fn read_package<R: Read + Seek>(
         defined_names,
         names_place,
         worksheets,
-        chart_sheets,
+        other_sheets,
         shared_strings,
         text_users,
         importer_sheets,

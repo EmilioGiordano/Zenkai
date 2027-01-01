@@ -901,6 +901,20 @@ fn pasting_several_rows_over_rows_a_filter_hides_is_refused() {
 }
 
 #[test]
+fn blank_cells_from_past_the_data_over_a_filtered_row_are_refused() {
+    let mut book = filtered_people();
+    let depth = book.undo_depth();
+    let copied = book.copy(SHEET, range("A6:A9")).unwrap();
+    assert!(matches!(
+        book.paste(SHEET, pos("B1"), &copied, false),
+        Err(EngineError::FilteredPaste)
+    ));
+    assert_eq!(book.input(SHEET, pos("B2")), "1");
+    assert_eq!(book.input(SHEET, pos("B4")), "3");
+    assert_eq!(book.undo_depth(), depth);
+}
+
+#[test]
 fn pasting_one_row_or_cutting_into_a_filtered_row_is_refused() {
     let mut book = filtered_people();
     book.set_input(SHEET, pos("D1"), "fresh").unwrap();

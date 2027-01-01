@@ -6,6 +6,7 @@ use std::{
 use crate::{
     expressions::{
         parser::{
+            is_known_function,
             static_analysis::StaticResult,
             stringify::to_localized_string,
             structured_reference::{any_node, push_children_mut},
@@ -16,10 +17,12 @@ use crate::{
     functions::Function,
     language::get_default_language,
     line_edit::{
-        is_of_another_workbook, may_read_a_name, reads_another_workbook, reads_several_at_once,
+        called_functions, ends_over_several_sheets, is_of_another_workbook, may_read_a_name,
+        reads_another_workbook, reads_several_at_once, LostName,
     },
     model::{Model, ParsedDefinedName},
     name_formulas::NameKey,
+    sheet_references::SheetLosses,
     types::{DefinedName, FormulaValue, Worksheet},
 };
 
@@ -35,6 +38,44 @@ type ParsedNames = HashMap<NameKey, ParsedDefinedName>;
 struct UnreadName {
     reads_link: bool,
     reads_several: bool,
+    may_call_foreign: bool,
+}
+
+// Functions that every Excel has had since 2016, that need nothing but the workbook, and that are
+// not known here.
+const LEFT_TO_EXCEL: [&str; 6] = [
+    "AGGREGATE",
+    "BAHTTEXT",
+    "DBCS",
+    "HYPERLINK",
+    "PHONETIC",
+    "USDOLLAR",
+];
+
+// Excel calculates it too, but only while the file has the pivot table that it reads.
+const READS_PIVOT_TABLE: &str = "GETPIVOTDATA";
+
+/// What Excel can calculate of a workbook and the evaluation here does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LeftToExcel {
+    /// Nothing, or another cell would lose the value that it keeps.
+    Nothing,
+    Formulas,
+    /// A cell keeps a value read from a pivot table, and would lose it in a file without them.
+    FormulasOverPivotTables,
+}
+
+fn is_left_to_excel(function: &str) -> bool {
+    let upper = function.to_uppercase();
+    LEFT_TO_EXCEL.contains(&upper.strip_prefix("_XLFN.").unwrap_or(&upper))
+}
+
+// Whether a text that does not parse may call a function that Excel does not know either. One that
+// reads a pivot table counts as such, as nothing else tells that the text has it.
+fn may_call_foreign(text: &str) -> bool {
+    let is_foreign =
+        |name: &&str| !is_left_to_excel(name) && !is_known_function(get_default_language(), name);
+    called_functions(text).is_none_or(|called| called.iter().any(is_foreign))
 }
 
 fn is_unread_name(name: &ParsedDefinedName) -> bool {
@@ -79,7 +120,7 @@ impl<'m> Names<'m> {
             Some(_) => UnreadName::default(),
             None => UnreadName {
                 reads_link: reads_another_workbook(formula),
-                reads_several: false,
+                ..UnreadName::default()
             },
         }
     }
@@ -100,6 +141,7 @@ impl<'m> Names<'m> {
                 let read = UnreadName {
                     reads_link: reads_another_workbook(&name.formula),
                     reads_several: reads_several_at_once(&name.formula),
+                    may_call_foreign: may_call_foreign(&name.formula),
                 };
                 unread.insert(key, read);
             }
@@ -120,13 +162,21 @@ enum Step<'n> {
 // the value the file holds is kept, but there is no function name to report. `reads_link` marks
 // one that reads another workbook, whose cells are not here to evaluate it, and `reads_several` one
 // that reads several sheets or areas at once, which the evaluation does not know how to.
+// `calls_excel` marks one with a function that Excel is known to have, `reads_pivot_table` one
+// whose function needs a pivot table, and `may_call_foreign` one that may have a function of an
+// add-in or a macro.
 #[derive(Default)]
 struct Calls {
     unknown: Vec<String>,
     names: Vec<NameKey>,
+    // Those with neither cells nor a formula here.
+    unread_names: Vec<NameKey>,
     unparsed: bool,
     reads_link: bool,
     reads_several: bool,
+    calls_excel: bool,
+    reads_pivot_table: bool,
+    may_call_foreign: bool,
 }
 
 impl Calls {
@@ -136,6 +186,10 @@ impl Calls {
 
     fn is_unread(&self) -> bool {
         self.unparsed || self.reads_several
+    }
+
+    fn is_left_to_excel(&self) -> bool {
+        self.reads_several || self.calls_excel || self.reads_pivot_table
     }
 }
 
@@ -260,7 +314,16 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &Names) ->
                     if !is_bound {
                         match lambda_key(name, sheet, names.parsed) {
                             Some(key) => calls.names.push(key),
-                            None => calls.unknown.push(normalize_unknown_name(name)),
+                            None => {
+                                calls.unknown.push(normalize_unknown_name(name));
+                                if is_left_to_excel(name) {
+                                    calls.calls_excel = true;
+                                } else if name.eq_ignore_ascii_case(READS_PIVOT_TABLE) {
+                                    calls.reads_pivot_table = true;
+                                } else {
+                                    calls.may_call_foreign = true;
+                                }
+                            }
                         }
                     }
                     for arg in args.iter().rev() {
@@ -269,6 +332,7 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &Names) ->
                 }
                 // Recognized, but the stub only ever gives #N/IMPL!, so the file's value is kept.
                 Node::FunctionKind { kind, args } if kind.is_stub() => {
+                    calls.calls_excel = true;
                     calls
                         .unknown
                         .push(kind.to_localized_name(get_default_language()));
@@ -358,6 +422,8 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &Names) ->
                         let unread = names.unread(&key, formula);
                         calls.reads_link |= unread.reads_link;
                         calls.reads_several |= unread.reads_several;
+                        calls.may_call_foreign |= unread.may_call_foreign;
+                        calls.unread_names.push(key);
                     }
                 }
                 Node::WrongReferenceKind {
@@ -371,7 +437,12 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &Names) ->
                     calls.reads_link |= is_of_another_workbook(sheet);
                     calls.reads_several |= is_several_sheets(sheet);
                 }
-                Node::ParseErrorKind { .. } => calls.unparsed = true,
+                Node::ParseErrorKind { formula, .. } => {
+                    calls.unparsed = true;
+                    calls.may_call_foreign |= may_call_foreign(formula);
+                    calls.reads_several |=
+                        ends_over_several_sheets(formula).is_some_and(|ends| !ends.is_empty());
+                }
                 Node::BooleanKind(_)
                 | Node::NumberKind(_)
                 | Node::StringKind(_)
@@ -459,12 +530,12 @@ fn hold_rows(reference: &mut Node, rows: i32) {
 fn names_that_reach(
     calls: &HashMap<NameKey, Calls>,
     callers: &HashMap<&NameKey, Vec<&NameKey>>,
-    is_marked: fn(&Calls) -> bool,
+    is_marked: &dyn Fn(&NameKey, &Calls) -> bool,
 ) -> HashSet<NameKey> {
     let mut reaching = HashSet::new();
     let mut pending: Vec<&NameKey> = calls
         .iter()
-        .filter(|(_, found)| is_marked(found))
+        .filter(|(key, found)| is_marked(key, found))
         .map(|(key, _)| key)
         .collect();
     while let Some(key) = pending.pop() {
@@ -475,13 +546,28 @@ fn names_that_reach(
     reaching
 }
 
+fn callers_in(calls: &HashMap<NameKey, Calls>) -> HashMap<&NameKey, Vec<&NameKey>> {
+    let mut callers: HashMap<&NameKey, Vec<&NameKey>> = HashMap::new();
+    for (key, found) in calls {
+        for callee in &found.names {
+            callers.entry(callee).or_default().push(key);
+        }
+    }
+    callers
+}
+
 // The names with a formula a sheet's formulas reach through any chain of calls, each body walked
-// once, those among them that reach a function IronCalc does not know, and those that reach what
-// it does not read.
+// once, those among them that reach a function IronCalc does not know, those that reach what
+// it does not read, and those that reach what Excel can calculate, a pivot table and what Excel
+// may not calculate.
 struct NameReach {
     calls: HashMap<NameKey, Calls>,
     tainted: HashSet<NameKey>,
     unread: HashSet<NameKey>,
+    left_to_excel: HashSet<NameKey>,
+    over_pivot_tables: HashSet<NameKey>,
+    foreign: HashSet<NameKey>,
+    over_several: HashSet<NameKey>,
 }
 
 impl NameReach {
@@ -505,18 +591,23 @@ impl NameReach {
             );
             calls.insert(key, found);
         }
-        let mut callers: HashMap<&NameKey, Vec<&NameKey>> = HashMap::new();
-        for (key, found) in &calls {
-            for callee in &found.names {
-                callers.entry(callee).or_default().push(key);
-            }
-        }
-        let tainted = names_that_reach(&calls, &callers, Calls::keeps_cached_value);
-        let unread = names_that_reach(&calls, &callers, Calls::is_unread);
+        let callers = callers_in(&calls);
+        let tainted = names_that_reach(&calls, &callers, &|_, found| found.keeps_cached_value());
+        let unread = names_that_reach(&calls, &callers, &|_, found| found.is_unread());
+        let over_several = names_that_reach(&calls, &callers, &|_, found| found.reads_several);
+        let left_to_excel =
+            names_that_reach(&calls, &callers, &|_, found| found.is_left_to_excel());
+        let over_pivot_tables =
+            names_that_reach(&calls, &callers, &|_, found| found.reads_pivot_table);
+        let foreign = names_that_reach(&calls, &callers, &|_, found| found.may_call_foreign);
         NameReach {
             calls,
             tainted,
             unread,
+            left_to_excel,
+            over_pivot_tables,
+            foreign,
+            over_several,
         }
     }
 
@@ -526,6 +617,47 @@ impl NameReach {
 
     fn is_unread(&self, calls: &Calls) -> bool {
         calls.is_unread() || calls.names.iter().any(|key| self.unread.contains(key))
+    }
+
+    fn is_left_to_excel(&self, calls: &Calls) -> bool {
+        calls.is_left_to_excel()
+            || calls
+                .names
+                .iter()
+                .any(|key| self.left_to_excel.contains(key))
+    }
+
+    fn reads_pivot_table(&self, calls: &Calls) -> bool {
+        calls.reads_pivot_table
+            || calls
+                .names
+                .iter()
+                .any(|key| self.over_pivot_tables.contains(key))
+    }
+
+    fn may_call_foreign(&self, calls: &Calls) -> bool {
+        calls.may_call_foreign || calls.names.iter().any(|key| self.foreign.contains(key))
+    }
+
+    fn reads_several(&self, calls: &Calls) -> bool {
+        calls.reads_several
+            || calls
+                .names
+                .iter()
+                .any(|key| self.over_several.contains(key))
+    }
+
+    // Those of `names` and the names that read one of them in any chain.
+    fn names_over(&self, names: &HashSet<NameKey>) -> HashSet<NameKey> {
+        if names.is_empty() {
+            return HashSet::new();
+        }
+        let is_over = |key: &NameKey, found: &Calls| {
+            names.contains(key) || found.unread_names.iter().any(|read| names.contains(read))
+        };
+        let mut over = names_that_reach(&self.calls, &callers_in(&self.calls), &is_over);
+        over.extend(names.iter().cloned());
+        over
     }
 
     fn unknown_reached_from<'k>(
@@ -545,6 +677,13 @@ impl NameReach {
             }
         }
     }
+}
+
+// The formula of a data table is a call by a name, also when that name is the one of a LAMBDA.
+fn may_have_data_tables(parsed: &[(Node, StaticResult)]) -> bool {
+    parsed
+        .iter()
+        .any(|(node, _)| matches!(node, Node::NamedFunctionKind { .. }))
 }
 
 // What each formula of a sheet calls, and what those calls reach.
@@ -586,6 +725,49 @@ impl Model<'_> {
             .collect()
     }
 
+    /// The formulas that Excel can calculate and the evaluation here does not, over several sheets
+    /// or areas at once or with a function of Excel that is not known here, whatever their cells
+    /// show, and the data tables. Nothing when another cell keeps the value of a formula that Excel
+    /// may not calculate either, as one with a function of an add-in: asked to, it would lose it.
+    pub fn left_to_excel(&self) -> LeftToExcel {
+        let names = self.names_as_written();
+        let mut left = LeftToExcel::Nothing;
+        for ((sheet, worksheet), parsed) in (0u32..)
+            .zip(&self.workbook.worksheets)
+            .zip(&self.parsed_formulas)
+        {
+            let (per_formula, reach) = calls_of_sheet(parsed, sheet, &names);
+            let matters =
+                |calls: &Calls| reach.is_left_to_excel(calls) || reach.may_call_foreign(calls);
+            if !per_formula.iter().any(matters) && !may_have_data_tables(parsed) {
+                continue;
+            }
+            for (_, _, cell) in worksheet.sheet_data.iter() {
+                // By the cell, as Excel does not know the function in any other formula.
+                if cell.data_table().is_some() {
+                    left = left.max(LeftToExcel::Formulas);
+                    continue;
+                }
+                let index = cell
+                    .get_formula()
+                    .and_then(|index| usize::try_from(index).ok());
+                let Some(calls) = index.and_then(|index| per_formula.get(index)) else {
+                    continue;
+                };
+                let keeps_value = cell.is_cached_value() && !cell.is_circular_value();
+                if keeps_value && reach.may_call_foreign(calls) {
+                    return LeftToExcel::Nothing;
+                }
+                if keeps_value && reach.reads_pivot_table(calls) {
+                    left = LeftToExcel::FormulasOverPivotTables;
+                } else if reach.is_left_to_excel(calls) {
+                    left = left.max(LeftToExcel::Formulas);
+                }
+            }
+        }
+        left
+    }
+
     /// The formula of a cell for the row it moves to together with the value it keeps: as
     /// [Model::extend_to()], but its references to another workbook or to several sheets stay, as
     /// the value came from the cells they name.
@@ -613,9 +795,12 @@ impl Model<'_> {
     }
 
     // The cells that keep a value of the file which their formula now gives by itself, as a name
-    // no longer leads it to a function that is not known. With each array come the cells it fills.
-    pub(crate) fn cells_with_outdated_values(&self) -> Vec<(u32, i32, i32)> {
+    // no longer leads it to a function that is not known, and those whose formula reads several
+    // sheets and lost what `losses` tells, itself or in a name: no value is known for what is left.
+    // With each array come the cells it fills.
+    pub(crate) fn cells_with_outdated_values(&self, losses: &SheetLosses) -> Vec<(u32, i32, i32)> {
         let names = self.names_as_written();
+        let changed_names = self.names_changed_by(losses);
         let mut outdated = Vec::new();
         for ((sheet, worksheet), parsed) in (0u32..)
             .zip(&self.workbook.worksheets)
@@ -625,19 +810,35 @@ impl Model<'_> {
                 .sheet_data
                 .iter()
                 .filter(|(_, _, cell)| cell.is_cached_value() && !cell.is_circular_value())
+                .filter(|(_, _, cell)| cell.data_table().is_none())
                 .filter_map(|(row, column, cell)| Some((row, column, cell.get_formula()?)))
                 .collect();
             if kept.is_empty() {
                 continue;
             }
             let (per_formula, reach) = calls_of_sheet(parsed, sheet, &names);
+            let over_changed = reach.names_over(&changed_names);
+            let calls_of = |formula: i32| {
+                let formula = usize::try_from(formula).ok()?;
+                per_formula.get(formula)
+            };
             let released: HashSet<(i32, i32)> = kept
                 .into_iter()
-                .filter(|(_, _, formula)| {
-                    usize::try_from(*formula)
-                        .ok()
-                        .and_then(|formula| per_formula.get(formula))
-                        .is_some_and(|calls| !reach.keeps_value_of(calls))
+                .filter(|(row, column, formula)| {
+                    let Some(calls) = calls_of(*formula) else {
+                        return false;
+                    };
+                    // The formula it had is still in the list, and tells of an end that is gone.
+                    let before = losses
+                        .formula_before(sheet, *row, *column)
+                        .and_then(calls_of);
+                    let mut read = calls.names.iter().chain(&calls.unread_names);
+                    !reach.keeps_value_of(calls)
+                        || before.is_some_and(|before| {
+                            reach.reads_several(before) || reach.reads_several(calls)
+                        })
+                        || (reach.reads_several(calls)
+                            && read.any(|name| over_changed.contains(name)))
                 })
                 .map(|(row, column, _)| (row, column))
                 .collect();
@@ -657,9 +858,21 @@ impl Model<'_> {
         outdated
     }
 
+    fn names_changed_by(&self, losses: &SheetLosses) -> HashSet<NameKey> {
+        let key_of = |lost: &LostName| {
+            let scope = match lost.sheet_id {
+                Some(id) => Some(self.get_sheet_index_by_sheet_id(id)?),
+                None => None,
+            };
+            Some((scope, lost.name.to_lowercase()))
+        };
+        losses.names.iter().filter_map(key_of).collect()
+    }
+
     pub(crate) fn apply_unknown_function_cells(&mut self, open: UnknownFunctionOpen) {
         let mut reported = BTreeSet::new();
         let mut unparsed_formulas = 0;
+        let mut data_tables = 0;
         let mut keeps_file_values = false;
         // Borrowed apart from the sheets, whose cells change below.
         let names = Names::new(
@@ -679,15 +892,24 @@ impl Model<'_> {
             }
             let sheet = sheet_index as u32;
             let (per_formula, reach) = calls_of_sheet(parsed, sheet, &names);
-            if !per_formula.iter().any(|calls| reach.keeps_value_of(calls)) {
+            let keeps_values = per_formula.iter().any(|calls| reach.keeps_value_of(calls));
+            if !keeps_values && !may_have_data_tables(parsed) {
                 continue;
             }
-            keeps_file_values = true;
+            keeps_file_values |= keeps_values;
             let mut kept_roots: HashSet<&NameKey> = HashSet::new();
             for (_, _, cell) in worksheet.sheet_data.iter_mut() {
                 let Some(formula_index) = cell.get_formula() else {
                     continue;
                 };
+                if cell.data_table().is_some() {
+                    if let Some(value) = cell.formula_value_mut() {
+                        value.freeze();
+                    }
+                    data_tables += 1;
+                    keeps_file_values = true;
+                    continue;
+                }
                 let Some(calls) = usize::try_from(formula_index)
                     .ok()
                     .and_then(|idx| per_formula.get(idx))
@@ -713,6 +935,7 @@ impl Model<'_> {
         }
         self.unknown_functions = reported.into_iter().collect();
         self.unparsed_formulas = unparsed_formulas;
+        self.data_tables = data_tables;
         self.keeps_file_values = keeps_file_values;
     }
 }
@@ -723,9 +946,10 @@ mod tests {
 
     use crate::{
         cell::CellValue,
+        cf_types::{CfRule, ConditionalFormatting},
         expressions::token::Error,
         types::{Cell, CellType, DefinedName, FormulaValue},
-        Model, UserModel,
+        LeftToExcel, Model, UserModel,
     };
 
     fn workbook_with_unknown_functions() -> crate::types::Workbook {
@@ -1063,6 +1287,7 @@ mod tests {
                 name: name.to_string(),
                 formula: formula.to_string(),
                 sheet_id: None,
+                attributes: Vec::new(),
             });
         }
         let mut model = Model::from_workbook(book, "en").unwrap();
@@ -1112,6 +1337,106 @@ mod tests {
         assert_eq!(user.get_formatted_cell_value(0, 8, 1).unwrap(), "1890");
     }
 
+    // A book opened from a file that stores a 5 for each of `formulas`.
+    fn opened_with(formulas: &[&str]) -> Model<'static> {
+        let mut seed = Model::new_empty("left", "en", "UTC", "en").unwrap();
+        seed.add_sheet("Sheet2").unwrap();
+        let cells: Vec<_> = (1..)
+            .zip(formulas)
+            .map(|(row, formula)| (row, 1, *formula, FormulaValue::Number(5.0)))
+            .collect();
+        let mut book = with_cached(seed, &cells);
+        for (name, formula) in [
+            ("Twice", "SUM(Sheet1:Sheet2!$B$1)*2"),
+            ("Over", "Twice+1"),
+            ("Areas", "Sheet1!$B$1,Sheet1!$C$1:$C$2"),
+            ("Added", "MYADDIN(1)+1"),
+            ("Amount", "GETPIVOTDATA(\"Sum\",Sheet1!$C$1)"),
+        ] {
+            book.defined_names.push(DefinedName {
+                name: name.to_string(),
+                formula: formula.to_string(),
+                sheet_id: None,
+                attributes: Vec::new(),
+            });
+        }
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        model.evaluate_opened().unwrap();
+        model
+    }
+
+    #[test]
+    fn formulas_left_to_excel_are_told() {
+        for formula in [
+            "=SUM(Sheet1:Sheet2!B1)",
+            "=Twice",
+            "=Over",
+            "=SUM(Areas)",
+            "=AGGREGATE(9,6,B1:B2)",
+            "=_xlfn.AGGREGATE(9,6,B1:B2)",
+            "=PHONETIC(B1)",
+            "=FORECAST.ETS(3,B1:B2,C1:C2)",
+        ] {
+            let mut model = opened_with(&[formula, "=B1*2"]);
+            assert_eq!(model.left_to_excel(), LeftToExcel::Formulas, "{formula}");
+            model.set_user_input(0, 1, 1, "5".to_string()).unwrap();
+            assert_eq!(model.left_to_excel(), LeftToExcel::Nothing, "{formula}");
+        }
+        for formula in ["=B1*2", "=[1]Sheet1!A1", "=SUM(B1:B2 B2:B3)"] {
+            let model = opened_with(&[formula]);
+            assert_eq!(model.left_to_excel(), LeftToExcel::Nothing, "{formula}");
+        }
+    }
+
+    #[test]
+    fn formulas_excel_may_not_know_are_not_left_to_it() {
+        let several = "=SUM(Sheet1:Sheet2!B1)";
+        let over_pivot = "=GETPIVOTDATA(\"Sum\",C1)";
+        for formula in [
+            "=MYADDIN(1)",
+            "=Added",
+            "=_xll.MYADDIN(1)",
+            "=RTD(\"server\",,\"topic\")",
+            "=SUM(B1:B2 B2:B3)+MYADDIN(1)",
+            "=SUM(B1:B2 B2:B3)+GETPIVOTDATA(\"Sum\",C1)",
+        ] {
+            for formulas in [&[formula][..], &[formula, several], &[formula, over_pivot]] {
+                let left = opened_with(formulas).left_to_excel();
+                assert_eq!(left, LeftToExcel::Nothing, "{formulas:?}");
+            }
+        }
+        // Typed here, it keeps no value that could be lost.
+        let mut model = opened_with(&[several]);
+        model
+            .set_user_input(0, 2, 1, "=MYADDIN(1)".to_string())
+            .unwrap();
+        model.evaluate();
+        assert_eq!(model.left_to_excel(), LeftToExcel::Formulas);
+    }
+
+    #[test]
+    fn a_kept_value_of_a_pivot_table_is_told_apart() {
+        let over_pivot = "=GETPIVOTDATA(\"Sum\",C1)";
+        let several = "=SUM(Sheet1:Sheet2!B1)";
+        for formulas in [
+            &[over_pivot][..],
+            &[over_pivot, several],
+            &[several, over_pivot],
+            &["=Amount"],
+            &["=IFERROR(getpivotdata(\"Sum\",C1),0)"],
+        ] {
+            let left = opened_with(formulas).left_to_excel();
+            assert_eq!(left, LeftToExcel::FormulasOverPivotTables, "{formulas:?}");
+        }
+        // Typed here, it keeps no value that could be lost.
+        let mut model = opened_with(&[]);
+        model
+            .set_user_input(0, 1, 1, over_pivot.to_string())
+            .unwrap();
+        model.evaluate();
+        assert_eq!(model.left_to_excel(), LeftToExcel::Formulas);
+    }
+
     #[test]
     fn formulas_that_read_several_sheets_or_areas_at_once_keep_their_cached_values() {
         let mut seed = Model::new_empty("several", "en", "UTC", "en").unwrap();
@@ -1153,6 +1478,7 @@ mod tests {
                 name: name.to_string(),
                 formula: formula.to_string(),
                 sheet_id: None,
+                attributes: Vec::new(),
             });
         }
         let mut model = Model::from_workbook(book, "en").unwrap();
@@ -1224,6 +1550,7 @@ mod tests {
                 name: name.to_string(),
                 formula: formula.to_string(),
                 sheet_id: None,
+                attributes: Vec::new(),
             });
         }
         let mut model = Model::from_workbook(book, "en").unwrap();
@@ -1326,6 +1653,204 @@ mod tests {
         assert_as_opened_from(&user, 1, "done again");
     }
 
+    // First, Inside, Last and My Sheet are at 1 to 4. What is left is an error when it still reads
+    // several sheets: the value of the file came from another sheet too.
+    #[test]
+    fn a_reference_over_several_sheets_leaves_out_an_end_that_is_deleted_or_moves_past_the_other() {
+        type Edit = fn(&mut UserModel) -> Result<(), String>;
+        let without_first = [
+            ("=SUM(Inside:Last!B9)", "#"),
+            ("=SUM(Inside:Last!$A9:B$12)", "#"),
+            ("=SUM(Inside:Last!$B:$B)", "#"),
+            ("=SUM('Inside:My Sheet'!B9)", "#"),
+            ("=Twice", "#"),
+            ("=SUM(Span)", "#"),
+        ];
+        let without_last = [
+            ("=SUM(First:Inside!B9)", "#"),
+            ("=SUM(First:Inside!$A9:B$12)", "#"),
+            ("=SUM(First:Inside!$B:$B)", "#"),
+            ("=SUM('First:My Sheet'!B9)", "4"),
+            ("=Twice", "#"),
+            ("=SUM(Span)", "6"),
+        ];
+        let edits: [(&str, Edit, [(&str, &str); 6], [&str; 2]); 4] = [
+            (
+                "the first deleted",
+                |user| user.delete_sheet(1),
+                without_first,
+                ["SUM(Inside:Last!$B$9)*2", "'Inside:My Sheet'!$B$9"],
+            ),
+            (
+                "the first moved to the end",
+                |user| user.move_sheet(1, 4),
+                without_first,
+                ["SUM(Inside:Last!$B$9)*2", "'Inside:My Sheet'!$B$9"],
+            ),
+            (
+                "the last deleted",
+                |user| user.delete_sheet(3),
+                without_last,
+                ["SUM(First:Inside!$B$9)*2", "'First:My Sheet'!$B$9"],
+            ),
+            (
+                "the last moved before the first",
+                |user| user.move_sheet(3, 1),
+                without_last,
+                ["SUM(First:Inside!$B$9)*2", "'First:My Sheet'!$B$9"],
+            ),
+        ];
+        for (told, edit, cells, names) in edits {
+            let mut user = book_over_several_sheets();
+            let is_left = |user: &UserModel, when: &str| {
+                let model = user.get_model();
+                for (row, (formula, value)) in (1..).zip(cells) {
+                    let text = model.get_cell_formula(0, row, 1).unwrap();
+                    assert_eq!(text.as_deref(), Some(formula), "{told}, {when}");
+                    let shown = user.get_formatted_cell_value(0, row, 1).unwrap();
+                    let is_error = value.starts_with('#');
+                    assert_eq!(
+                        shown.starts_with('#'),
+                        is_error,
+                        "{told}, {when}: {formula}"
+                    );
+                    assert!(is_error || shown == value, "{told}, {when}: {formula}");
+                    assert_eq!(is_cached(model, row, 1), !is_error, "{told}, {when}");
+                }
+                let held = &model.workbook.defined_names;
+                assert_eq!(held[0].formula, names[0], "{told}, {when}");
+                assert_eq!(held[1].formula, names[1], "{told}, {when}");
+            };
+            edit(&mut user).unwrap();
+            is_left(&user, "done");
+            for _ in 0..2 {
+                user.undo().unwrap();
+                assert_as_opened_from(&user, 1, told);
+                user.redo().unwrap();
+                is_left(&user, "done again");
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_sheet_left_of_several_is_read() {
+        let mut user = book_over_several_sheets();
+        for sheet in 1..=4 {
+            user.set_user_input(sheet, 9, 2, &format!("{sheet}00"))
+                .unwrap();
+        }
+        let value = |user: &UserModel, row| user.get_formatted_cell_value(0, row, 1).unwrap();
+        // First goes past Last, and then Inside does.
+        user.move_sheet(1, 3).unwrap();
+        user.move_sheet(1, 2).unwrap();
+        let formula = user.get_model().get_cell_formula(0, 1, 1).unwrap();
+        assert_eq!(formula.as_deref(), Some("=SUM(Last!B9)"));
+        assert_eq!(value(&user, 1), "300");
+        assert_eq!(value(&user, 5), "600");
+        user.set_user_input(1, 9, 2, "7").unwrap();
+        assert_eq!(value(&user, 1), "7");
+        user.delete_sheet(1).unwrap();
+        assert_eq!(value(&user, 1), "#REF!");
+        for _ in 0..4 {
+            user.undo().unwrap();
+        }
+        assert_as_opened_from(&user, 1, "undone");
+    }
+
+    // Only the name tells that the cell keeps its value, and no longer once it reads one sheet.
+    #[test]
+    fn a_workbook_restored_with_its_history_releases_the_values_undo_gives_back() {
+        type Edit = fn(&mut UserModel) -> Result<(), String>;
+        let several = "SUM(First:Last!$B$9)*2";
+        let edits: [(&str, &str, Edit); 5] = [
+            ("the first deleted", several, |user| user.delete_sheet(1)),
+            ("the first moved", several, |user| user.move_sheet(1, 2)),
+            ("the name changed", several, |user| {
+                user.update_defined_name("Read", None, "Read", None, "=SUM(Last!$B$9)*2")
+            }),
+            ("an area deleted", "Sheet1!$D$1,Last!$B$9", |user| {
+                user.delete_columns(0, 4, 1)
+            }),
+            (
+                "the sheet of an area deleted",
+                "Sheet1!$D$1,First!$B$9",
+                |user| user.delete_sheet(1),
+            ),
+        ];
+        for (told, name, edit) in edits {
+            let mut seed = Model::new_empty("names", "en", "UTC", "en").unwrap();
+            for sheet in ["First", "Last"] {
+                seed.add_sheet(sheet).unwrap();
+            }
+            let formula = if name == several {
+                "=Read"
+            } else {
+                "=INDEX(Read,1,1,2)"
+            };
+            let mut book = with_cached(seed, &[(1, 1, formula, FormulaValue::Number(5.0))]);
+            book.defined_names.push(DefinedName {
+                name: "Read".to_string(),
+                formula: name.to_string(),
+                sheet_id: None,
+                attributes: Vec::new(),
+            });
+            let mut model = Model::from_workbook(book, "en").unwrap();
+            model.evaluate_opened().unwrap();
+            let mut user = UserModel::from_model(model);
+            edit(&mut user).unwrap();
+            user.evaluate();
+            assert!(!is_cached(user.get_model(), 1, 1), "{told}");
+            let left = user.get_formatted_cell_value(0, 1, 1).unwrap();
+            assert_ne!(left, "5", "{told}");
+
+            let bytes = user.to_bytes_with_history().unwrap();
+            let mut user = UserModel::from_bytes_with_history(&bytes, "en").unwrap();
+            user.undo().unwrap();
+            assert!(is_cached(user.get_model(), 1, 1), "{told}, undone");
+            let kept = user.get_formatted_cell_value(0, 1, 1).unwrap();
+            assert_eq!(kept, "5", "{told}, undone");
+            edit(&mut user).unwrap();
+            user.evaluate();
+            assert!(!is_cached(user.get_model(), 1, 1), "{told}, again");
+            let again = user.get_formatted_cell_value(0, 1, 1).unwrap();
+            assert_eq!(again, left, "{told}, again");
+        }
+    }
+
+    #[test]
+    fn a_rule_over_several_sheets_leaves_out_an_end_that_is_gone() {
+        let mut user = book_over_several_sheets();
+        let rule = CfRule::Formula {
+            formula: "SUM(First:Last!$B$9)>1".to_string(),
+            dxf_id: 0,
+            stop_if_true: false,
+        };
+        user.model.workbook.worksheets[0]
+            .conditional_formatting
+            .push(ConditionalFormatting {
+                range: "A1".to_string(),
+                cf_rule: rule,
+                priority: 1,
+            });
+        let formula = |user: &UserModel| {
+            let format = &user.get_model().workbook.worksheets[0].conditional_formatting[0];
+            match &format.cf_rule {
+                CfRule::Formula { formula, .. } => formula.clone(),
+                _ => String::new(),
+            }
+        };
+        let edits: [(fn(&mut UserModel) -> Result<(), String>, &str); 2] = [
+            (|user| user.delete_sheet(3), "SUM(First:Inside!$B$9)>1"),
+            (|user| user.move_sheet(1, 3), "SUM(Inside:Last!$B$9)>1"),
+        ];
+        for (edit, left) in edits {
+            edit(&mut user).unwrap();
+            assert_eq!(formula(&user), left);
+            user.undo().unwrap();
+            assert_eq!(formula(&user), "SUM(First:Last!$B$9)>1");
+        }
+    }
+
     // The name of a copy has a space, so it cannot take the place of one end without quotes.
     #[test]
     fn a_copy_of_a_sheet_keeps_the_references_over_several_sheets_that_end_at_it() {
@@ -1371,6 +1896,7 @@ mod tests {
                 name: name.to_string(),
                 formula: formula.to_string(),
                 sheet_id: None,
+                attributes: Vec::new(),
             });
         }
         let mut model = Model::from_workbook(book, "en").unwrap();
@@ -1478,6 +2004,7 @@ mod tests {
             name: "Areas".to_string(),
             formula: "Sheet2!$B$1,Sheet1!$C$5:$D$6".to_string(),
             sheet_id: None,
+            attributes: Vec::new(),
         });
         let mut model = Model::from_workbook(book, "en").unwrap();
         model.evaluate_opened().unwrap();
@@ -1531,6 +2058,7 @@ mod tests {
                 name: name.to_string(),
                 formula: formula.to_string(),
                 sheet_id: None,
+                attributes: Vec::new(),
             });
         }
         let mut model = Model::from_workbook(book, "en").unwrap();

@@ -142,16 +142,21 @@ impl<'a> UserModel<'a> {
             let mut text_row = Vec::new();
             for column in column_start..=column_end {
                 let text = self.get_formatted_cell_value(sheet, row, column)?;
-                let content = self.get_cell_content(sheet, row, column)?;
+                let of_data_table = self.model.data_table_value(sheet, row, column)?;
+                let content = self.model.get_copied_cell_content(sheet, row, column)?;
                 let style = self.model.get_style_for_cell(sheet, row, column)?;
-                let is_spill = matches!(
-                    self.model.get_cell_structure(sheet, row, column)?,
-                    CellStructure::SpillArray { .. } | CellStructure::SpillDynamic { .. }
-                );
-                let is_string_cell = matches!(
-                    self.model.workbook.worksheet(sheet)?.cell(row, column),
-                    Some(Cell::SharedString { .. })
-                );
+                let is_spill = of_data_table.is_none()
+                    && matches!(
+                        self.model.get_cell_structure(sheet, row, column)?,
+                        CellStructure::SpillArray { .. } | CellStructure::SpillDynamic { .. }
+                    );
+                let is_string_cell = match &of_data_table {
+                    Some(cell) => cell.is_entered_or_spilled_text(),
+                    None => matches!(
+                        self.model.workbook.worksheet(sheet)?.cell(row, column),
+                        Some(Cell::SharedString { .. })
+                    ),
+                };
                 let input = match self.model.get_cell_value_by_index(sheet, row, column)? {
                     CellValue::String(text) if is_string_cell => CellInput::Literal(text),
                     _ => CellInput::Typed,
@@ -244,20 +249,21 @@ impl<'a> UserModel<'a> {
         )
     }
 
-    /// Pastes a cut of whole rows or columns. `lines` is all of what was cut, of which the
-    /// clipboard holds only the used part, `source_range`, from the same corner. References to
-    /// any cell of `lines` follow it, and nothing stays where they land.
-    pub fn paste_cut_lines(
+    /// Pastes a cut. `cut` is all of what was cut, of which the clipboard holds only the used
+    /// part, `source_range`, from the same corner. References to any cell of `cut` follow it.
+    /// Nothing stays where whole rows or columns land; where other cells do, what lies past the
+    /// used part is left for the caller to clear.
+    pub fn paste_cut_area(
         &mut self,
         source_sheet: u32,
         source_range: ClipboardTuple,
         clipboard: &ClipboardData,
-        lines: ClipboardTuple,
+        cut: ClipboardTuple,
     ) -> Result<(), String> {
-        let moved = area_of(source_sheet, lines);
+        let moved = area_of(source_sheet, cut);
         let [row, column, _, _] = self.get_selected_view().range;
         if row + moved.height - 1 > LAST_ROW || column + moved.width - 1 > LAST_COLUMN {
-            return Err("Whole rows and columns only paste from the first one".to_string());
+            return Err("What was cut does not fit in the sheet from there".to_string());
         }
         self.paste_moving(source_sheet, source_range, clipboard, &[], Some(moved))
     }
@@ -814,12 +820,13 @@ impl<'a> UserModel<'a> {
     }
 
     // Refuses a cut that takes part of an array formula, and a paste that lands on part of
-    // one, unless that one moves with the cut.
+    // one, unless that one moves with the cut. Excel does not cut a data table, whole or not.
     fn check_arrays_stay_whole(&self, cut: Option<&Area>, target: &Area) -> Result<(), String> {
         let source_is_whole = match cut {
             Some(source) => {
                 self.model.arrays_inside(source, &[source])?
                     && self.model.cached_arrays_reaching_out(source)?.is_empty()
+                    && !self.model.has_data_table_in(source)?
             }
             None => true,
         };

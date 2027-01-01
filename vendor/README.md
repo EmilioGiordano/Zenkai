@@ -265,6 +265,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `workbook_pr_date1904_sets_the_date_system` in `src/import/workbook.rs` and
   `the_1904_date_system_round_trips_and_the_1900_one_writes_nothing` in
   `src/export/test/test_export.rs`.
+- The xlsx import reads the compatibility version of Excel, an extension of the workbook part, into
+  `WorkbookSettings::compatibility_version` (`load_compatibility_version` in
+  `src/import/workbook.rs`, `src/import/worksheets.rs`, `src/import/mod.rs`). The export does not
+  write it: Zenkai carries the extension from the file. Needs the patch of LEN and the others in
+  `ironcalc_base`. Tests: `the_extension_of_excel_sets_the_compatibility_version` in
+  `src/import/workbook.rs` and `crates/engine/tests/text_count_versions.rs`.
 - The xlsx import reads the options of `calcPr` into `WorkbookSettings::calculation` and the
   export writes those that differ from the defaults of the schema, where it wrote a bare
   `<calcPr/>`: `calcMode`, `fullCalcOnLoad`, `refMode`, `iterate`, `iterateCount`,
@@ -352,6 +358,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   chart sheet of the file, instead of panicking (`src/export/workbook.rs`). Stands on its own.
   Test: `a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out` in
   `src/export/test/test_export.rs`.
+- A name that reads a sheet the exported workbook lacks, such as a macro sheet of the file, is
+  written with `#REF!` in its place, as a deleted sheet leaves it, instead of naming a sheet the file
+  does not list (`without_missing_sheets` in `src/export/workbook.rs`). `get_defined_name_formulas`
+  still keeps it, for a caller that writes into a file with other sheets. Needs `with_sheet_lost` and
+  `with_sheets_renamed` of `ironcalc_base`. Tests:
+  `a_name_reads_no_sheet_the_exported_workbook_lacks` in `src/export/test/test_export.rs` and
+  `a_missing_sheet_read_many_times_is_taken_out_once` in `src/export/workbook.rs`.
 - The export doubles a quote in the text of every text rule's formula (contains, does not
   contain, begins with, ends with), as it already did for equals, so a text such as
   `say "hi"` writes a formula Excel parses instead of one it repairs
@@ -477,6 +490,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   default one, so a caller does not copy the index beside new styles (`src/import/worksheets.rs`,
   `src/import/mod.rs`). Test: `a_column_style_past_cell_xfs_is_not_copied_beside_new_styles` in
   `crates/engine/tests/no_styles_part.rs`.
+- The import keeps the attributes the schema gives a `<definedName>` besides its name and its sheet,
+  such as `hidden` and `comment`, and the export writes them back with their `_xHHHH_` sequences as
+  the file had them; both dropped them, so a hidden name showed. One with a value outside the schema
+  is left out, and the export leaves out those that say which macro a name is (`function`,
+  `vbProcedure`, `xlm`, `functionGroupId`, `shortcutKey`), as it writes no macros. The name of a
+  sheet's AutoFilter is still written from the filter (`src/import/workbook.rs`,
+  `src/export/workbook.rs`, `src/export/escape.rs`). Needs `DefinedName::attributes` of the
+  `ironcalc_base` patch. Tests: `the_attributes_of_a_name_are_read_as_they_were_written` and
+  `the_name_of_a_macro_is_written_as_a_plain_one` in `src/export/test/test_export.rs`,
+  `an_attribute_of_a_name_outside_the_schema_is_not_kept` in `src/import/workbook.rs` and
+  `crates/engine/src/name_attributes_tests.rs`.
 - The import decodes the `_xHHHH_` escapes in the name of a table column, such as the `_x000a_` of
   a line break, which the header cell holds as the character. A formula may name the column either
   way: `decode_xlsx_escapes` moved to `expressions::utils` of `ironcalc_base`, where the lookup of a
@@ -484,6 +508,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `a_column_name_is_read_without_its_escapes` in `src/import/tables.rs`,
   `a_name_the_formula_escapes_as_a_file_does_is_found` in `src/line_edit/renamed_columns.rs` and
   `crates/engine/tests/escaped_table_columns.rs`.
+- The import decodes the `_xHHHH_` escapes in the texts and the column names of the formulas of
+  cells, defined names and conditional formats, which the export already wrote: a text like
+  `_x0041_` in a formula gained a `_x005F_` in each save (`src/import/worksheets.rs`,
+  `src/import/workbook.rs`, `src/import/conditional_formatting.rs`). Needs `decode_formula_escapes`
+  in `src/expressions/utils/mod.rs` of `ironcalc_base`. Tests: `formula_escape_tests` there and
+  `crates/engine/tests/formula_text_escapes.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -1307,6 +1337,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   a `pub(crate)` `math_and_trigonometry`), limits Excel does not have (`src/text_limit.rs`,
   `src/arithmetic.rs`, `src/functions/text/common.rs`). Stands on its own. Tests:
   `src/test/test_text_limit.rs`, `src/text_limit.rs`.
+- LEN, MID, FIND, SEARCH and REPLACE count a character outside the Basic Multilingual Plane, such
+  as an emoji, as two in a workbook of Excel's compatibility Version 1, the one of a file that says
+  nothing, and as one in Version 2 (`CompatibilityVersion`, `WorkbookSettings::compatibility_version`
+  in `src/types.rs`). They counted it as one always. In both versions LENB counts it as two and a `?`
+  of SEARCH stands for half of it, as in Excel; LEFT and RIGHT never did and stay. Version 1 lets MID
+  and REPLACE cut it in two, and U+FFFD stands for each half, which a text here cannot hold
+  (`src/functions/text/counting.rs`). The bitcode encoding of `WorkbookSettings` changed, so `.ic`
+  files written by earlier builds do not load. Needs the text limit patch above, for `text_length`;
+  the import in `ironcalc` needs it. Tests: `src/test/text_functions/compatibility_version.rs`,
+  `src/functions/text/counting.rs`.
 - `evaluate_cell` reads a value cell, or a formula cell already evaluated, in place instead
   of cloning it first (`src/model.rs`). Stands on its own.
 - `Model::parsed_formulas` holds each sheet's formulas behind an `Arc`, so evaluating a
@@ -1616,6 +1656,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   a line edit does not change (`Names` in `src/unknown_functions.rs`). Needs the patch above.
   Tests: `a_kept_value_goes_when_an_area_of_its_name_is_deleted` and
   `a_kept_value_goes_by_the_text_its_name_has_now` in `src/unknown_functions.rs`.
+- `Model::left_to_excel` tells whether some cell has a formula that Excel calculates and the
+  evaluation here does not: over several sheets or areas at once, or with FORECAST.ETS and its
+  kin, AGGREGATE, BAHTTEXT, DBCS, HYPERLINK, PHONETIC or USDOLLAR, itself or through names. Not
+  when another cell keeps the value of a function that Excel may not know (`called_functions` in
+  `src/line_edit/name_text.rs` looks for them in what does not parse). A kept value of
+  GETPIVOTDATA is told apart, as Excel needs the pivot table in the file.
+  `UserModel::has_cell_edits` tells whether a step that is not undone may have changed a cell, here
+  or in Excel, which hides a row of height 0 (`changes_cells` in
+  `src/user_model/recalculation.rs`). Zenkai asks for `fullCalcOnLoad` with both. Needs the patches of the values kept for several sheets above.
+  Tests: `formulas_left_to_excel_are_told`, `a_kept_value_of_a_pivot_table_is_told_apart` and
+  `formulas_excel_may_not_know_are_not_left_to_it` in `src/unknown_functions.rs`,
+  `the_functions_a_text_calls_are_found` in `src/line_edit/name_text.rs`,
+  `src/test/user_model/test_cell_edits.rs` and `crates/engine/tests/calculation_requests.rs`.
 - A reference over several sheets, `Sheet1:Sheet3!A1`, keeps its text when rows, columns or cells
   move on one of the sheets, as the one with quotes already did: the parser holds its cells as those
   of a sheet that is missing (`held_over_several_sheets` in `src/expressions/parser/mod.rs`). Needs
@@ -1631,6 +1684,27 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/unknown_functions.rs`,
   `the_ends_of_a_reference_over_several_sheets_take_their_new_names` in
   `src/line_edit/name_text.rs` and `crates/engine/tests/several_sheet_references.rs`.
+- A first sheet called as a column, as in `Jan:Dec!A1`, is read and written without quotes, as Excel
+  writes it: in A1 mode a column followed by `:`, a word and `!` is a name and no range of columns
+  (`Lexer::is_before_last_sheet` in `src/expressions/lexer/mod.rs`, `quote_sheets` in
+  `src/expressions/utils/mod.rs`). Depends on the references over several sheets above. Tests:
+  `src/expressions/lexer/test/test_links.rs`, `src/expressions/utils/mod.rs`.
+- Deleting or moving a sheet follows in the references over several sheets that start or end at it,
+  in the formulas, the names and the conditional formats: as in Excel, the next sheet inside takes
+  the place of an end that is deleted or that goes past the other one, the last one left is an
+  ordinary reference, and with none it is `#REF!` (`SheetTaken` in `src/line_edit/sheet_taken.rs`,
+  `delete_sheet_and_references` and `move_sheet_and_references` in `src/sheet_references.rs`).
+  `Diff::MoveSheet` holds what it wrote over, as `Diff::DeleteSheet` does, and undo gives it back.
+  `SheetTaken::in_formula` and `ends_over_several_sheets` are public, for what the model does not
+  hold. Depends on the rename above. Tests: `src/line_edit/sheet_taken.rs`,
+  `src/unknown_functions.rs`.
+- A cell that keeps the value of its file because its formula reads several sheets leaves it to the
+  evaluation when deleting or moving a sheet rewrites the formula, or a name it reads: no value is
+  known for what is left (`cells_with_outdated_values` in `src/unknown_functions.rs`,
+  `release_values_of_taken_sheet` in `src/user_model/common.rs`). One whose text stays keeps it, as
+  after an edit of a cell it reads. The dump with the history tells whether the workbook kept any,
+  as undo may bring one back that no formula there tells of. Depends on the patch before. Tests:
+  `src/unknown_functions.rs`.
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
   `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
@@ -1872,13 +1946,18 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
   `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
   Tests: `src/test/user_model/test_cached_arrays.rs`.
-- `UserModel::paste_cut_lines` pastes a cut of whole rows or columns: the clipboard holds their
-  used part, but the references to all of them follow, their sizes and formats move, and nothing
-  stays of the lines they land on (`Diff::RemoveCells`). A name of whole rows or columns is
+- `UserModel::paste_cut_area` pastes a cut of which the clipboard holds only the used part: the
+  references to all of it follow. The sizes and formats of whole rows or columns move too, and
+  nothing stays of the lines they land on (`Diff::RemoveCells`). A name of whole rows or columns is
   written as `$D:$D` after a cut, and `arrays_inside` reads only the cells there are
   (`src/user_model/clipboard.rs`, `src/user_model/cut_lines.rs`, `src/line_entries.rs`,
   `src/cut_paste.rs`, `src/model.rs`). Needs the cut patches above. Tests:
   `crates/engine/tests/cut_formulas.rs`.
+- `UserModel::paint_styles` gives each cell of an area one of the formats it is given, in one
+  `Diff::PaintFormat` step, and can leave the quote of a text: the blank cells of a copy land with
+  the formats of their rows and columns. `paint_format_keeping_quotes` does as `paint_format` and
+  leaves the quotes of the texts it paints (`src/user_model/paint_format.rs`). Needs the
+  `paint_format` patch. Test: `src/test/user_model/test_paint_format.rs`.
 - A paste refuses a formula that would be longer than the 8,192 characters Excel takes, before
   it writes any cell: references grow as a copy moves, and a cut to another sheet adds the name
   of the old one. A cut that makes a formula reading the moved cells, a name or a rule of a
@@ -2988,6 +3067,51 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `end_edit_group` no longer evaluates a group with no diffs and nothing pending
   (`src/user_model/common.rs`). Stands on its own. Tests:
   `src/test/user_model/test_empty_step.rs`.
+- `ArrayKind::DataTable` is the what-if data table of a file, a block of results of a formula for
+  other values of its inputs, as an array formula with the text `TABLE(row input,column input)`.
+  `DataTable` holds the attributes of its formula element, in the order of the file; its range and
+  inputs are read from the cell and its formula (`src/data_table.rs`, `src/types.rs`,
+  `src/worksheet.rs`, `src/incremental.rs`, `src/user_model/common.rs`,
+  `src/user_model/history/size.rs`). Depends on the patches that keep the values of the formulas
+  of a file. Tests: those of `src/data_table.rs`.
+- The values of a data table are kept as the file had them and never calculated, and
+  `data_tables()` counts the tables (`src/unknown_functions.rs`, `src/model.rs`,
+  `src/new_empty.rs`). Needs the patch above. Test: `a_data_table_keeps_its_values_and_is_counted`
+  in `src/test/user_model/test_data_tables.rs`.
+- In `ironcalc`, the import reads a data table it can write back exactly, with a value for each of
+  its cells, and fails on any other; the export writes it with the attributes it had
+  (`src/import/data_tables.rs`, `src/import/worksheets.rs`, `src/export/worksheets.rs`). Needs the
+  two patches above. Tests: `crates/engine/tests/data_tables.rs`.
+- Lines are not inserted or deleted between a data table and the line before it, which holds the
+  values of its input, a data table is not cut, and the rows of one of a single cell are not
+  removed as duplicates, as the array formulas of more cells (`src/line_edit.rs`,
+  `src/data_table.rs`, `src/user_model/clipboard.rs`, `src/user_model/remove_duplicates.rs`).
+  Needs the first of these patches. Tests: `an_edit_that_would_break_a_data_table_changes_nothing`
+  and `a_data_table_goes_whole_with_its_header` in `src/test/user_model/test_data_tables.rs`.
+- An edit that deletes an input cell of a data table, cuts other cells over it or cuts it to another
+  sheet fails, as the table could not be written without it (`src/cut_paste.rs`, `src/line_plan.rs`,
+  `src/data_table.rs`). Needs the first of these patches. Tests:
+  `an_edit_that_would_break_a_data_table_changes_nothing` and
+  `a_data_table_and_its_inputs_move_with_their_lines` in the same file.
+- `UserModel::set_kept_cells` puts back no data table whose formula lacks an input, and writes
+  nothing when one of its cells is refused (`src/actions.rs`, `src/user_model/common.rs`). Needs the
+  patch above and the one that adds it. Test:
+  `a_kept_data_table_is_not_put_back_without_its_inputs` in the same file.
+- A copy or a fill of cells of a data table takes their values, as its formula is only for the
+  cell it is in, and `Model::get_copied_cell_content` gives the content of one
+  (`src/data_table.rs`, `src/cell.rs`, `src/model.rs`, `src/user_model/clipboard.rs`). Needs the
+  first of these patches. Test: `copies_of_its_cells_are_values` in the same file.
+- `Model::left_to_excel` counts a data table as a formula that only Excel calculates, by its cell
+  and not by the name of its function (`src/unknown_functions.rs`). Needs the patch that adds it
+  and the first two of these patches. Tests: `a_data_table_is_left_to_excel_while_it_is_there` in
+  the same file and `crates/engine/tests/calculation_requests.rs`.
+- `DefinedName::attributes` holds what a file says of a name besides its text, and follows it: a name
+  that is renamed, moved to another scope or given another formula keeps them, a copied sheet takes
+  them with its names, and undoing the deletion of a name gives them back
+  (`Diff::DeleteDefinedName` keeps them, so the bitcode encoding of the workbook and of the history
+  changes) (`src/types.rs`, `src/model.rs`, `src/new_empty.rs`,
+  `src/user_model/{common,history,undo_redo}.rs`, `src/user_model/history/size.rs`). Stands on its
+  own. Test: `the_attributes_of_a_name_follow_it` in `src/test/user_model/test_defined_names.rs`.
 
 Zenkai-only, not for upstream:
 

@@ -25,8 +25,8 @@ use crate::{
     locale::{get_default_locale, get_locale},
     model::{get_milliseconds_since_epoch, Model, ParsedDefinedName},
     types::{
-        CalculationSettings, DateSystem, DefinedName, Metadata, SheetState, Workbook,
-        WorkbookSettings, WorkbookView, Worksheet, WorksheetView,
+        CalculationSettings, CompatibilityVersion, DateSystem, DefinedName, Metadata, SheetState,
+        Workbook, WorkbookSettings, WorkbookView, Worksheet, WorksheetView,
     },
     utils::ParsedReference,
 };
@@ -579,6 +579,7 @@ impl<'a> Model<'a> {
                 name: defined_name.name.clone(),
                 formula,
                 sheet_id: Some(new_sheet_id),
+                attributes: defined_name.attributes.clone(),
             });
         }
         self.workbook.defined_names.extend(new_defined_names);
@@ -660,6 +661,7 @@ impl<'a> Model<'a> {
                 name: defined_name.name.clone(),
                 formula,
                 sheet_id: defined_name.sheet_id,
+                attributes: defined_name.attributes.clone(),
             });
         }
         self.workbook.defined_names = defined_names;
@@ -690,27 +692,14 @@ impl<'a> Model<'a> {
     /// Sheet order is only a position in the worksheet vector; formulas key off
     /// the sheet name (and defined names off the sheet id), so cross-sheet
     /// references stay valid across a move — `reset_parsed_structures` re-resolves
-    /// every reference by name against the reordered vector.
+    /// every reference by name against the reordered vector. Only those over several
+    /// sheets read the order, and change when an end of theirs goes past the other.
     ///
     /// Fails if either index is out of range. Moving a sheet to its current
     /// position is a no-op.
     pub fn move_sheet(&mut self, sheet_index: u32, new_index: u32) -> Result<(), String> {
-        let sheet_count = self.workbook.worksheets.len() as u32;
-        if sheet_index >= sheet_count {
-            return Err("Sheet index too large".to_string());
-        }
-        if new_index >= sheet_count {
-            return Err("Target sheet index too large".to_string());
-        }
-        if sheet_index == new_index {
-            return Ok(());
-        }
-        let worksheet = self.workbook.worksheets.remove(sheet_index as usize);
-        self.workbook
-            .worksheets
-            .insert(new_index as usize, worksheet);
-        self.reset_parsed_structures();
-        Ok(())
+        self.move_sheet_and_references(sheet_index, new_index)
+            .map(|_| ())
     }
 
     /// Deletes a sheet by name. Fails if:
@@ -802,6 +791,7 @@ impl<'a> Model<'a> {
                 locale: locale_id.to_string(),
                 date_system: DateSystem::Date1900,
                 calculation: CalculationSettings::default(),
+                compatibility_version: CompatibilityVersion::default(),
             },
             metadata: Metadata {
                 application: APPLICATION.to_string(),
@@ -872,6 +862,7 @@ impl<'a> Model<'a> {
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
             unparsed_formulas: 0,
+            data_tables: 0,
             keeps_file_values: false,
             table_moves: None,
         };

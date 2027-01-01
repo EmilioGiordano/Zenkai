@@ -2,7 +2,7 @@
 // (`sheet_elements`). Excel writes one that reads another sheet into the sheet's extension
 // list, in a form of its own, and also reads it among the sheet's others, where it goes here.
 
-use ironcalc::base::{with_sheet_lost, with_sheet_renamed};
+use ironcalc::base::{SheetTaken, with_sheet_renamed};
 use roxmltree::{Document, Node};
 use zenkai_xlsx_reader::SheetRenames;
 use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
@@ -143,17 +143,23 @@ pub(crate) fn text_of(node: Node) -> String {
 // What happened to a sheet that validations, links and tables on any sheet may read.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SheetEdit<'a> {
-    Renamed { old: &'a str, new: &'a str },
-    // `tables` are the names of the ones it held.
-    Deleted { name: &'a str, tables: &'a [String] },
+    Renamed {
+        old: &'a str,
+        new: &'a str,
+    },
+    // Deleted with `tables`, by their names, or moved.
+    Taken {
+        sheet: &'a SheetTaken<'a>,
+        tables: &'a [String],
+    },
 }
 
 impl SheetEdit<'_> {
-    // `None` for a deletion.
+    // `None` when the sheet keeps its name or is gone.
     pub(crate) fn renames(self) -> Option<SheetRenames> {
         match self {
             SheetEdit::Renamed { old, new } => Some(SheetRenames::new([(old, new)])),
-            SheetEdit::Deleted { .. } => None,
+            SheetEdit::Taken { .. } => None,
         }
     }
 
@@ -165,7 +171,7 @@ impl SheetEdit<'_> {
         }
         let changed = match self {
             SheetEdit::Renamed { old, new } => with_sheet_renamed(formula, old, new),
-            SheetEdit::Deleted { name, .. } => with_sheet_lost(formula, name),
+            SheetEdit::Taken { sheet, .. } => sheet.in_formula(formula),
         };
         match changed.as_deref().is_none_or(fits) {
             true => Ok(changed),
@@ -353,10 +359,20 @@ mod tests {
         ] {
             assert_eq!(followed(before, renamed), Some(list(after)));
         }
-        let deleted = SheetEdit::Deleted {
-            name: "Data",
+        let sheets = ["Data", "Jan", "Feb", "Mar"].map(str::to_string);
+        let deleted = SheetEdit::Taken {
+            sheet: &SheetTaken::deleted(&sheets, 0),
             tables: &[],
         };
+        let moved = SheetEdit::Taken {
+            sheet: &SheetTaken::moved(&sheets, 3, 1),
+            tables: &[],
+        };
+        let several = "SUM(Jan:Mar!$A$1)&gt;Data!$A$1";
+        let left = "SUM(Jan:Feb!$A$1)&gt;Data!$A$1";
+        assert_eq!(followed(several, moved), Some(list(left)));
+        let without_data = "SUM(Jan:Mar!$A$1)&gt;#REF!";
+        assert_eq!(followed(several, deleted), Some(list(without_data)));
         assert_eq!(followed("Data!$A$1:$A$3", deleted), Some(list("#REF!")));
         for kept in ["'My Data'!A1", "\"Data!A1\"", "[1]Data!A1", "$A$1", ""] {
             assert_eq!(followed(kept, renamed), None, "{kept}");

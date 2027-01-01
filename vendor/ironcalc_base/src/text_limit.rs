@@ -10,7 +10,11 @@ pub(crate) const MAX_TEXT_LENGTH: usize = 32_767;
 /// The length of `text` as Excel counts it, in UTF-16 code units: a character outside the
 /// Basic Multilingual Plane counts twice.
 pub(crate) fn text_length(text: &str) -> usize {
-    text.encode_utf16().count()
+    if text.is_ascii() {
+        return text.len();
+    }
+    // Only a character of four bytes takes two units, and no other one has such a byte.
+    text.chars().count() + text.bytes().filter(|byte| *byte >= 0xF0).count()
 }
 
 pub(crate) const TEXT_TOO_LONG: &str = "Text longer than 32767 characters";
@@ -69,6 +73,9 @@ mod tests {
         assert_eq!(text_length("é"), 1);
         assert_eq!(text_length("€"), 1);
         assert_eq!(text_length("😀"), 2);
+        for text in ["", "a😀b", "\u{FFFF}\u{10000}\u{10FFFF}é", "日本語"] {
+            assert_eq!(text_length(text), text.encode_utf16().count());
+        }
     }
 
     #[test]
