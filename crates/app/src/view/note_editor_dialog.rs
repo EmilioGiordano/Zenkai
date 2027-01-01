@@ -73,7 +73,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_pending_note_gone(window, cx);
         let pending = self
             .note_editor
             .as_mut()

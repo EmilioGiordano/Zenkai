@@ -407,6 +407,7 @@ impl Workspace {
         if let Some((_, text)) = self.grid.update(cx, |grid, cx| grid.take_edit(cx)) {
             self.show_refused_text(text, cx);
         }
+        self.drop_note_editor(cx);
         self.drop_waiting_paste(cx);
         if let Some(clip) = self.clipboard_source.take() {
             self.left_copy = Some(clip.left_copy());

@@ -491,8 +491,6 @@ pub struct Workspace {
     note_card: note_card::NoteCardState,
     note_deletes: Vec<note_delete::DeleteNotesJob>,
     note_editor: Option<note_editor::NoteEditor>,
-    note_edits: Vec<note_editor_follow::NoteEditJob>,
-    pending_note_gone: Option<note_editor_follow::PendingNoteGone>,
     rotation_job: Option<rotation::RotationJob>,
     chart: Option<ChartPanel>,
     palette: Option<Entity<CommandState>>,
@@ -813,8 +811,6 @@ impl Workspace {
             note_card: note_card::NoteCardState::default(),
             note_deletes: Vec::new(),
             note_editor: None,
-            note_edits: Vec::new(),
-            pending_note_gone: None,
             rotation_job: None,
             chart: None,
             palette: None,
@@ -1900,7 +1896,6 @@ impl Workspace {
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
                     this.abandon_note_deletes(id);
-                    this.abandon_note_edits(id);
                     this.clear_calculating(quiet, cx);
                     return;
                 };
@@ -1926,7 +1921,6 @@ impl Workspace {
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
                     this.abandon_note_deletes(id);
-                    this.abandon_note_edits(id);
                     this.clear_calculating(quiet, cx);
                     return;
                 }
@@ -2002,7 +1996,6 @@ impl Workspace {
                 this.finish_fill_series(id, cx);
                 this.finish_conversion(id, cx);
                 this.finish_note_deletes(id, cx);
-                this.finish_note_edits(id, cx);
                 this.finish_undo_transient(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {

@@ -1,16 +1,15 @@
-use std::sync::{Arc, Mutex, PoisonError};
-
 use gpui_kit::base::v_flex;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError};
 use zenkai_grid::Grid;
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, ColIdx, NoteKind, RowIdx, SheetId, WorkbookId};
+use zenkai_types::{
+    CellPos, ColIdx, NoteEdit, NoteKind, NotesDeleted, RowIdx, SheetId, WorkbookId,
+};
 
 use super::note_card::measure_card;
 use super::note_editor_dialog::{NoteDialog, NoteQuestion};
-use super::note_editor_follow::{NoteEditJob, NoteEditOutcome};
 use super::{Severity, Workspace};
 use crate::actions::{Copy, Cut, Paste, Redo, Undo};
 use crate::calm::Calm;
@@ -74,6 +73,11 @@ impl Workspace {
         }
         find_active_note(self.note_card.notes(), active, grid.merge_at(active))
             .is_some_and(|note| note.kind == NoteKind::Note)
+            && self.documents.active().is_some_and(|document| {
+                document
+                    .workbook()
+                    .is_some_and(|workbook| workbook.saves_notes(document.sheet))
+            })
     }
 
     pub(super) fn note_editor_read_only(&self) -> bool {
@@ -141,8 +145,8 @@ impl Workspace {
             .documents
             .active()
             .and_then(|document| document.workbook())
-            .map(|wb| (wb.cell_notes(sheet), wb.moves_seen()));
-        let Some((notes, moves_seen)) = read else {
+            .map(|wb| (wb.cell_notes(sheet), wb.saves_notes(sheet), wb.moves_seen()));
+        let Some((notes, saves_notes, moves_seen)) = read else {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
@@ -163,6 +167,10 @@ impl Workspace {
         };
         if note.kind == NoteKind::Threaded {
             self.notify(Severity::Info, t!("note.threaded"), cx);
+            return;
+        }
+        if !saves_notes && !read_only {
+            self.notify(Severity::Warning, t!("note.not_saved"), cx);
             return;
         }
         let text = note.text.to_string();
@@ -250,51 +258,37 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return false;
         }
-        let Some((doc_id, mark)) = self
+        if !self
             .documents
             .active()
-            .filter(|doc| doc.id == editor.document && doc.generation() == editor.generation)
-            .map(|doc| (doc.id, doc.edit_mark()))
-        else {
+            .is_some_and(|doc| doc.id == editor.document && doc.generation() == editor.generation)
+        {
             self.note_editor_cell_gone(cx);
             return false;
+        }
+        let (sheet, at, text) = (editor.sheet, editor.cell, text.to_string());
+        let refused = self.refused_texts.clone();
+        let queued = if text.is_empty() {
+            self.delete_notes_with(sheet, window, cx, move |wb, sheet| {
+                let deleted = match wb.set_note_text(sheet, at, "")? {
+                    NoteEdit::Deleted => vec![at],
+                    NoteEdit::Unchanged | NoteEdit::Written => Vec::new(),
+                };
+                Ok(NotesDeleted {
+                    deleted,
+                    threads_kept: 0,
+                })
+            })
+        } else {
+            self.edit_on(sheet, window, cx, move |wb, sheet| {
+                refused
+                    .keep_if_refused(&text, wb, |wb| wb.set_note_text(sheet, at, &text))
+                    .map(|_| ())
+            })
         };
-        let (sheet, at, author) = (editor.sheet, editor.cell, editor.author.clone());
-        let text_str = text.to_string();
-        let write_text = text_str.clone();
-        let slot = Arc::new(Mutex::new(NoteEditOutcome::Waiting));
-        let filler = Arc::clone(&slot);
-        let queued = self.edit_on(sheet, window, cx, move |wb, sheet| {
-            match wb.set_note_text(sheet, at, &write_text) {
-                Ok(outcome) => {
-                    *filler.lock().unwrap_or_else(PoisonError::into_inner) =
-                        NoteEditOutcome::Done(outcome);
-                    Ok(())
-                }
-                Err(EngineError::NoteGone) => {
-                    *filler.lock().unwrap_or_else(PoisonError::into_inner) =
-                        NoteEditOutcome::NoteGone;
-                    Ok(())
-                }
-                Err(error) => {
-                    *filler.lock().unwrap_or_else(PoisonError::into_inner) =
-                        NoteEditOutcome::Failed;
-                    Err(error)
-                }
-            }
-        });
         if !queued {
             return false;
         }
-        self.note_edits.push(NoteEditJob {
-            document: doc_id,
-            sheet,
-            at,
-            text: text_str,
-            author,
-            mark,
-            slot,
-        });
         self.finish_closing_note_editor(window, cx);
         true
     }
@@ -321,19 +315,10 @@ impl Workspace {
         if !matches!(event, InputEvent::Change) {
             return;
         }
-        let read_only = self.note_editor_read_only();
         let Some(editor) = self.note_editor.as_ref() else {
             return;
         };
         let current = editor.input.read(cx).value();
-        if read_only {
-            if current != editor.original {
-                let original = editor.original.clone();
-                self.replace_note_editor_text(original, window, cx);
-                self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
-            }
-            return;
-        }
         if editor.styled && !editor.style_confirmed && current != editor.original {
             if editor.dialog.is_none() {
                 self.ask_about_note(NoteQuestion::LosesStyle, cx);
@@ -414,11 +399,15 @@ impl Workspace {
             }
         };
         let current_text = editor.input.read(cx).value();
-        let hint = (!read_only).then(|| t!("note.close_hint"));
+        let hint = if read_only {
+            t!("note.read_only_hint")
+        } else {
+            t!("note.close_hint")
+        };
         let measured = measure_card(
             editor.author.as_ref(),
             &current_text,
-            hint,
+            Some(hint),
             true,
             window,
             cx,
@@ -441,7 +430,9 @@ impl Workspace {
                         return;
                     }
                     let closed = workspace.update(cx, |this, cx| {
-                        if this.note_editor_has_dialog() {
+                        // On Linux the menu of the text box is drawn in the window and has the
+                        // focus: a click on it is not one outside the note.
+                        if !this.note_editor_holds_focus(window, cx) {
                             return true;
                         }
                         this.close_note_editor(window, cx)
@@ -520,18 +511,19 @@ impl Workspace {
                             Textarea::new(&editor.input)
                                 .appearance(false)
                                 .bordered(false)
+                                .readonly(read_only)
                                 .aria_label(label),
                         ),
                 )
-                .children(hint.map(|hint| {
+                .child(
                     div()
                         .flex_none()
                         .mt(px(HINT_GAP))
                         .text_size(px(HINT_FONT_SIZE))
                         .line_height(px(HINT_LINE_HEIGHT))
                         .text_color(calm.muted_text)
-                        .child(hint)
-                })),
+                        .child(hint),
+                ),
         )
     }
 }

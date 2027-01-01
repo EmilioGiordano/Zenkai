@@ -1,39 +1,11 @@
-use std::sync::{Arc, Mutex, PoisonError};
-
 use gpui_kit::*;
-use zenkai_i18n::t;
-use zenkai_types::{CellPos, NoteEdit, SheetId, WorkbookId};
+use zenkai_engine::Unfollowed;
+use zenkai_types::SheetId;
 
-use super::note_editor::{NoteEditor, Theirs};
+use super::Workspace;
+use super::note_editor::Theirs;
 use super::note_editor_dialog::NoteQuestion;
-use super::{Severity, Workspace};
-use crate::document::{Document, EditMark};
 use crate::note_card::{NoteFollow, relocate_note};
-
-pub(super) enum NoteEditOutcome {
-    Waiting,
-    Done(NoteEdit),
-    NoteGone,
-    Failed,
-}
-
-pub(super) struct NoteEditJob {
-    pub(super) document: WorkbookId,
-    pub(super) sheet: SheetId,
-    pub(super) at: CellPos,
-    pub(super) text: String,
-    pub(super) author: Option<SharedString>,
-    pub(super) mark: EditMark,
-    pub(super) slot: Arc<Mutex<NoteEditOutcome>>,
-}
-
-pub(super) struct PendingNoteGone {
-    document: WorkbookId,
-    sheet: SheetId,
-    cell: CellPos,
-    author: Option<SharedString>,
-    text: String,
-}
 
 impl Workspace {
     pub(super) fn follow_note_editor(&mut self, cx: &mut Context<Self>) {
@@ -47,20 +19,21 @@ impl Workspace {
         else {
             return;
         };
-        let workbook = document.workbook();
-        let moves_seen = workbook
-            .as_ref()
-            .map_or(editor.moves_seen, |wb| wb.moves_seen());
-        let moved = workbook
-            .zip(document.shown_sheet_key())
-            .and_then(|(wb, key)| {
-                let follower = wb.follower(editor.moves_seen)?;
-                follower.place(key, editor.cell).ok()
-            });
+        // Notes of a busy workbook read as none; this runs again when it is free.
+        let Some((moves_seen, place)) = document.workbook().map(|workbook| {
+            let place = document
+                .shown_sheet_key()
+                .zip(workbook.follower(editor.moves_seen))
+                .map_or(Err(Unfollowed::Lost), |(key, follower)| {
+                    follower.cell(key, editor.cell)
+                });
+            (workbook.moves_seen(), place)
+        }) else {
+            return;
+        };
         let (at, conflict) = match relocate_note(
             self.note_card.notes(),
-            editor.cell,
-            moved,
+            place,
             editor.author.as_deref(),
             editor.original.as_ref(),
         ) {
@@ -127,96 +100,16 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn finish_note_edits(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
-        let has_pending = self.documents.get(id).is_some_and(Document::has_pending);
-        let mut remaining = Vec::with_capacity(self.note_edits.len());
-        let mut notices = Vec::new();
-        for job in std::mem::take(&mut self.note_edits) {
-            if job.document != id {
-                remaining.push(job);
-                continue;
-            }
-            let outcome = std::mem::replace(
-                &mut *job.slot.lock().unwrap_or_else(PoisonError::into_inner),
-                NoteEditOutcome::Waiting,
-            );
-            match outcome {
-                NoteEditOutcome::Waiting => {
-                    if has_pending {
-                        remaining.push(job);
-                    }
-                }
-                NoteEditOutcome::Failed => {}
-                NoteEditOutcome::NoteGone => {
-                    if let Some(document) = self.documents.get_mut(id)
-                        && document.forget_unchanged_edit(job.mark)
-                    {
-                        self.retitle = true;
-                    }
-                    if self.documents.active_id() == Some(id) && self.note_editor.is_none() {
-                        self.pending_note_gone = Some(PendingNoteGone {
-                            document: id,
-                            sheet: job.sheet,
-                            cell: job.at,
-                            author: job.author,
-                            text: job.text,
-                        });
-                        cx.notify();
-                    }
-                }
-                NoteEditOutcome::Done(NoteEdit::Unchanged) => {
-                    if let Some(document) = self.documents.get_mut(id)
-                        && document.forget_unchanged_edit(job.mark)
-                    {
-                        self.retitle = true;
-                    }
-                }
-                NoteEditOutcome::Done(NoteEdit::Written) => {}
-                NoteEditOutcome::Done(NoteEdit::Deleted) => {
-                    notices.push(t!("note.deleted", count = 1, cell = job.at));
-                }
-            }
-        }
-        self.note_edits = remaining;
-        for text in notices {
-            self.notify(Severity::Info, text, cx);
-        }
-    }
-
-    pub(super) fn abandon_note_edits(&mut self, id: WorkbookId) {
-        self.note_edits.retain(|job| job.document != id);
-    }
-
-    pub(super) fn open_pending_note_gone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pending) = self.pending_note_gone.take() else {
+    // For a workbook that leaves the screen while its note waits for an answer.
+    pub(super) fn drop_note_editor(&mut self, cx: &mut Context<Self>) {
+        let read_only = self.note_editor_read_only();
+        let Some(editor) = self.note_editor.take() else {
             return;
         };
-        let Some(generation) = self
-            .documents
-            .active()
-            .filter(|doc| doc.id == pending.document)
-            .map(Document::generation)
-        else {
-            return;
-        };
-        let input = self.new_note_textarea(&pending.text, window, cx);
-        let subscription = cx.subscribe_in(&input, window, Self::on_note_editor_event);
-        self.note_editor = Some(NoteEditor {
-            document: pending.document,
-            generation,
-            sheet: pending.sheet,
-            cell: pending.cell,
-            author: pending.author,
-            original: SharedString::from(pending.text),
-            styled: false,
-            style_confirmed: false,
-            gone: true,
-            conflict: None,
-            moves_seen: 0,
-            input,
-            dialog: None,
-            _subscription: subscription,
-        });
-        self.ask_about_note(NoteQuestion::CellGone, cx);
+        let text = editor.input.read(cx).value();
+        if !read_only && text != editor.original {
+            self.show_refused_text(text.to_string(), cx);
+        }
+        self.sync_note_outline(cx);
     }
 }

@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::{App, Context, Window};
-use zenkai_engine::Engine;
+use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{NotesDeleted, WorkbookId, selects_deletable_note};
+use zenkai_types::{NotesDeleted, SheetId, WorkbookId, selects_deletable_note};
 
 use super::{Severity, Workspace};
 use crate::document::{Document, EditMark};
@@ -42,28 +42,42 @@ impl Workspace {
     }
 
     pub(super) fn delete_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((document, sheet, mark)) = self
-            .documents
-            .active()
-            .map(|document| (document.id, document.sheet, document.edit_mark()))
-        else {
+        let Some(sheet) = self.active_sheet() else {
             return;
         };
         let areas = self.selected_areas(cx);
+        self.delete_notes_with(sheet, window, cx, move |wb, sheet| {
+            wb.delete_notes(sheet, &areas)
+        });
+    }
+
+    // Runs a deletion of notes and tells its result once it ends. False when it cannot run now.
+    pub(super) fn delete_notes_with(
+        &mut self,
+        sheet: SheetId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        delete: impl FnOnce(&mut Workbook, SheetId) -> Result<NotesDeleted, EngineError>
+        + Send
+        + 'static,
+    ) -> bool {
+        let Some((document, mark)) = self
+            .documents
+            .active()
+            .map(|document| (document.id, document.edit_mark()))
+        else {
+            return false;
+        };
         let slot = Arc::new(Mutex::new(DeleteOutcome::Waiting));
         let filler = Arc::clone(&slot);
         let queued = self.edit_on(sheet, window, cx, move |wb, sheet| {
-            match wb.delete_notes(sheet, &areas) {
-                Ok(outcome) => {
-                    *filler.lock().unwrap_or_else(PoisonError::into_inner) =
-                        DeleteOutcome::Done(outcome);
-                    Ok(())
-                }
-                Err(error) => {
-                    *filler.lock().unwrap_or_else(PoisonError::into_inner) = DeleteOutcome::Failed;
-                    Err(error)
-                }
-            }
+            let deleted = delete(wb, sheet);
+            let (outcome, result) = match deleted {
+                Ok(deleted) => (DeleteOutcome::Done(deleted), Ok(())),
+                Err(error) => (DeleteOutcome::Failed, Err(error)),
+            };
+            *filler.lock().unwrap_or_else(PoisonError::into_inner) = outcome;
+            result
         });
         if queued {
             self.note_deletes.push(DeleteNotesJob {
@@ -72,6 +86,7 @@ impl Workspace {
                 slot,
             });
         }
+        queued
     }
 
     pub(super) fn finish_note_deletes(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
