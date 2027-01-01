@@ -208,6 +208,26 @@ impl<'a> UserModel<'a> {
                         old_cells,
                     )?;
                 }
+                Diff::RepeatFormulas {
+                    sheet,
+                    column,
+                    row,
+                    height,
+                    old_cells,
+                    ..
+                } => {
+                    needs_evaluation = true;
+                    self.restore_cells(
+                        &Area {
+                            sheet: *sheet,
+                            row: *row,
+                            column: *column,
+                            width: 1,
+                            height: *height,
+                        },
+                        old_cells,
+                    )?;
+                }
                 Diff::RemoveCells {
                     sheet, old_cells, ..
                 } => {
@@ -994,6 +1014,28 @@ impl<'a> UserModel<'a> {
                         height: *height,
                     };
                     self.fill_formula_again((*source_row, *source_column), &area, *style)?;
+                }
+                Diff::RepeatFormulas {
+                    sheet,
+                    column,
+                    source_row,
+                    source_height,
+                    row,
+                    height,
+                    old_cells: _,
+                } => {
+                    needs_evaluation = true;
+                    let block = |row: i32, height: i32| Area {
+                        sheet: *sheet,
+                        row,
+                        column: *column,
+                        width: 1,
+                        height,
+                    };
+                    self.repeat_formulas_again(
+                        &block(*source_row, *source_height),
+                        &block(*row, *height),
+                    )?;
                 }
                 Diff::RemoveCells {
                     sheet, old_cells, ..

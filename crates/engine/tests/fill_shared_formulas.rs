@@ -199,6 +199,27 @@ fn a_fill_whose_last_copy_passes_the_formula_limit_is_refused_and_changes_nothin
 }
 
 #[test]
+fn a_block_whose_last_copy_passes_the_formula_limit_is_refused_and_changes_nothing() {
+    let longest = longest_formula("&B8");
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_inputs(SHEET, pos(0, 0), &rows(&[&["=B1"], &[longest.as_str()]]))
+        .unwrap();
+    let depth = book.undo_depth();
+    let drag_to = |book: &mut Workbook, last: i64| {
+        let source = Range::new(pos(0, 0), pos(1, 0));
+        let target = Range::new(pos(0, 0), pos(last, 0));
+        book.extend(SHEET, source, target, FillMode::Auto)
+    };
+    assert!(drag_to(&mut book, 3).is_err());
+    for row in [2, 3] {
+        assert_eq!(book.input(SHEET, pos(row, 0)), "");
+    }
+    assert_eq!(book.undo_depth(), depth);
+    drag_to(&mut book, 2).unwrap();
+    assert_eq!(book.input(SHEET, pos(2, 0)), "=B3");
+}
+
+#[test]
 fn a_refused_line_leaves_the_other_lines_of_the_fill_unwritten() {
     for reference in ["&Y2", "&SUM(XFD2,Y2)"] {
         let source = longest_formula(reference);
