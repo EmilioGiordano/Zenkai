@@ -7,10 +7,12 @@
 
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 use rust_xlsxwriter::{Formula, Table, TableColumn, Workbook as Source};
 use zenkai_engine::{
-    Engine, EngineError, SaveTarget, Unsupported, Workbook, YearlessDates, open_xlsx, save_xlsx,
+    Engine, EngineError, GoalSeek, SaveTarget, Unsupported, Workbook, YearlessDates, open_xlsx,
+    save_xlsx,
 };
 use zenkai_types::{CellPos, Language, SheetId};
 
@@ -327,12 +329,34 @@ fn a_workbook_that_sleeps_wakes_with_the_name_and_can_undo_it() {
     let kept = book.hibernate(&dump).unwrap();
     let mut woken = Workbook::wake(&dump, &kept).unwrap();
     assert_reads(&woken, "Twice", "[Twice]");
+    // Its formulas are calculated, not kept as the file had them.
+    woken.set_input(DATA, at("B2"), "5").unwrap();
+    for (sheet, cell, shown) in [(DATA, "C2", "10"), (DATA, "E1", "12"), (OTHER, "A3", "12")] {
+        assert_eq!(woken.cell(sheet, at(cell)).text, shown, "{cell}");
+    }
+    woken.undo().unwrap();
     assert_eq!(save(&woken, &path), []);
     assert_eq!(columns(&path), ["Name", "Twice", "Twice2"]);
     woken.undo().unwrap();
     assert_reads(&woken, "Qty", "[Qty]");
     assert_eq!(save(&woken, &path), []);
     assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
+}
+
+#[test]
+fn a_goal_is_sought_through_a_column_named_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = opened(&dir.path().join("book.xlsx"));
+    book.set_input(DATA, at("B1"), "Amount").unwrap();
+    let request = GoalSeek {
+        sheet: DATA,
+        set: at("E1"),
+        target: 10.0,
+        change: at("B2"),
+    };
+    let end = book.goal_seek(request, &AtomicBool::new(false)).unwrap();
+    assert!(end.found, "{end:?}");
+    assert!((end.reached.unwrap() - 10.0).abs() < 0.01, "{end:?}");
 }
 
 #[test]
