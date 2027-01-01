@@ -1,5 +1,6 @@
 // Spec: a save over a CSV asks once before it loses what the file cannot hold, notes included.
 use gpui_kit::TestAppContext;
+use zenkai_i18n::t;
 
 use super::csv_sheets_paths::{CSV, open_text, save_keeping_the_csv};
 use super::harness::Harness;
@@ -24,7 +25,8 @@ fn a_save_with_only_a_note_added_asks(cx: &mut TestAppContext) {
 
     app.dispatch(actions::Save);
 
-    assert!(app.prompt_detail().is_some());
+    let question = t!("save.csv_loses_detail", list = t!("save.csv_loss.notes"));
+    assert_eq!(app.prompt_detail(), Some(question));
     assert!(is_dirty(&mut app));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), CSV);
 }

@@ -297,7 +297,7 @@ pub fn save_csv_file(
     // read now, together, in one short look.
     let known = request.binding.seen_edits;
     let mut found = read_shared(shared).file_cells(request.sheet, known.seq)?;
-    let (edits, sheet_key) = (found.edits, found.sheet_key);
+    let (edits, sheet_key, has_notes) = (found.edits, found.sheet_key, found.has_notes);
     let mut pending: Vec<LoggedChange> = request.binding.log.changes().collect();
     let mut unknown = request.binding.log.has_lost();
     match found.changes.take() {
@@ -325,6 +325,9 @@ pub fn save_csv_file(
             || edits.other > known.other
             || stray_text_format,
         moved_cells: request.binding.introduced.moved_cells || edits.moved > known.moved || unknown,
+        // Read from the sheet and not counted as edits: a CSV opens with none, so a note that was
+        // deleted again is no loss.
+        notes: has_notes,
     };
     if losses.beyond(request.binding.accepted).any() {
         return Ok(CsvSave::WouldLose(losses));

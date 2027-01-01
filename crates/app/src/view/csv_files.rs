@@ -45,6 +45,7 @@ fn loss_list(loss: Losses) -> String {
         (loss.formulas, t!("save.csv_loss.formulas")),
         (loss.formatting, t!("save.csv_loss.formatting")),
         (loss.number_formats, t!("save.csv_loss.number_formats")),
+        (loss.notes, t!("save.csv_loss.notes")),
         (loss.moved_cells, t!("save.csv_loss.moved_cells")),
     ];
     let lost: Vec<&str> = named
@@ -399,6 +400,7 @@ mod tests {
             formatting: true,
             number_formats: true,
             moved_cells: true,
+            notes: true,
         };
         let list = loss_list(all);
         for label in [
@@ -407,6 +409,7 @@ mod tests {
             t!("save.csv_loss.formatting"),
             t!("save.csv_loss.number_formats"),
             t!("save.csv_loss.moved_cells"),
+            t!("save.csv_loss.notes"),
         ] {
             assert!(list.contains(label), "{list}");
         }
