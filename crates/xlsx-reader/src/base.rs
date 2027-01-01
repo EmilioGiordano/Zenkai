@@ -529,7 +529,7 @@ impl BasePackage {
         named
     }
 
-    pub(crate) fn names_any_sheet_of(
+    pub fn names_any_sheet_of(
         &mut self,
         renames: &SheetRenames,
         part: &str,

@@ -43,7 +43,7 @@ pub use name_text::{with_sheet_renamed, with_sheets_renamed, with_sheets_renamed
 pub(crate) use names::LostName;
 pub use renamed_columns::ColumnRenames;
 pub(crate) use sheet_taken::EndsLeft;
-pub use sheet_taken::{with_sheet_lost, SheetTaken};
+pub use sheet_taken::{ends_over_several_sheets, with_sheet_lost, SheetTaken};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Axis {

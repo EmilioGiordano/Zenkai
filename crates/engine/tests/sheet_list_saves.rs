@@ -681,6 +681,84 @@ fn a_reference_that_cannot_be_read_leaves_the_rename_to_a_whole_save() {
     }
 }
 
+// The model does not hold these, so a save that copies them would leave an end that Excel leaves
+// out. The other moves keep every part.
+#[test]
+fn a_part_that_reads_sheets_whose_ends_pass_leaves_the_move_to_a_whole_save() {
+    for (part, from, to) in [
+        ("xl/charts/chart1.xml", "Data!$B$1", "Data:Plots!$B$1"),
+        ("xl/worksheets/sheet2.xml", "Data!A2:A4", "Data:Plots!A2:A4"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path());
+        edit_part(&path, part, from, to);
+        let before = std::fs::read(&path).unwrap();
+        let mut book = open(&path);
+        book.move_sheet(SheetId(2), 1).unwrap();
+        let copy = dir.path().join("copy.xlsx");
+        assert_eq!(save(&book, &copy), [], "{part}");
+        assert!(parts(&copy)[part].contains(to), "{part}");
+
+        std::fs::write(&path, &before).unwrap();
+        let mut book = open(&path);
+        book.move_sheet(DATA, 1).unwrap();
+        let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+        let refused = save_xlsx(snapshot);
+        assert!(
+            matches!(refused, Err(EngineError::SheetListNotCopied { .. })),
+            "{part}: {refused:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let dropped = save(&book, &path);
+        assert!(dropped.contains(&Unsupported::Charts), "{dropped:?}");
+        assert_eq!(names_of(&open(&path))[..2], ["Plots", "Data"]);
+    }
+}
+
+// Excel refuses these when typed, and a file can hold them.
+#[test]
+fn a_validation_and_a_rule_over_several_sheets_leave_out_an_end_that_is_gone() {
+    type Change = fn(&mut Workbook) -> Result<(), EngineError>;
+    let changes: [(Change, &str); 3] = [
+        (|book| book.move_sheet(DATA, 2), "'Plots:Q&amp;A''s'"),
+        (|book| book.delete_sheet(DATA), "'Plots:Q&amp;A''s'"),
+        (|book| book.delete_sheet(SheetId(2)), "Data:Plots"),
+    ];
+    for (change, left) in changes {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path());
+        let before = "'Data:Q&amp;A''s'!$A$2:$A$4";
+        edit_part(
+            &path,
+            "xl/worksheets/sheet2.xml",
+            "<formula1>Data!$A$2:$A$4",
+            &format!("<formula1>{before}"),
+        );
+        let rule = format!(
+            r#"<conditionalFormatting sqref="B1"><cfRule type="expression" priority="9"><formula>SUM({before})&gt;1</formula></cfRule></conditionalFormatting><dataValidations"#
+        );
+        edit_part(&path, "xl/worksheets/sheet2.xml", "<dataValidations", &rule);
+        let mut book = open(&path);
+        let sheet_of = |path: &Path| parts(path)["xl/worksheets/sheet2.xml"].clone();
+        let assert_reads = |sheet: &str, sheets: &str| {
+            let validation = format!("<formula1>{sheets}!$A$2:$A$4</formula1>");
+            assert!(sheet.contains(&validation), "{validation}: {sheet}");
+            let rule = format!("<formula>SUM({sheets}!$A$2:$A$4)&gt;1</formula>");
+            assert!(sheet.contains(&rule), "{rule}: {sheet}");
+        };
+        let copy = dir.path().join("copy.xlsx");
+        change(&mut book).unwrap();
+        save(&book, &copy);
+        assert_reads(&sheet_of(&copy), left);
+        book.undo().unwrap();
+        save(&book, &copy);
+        assert_reads(&sheet_of(&copy), "'Data:Q&amp;A''s'");
+        book.redo().unwrap();
+        save(&book, &copy);
+        assert_reads(&sheet_of(&copy), left);
+    }
+}
+
 #[test]
 fn a_sheet_no_uncertain_reference_names_can_be_renamed() {
     let dir = tempfile::tempdir().unwrap();

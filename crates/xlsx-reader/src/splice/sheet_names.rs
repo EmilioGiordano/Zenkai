@@ -9,7 +9,9 @@ use std::io::{self, Read};
 use std::ops::Range;
 
 use ironcalc::base::expressions::utils::quote_name;
-use ironcalc::base::{with_sheet_lost, with_sheets_renamed, with_sheets_renamed_among};
+use ironcalc::base::{
+    ends_over_several_sheets, with_sheet_lost, with_sheets_renamed, with_sheets_renamed_among,
+};
 use quick_xml::events::{BytesDecl, BytesStart};
 
 use super::{MAX_FORMULA_BYTES, Markup, Scanner, cannot_splice, scanner, skip_space, tag_name};
@@ -120,6 +122,9 @@ pub struct SheetRenames {
     sheets: HashSet<String>,
     links: Links,
     named: Named,
+    // Only to find the references over several sheets that `moved` tells: the places of each sheet,
+    // by its name in upper case, in the file and now.
+    places: HashMap<String, (usize, usize)>,
 }
 
 impl SheetRenames {
@@ -132,6 +137,44 @@ impl SheetRenames {
             sheets: HashSet::new(),
             links: Links::Follow,
             named: Named::NewName,
+            places: HashMap::new(),
+        }
+    }
+
+    // To find what reads several sheets whose first and last went past each other. `in_file` are
+    // the sheets of the file with their names there, and `now` the order they have.
+    pub fn moved<'a>(
+        in_file: impl IntoIterator<Item = (u32, &'a str)>,
+        now: &[u32],
+    ) -> SheetRenames {
+        let places_now: HashMap<u32, usize> = now.iter().copied().zip(0..).collect();
+        let places = in_file
+            .into_iter()
+            .enumerate()
+            .filter_map(|(place, (id, name))| {
+                Some((name.to_uppercase(), (place, *places_now.get(&id)?)))
+            })
+            .collect();
+        SheetRenames {
+            links: Links::Stay,
+            places,
+            ..SheetRenames::default()
+        }
+    }
+
+    fn reads_ends_that_passed(&self, formula: &str) -> bool {
+        match ends_over_several_sheets(formula) {
+            Some(ends) => ends.iter().any(|(first, last)| {
+                let place = |sheet: &str| self.places.get(&sheet.to_uppercase());
+                place(first)
+                    .zip(place(last))
+                    .is_some_and(|(first, last)| (first.0 < last.0) != (first.1 < last.1))
+            }),
+            None => {
+                let text = formula.replace("''", "'").to_uppercase();
+                let named = self.places.keys().filter(|name| text.contains(*name));
+                text.contains(':') && named.count() > 1
+            }
         }
     }
 
@@ -160,7 +203,7 @@ impl SheetRenames {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.new_names.is_empty()
+        self.new_names.is_empty() && self.places.is_empty()
     }
 
     pub(crate) fn new_name(&self, sheet: &str) -> Option<&str> {
@@ -176,6 +219,10 @@ impl SheetRenames {
 
     // `None` when `formula` names none of the sheets.
     fn in_formula(&self, formula: &str) -> io::Result<Option<String>> {
+        if !self.places.is_empty() {
+            let passed = self.reads_ends_that_passed(formula);
+            return Ok(passed.then(|| formula.to_string()));
+        }
         let is_sheet = |name: &str| self.sheets.contains(&name.to_uppercase());
         match with_sheets_renamed_among(formula, |sheet| self.new_name(sheet), is_sheet) {
             Some(Cow::Owned(_)) if self.named == Named::Lost => self.lost_whole(formula).map(Some),

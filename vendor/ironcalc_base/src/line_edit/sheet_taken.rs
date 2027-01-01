@@ -139,6 +139,16 @@ impl<'a> SheetTaken<'a> {
     }
 }
 
+/// The first and the last sheet of each reference over several in a formula, `None` when it cannot
+/// be read for sure.
+pub fn ends_over_several_sheets(formula: &str) -> Option<Vec<(String, String)>> {
+    let references = NameText::read_with_several_sheets(formula)?.references;
+    let ends = references
+        .into_iter()
+        .filter_map(|read| read.sheet.zip(read.last_sheet));
+    Some(ends.collect())
+}
+
 /// The formula of a name, a rule or a validation once `sheet` is deleted, `None` when it does
 /// not name it or what is left of a reference over several sheets is not known.
 pub fn with_sheet_lost(formula: &str, sheet: &str) -> Option<String> {

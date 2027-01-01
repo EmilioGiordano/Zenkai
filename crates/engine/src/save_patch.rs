@@ -12,10 +12,10 @@ use ironcalc::export::{LoadCalculation, get_defined_name_formulas, get_filter_da
 use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, ChartSheet, EndSpaces, ExternalLink, FILTER_DATABASE,
     MovedLinks, NameFormula, NamesPlace, PackageLists, ReadError, Removal, RemovedSheet,
-    RenamedSheet, RowFormulas, SHARED_STRINGS_PART, STYLES_PART, SheetStates, StringChanges,
-    StyleAppendix, TabMark, TakenItems, TextUsers, ViewEdit, WORKBOOK_PART, Written, active_sheets,
-    cannot_splice, is_cannot_splice, normalized_part_name, relationships_part, shared_strings_part,
-    with_first_window_on, with_full_calculation, with_sheets_in_order,
+    RenamedSheet, RowFormulas, SHARED_STRINGS_PART, STYLES_PART, SheetRenames, SheetStates,
+    StringChanges, StyleAppendix, TabMark, TakenItems, TextUsers, ViewEdit, WORKBOOK_PART, Written,
+    active_sheets, cannot_splice, is_cannot_splice, normalized_part_name, relationships_part,
+    shared_strings_part, with_first_window_on, with_full_calculation, with_sheets_in_order,
 };
 
 use crate::circular_errors::{changed_load, load_calculation};
@@ -1589,6 +1589,32 @@ pub(crate) fn write_patch<W: Write + Seek>(
     let mut notes: HashMap<String, Vec<u8>> = HashMap::new();
     for sheet_notes in &plan.notes {
         notes.extend(sheet_notes.parts()?);
+    }
+    if let Some(order) = &plan.order {
+        let contents = &saved.contents;
+        let sheet_names = contents.sheet_names.iter().map(String::as_str);
+        let in_file = contents.sheet_ids.iter().copied().zip(sheet_names);
+        let moved = SheetRenames::moved(in_file, order);
+        for name in &names {
+            let is_written = rewritten.contains_key(name)
+                || rels.contains(name)
+                || dropped.iter().any(|gone| gone.eq_ignore_ascii_case(name))
+                || matches!(sheets.get(name), Some(SheetPatch::Whole(_)));
+            if is_written {
+                continue;
+            }
+            let rows = match worksheets.contains(name.as_str()) {
+                true => RowFormulas::OfTheModel,
+                false => RowFormulas::OfThePart,
+            };
+            let reads = base
+                .names_any_sheet_of(&moved, name, rows)
+                .map_err(|error| list_failed(saved, refused, &error))?;
+            if reads {
+                let error = cannot_splice("a part reads several sheets whose ends passed");
+                return Err(list_failed(saved, refused, &error));
+            }
+        }
     }
     let mut parts = PartWriter::new(writer)?;
     for (index, name) in names.into_iter().enumerate() {
