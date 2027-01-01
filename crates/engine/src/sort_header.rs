@@ -1,20 +1,18 @@
 // Excel's guess for "My data has headers" when a sort starts from a selection: the first
-// row is a header when its filled cells are all text and either a column holds text over
-// values that are all typed (numbers, dates, logicals, errors), or a text cell of it is
-// formatted unlike every cell below it. Without such a signal, a column of mixed text
-// and numbers included, the range sorts whole.
+// row is a header when its filled cells are all text and either one of them is over a typed
+// value (a number, date, logical or error), or is formatted unlike every cell below it.
+// Without such a signal the range sorts whole.
 
 use std::collections::{HashMap, HashSet};
-use std::ops::ControlFlow;
 
 use ironcalc::base::Model;
 use ironcalc::base::cell::CellValue;
-use ironcalc::base::types::{Cell, CellType, Worksheet};
+use ironcalc::base::types::{CellType, Worksheet};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 use crate::auto_filter::worksheet;
 use crate::error::EngineError;
-use crate::model::{position, walk_within};
+use crate::model::{for_each_within, position};
 use crate::workbook::{Workbook, col_i32, rejected, row_i32, same_look};
 
 enum Content {
@@ -44,7 +42,7 @@ fn content(model: &Model, sheet: SheetId, pos: CellPos) -> Result<Content, Engin
     })
 }
 
-// `rows` are the rows of `range` the sort reads, top to bottom.
+// `rows` are the rows of `range` the guess reads, from its first one down.
 pub(crate) fn sort_has_header(
     book: &Workbook,
     sheet: SheetId,
@@ -54,9 +52,9 @@ pub(crate) fn sort_has_header(
     let Some((&first, below)) = rows.split_first() else {
         return Ok(false);
     };
-    if below.is_empty() || first != range.start.row {
+    let Some(&second) = below.first() else {
         return Ok(false);
-    }
+    };
     let model = book.model.get_model();
     let mut titled = Vec::new();
     for col in range.start.col.get()..=range.end.col.get() {
@@ -67,28 +65,17 @@ pub(crate) fn sort_has_header(
             Content::Typed => return Ok(false),
         }
     }
+    // Excel compares the types of the first two rows alone, whatever is further down.
+    for title in &titled {
+        let under = CellPos::new(second, title.col);
+        if matches!(content(model, sheet, under)?, Content::Typed) {
+            return Ok(true);
+        }
+    }
     if titled.is_empty() {
         return Ok(false);
     }
-    let table = Table {
-        model,
-        sheet,
-        worksheet: worksheet(model, sheet)?,
-        range,
-        titled,
-        below,
-    };
-    Ok(table.any_typed_below()? || table.any_formatted_apart()?)
-}
-
-struct Table<'a> {
-    model: &'a Model<'a>,
-    sheet: SheetId,
-    worksheet: &'a Worksheet,
-    range: Range,
-    // The cells of the first row with a text, by column.
-    titled: Vec<CellPos>,
-    below: &'a [RowIdx],
+    any_formatted_apart(model, worksheet(model, sheet)?, range, &titled, below)
 }
 
 #[derive(Clone, Default)]
@@ -98,102 +85,66 @@ struct ColumnStyles {
     with_cell: HashMap<Option<i32>, usize>,
 }
 
-impl Table<'_> {
-    // Each cell below a title, with the place of its title. The blank slots are not walked: a
-    // range can have thousands of columns and a million rows with few cells in them.
-    fn for_each_below(
-        &self,
-        mut visit: impl FnMut(usize, CellPos, &Cell) -> Result<(), EngineError>,
-    ) -> Result<(), EngineError> {
-        let mut visited = Ok(());
-        walk_within(
-            &self.worksheet.sheet_data,
-            self.range,
-            false,
-            |row, col, cell| {
-                let pos = position(row, col);
-                let title = self
-                    .titled
-                    .binary_search_by_key(&pos.col, |title| title.col);
-                if let Ok(title) = title
-                    && self.below.binary_search(&pos.row).is_ok()
-                {
-                    visited = visit(title, pos, cell);
-                }
-                match visited {
-                    Ok(()) => ControlFlow::Continue(()),
-                    Err(_) => ControlFlow::Break(()),
-                }
-            },
-        );
-        visited
+// Whether a cell of `titled`, the texts of the first row by column, looks unlike every cell of
+// its column in the rows `below`. Number formats are left out: a text header shows none, and
+// typed data below is already a signal of its own. The blank slots are not walked: a range can
+// have thousands of columns and a million rows with few cells in them.
+fn any_formatted_apart(
+    model: &Model,
+    worksheet: &Worksheet,
+    range: Range,
+    titled: &[CellPos],
+    below: &[RowIdx],
+) -> Result<bool, EngineError> {
+    let row_styles = row_styles(worksheet);
+    let row_style = |row: RowIdx| row_styles.get(&row_i32(row)).copied().flatten();
+    let mut rows_with_style: HashMap<Option<i32>, usize> = HashMap::new();
+    for row in below {
+        *rows_with_style.entry(row_style(*row)).or_default() += 1;
     }
-
-    fn any_typed_below(&self) -> Result<bool, EngineError> {
-        let mut with_text = vec![false; self.titled.len()];
-        let mut typed = vec![false; self.titled.len()];
-        self.for_each_below(|title, pos, _| {
-            match content(self.model, self.sheet, pos)? {
-                Content::Text => with_text[title] = true,
-                Content::Typed => typed[title] = true,
-                Content::Blank => {}
-            }
-            Ok(())
-        })?;
-        Ok(typed
-            .iter()
-            .zip(&with_text)
-            .any(|(typed, with_text)| *typed && !with_text))
-    }
-
-    // Number formats are left out: a text header shows none, and typed data below is already
-    // a signal of its own.
-    fn any_formatted_apart(&self) -> Result<bool, EngineError> {
-        let row_styles = row_styles(self.worksheet);
-        let row_style = |row: RowIdx| row_styles.get(&row_i32(row)).copied().flatten();
-        let mut rows_with_style: HashMap<Option<i32>, usize> = HashMap::new();
-        for row in self.below {
-            *rows_with_style.entry(row_style(*row)).or_default() += 1;
+    let mut columns = vec![ColumnStyles::default(); titled.len()];
+    for_each_within(&worksheet.sheet_data, range, |row, col, cell| {
+        let pos = position(row, col);
+        if let Ok(title) = titled.binary_search_by_key(&pos.col, |title| title.col)
+            && below.binary_search(&pos.row).is_ok()
+        {
+            let column = &mut columns[title];
+            column.of_cells.insert(cell.get_style());
+            *column.with_cell.entry(row_style(pos.row)).or_default() += 1;
         }
-        let mut columns = vec![ColumnStyles::default(); self.titled.len()];
-        self.for_each_below(|title, pos, cell| {
-            columns[title].of_cells.insert(cell.get_style());
-            *columns[title]
-                .with_cell
-                .entry(row_style(pos.row))
-                .or_default() += 1;
-            Ok(())
-        })?;
-        let styles = &self.model.workbook.styles.cell_xfs;
-        let alike = |one: i32, two: i32| {
-            let style = |index: i32| usize::try_from(index).ok().and_then(|at| styles.get(at));
-            style(one)
-                .zip(style(two))
-                .is_some_and(|(one, two)| same_look(&self.model.workbook.styles, one, two))
+    });
+    let styles = &model.workbook.styles;
+    let alike = |one: i32, two: i32| {
+        let style = |index: i32| {
+            usize::try_from(index)
+                .ok()
+                .and_then(|at| styles.cell_xfs.get(at))
         };
-        for (title, column) in self.titled.iter().zip(columns) {
-            let number = col_i32(title.col);
-            let column_style = self
-                .worksheet
-                .column_styles(number, number)
-                .map_err(rejected)?
-                .first()
-                .copied()
-                .unwrap_or_default();
-            let of_blanks = rows_with_style
-                .iter()
-                .filter(|(style, rows)| column.with_cell.get(*style) != Some(*rows))
-                .map(|(style, _)| style.unwrap_or(column_style));
-            let header = self.worksheet.get_style(row_i32(title.row), number);
-            if !of_blanks
-                .chain(column.of_cells.iter().copied())
-                .any(|shown| alike(header, shown))
-            {
-                return Ok(true);
-            }
+        style(one)
+            .zip(style(two))
+            .is_some_and(|(one, two)| same_look(styles, one, two))
+    };
+    for (title, column) in titled.iter().zip(columns) {
+        let number = col_i32(title.col);
+        let column_style = worksheet
+            .column_styles(number, number)
+            .map_err(rejected)?
+            .first()
+            .copied()
+            .unwrap_or_default();
+        let of_blanks = rows_with_style
+            .iter()
+            .filter(|(style, rows)| column.with_cell.get(*style) != Some(*rows))
+            .map(|(style, _)| style.unwrap_or(column_style));
+        let header = worksheet.get_style(row_i32(title.row), number);
+        if !of_blanks
+            .chain(column.of_cells.iter().copied())
+            .any(|shown| alike(header, shown))
+        {
+            return Ok(true);
         }
-        Ok(false)
     }
+    Ok(false)
 }
 
 // The style each row's own entry gives the cells it holds no cell for, read as
@@ -314,16 +265,20 @@ mod tests {
             let titled: Vec<usize> = (0..WIDTH)
                 .filter(|column| kind(0, *column).kind == ValueKind::Text)
                 .collect();
-            let typed = |column: &usize| {
-                let kinds = || below().map(|row| kind(row, *column).kind);
-                kinds().all(|kind| kind != ValueKind::Text)
-                    && kinds().any(|kind| kind != ValueKind::Empty)
+            let over_a_value = |column: &usize| {
+                below().next().is_some_and(|second| {
+                    !matches!(
+                        kind(second, *column).kind,
+                        ValueKind::Text | ValueKind::Empty
+                    )
+                })
             };
             let apart = |column: &usize| {
                 let title = kind(0, *column).style;
                 below().all(|row| kind(row, *column).style != title)
             };
-            below().next().is_some() && (titled.iter().any(typed) || titled.iter().any(apart))
+            below().next().is_some()
+                && (titled.iter().any(over_a_value) || titled.iter().any(apart))
         }
     }
 
@@ -360,9 +315,17 @@ mod tests {
     }
 
     #[test]
-    fn text_over_a_column_that_mixes_text_and_numbers_is_data() {
-        let book = book(&[&["b"], &["3"], &[""], &["1"], &["a"]]);
-        assert!(!guess(&book, 5, 1));
+    fn text_over_a_number_is_a_header_whatever_is_further_down() {
+        let book = book(&[&["Key"], &["5"], &[""], &["b"], &["a"]]);
+        assert!(guess(&book, 5, 1));
+    }
+
+    #[test]
+    fn text_over_text_or_a_blank_is_data_with_numbers_further_down() {
+        for second in ["none", ""] {
+            let book = book(&[&["Key"], &[second], &["4"], &["3"]]);
+            assert!(!guess(&book, 4, 1), "{second:?}");
+        }
     }
 
     #[test]
@@ -412,13 +375,5 @@ mod tests {
         book.apply_style(SHEET, Range::single(at(19, 0)), StyleChange::Bold(true))
             .unwrap();
         assert!(!guess(&book, 21, 1));
-    }
-
-    #[test]
-    fn a_range_that_does_not_start_at_its_first_read_row_has_no_header() {
-        let book = book(&[&["Name", "Amount"], &["Ana", "1"], &["Bo", "2"]]);
-        let range = Range::new(at(0, 0), at(2, 1));
-        let rows = [RowIdx::clamped(1), RowIdx::clamped(2)];
-        assert!(!sort_has_header(&book, SHEET, range, &rows).unwrap());
     }
 }

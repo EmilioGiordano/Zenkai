@@ -206,6 +206,9 @@ mod remove_duplicates_warning;
 mod rotation;
 #[cfg(test)]
 mod rotation_paths;
+mod rules_notice;
+#[cfg(test)]
+mod rules_notice_paths;
 mod save_flow;
 #[cfg(test)]
 mod save_session_paths;
@@ -218,6 +221,8 @@ mod sheet_layout_paths;
 #[cfg(test)]
 mod sheet_zoom_paths;
 mod size_dialog;
+#[cfg(test)]
+mod sort_hidden_paths;
 mod sort_warning;
 #[cfg(test)]
 mod sort_warning_paths;
@@ -344,6 +349,9 @@ mod line_edit;
 mod line_resize;
 #[cfg(test)]
 mod line_size_paths;
+mod macro_save;
+#[cfg(test)]
+mod macro_save_paths;
 mod main_window;
 mod panels;
 mod prompt;
@@ -1886,7 +1894,7 @@ impl Workspace {
         }
         let started = Instant::now();
         cx.spawn(async move |this, cx| {
-            let (errors, layouts, wrote_nothing, sheet_after_batch) = cx
+            let (errors, layouts, wrote_nothing, sheet_after_batch, rules_left_out) = cx
                 .background_executor()
                 .spawn(async move {
                     let count = edits.len();
@@ -1896,7 +1904,14 @@ impl Workspace {
                     let wrote_nothing = before.nothing_written(&workbook, count, &errors);
                     layouts.follow(&workbook);
                     let sheet_after_batch = sheet_to_show.take(&workbook);
-                    (errors, layouts, wrote_nothing, sheet_after_batch)
+                    let rules_left_out = workbook.conditional_formatting_rules_left_out() != 0;
+                    (
+                        errors,
+                        layouts,
+                        wrote_nothing,
+                        sheet_after_batch,
+                        rules_left_out,
+                    )
                 })
                 .await;
             let update = this.update(cx, |this, cx| {
@@ -1968,6 +1983,8 @@ impl Workspace {
                 }
                 this.last_recalc = Some(started.elapsed());
                 this.close_sheet_dialogs_gone_stale(generation, sheets_version);
+                // Before the error of an edit, which takes the card.
+                this.follow_rules_left_out(id, rules_left_out, cx);
                 if let Some(name) = left_hidden {
                     this.notify(
                         Severity::Info,
@@ -2445,17 +2462,12 @@ impl Workspace {
                 window,
                 cx,
             ),
+            (Some(path), _) if document.is_macro_enabled() && !document.read_only => {
+                self.offer_save_without_macros(id, path, window, cx)
+            }
             (Some(_), _) => {
-                let held = document::labels(&document.unsupported);
                 let detail = if document.read_only {
                     t!("save.read_only_detail").to_string()
-                } else if document.is_macro_enabled() {
-                    let mut text = t!("save.macros_detail").to_string();
-                    if !document.unsupported.is_empty() {
-                        text.push(' ');
-                        text.push_str(&t!("save.also_lost", list = held));
-                    }
-                    text
                 } else {
                     let lost = document::labels(document.unseen_losses());
                     t!("save.loses_detail", list = lost)

@@ -42,6 +42,7 @@ use crate::{
 
 use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::array_room::MAX_ARRAY_BYTES;
+use crate::cf_room::{CfRoom, CfSink};
 use crate::cf_runs::CfSheet;
 use crate::circles::OpenedValues;
 use crate::criteria_ranges::CriteriaRanges;
@@ -53,9 +54,10 @@ use crate::name_formulas::{can_be_a_name, gives_one_value_by_names, NameFormula,
 use crate::name_rename::RenamedTexts;
 use crate::name_use::{NameReading, NameUse};
 use crate::open_budget::{OpenAllowance, ResultText};
+use crate::ordered_ranges::OrderedRanges;
 use crate::range_totals::RangeTotals;
 use crate::spill_reads::SpillReads;
-use crate::{cf_types::CfCellResult, tz::Tz};
+use crate::tz::Tz;
 
 #[cfg(any(test, feature = "mock_time"))]
 pub use crate::mock_time::get_milliseconds_since_epoch;
@@ -270,8 +272,10 @@ pub struct Model<'a> {
     /// order. Rebuilt by evaluate_conditional_formatting(), and updated for the cells an
     /// incremental recalculation changed.
     pub(crate) cf_runs: Vec<CfSheet>,
-    /// Results of the rule being evaluated: (row, column, result, stops the rules below).
-    pub(crate) cf_sink: Vec<(i32, i32, CfCellResult, bool)>,
+    /// What the rule being evaluated gives.
+    pub(crate) cf_sink: CfSink,
+    /// The memory for what the rules give.
+    pub(crate) cf_room: CfRoom,
     /// Which formulas refer to which cells, for incremental recalculation.
     pub(crate) dependencies: Option<Box<Dependencies>>,
     /// How many times a formula was reached again while it was being evaluated.
@@ -291,6 +295,7 @@ pub struct Model<'a> {
     pub(crate) criteria_ranges: CriteriaRanges,
     pub(crate) lookup_indexes: LookupIndexes,
     pub(crate) range_totals: RangeTotals,
+    pub(crate) ordered_ranges: OrderedRanges,
     /// How many SUMIF(S) and COUNTIF(S) totals were updated by what changed.
     pub(crate) criteria_deltas: u64,
     /// How many times every formula was evaluated, since the model was created.
@@ -1064,15 +1069,6 @@ impl<'a> Model<'a> {
             }
             _ => None,
         };
-        // An array result or an array formula of several cells writes, grows, shrinks or clears
-        // spill cells.
-        if original_range.is_some_and(|(_, size)| size != (1, 1))
-            || matches!(result, CalcResult::Array(_))
-        {
-            self.criteria_ranges.forget_values();
-            self.lookup_indexes.forget();
-            self.range_totals.forget();
-        }
         let s = cell.get_style();
         let formula = match cell.get_formula() {
             Some(f) => f,
@@ -1150,6 +1146,7 @@ impl<'a> Model<'a> {
                             }
                         }
                     }
+                    self.forget_cells_of_spill(cell_reference, (array_width, array_height));
                     let worksheet = &mut self.workbook.worksheets[sheet as usize];
                     // Dynamic formula: spill the array into adjacent cells.
                     // Cells are created on demand via update_cell since they may not exist yet.
@@ -1188,6 +1185,7 @@ impl<'a> Model<'a> {
                     return Ok(());
                 }
                 Some((false, (original_width, original_height))) => {
+                    self.forget_cells_of_spill(cell_reference, (original_width, original_height));
                     // CSE array formula: fill the declared range with the array values.
                     // Use relative indices for get_value_from_array (1-based).
                     for r in row..row + original_height {
@@ -1325,6 +1323,7 @@ impl<'a> Model<'a> {
 
         // If the cell is the anchor of a CSE array formula, fill all spill cells
         if let Some((false, (width, height))) = original_range {
+            self.forget_cells_of_spill(cell_reference, (width, height));
             let spill_value = formula_value_to_spill_value(&formula_value);
             let ws = &mut self.workbook.worksheets[sheet as usize];
             for r in row..row + height {
@@ -1699,9 +1698,7 @@ impl<'a> Model<'a> {
                     original_cell.dynamic_range().filter(|size| *size != (1, 1))
                 {
                     held = (width, height);
-                    self.criteria_ranges.forget_values();
-                    self.lookup_indexes.forget();
-                    self.range_totals.forget();
+                    self.forget_cells_of_spill(cell_reference, held);
                     let ws = match self.workbook.worksheet_mut(cell_reference.sheet) {
                         Ok(ws) => ws,
                         Err(_) => {
@@ -2039,7 +2036,8 @@ impl<'a> Model<'a> {
             name_use: NameUse::default(),
             name_order: Vec::new(),
             cf_runs: Vec::new(),
-            cf_sink: Vec::new(),
+            cf_sink: CfSink::default(),
+            cf_room: CfRoom::within(budget_bytes),
             dependencies: None,
             circular_hits: 0,
             circular_cells: HashSet::new(),
@@ -2051,6 +2049,7 @@ impl<'a> Model<'a> {
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),
             range_totals: RangeTotals::new(),
+            ordered_ranges: OrderedRanges::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
             formula_evaluations: 0,
@@ -3828,6 +3827,8 @@ impl<'a> Model<'a> {
         // Dropped rather than cleared: on a large sheet it holds an entry per formula.
         self.cells = CellHashMap::default();
         self.settled = true;
+        // Every cell was read to find the formulas, whose results may be longer now.
+        self.cf_room.count_again();
         self.evaluate_conditional_formatting();
     }
 
@@ -3850,6 +3851,7 @@ impl<'a> Model<'a> {
             self.criteria_ranges.start_full();
             self.lookup_indexes.start();
             self.range_totals.start();
+            self.ordered_ranges.start();
             self.clear_variable_stack();
             self.clear_lambdas();
 
@@ -3895,6 +3897,7 @@ impl<'a> Model<'a> {
         self.criteria_ranges.finish();
         self.lookup_indexes.finish();
         self.range_totals.finish();
+        self.ordered_ranges.finish();
     }
 
     /// Removes the content of every cell in the range but leaves the style.
@@ -4171,6 +4174,10 @@ impl<'a> Model<'a> {
                     ws.cell_clear_spill(r, c)?;
                 }
             }
+        }
+        if (old_width, old_height) != (1, 1) {
+            // The last used row may have been one of them.
+            self.range_totals.forget();
         }
         Ok(())
     }

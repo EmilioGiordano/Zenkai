@@ -26,6 +26,7 @@ use crate::file::Unsupported;
 use crate::fingerprint::{BookPrint, DynamicArrays, SheetPrint, filter_areas, name_formulas};
 use crate::held::Held;
 use crate::new_notes::{ShapeBlocks, empty_comments_bytes, empty_vml_bytes};
+use crate::old_parts::write_while_checking;
 use crate::save::{
     Asked, History, ModelData, SHEET_BUFFER_BYTES, SaveTarget, SheetJob, rejected, sheet_job,
     write_sheet,
@@ -42,7 +43,7 @@ use crate::sheet_settings::{Carried, SheetSettings};
 use crate::sheet_zoom::{sheet_zooms, zoom_edit};
 use crate::table_cells::TablesAsCells;
 use crate::table_headers::{headers_match, tables_on};
-use crate::table_links::{TableLink, table_relationships};
+use crate::table_links::{STRICT_NAMESPACES, TableLink, table_relationships};
 use crate::table_range::tables_valid_on_sheet;
 use crate::table_references::{forget_dropped_tables, kept_tables, names_any_table};
 use crate::table_shift::{CarriedTable, SheetTables, xml_digest};
@@ -50,8 +51,12 @@ use crate::text_runs::TextRuns;
 use crate::unused_texts::{
     EMPTY_ITEM, TextLimits, fits, packing, unused_in, used_among, with_equal_texts, without_unused,
 };
+use crate::whole_tables::WholeTables;
 
 const EXTERNAL_LINK_RELATIONSHIPS: &str = "xl/externallinks/_rels/";
+// Looking through this much XML takes a few milliseconds, against tens of microseconds to spawn
+// the thread that does it.
+const MIN_BYTES_READ_BESIDE: u64 = 256 * 1024;
 
 enum SheetPatch {
     Whole(Box<SheetJob>),
@@ -92,9 +97,6 @@ impl SheetPatch {
         self.cells().is_some()
     }
 }
-
-// Of a file in the strict variant of the format, whose relationships have other types.
-const STRICT_NAMESPACES: &str = "http://purl.oclc.org/ooxml/";
 
 pub(crate) struct PatchPlan {
     pub(crate) base: Arc<SavedFile>,
@@ -139,6 +141,8 @@ pub(crate) struct PatchPlan {
     order: Option<Vec<u32>>,
     // For a file that goes to another folder.
     pub(crate) moved_links: Option<MovedLinks>,
+    // The old part of a sheet written whole is looked through meanwhile from this many bytes on.
+    pub(crate) read_beside_from: u64,
 }
 
 impl PatchPlan {
@@ -483,6 +487,10 @@ pub(crate) fn patch_plan(
     let names_now = sheet_names(data.book);
     let renamed = renamed_sheets(saved, &names_now);
     let certain = base.sheet_list == SheetList::Editable && saved.names_place == NamesPlace::Found;
+    if lacks_writable_tables(saved, data.book, carried, &origins) {
+        tracing::info!("the file lacks a table it can hold; the save writes everything");
+        return Ok(None);
+    }
     let states = state_edits(saved, data.book);
     // Like a zoom, no reason to write everything.
     let front = front_now(on_disk, data.book, &deleted).filter(|_| certain);
@@ -1007,6 +1015,7 @@ pub(crate) fn patch_plan(
         plan: PatchPlan {
             // `choose` sets it.
             moved_links: None,
+            read_beside_from: MIN_BYTES_READ_BESIDE,
             base,
             sheets,
             strings: strings.patch,
@@ -1032,6 +1041,36 @@ pub(crate) fn patch_plan(
         contents,
         dropped,
     }))
+}
+
+// Whether a file that was written whole, which has nothing else to lose, lacks a table that
+// another whole save would write.
+fn lacks_writable_tables(
+    saved: &Contents,
+    book: &Workbook,
+    carried: &Carried,
+    origins: &[Option<usize>],
+) -> bool {
+    let written_whole = |remains: &Remains| match remains {
+        Remains::Nothing | Remains::TablesAlone => true,
+        Remains::All
+        | Remains::TablesOnly
+        | Remains::NotesOnly
+        | Remains::NotesAndTables
+        | Remains::Relinked
+        | Remains::Unlinked
+        | Remains::Unmatched => false,
+    };
+    if !carried.holds_tables() || !saved.remains.iter().all(written_whole) {
+        return false;
+    }
+    let tables = WholeTables::of(book, carried);
+    (0..origins.len()).any(|index| {
+        let in_file = saved.kept_table_rels.get(index).and_then(Option::as_ref);
+        let links_none = saved.remains.get(index) == Some(&Remains::Nothing);
+        let has = |rel_id: &String| !links_none && in_file.is_none_or(|ids| ids.contains(rel_id));
+        tables.rel_ids(index).iter().any(|rel_id| !has(rel_id))
+    })
 }
 
 // The `.rels` part of a sheet whose tables the save links again.
@@ -1104,10 +1143,7 @@ fn tables_to_link(
     {
         return None;
     }
-    let links = left.iter().map(|table| TableLink {
-        rel_id: table.rel_id.clone(),
-        part: table.part.clone(),
-    });
+    let links = left.iter().map(|table| TableLink::to(table));
     Some(links.collect())
 }
 
@@ -1938,7 +1974,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
         let from_the_model = tables.contains(&name)
             || matches!(sheets.get(&name), Some(SheetPatch::Whole(_)))
             || notes.contains_key(&normalized_part_name(&name));
-        if from_the_model {
+        let checked_meanwhile = renames
+            && matches!(sheets.get(&name), Some(SheetPatch::Whole(_)))
+            && base.declared_bytes(&name).map_err(copy_failed)? >= plan.read_beside_from;
+        if from_the_model && !checked_meanwhile {
             base.check_renamed(&name, rows)
                 .map_err(|error| list_failed(saved, refused, &error))?;
         }
@@ -1947,7 +1986,13 @@ pub(crate) fn write_patch<W: Write + Seek>(
                 SheetPatch::Whole(job) => {
                     let _span =
                         tracing::debug_span!("save_part", kind = "whole", part = %name).entered();
-                    write_sheet(&mut parts, *job, value_metadata)?
+                    let write = || write_sheet(&mut parts, *job, value_metadata);
+                    match checked_meanwhile {
+                        true => write_while_checking(&mut base, &name, write, |error| {
+                            list_failed(saved, refused, &error)
+                        })?,
+                        false => write()?,
+                    }
                 }
                 SheetPatch::Rows(job) => {
                     let _span =
@@ -2073,6 +2118,18 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .map(|part| (part, Written::RelationshipsDropped)),
     );
     Ok((writer, written))
+}
+
+#[cfg(test)]
+impl PatchPlan {
+    // Writing a whole sheet stops at the first cell that holds another formula.
+    pub(crate) fn lose_formulas_after_the_first(&mut self) {
+        for sheet in &mut self.sheets {
+            if let SheetPatch::Whole(job) = sheet {
+                job.formulas.truncate(1);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -781,7 +781,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - VLOOKUP, HLOOKUP, MATCH (match type 0) and XLOOKUP (exact match, first or last item)
   search a row or column of cells without formulas through an index from each value to its
   first and last position, built the second time an evaluation searches it and dropped when
-  the evaluation ends or a spill writes cells (`src/lookup_indexes.rs`, the hooks in
+  the evaluation ends or a spill writes cells of it (`src/lookup_indexes.rs`, the hooks in
   `src/model.rs`, `src/incremental.rs` and `src/new_empty.rs`). Each index keys values as
   the exact lookup rule below compares them; text with wildcards (in VLOOKUP, HLOOKUP and
   MATCH), infinite numbers, blank lookup values and sorted searches are still searched
@@ -827,6 +827,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - A number, a text or a boolean is smaller than an empty argument, as it is than a blank cell; upstream
   took each as larger than the other (`Ord for CalcResult` in `src/calc_result.rs`, #1093). Stands on
   its own. Tests: `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- XLOOKUP and XMATCH look for an empty argument as for a blank cell, and a search for a blank in a
+  whole column or row finds those after its data (`Model::evaluate_sought_value` in
+  `src/functions/lookup_and_reference/mod.rs`, `src/functions/xlookup.rs` and `xmatch.rs`, #1093).
+  Needs the patch of `neighbour_in_whole`. Tests:
+  `src/test/lookup_and_reference/test_binary_lookups.rs`.
 - XLOOKUP refuses wildcards in a binary search always, as XMATCH does; upstream refused them only
   when it found something (`Model::xlookup_position` in `src/functions/xlookup.rs`, #1093). Stands
   on its own. Tests: `src/test/lookup_and_reference/test_binary_lookups.rs`.
@@ -860,6 +865,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `CellStore::append` moves the rows of another store into the first, so a caller that
   reads a sheet in pieces can build each piece in its own store and join them
   (`src/cell_store.rs`). Stands on its own. Test in the module.
+- `CellStore::row_cells_between` gives the cells of one row between two columns, from either end,
+  without reading the others (`src/cell_store.rs`). Needs the `CellStore` patch. Test:
+  `the_cells_between_two_columns_of_a_row_are_read_from_either_end` in the module.
 - `Model::delete_columns` removes the `CellStore` rows it leaves without cells, so the used
   range matches the cells; rows that were already empty and row height, style and hidden
   state (kept in `Worksheet::rows`) stay. Needs the `CellStore` patch. IronCalc's own
@@ -1301,7 +1309,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   wildcards, a number, a date) and its area was read whole: from the second such
   criterion on an area in one evaluation, an index from each value to its cells, in the
   order of a full read, answers it. The index is dropped when the evaluation ends or a
-  spill writes cells, and its bytes come from the kept values' budget (`src/criteria_ranges.rs`,
+  spill writes cells of the area, and its bytes come from the kept values' budget (`src/criteria_ranges.rs`,
   `criterion_keys` and `value_keys` in `src/functions/util.rs`,
   `src/functions/statistical/if_ifs.rs`). Needs the per-evaluation criteria ranges. Tests:
   `src/test/test_criteria_index.rs` (each formula through the index against the same one
@@ -1771,6 +1779,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
   workbook part can write the names that moved. Stands on its own. Test:
   `crates/engine/tests/line_names.rs`.
+- `ironcalc::export::get_package_parts` takes `keeps_table`, so a caller that writes the part of a
+  table gets the defined names that read it by its name (`src/export/mod.rs`,
+  `src/export/workbook.rs`). Needs the patch above. Test: `crates/engine/tests/whole_save_tables.rs`.
 - Redo makes a new or duplicated sheet again with the shared formulas it held when undo
   removed it (`formulas` in `Diff::NewSheet` and `Diff::DuplicateSheet`,
   `Model::number_formulas_as` in `src/new_empty.rs`). Undo steps keep cells with their
@@ -2051,6 +2062,27 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `many_rules_over_the_same_cells_look_as_applying_every_one`,
   `results_of_every_kind_at_one_cell_look_as_applying_every_one` and
   `the_indexed_lookup_gives_what_looking_at_every_rule_gives` in `src/cf_runs.rs`.
+- What the conditional formatting rules give takes no more than what the open budget leaves beside
+  what the workbook keeps, or `LEAST_RULES_SHARE_PERCENT` of that budget when that is more
+  (`src/cf_room.rs`). The budget covers the peak of reading a file, most of which is free again when
+  the rules are evaluated. What the workbook keeps is counted by the types and the room of the lists
+  that hold it, with its formulas and names estimated and the undo history added
+  (`src/kept_bytes.rs`): at every full evaluation, and once an eighth of the cells was written since
+  the last count. Each sheet is evaluated
+  from the rule that wins on, and the first one that does not fit is left out whole, with every rule
+  it wins over, as soon as its results pass what is left. The count is the memory of the tables and
+  lists that hold the results (`src/cf_results.rs`), of the index of their cells, once for all the
+  rules of a sheet, and of the areas of the rules that format blanks, and what is known of each rule,
+  which is never refused, as the file bounds it. Results go to their place as they are found, so
+  evaluating a rule keeps no second copy of them, and a table or list that lost many gives its room
+  back. An edit that passes the limit evaluates every
+  rule again to tell which to leave out, as does one after which a rule of an earlier sheet fits
+  only in the place of those of a later one, and one that gives room back tries the first rule left out
+  again: at once for a short rule, after more changed cells or at the next whole pass for a long one.
+  The rules stay in the workbook. `Model::conditional_formatting_rules_left_out` tells how many are
+  left out and `Model::limit_conditional_formatting` lowers the limit. Needs the two patches above
+  and the open budget. Tests: `result_limit.rs` and `memory_share.rs` in
+  `src/test/conditional_formatting`, and `src/kept_bytes.rs`.
 - `Model::is_conditionally_formatted` tells whether a rule gave something to a cell, so a
   caller that already read the cell's own style reads no other for a cell no rule formats
   (`src/conditional_formatting.rs`). Needs the rule index above to be cheap. Test:
@@ -2584,6 +2616,28 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - Functions over whole columns take the last used row from the rows of the sheet, once per
   evaluation, instead of walking every cell (`Model::last_used_row` in `src/range_totals.rs`).
   Needs the patch above.
+- A spill drops only the lookup indexes and the kept criteria ranges, with their indexes and totals,
+  that hold a cell it writes or clears besides its anchor, instead of all of them, and an array of one
+  cell drops none (`src/spill_writes.rs`, `src/lookup_indexes.rs`, `src/criteria_ranges.rs`,
+  `src/criteria_totals.rs`, the hooks in `src/model.rs`). Past 4,096 lookup indexes, or totals when
+  it drops a range, it drops them all, which bounds the work of each spill. What a call still holds
+  of a dropped range makes no index and no total. The totals of SUM and the functions like it are
+  still all dropped, and no total passes to the next evaluation after a spill. Needs the lookup index, criteria ranges, criteria totals,
+  criteria index and range totals patches above. Tests: `src/test/test_indexes_over_spills.rs` (every
+  answer against a model that keeps nothing, and how many indexes are built), `src/spill_writes.rs`,
+  `src/lookup_indexes.rs` and `src/criteria_ranges.rs`.
+- RANK, RANK.EQ, RANK.AVG, LARGE, SMALL, PERCENTILE, QUARTILE and PERCENTRANK (each with its .INC and
+  .EXC), and MEDIAN of one argument, share the numbers of a range of 64 cells or more in order during
+  one evaluation, or one run of the conditional formatting rules (`src/ordered_ranges.rs`, the hooks
+  in `src/model.rs`, `src/incremental.rs`, `src/cf_runs.rs`, `src/new_empty.rs` and
+  `src/spill_writes.rs`). The first formula over a range reads it as before and the second keeps it,
+  within 64 MB, or keeps where its first error is. It is kept only when every number was finite, no
+  circular reference was met and no spill wrote while it was read. The numbers still count for the
+  bytes that a formula holds, and a name evaluated again still reads each cell, so the limits refuse
+  the same formulas. Needs the patches above on the numbers of a range, the bytes of a formula, the
+  work of names, the range totals, for the places of its hooks, and what a spill drops. Tests:
+  `src/ordered_ranges.rs` and `src/test/test_ordered_ranges.rs` (against a model that keeps nothing,
+  and how many times a range is ordered).
 - The functions that take one value answer once per element of a range or an array, so
   `SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds instead of giving `#N/IMPL!`. One table says which
   arguments of which functions (`src/functions/one_value.rs`), used by `Model::evaluate_function`

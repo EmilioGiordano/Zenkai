@@ -154,9 +154,13 @@ impl NamedLinks {
 
     pub(crate) fn add_names(&mut self, book: &Workbook) {
         for name in &book.defined_names {
-            for (number, sheet) in links_in_text(&name.formula) {
-                self.add(number, &sheet);
-            }
+            self.add_text(&name.formula);
+        }
+    }
+
+    pub(crate) fn add_text(&mut self, formula: &str) {
+        for (number, sheet) in links_in_text(formula) {
+            self.add(number, &sheet);
         }
     }
 

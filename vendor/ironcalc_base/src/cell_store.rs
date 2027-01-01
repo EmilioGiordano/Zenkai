@@ -4,6 +4,7 @@ use std::sync::{Mutex, PoisonError};
 
 use bitcode::{Decode, Encode};
 
+use crate::cf_results::list_bytes;
 use crate::constants::LAST_ROW;
 use crate::types::Cell;
 
@@ -514,6 +515,21 @@ impl CellStore {
         self.row_count
     }
 
+    /// What the rows and their cells take, with the room they have to spare. It reads every row.
+    pub(crate) fn bytes(&self) -> usize {
+        let row_bytes = |row: &Row| {
+            list_bytes::<i32>(row.columns.capacity()) + list_bytes::<Cell>(row.cells.capacity())
+        };
+        let block_bytes = |block: &Block| {
+            list_bytes::<i32>(block.numbers.capacity())
+                + list_bytes::<Row>(block.rows.capacity())
+                + block.rows.iter().map(row_bytes).sum::<usize>()
+        };
+        list_bytes::<i32>(self.firsts.capacity())
+            + list_bytes::<Block>(self.blocks.capacity())
+            + self.blocks.iter().map(block_bytes).sum::<usize>()
+    }
+
     /// How many more cells the rows could take without growing. It reads every row.
     pub fn spare_cells(&self) -> usize {
         self.blocks
@@ -545,6 +561,25 @@ impl CellStore {
         self.row(row)
             .into_iter()
             .flat_map(|cells| cells.columns.iter().copied().zip(cells.cells.iter()))
+    }
+
+    /// The cells of one row from column `first` to `last`, by column and from either end. It
+    /// reads none of the others.
+    pub fn row_cells_between(
+        &self,
+        row: i32,
+        first: i32,
+        last: i32,
+    ) -> impl DoubleEndedIterator<Item = (i32, &Cell)> + '_ {
+        self.row(row).into_iter().flat_map(move |cells| {
+            let start = cells.columns.partition_point(|column| *column < first);
+            let end = cells.columns.partition_point(|column| *column <= last);
+            let between = start..end.max(start);
+            cells.columns[between.clone()]
+                .iter()
+                .copied()
+                .zip(&cells.cells[between])
+        })
     }
 
     pub fn row_cells_sorted(&self, row: i32) -> Vec<(i32, &Cell)> {
@@ -656,6 +691,30 @@ mod tests {
     use crate::UserModel;
 
     #[test]
+    fn the_cells_between_two_columns_of_a_row_are_read_from_either_end() {
+        let cell = |s| Cell::EmptyCell { s };
+        let mut store = CellStore::new();
+        for (row, columns) in [(2, vec![1, 4, 5, 9]), (3, vec![5])] {
+            store.insert_row(
+                row,
+                columns.into_iter().map(|column| (column, cell(column))),
+            );
+        }
+        for first in 0..11 {
+            for last in 0..11 {
+                let between: Vec<_> = store.row_cells_between(2, first, last).collect();
+                let in_range = |(column, _): &(i32, &Cell)| (first..=last).contains(column);
+                let expected: Vec<_> = store.row_cells(2).filter(in_range).collect();
+                assert_eq!(between, expected, "{first}..={last}");
+                let mut backward: Vec<_> = store.row_cells_between(2, first, last).rev().collect();
+                backward.reverse();
+                assert_eq!(backward, expected, "{first}..={last}");
+            }
+        }
+        assert_eq!(store.row_cells_between(4, 1, 9).next(), None);
+    }
+
+    #[test]
     fn a_cell_written_with_room_grows_its_row_by_that_room_once() {
         let cell = |s| Cell::EmptyCell { s };
         let mut store = CellStore::new();
@@ -677,6 +736,20 @@ mod tests {
         assert_eq!(room_of(&store, 2), (1, 1));
         assert_eq!(store.get(1, 7), Some(&cell(8)));
         assert_eq!(store.get(2, 3), Some(&cell(1)));
+    }
+
+    #[test]
+    fn a_store_takes_what_its_cells_do_with_the_room_to_spare() {
+        let mut store = CellStore::new();
+        assert_eq!(store.bytes(), 0);
+        store.insert_row(1, (1..=6).map(|column| (column, cell(column))));
+        let full = store.bytes();
+        // Two blocks for the cells of a row, 36 bytes for each, and the row in its block.
+        assert!(full >= 6 * 36 + 32 + 52, "{full}");
+        store.insert_with_room(1, 7, cell(7), 10);
+        assert_eq!(store.bytes(), full + 10 * 36);
+        store.insert_with_room(1, 8, cell(8), 10);
+        assert_eq!(store.bytes(), full + 10 * 36);
     }
 
     // As a fill of many columns does, one column after another.
