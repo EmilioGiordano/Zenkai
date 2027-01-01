@@ -98,7 +98,7 @@ pub enum EngineError {
     FillTooManyCells,
     #[error("the style would change more cells than can be styled at once")]
     StyleTooManyCells,
-    #[error("the range has more cells than the 1,000,000 that can be sorted at once")]
+    #[error("the range has more used cells than the 1,000,000 that can be sorted at once")]
     SortTooManyCells,
     #[error("the notes of the sheet cannot be moved with their cells, so its rows were not moved")]
     NotesCannotMove,

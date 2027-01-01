@@ -352,6 +352,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   chart sheet of the file, instead of panicking (`src/export/workbook.rs`). Stands on its own.
   Test: `a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out` in
   `src/export/test/test_export.rs`.
+- A name that reads a sheet the exported workbook lacks, such as a macro sheet of the file, is
+  written with `#REF!` in its place, as a deleted sheet leaves it, instead of naming a sheet the file
+  does not list (`without_missing_sheets` in `src/export/workbook.rs`). `get_defined_name_formulas`
+  still keeps it, for a caller that writes into a file with other sheets. Needs `with_sheet_lost` and
+  `with_sheets_renamed` of `ironcalc_base`. Tests:
+  `a_name_reads_no_sheet_the_exported_workbook_lacks` in `src/export/test/test_export.rs` and
+  `a_missing_sheet_read_many_times_is_taken_out_once` in `src/export/workbook.rs`.
 - The export doubles a quote in the text of every text rule's formula (contains, does not
   contain, begins with, ends with), as it already did for equals, so a text such as
   `say "hi"` writes a formula Excel parses instead of one it repairs
@@ -1934,6 +1941,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/user_model/remove_duplicates.rs`, `src/user_model/history.rs`,
   `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`). Needs the
   `remove_duplicate_rows` patch. Tests: `src/test/user_model/test_reorder_rows.rs`.
+- `UserModel::cells_reordering_restyles` tells at most how many empty cells `reorder_rows` writes to
+  keep the style of the slots it moves, so a caller can hold the sheet to a limit of its own before
+  anything is written (`src/user_model/remove_duplicates.rs`). Needs the `reorder_rows` patch. Test:
+  `the_blank_cells_a_reorder_writes_are_told_before_it` in
+  `src/test/user_model/test_reorder_rows.rs`.
 - `UserModel::duplicate_rows` tells the rows `remove_duplicate_rows` would remove, so a caller
   can move or refuse what it keeps beside the cells before anything is written; the removal
   reads its rows through it (`src/user_model/remove_duplicates.rs`). Needs the

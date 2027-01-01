@@ -37,6 +37,7 @@ mod test_sheets;
 mod text;
 mod unit_pool;
 mod verify;
+mod workbook_settings;
 mod written_limits;
 
 use std::fs::File;
@@ -75,7 +76,7 @@ pub use notes::{
     BesideNotes, MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts, SheetNotes,
     VmlDrawing,
 };
-pub use package::{ChartSheet, TextUsers};
+pub use package::{OtherSheet, TextUsers};
 pub use rich_errors::importer_rich_errors;
 pub use shared_strings::{SHARED_STRINGS_PART, StringChanges, TakenItems};
 pub use sheet_list::{
@@ -91,6 +92,7 @@ pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
 pub use text::decode_xlsx_escapes;
 pub use text::decoded_xlsx_chars;
 pub use verify::{PartDigest, Written, check_written, check_xml};
+pub use workbook_settings::loses_workbook_settings;
 
 use crate::formulas::Names;
 use crate::package::{importer_part_loads, importer_worksheet_paths, read_package, stub_archive};

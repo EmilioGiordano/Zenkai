@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use zenkai_engine::{Engine, MAX_FILL_CELLS, Workbook};
+use zenkai_engine::{Engine, MAX_SORT_CELLS, Workbook};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 use crate::scale_memory as mem;
@@ -119,7 +119,7 @@ fn at(row: u32, column: u32) -> CellPos {
 // A table of ten columns sorted by its first one, then undone and redone. The cells are
 // compared with the ones expected after every step, outside its time.
 pub fn run(rows: u32, cells: Cells) -> Result<()> {
-    let most = MAX_FILL_CELLS / u64::from(COLUMNS);
+    let most = MAX_SORT_CELLS / u64::from(COLUMNS);
     if rows < 2 || u64::from(rows) > most {
         bail!("sort rows must be between 2 and {most}");
     }
