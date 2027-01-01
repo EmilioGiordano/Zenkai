@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use roxmltree::{Attribute, Document, Node};
 
 use crate::ReadError;
@@ -404,6 +406,10 @@ fn is_bound_to_its_file(extension: Node<'_, '_>) -> bool {
     !has_uri_alone || extension.descendants().skip(1).any(is_bound)
 }
 
+fn ends_a_name(c: char) -> bool {
+    c.is_ascii() && !c.is_ascii_alphanumeric() && !matches!(c, '-' | '.' | '_')
+}
+
 fn written_extension(extension: Node<'_, '_>, skippable: &[Declared<'_>]) -> String {
     let text = extension.document().input_text();
     let uri = extension.attribute("uri").unwrap_or_default();
@@ -413,12 +419,13 @@ fn written_extension(extension: Node<'_, '_>, skippable: &[Declared<'_>]) -> Str
         .map(|node| &text[node.range()])
         .collect();
     // An open refuses an element with too many attributes around it, so only the prefixes the
-    // text can use are declared: in a name, or in a list as the one of mc:Ignorable.
+    // text uses are declared: in a name, or in a list as the one of mc:Ignorable.
+    let words: HashSet<&str> = elements.split(ends_a_name).collect();
     let namespaces: String = extension
         .namespaces()
         .filter_map(|namespace| Some((namespace.name()?, namespace.uri())))
         .filter(|declared| {
-            declared.0 != "xml" && !skippable.contains(declared) && elements.contains(declared.0)
+            declared.0 != "xml" && !skippable.contains(declared) && words.contains(declared.0)
         })
         .map(declaration)
         .collect();
@@ -461,11 +468,11 @@ mod tests {
             .map(|n| format!(r#" xmlns:unused{n}="urn:{n}""#))
             .collect();
         let source = format!(
-            r#"<workbook xmlns="{MAIN_NAMESPACE}" xmlns:mc="{COMPATIBILITY}" xmlns:n="urn:n"{unused}><extLst><ext uri="1"><n:on a="1"/></ext></extLst></workbook>"#
+            r#"<workbook xmlns="{MAIN_NAMESPACE}" xmlns:mc="{COMPATIBILITY}" xmlns:r="{OFFICE_RELATIONSHIPS}" xmlns:n="urn:n"{unused}><extLst><ext uri="1"><n:order a="1"/></ext></extLst></workbook>"#
         );
         assert_eq!(
             written_after_names(&source),
-            r#"<extLst><ext uri="1" xmlns:n="urn:n"><n:on a="1"/></ext></extLst>"#
+            r#"<extLst><ext uri="1" xmlns:n="urn:n"><n:order a="1"/></ext></extLst>"#
         );
     }
 
