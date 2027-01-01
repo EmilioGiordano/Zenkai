@@ -6,7 +6,7 @@ use crate::{
         types::Area,
         utils::{is_valid_column_number, is_valid_row},
     },
-    types::{Cell, Col, Worksheet},
+    types::{Cell, Col, Style, Worksheet},
     user_model::history::{CellStyleChange, Diff, RowChange},
     UserModel,
 };
@@ -625,6 +625,75 @@ impl UserModel<'_> {
                 (false, false) => plan_finite(src_ws, source, tgt_ws, &painted)?,
             }
         };
+        self.apply_plan(painted, plan)
+    }
+
+    /// Gives the cells of `target` a format each, in one undo step: that of `styles` at the
+    /// position `format_at` says for its row and column counted from the corner of `target`, or
+    /// the one it has if it says none. With `keep_quotes` a cell that holds a quoted text keeps its quote. `None` when nothing changed.
+    pub fn paint_styles(
+        &mut self,
+        target: &Area,
+        styles: &[Style],
+        keep_quotes: bool,
+        format_at: impl Fn(i32, i32) -> Option<usize>,
+    ) -> Result<Option<Area>, PaintFormatError> {
+        if !valid_area(target) {
+            return Err(PaintFormatError::Model("Invalid area".to_string()));
+        }
+        self.model.workbook.worksheet(target.sheet)?;
+        let mut plan = PaintPlan::default();
+        plan.visit(i64::from(target.height) * i64::from(target.width))?;
+        let table = &mut self.model.workbook.styles;
+        let indexes: Vec<(i32, i32)> = styles
+            .iter()
+            .map(|style| {
+                let plain = table.get_style_index_or_create(style);
+                if !keep_quotes {
+                    return (plain, plain);
+                }
+                let quoted = Style {
+                    quote_prefix: true,
+                    ..style.clone()
+                };
+                (plain, table.get_style_index_or_create(&quoted))
+            })
+            .collect();
+        let formats = &self.model.workbook.styles.cell_xfs;
+        let ws = self.model.workbook.worksheet(target.sheet)?;
+        let row_styles = ws.row_styles();
+        let col_styles = ws.column_styles(target.column, target.column + target.width - 1)?;
+        for down in 0..target.height {
+            let row = target.row + down;
+            let row_style = row_styles.get(&row).copied();
+            for across in 0..target.width {
+                let column = target.column + across;
+                let Some(position) = format_at(down, across) else {
+                    continue;
+                };
+                let Some(&(plain, quoted)) = indexes.get(position) else {
+                    return Err(PaintFormatError::Model("Unknown format".to_string()));
+                };
+                let is_quoted = keep_quotes
+                    && ws.sheet_data.get(row, column).is_some_and(|cell| {
+                        usize::try_from(cell.get_style())
+                            .ok()
+                            .and_then(|index| formats.get(index))
+                            .is_some_and(|format| format.quote_prefix)
+                    });
+                let desired = if is_quoted { quoted } else { plain };
+                let inherited = row_style.unwrap_or(col_styles[across as usize]);
+                plan.cell(ws, row, column, desired, inherited)?;
+            }
+        }
+        self.apply_plan(target.clone(), plan)
+    }
+
+    fn apply_plan(
+        &mut self,
+        painted: Area,
+        plan: PaintPlan,
+    ) -> Result<Option<Area>, PaintFormatError> {
         if plan.is_empty() {
             return Ok(None);
         }

@@ -1869,6 +1869,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/user_model/clipboard.rs`, `src/user_model/cut_lines.rs`, `src/line_entries.rs`,
   `src/cut_paste.rs`, `src/model.rs`). Needs the cut patches above. Tests:
   `crates/engine/tests/cut_formulas.rs`.
+- `UserModel::paint_styles` gives each cell of an area one of the formats it is given, in one
+  `Diff::PaintFormat` step, and can leave the quote of a text: the blank cells of a copy land with
+  the formats of their rows and columns (`src/user_model/paint_format.rs`). Needs the
+  `paint_format` patch. Test: `src/test/user_model/test_paint_format.rs`.
 - A paste refuses a formula that would be longer than the 8,192 characters Excel takes, before
   it writes any cell: references grow as a copy moves, and a cut to another sheet adds the name
   of the old one. A cut that makes a formula reading the moved cells, a name or a rule of a

@@ -5,7 +5,7 @@ use crate::{
     constants::{DEFAULT_ROW_HEIGHT, LAST_COLUMN, LAST_ROW, ROW_HEIGHT_FACTOR},
     expressions::types::Area,
     test::user_model::util::new_empty_user_model,
-    types::{Cell, Col, Color, Row},
+    types::{Cell, Col, Color, Row, Style},
     PaintFormatError, UserModel,
 };
 
@@ -515,4 +515,40 @@ fn paint_format_clears_the_first_of_repeated_row_entries_in_place() {
     assert!(!painted.font.b && !painted.font.i);
     model.undo().unwrap();
     assert_eq!(line_entries_and_cells(&model, 0), before);
+}
+
+#[test]
+fn paint_styles_gives_each_cell_its_format_in_one_step_and_keeps_quotes() {
+    let mut model = new_empty_user_model();
+    model
+        .update_range_style(&area(0, 1, 2, 1, LAST_ROW), "font.b", "true")
+        .unwrap();
+    model.set_user_input(0, 2, 2, "'=1").unwrap();
+    let plain = Style::default();
+    let mut italic = Style::default();
+    italic.font.i = true;
+    let styles = [plain.clone(), italic.clone()];
+    let depth = model.undo_depth();
+    for keep_quotes in [true, false] {
+        let painted = model
+            .paint_styles(&area(0, 1, 2, 2, 3), &styles, keep_quotes, |row, _| {
+                (row != 3).then(|| usize::from(row == 2))
+            })
+            .unwrap();
+        assert!(painted.is_some());
+        assert_eq!(model.undo_depth(), depth + 1);
+        let quoted = model.get_cell_style(0, 2, 2).unwrap();
+        assert_eq!(quoted.quote_prefix, keep_quotes);
+        assert!(!quoted.font.b);
+        assert_eq!(model.get_cell_style(0, 1, 2).unwrap(), plain);
+        assert_eq!(model.get_cell_style(0, 3, 2).unwrap(), italic);
+        assert_eq!(model.get_cell_style(0, 3, 3).unwrap(), italic);
+        assert!(model.get_cell_style(0, 4, 2).unwrap().font.b);
+        model.undo().unwrap();
+        assert!(model.get_cell_style(0, 1, 2).unwrap().font.b);
+        assert!(model.get_cell_style(0, 2, 2).unwrap().quote_prefix);
+        assert_eq!(model.get_cell_style(0, 3, 3).unwrap(), plain);
+    }
+    let unknown = model.paint_styles(&area(0, 1, 1, 1, 1), &styles, false, |_, _| Some(2));
+    assert!(matches!(unknown, Err(PaintFormatError::Model(_))));
 }
