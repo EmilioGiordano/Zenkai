@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod added_parts;
 mod assemble;
 mod base;
 mod diff;
@@ -29,7 +30,6 @@ mod sheet_stream;
 mod splice;
 mod stream;
 mod string_items;
-mod strings_listing;
 mod styles_part;
 #[cfg(test)]
 mod test_sheets;
@@ -49,6 +49,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ironcalc::base::types::Workbook;
 use ironcalc::import::{AmbiguousPart, PartEntries, relationship_part_name};
 
+pub use added_parts::shared_strings_part;
 pub use base::{
     BaseFacts, BasePackage, CalcChain, FILTER_DATABASE, NameFormula, NamesPlace, WORKBOOK_PART,
 };
@@ -83,7 +84,6 @@ pub use splice::{
     AnchorKind, ReachingAnchor, RowFormulas, RowSpan, SheetRenames, TabMark, ViewEdit, ViewZoom,
     cannot_splice, is_cannot_splice, with_sheets_renamed_in_xml,
 };
-pub use strings_listing::shared_strings_part;
 pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
 pub use verify::{PartDigest, Written, check_written, check_xml};
 
@@ -395,6 +395,7 @@ fn read_phases<R: Read + Seek>(
     let ironcalc::import::LoadedWorkbook {
         mut workbook,
         sheets_with_rules_cut,
+        unknown_column_style,
     } = tracing::info_span!("open_ironcalc_load").in_scope(|| {
         guarded(|| {
             ironcalc::import::load_from_xlsx_bytes_reporting(
@@ -417,6 +418,11 @@ fn read_phases<R: Read + Seek>(
     if !same_sheets {
         return Err(ReadError::Unsupported(
             "IronCalc read a different list of sheets".to_string(),
+        ));
+    }
+    if unknown_column_style {
+        return Err(ReadError::Unsupported(
+            "a column style past cellXfs".to_string(),
         ));
     }
     check_not_cancelled(cancel)?;
