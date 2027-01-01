@@ -277,6 +277,18 @@ tables, whose calculated columns fill the inserted row:
 .\target\release\zenkai-bench.exe scale-stage rows big.xlsx --formulas
 ```
 
+Where the time and heap of a sort go: it makes a table of ten columns whose first one holds
+different numbers out of order, sorts it by that column, then undoes and redoes the sort.
+`--formulas` makes the last three columns formulas that read their own row. 100,000 rows are
+the 1,000,000 cells a sort takes. Each step prints its time, its heap growth and the peak
+memory of the run so far. Every cell is compared with the expected one after each step, outside
+its time, and the stage fails if one differs:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage sort --rows 100000
+.\target\release\zenkai-bench.exe scale-stage sort --rows 100000 --formulas
+```
+
 Where the time and heap of putting one formula in a whole column go: it opens the file and
 fills the column after the last used one of the first sheet with `=D2*2`, `=D3*2`... with
 Ctrl+D (`down`), the fill handle (`handle`), Ctrl+Enter (`enter`) or one copied cell pasted

@@ -13,6 +13,7 @@ use crate::scale_ranks;
 use crate::scale_reads;
 use crate::scale_replace;
 use crate::scale_rows::{self, FormulaColumn};
+use crate::scale_sort::{self, Cells};
 use crate::scale_spans;
 use crate::scale_spills;
 use crate::scale_totals;
@@ -63,6 +64,14 @@ pub fn run(args: &[&str]) -> Result<()> {
             rows.parse().map_err(|e| anyhow!("bad rows: {e}"))?,
             Path::new(out),
         ),
+        ["sort", "--rows", rows, formulas @ ..] => {
+            let cells = match formulas {
+                [] => Cells::Values,
+                ["--formulas"] => Cells::WithFormulas,
+                _ => bail!("sort takes --rows <n> and --formulas"),
+            };
+            scale_sort::run(rows.parse().map_err(|e| anyhow!("bad rows: {e}"))?, cells)
+        }
         ["totals", "--shares", shares, "--running", running] => scale_totals::run(
             shares.parse().map_err(|e| anyhow!("bad shares: {e}"))?,
             running.parse().map_err(|e| anyhow!("bad running: {e}"))?,
@@ -84,6 +93,7 @@ pub fn run(args: &[&str]) -> Result<()> {
              replace <file> <col|sheet> <find> <with> [--session] [--filter <col> <value>] | \
              reads <file> | rows <file> [--formulas] | \
              hibernate --rows <n> --out <dump file> | \
+             sort --rows <n> [--formulas] | \
              totals --shares <n> --running <n> | \
              spills --lookups <n> --rows <n> | \
              ranks --formulas <n> --rows <n>"

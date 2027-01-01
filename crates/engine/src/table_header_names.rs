@@ -1,15 +1,16 @@
-// As in Excel, the text typed over the header of a table names its column. Everything that reads
-// the column by its name follows, in the undo step of the typed text. A header that gets no name
-// here keeps the table out of the next save, which warns (see `table_headers`).
+// As in Excel, the text typed over the header of a table names its column, and a header left blank
+// gets a name of its own. Everything that reads the column by its name follows, in the undo step of
+// the edit. A header that gets no name here keeps the table out of the next save, which warns (see
+// `table_headers`).
 
 use std::collections::HashSet;
 
 use ironcalc::base::ColumnRenames;
 use ironcalc::base::types::Cell;
-use zenkai_types::{CellPos, SheetId};
+use zenkai_types::{CellPos, Language, Range, SheetId};
 
 use crate::error::EngineError;
-use crate::table_columns::with_column_formulas;
+use crate::table_columns::{new_names, with_column_formulas};
 use crate::table_shift::CarriedTable;
 use crate::table_xml_edit::{escape_xml_text, find_attribute_value_range, is_main, splice_edits};
 use crate::workbook::{DroppedTables, Workbook, col_i32, row_i32};
@@ -17,18 +18,36 @@ use crate::workbook::{DroppedTables, Workbook, col_i32, row_i32};
 // In the characters Excel counts, which are UTF-16 units.
 const MAX_NAME_UNITS: usize = 255;
 
-// The header cell typed over, as the table was before.
-struct TypedHeader {
+// A table with a header row, as it was before the edit.
+struct Header {
     table: String,
-    first: CellPos,
-    at: usize,
+    table_range: Range,
     columns: Vec<String>,
 }
 
-impl TypedHeader {
+impl Header {
+    fn of(table: &CarriedTable) -> Header {
+        Header {
+            table: table.name.clone(),
+            table_range: table.range,
+            columns: table.columns.clone(),
+        }
+    }
+
+    fn column_at(&self, pos: CellPos) -> Option<usize> {
+        let offset = pos
+            .col
+            .get()
+            .checked_sub(self.table_range.start.col.get())?;
+        Some(usize::from(offset))
+    }
+
     fn cell_of(&self, column: usize) -> CellPos {
         let offset = i64::try_from(column).unwrap_or(i64::MAX);
-        CellPos::new(self.first.row, self.first.col.offset(offset))
+        CellPos::new(
+            self.table_range.start.row,
+            self.table_range.start.col.offset(offset),
+        )
     }
 }
 
@@ -40,29 +59,82 @@ impl Workbook {
         pos: CellPos,
         text: &str,
     ) -> Result<(), EngineError> {
-        let Some(header) = self.typed_header(sheet, pos) else {
+        let header = self.headers_in(sheet, Range::single(pos)).pop();
+        let typed_over = header.and_then(|header| Some((header.column_at(pos)?, header)));
+        let Some((at, header)) = typed_over else {
             return self.enter_in_cell(sheet, pos, text);
         };
         self.as_one_undo_step_or_nothing(|book| {
             book.enter_in_cell(sheet, pos, text)?;
+            if book.is_blank(sheet, pos) {
+                return book.name_blank_headers(sheet, &header, Range::single(pos));
+            }
             match book.header_text(sheet, pos) {
-                Some(typed) => book.name_columns(sheet, &header, &typed),
+                Some(typed) => {
+                    let names = names_with(&header.columns, at, &typed);
+                    book.name_columns(sheet, &header, &names, &[at])
+                }
                 None => Ok(()),
             }
         })
     }
 
-    fn typed_header(&self, sheet: SheetId, pos: CellPos) -> Option<TypedHeader> {
-        let table = self
-            .carried
-            .table_with_header(self.sheet_key(sheet)?, pos)?;
-        let first = table.range.start;
-        Some(TypedHeader {
-            table: table.name.clone(),
-            first,
-            at: usize::from(pos.col.get().checked_sub(first.col.get())?),
-            columns: table.columns.clone(),
+    // Clears the contents of `range`. A table cleared whole keeps its headers blank, and with them
+    // the warning of the save: what Excel does with one is not known yet.
+    pub(crate) fn clear_naming_headers(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+    ) -> Result<(), EngineError> {
+        let mut headers = self.headers_in(sheet, range);
+        headers
+            .retain(|header| header.table_range.intersection(&range) != Some(header.table_range));
+        if headers.is_empty() {
+            return self.clear_contents(sheet, range);
+        }
+        self.as_one_undo_step_or_nothing(|book| {
+            book.clear_contents(sheet, range)?;
+            headers
+                .iter()
+                .try_for_each(|header| book.name_blank_headers(sheet, header, range))
         })
+    }
+
+    fn headers_in(&self, sheet: SheetId, range: Range) -> Vec<Header> {
+        self.sheet_key(sheet).map_or_else(Vec::new, |id| {
+            let tables = self.carried.tables_with_header_in(id, range);
+            tables.map(Header::of).collect()
+        })
+    }
+
+    fn is_blank(&self, sheet: SheetId, pos: CellPos) -> bool {
+        let worksheet = self.model.get_model().workbook.worksheet(sheet.0);
+        worksheet.is_ok_and(|worksheet| {
+            matches!(
+                worksheet.cell(row_i32(pos.row), col_i32(pos.col)),
+                None | Some(Cell::EmptyCell { .. })
+            )
+        })
+    }
+
+    // Names the columns of the headers `range` left blank.
+    fn name_blank_headers(
+        &mut self,
+        sheet: SheetId,
+        header: &Header,
+        range: Range,
+    ) -> Result<(), EngineError> {
+        let blank: Vec<usize> = (0..header.columns.len())
+            .filter(|&column| {
+                let cell = header.cell_of(column);
+                range.contains(cell) && self.is_blank(sheet, cell)
+            })
+            .collect();
+        if blank.is_empty() {
+            return Ok(());
+        }
+        let names = names_without(&header.columns, &blank, self.display_language);
+        self.name_columns(sheet, header, &names, &blank)
     }
 
     // The name the cell gives its column: its text, or what it shows of a number or a boolean.
@@ -76,19 +148,20 @@ impl Workbook {
         can_be_a_name(&text).then_some(text)
     }
 
+    // Gives the columns their `names`, of which the edit wrote over the headers `written`.
     fn name_columns(
         &mut self,
         sheet: SheetId,
-        header: &TypedHeader,
-        typed: &str,
+        header: &Header,
+        names: &[String],
+        written: &[usize],
     ) -> Result<(), EngineError> {
-        let names = names_with(&header.columns, header.at, typed);
         // `[@x]` in a formula is also the cell of column x in the same row, and how Excel writes
         // a name with that sign is not known yet.
         if header
             .columns
             .iter()
-            .chain(&names)
+            .chain(names)
             .any(|name| name.contains('@'))
         {
             return Ok(());
@@ -98,7 +171,7 @@ impl Workbook {
             .collect();
         // Another header that lost its name already keeps the table out of the save.
         let others_hold = renamed.iter().all(|&column| {
-            column == header.at
+            written.contains(&column)
                 || self.cell_text(sheet, header.cell_of(column)).as_ref()
                     == Some(&header.columns[column])
         });
@@ -109,9 +182,9 @@ impl Workbook {
         if !others_hold || !self.carried.can_rename_columns(&renames) {
             return Ok(());
         }
-        // The typed one also when its name stays: a number becomes its text.
-        let others = renamed.iter().filter(|&&column| column != header.at);
-        for &column in others.chain([&header.at]) {
+        // Those of the edit also when their name stays: a number becomes its text.
+        let others = renamed.iter().filter(|column| !written.contains(column));
+        for &column in others.chain(written) {
             self.write_header(sheet, header.cell_of(column), &names[column])?;
         }
         if renamed.is_empty() {
@@ -175,6 +248,21 @@ fn names_with(columns: &[String], at: usize, typed: &str) -> Vec<String> {
     let later = (at + 1..names.len()).find(|&column| has(&names[column..=column], &names[at]));
     if let Some(column) = later {
         names[column] = numbered(&columns[column], &names);
+    }
+    names
+}
+
+// The names of the columns once those at `blank` get one of their own, in `language`.
+fn names_without(columns: &[String], blank: &[usize], language: Language) -> Vec<String> {
+    let others: Vec<String> = (0..)
+        .zip(columns)
+        .filter(|(column, _)| !blank.contains(column))
+        .map(|(_, name)| name.clone())
+        .collect();
+    let count = u32::try_from(blank.len()).unwrap_or(u32::MAX);
+    let mut names = columns.to_vec();
+    for (&column, name) in blank.iter().zip(new_names(&others, count, language)) {
+        names[column] = name;
     }
     names
 }
@@ -252,7 +340,9 @@ fn column_names_edited(xml: &str, renames: &ColumnRenames) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{can_be_a_name, cut, names_with};
+    use zenkai_types::Language;
+
+    use super::{can_be_a_name, cut, names_with, names_without};
 
     fn named(columns: &[&str], at: usize, typed: &str) -> Vec<String> {
         let columns: Vec<String> = columns.iter().map(|name| name.to_string()).collect();
@@ -266,6 +356,17 @@ mod tests {
         assert_eq!(named(&["A", "B", "A2"], 1, "A"), ["A", "A3", "A2"]);
         assert_eq!(named(&["A", "B", "C"], 0, "c"), ["c", "B", "C2"]);
         assert_eq!(named(&["A", "B"], 1, "b"), ["A", "b"]);
+    }
+
+    #[test]
+    fn a_blank_header_gets_the_first_free_name_of_its_language() {
+        let columns = ["A", "Column1", "B", "Column3"].map(String::from);
+        let named = |blank: &[usize]| names_without(&columns, blank, Language::English);
+        assert_eq!(named(&[0]), ["Column2", "Column1", "B", "Column3"]);
+        assert_eq!(named(&[0, 2]), ["Column2", "Column1", "Column4", "Column3"]);
+        assert_eq!(named(&[1]), columns);
+        let spanish = names_without(&columns, &[2], Language::Spanish);
+        assert_eq!(spanish, ["A", "Column1", "Columna1", "Column3"]);
     }
 
     #[test]

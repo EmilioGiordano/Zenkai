@@ -133,7 +133,7 @@ fn formula_in(row: RowIdx) -> String {
 
 // The engine recalculates inside the call and does not time it apart; the undo and redo of
 // the same edit do. The used areas are read again here because the app does it after an edit.
-fn edit(
+pub fn edit(
     recorder: &Recorder,
     workbook: &mut Workbook,
     name: &'static str,
@@ -153,7 +153,7 @@ fn edit(
     mem::check_cap(name)
 }
 
-fn replay(
+pub fn replay(
     recorder: &Recorder,
     workbook: &mut Workbook,
     name: &'static str,
