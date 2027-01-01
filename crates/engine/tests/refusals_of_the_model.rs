@@ -36,9 +36,12 @@ fn every_edit_of_part_of_an_array_is_the_same_refusal() {
         sheet
             .write_array_formula(0, 2, 2, 2, "{=ROW(A1:A3)}")
             .unwrap();
+        sheet
+            .write_array_formula(7, 4, 7, 6, "{=COLUMN(A1:C1)}")
+            .unwrap();
     });
     type Edit = fn(&mut Workbook) -> Result<(), EngineError>;
-    let edits: [(&str, Edit); 9] = [
+    let edits: [(&str, Edit); 11] = [
         ("type", |book| book.set_input(SHEET, pos("C2"), "1")),
         ("type a block", |book| {
             book.set_inputs(SHEET, pos("B2"), &[vec!["1".into(), "2".into()]])
@@ -53,6 +56,12 @@ fn every_edit_of_part_of_an_array_is_the_same_refusal() {
         }),
         ("insert rows", |book| book.insert_rows(SHEET, row(1), 1)),
         ("delete rows", |book| book.delete_rows(SHEET, row(1), 1)),
+        ("insert columns", |book| {
+            book.insert_columns(SHEET, ColIdx::new(5).unwrap(), 1)
+        }),
+        ("delete columns", |book| {
+            book.delete_columns(SHEET, ColIdx::new(5).unwrap(), 1)
+        }),
         ("paste", |book| {
             let copied = book.copy(SHEET, range("A5"))?;
             book.paste(SHEET, pos("C2"), &copied, false)
