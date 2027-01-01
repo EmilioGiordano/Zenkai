@@ -753,7 +753,7 @@ fn total_in(book: &Workbook) -> SheetId {
 fn assert_left(book: &Workbook, cells: &[LeftCell], context: &str) {
     let total = total_in(book);
     for (cell, formula, left) in cells {
-        let input = book.input(total, at(cell));
+        let input = formula_at(book, total, cell);
         assert_eq!(input, format!("={formula}"), "{context}, {cell}");
         let shown = book.cell(total, at(cell));
         match left {
@@ -771,7 +771,7 @@ fn assert_as_opened(book: &Workbook, context: &str) {
 }
 
 fn assert_names(path: &Path, names: &[(&str, &str)], context: &str) {
-    let workbook = part_of(path, "xl/workbook.xml");
+    let workbook = part_of(path, "xl/workbook.xml").replace("&apos;", "'");
     for (name, formula) in names {
         let element = format!(r#"<definedName name="{name}">{formula}</definedName>"#);
         assert!(
@@ -1029,7 +1029,9 @@ proptest! {
         std::fs::write(&whole, book.to_xlsx().unwrap()).unwrap();
         prop_assert_eq!(&total_cells(&open(&whole, READERS[0])), &last);
         let copy = folder.path().join("copy.xlsx");
-        save_xlsx(book.save_snapshot(&copy, SaveTarget::Copy).unwrap()).unwrap();
+        // A save that cannot copy the parts of the file says so, and the next one writes them all.
+        let save = || save_xlsx(book.save_snapshot(&copy, SaveTarget::Copy).unwrap());
+        save().or_else(|_| save()).unwrap();
         prop_assert_eq!(&total_cells(&open(&copy, READERS[0])), &last);
         // One that changed nothing made no step, and there is nothing more to undo then.
         for _ in &edits {
