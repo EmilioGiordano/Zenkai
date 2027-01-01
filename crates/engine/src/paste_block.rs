@@ -149,13 +149,16 @@ impl Workbook {
     }
 
     // Pastes the copied cells as the block `source`, which starts where they do. What the block
-    // has past the cells the payload holds is blank, and it lands as blank cells do.
+    // has past the cells the payload holds is blank, and it lands as blank cells do. A paste of
+    // many tiles gives the `used_end` the sheet had before the first one: reading it again after
+    // each of them would walk the whole sheet.
     pub(crate) fn paste_block(
         &mut self,
         sheet: SheetId,
         at: CellPos,
         copied: &Copied,
         source: Range,
+        used_end: Option<CellPos>,
         cut: bool,
     ) -> Result<(), EngineError> {
         let data: ClipboardData =
@@ -175,10 +178,9 @@ impl Workbook {
             return Err(EngineError::PastSheetEdge);
         }
         self.check_paste_rows(sheet, target)?;
-        let used_end = self.used_end(sheet);
         let blank: Vec<Range> = past_part(target, held.rows(), u32::from(held.cols()))
             .into_iter()
-            .filter_map(|range| range.clip_to(used_end))
+            .filter_map(|range| range.clip_to(used_end.unwrap_or_else(|| self.used_end(sheet))))
             .collect();
         self.model
             .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;

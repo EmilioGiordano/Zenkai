@@ -118,6 +118,7 @@ struct Tile<'a> {
     skip_blanks: bool,
     styled: bool,
     spans: (i32, i32),
+    used_end: CellPos,
     sheet_name: String,
     parser: Option<Parser<'static>>,
 }
@@ -162,6 +163,7 @@ pub(crate) fn paste_special(
         .worksheet(sheet.0)
         .map_err(|_| EngineError::UnknownSheet(sheet))?
         .get_name();
+    let used_end = book.used_end(sheet);
     let parser = (transposed && content != PasteContent::Formats).then(|| formula_parser(book));
     let mut tile = Tile {
         source: &source,
@@ -170,6 +172,7 @@ pub(crate) fn paste_special(
         skip_blanks: blanks == Blanks::Skip,
         styled: copied.styled,
         spans,
+        used_end,
         sheet_name,
         parser,
     };
@@ -199,7 +202,7 @@ pub(crate) fn paste_special(
     };
     let mut paste_at = |book: &mut Workbook, at: CellPos| {
         if whole {
-            book.paste_block(sheet, at, copied, source.block, false)
+            book.paste_block(sheet, at, copied, source.block, Some(used_end), false)
         } else {
             tile.paste(book, sheet, at)
         }
@@ -343,7 +346,6 @@ impl Tile<'_> {
         sheet: SheetId,
         at: CellPos,
     ) -> Result<(), EngineError> {
-        let (first_row, first_col, ..) = self.source.range;
         let held = self.source.held;
         let (held_rows, held_cols) = if self.transposed {
             (u32::from(held.cols()), held.rows())
@@ -369,10 +371,9 @@ impl Tile<'_> {
         if self.skip_blanks {
             return Ok(());
         }
-        let used_end = book.used_end(sheet);
         past_part(whole_target, held_rows, held_cols)
             .into_iter()
-            .filter_map(|blank| blank.clip_to(used_end))
+            .filter_map(|blank| blank.clip_to(self.used_end))
             .try_for_each(|blank| book.land_blank(sheet, blank, self.content))
     }
 

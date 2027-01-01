@@ -3248,7 +3248,7 @@ impl Engine for Workbook {
         copied: &Copied,
         cut: bool,
     ) -> Result<(), EngineError> {
-        self.paste_block(sheet, at, copied, copied.range, cut)
+        self.paste_block(sheet, at, copied, copied.range, None, cut)
     }
 
     fn paste_special(
