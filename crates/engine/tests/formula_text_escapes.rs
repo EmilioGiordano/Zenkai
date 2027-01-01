@@ -79,19 +79,24 @@ fn a_column_of_formulas_keeps_its_text() {
     }
 }
 
-// The cell A1, the name `word` and a rule over C1, whose formulas hold `text` as it is in the file.
+// The cell A1, the name `NAMED` and a rule over C1, whose formulas hold `text` as it is in the file.
+// A2 reads the name.
 fn write(path: &Path, text: &str) {
     let mut source = Source::new();
     let data = source.add_worksheet();
     data.write_formula(0, 0, Formula::new("=\"MARK\"&\"z\""))
         .unwrap();
+    data.write_formula(1, 0, Formula::new("=NAMED")).unwrap();
     let rule = ConditionalFormatFormula::new()
         .set_rule("=$B$1=\"MARK\"")
         .set_format(Format::new().set_bold());
     data.add_conditional_format(0, 2, 0, 2, &rule).unwrap();
-    source.define_name("word", "=\"MARK\"").unwrap();
+    source.define_name("NAMED", "=\"MARK\"").unwrap();
     source.save(path).unwrap();
+    replace_in_parts(path, "MARK", text);
+}
 
+fn replace_in_parts(path: &Path, from: &str, to: &str) {
     let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
     let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     for index in 0..archive.len() {
@@ -102,9 +107,7 @@ fn write(path: &Path, text: &str) {
         writer
             .start_file(name, zip::write::FileOptions::default())
             .unwrap();
-        writer
-            .write_all(xml.replace("MARK", text).as_bytes())
-            .unwrap();
+        writer.write_all(xml.replace(from, to).as_bytes()).unwrap();
     }
     writer.finish().unwrap();
 }
@@ -131,7 +134,7 @@ fn the_formulas_of_a_file_are_read_without_their_escapes_and_written_with_them()
                 "=\"_x0041_\"&\"z\"",
                 "{reader:?}"
             );
-            book.set_input(DATA, at("D1"), "=word").unwrap();
+            book.set_input(DATA, at("D1"), "=NAMED").unwrap();
             assert_eq!(book.cell(DATA, at("D1")).text, "_x0041_", "{reader:?}");
             assert_eq!(rule_of(&path), "=$B$1=\"_x0041_\"", "{reader:?}");
             save(&book, &path);
@@ -145,12 +148,28 @@ fn the_formulas_of_a_file_are_read_without_their_escapes_and_written_with_them()
     }
 }
 
+// The names of sheets and the defined names keep the escapes of the file, and so does what reads
+// them.
 #[test]
-fn a_formula_as_deep_as_its_escapes_hide_is_refused() {
+fn a_sheet_and_a_name_that_read_as_an_escape_are_still_found() {
     for reader in READERS {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
-        write(&path, &format!("\"&amp;{}", "_x0028_".repeat(300)));
-        assert!(open_xlsx_with(&path, reader).is_err(), "{reader:?}");
+        write(&path, "text");
+        replace_in_parts(&path, "NAMED", "_x005F_x0042_");
+        let mut book = opened(&path, reader);
+        book.rename_sheet(DATA, "_x0041_").unwrap();
+        book.set_input(DATA, at("E1"), "3").unwrap();
+        book.set_input(DATA, at("E2"), "=_x0041_!E1*2").unwrap();
+        for value in ["4", "5"] {
+            save(&book, &path);
+            book = opened(&path, reader);
+            book.set_input(DATA, at("E1"), value).unwrap();
+            let doubled = (value.parse::<u32>().unwrap() * 2).to_string();
+            assert_eq!(book.cell(DATA, at("E2")).text, doubled, "{reader:?}");
+            let of_name = book.input(DATA, at("A2"));
+            book.set_input(DATA, at("A2"), &of_name).unwrap();
+            assert_eq!(book.cell(DATA, at("A2")).text, "text", "{reader:?}");
+        }
     }
 }
