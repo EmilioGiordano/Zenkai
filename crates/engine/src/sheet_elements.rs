@@ -1059,7 +1059,12 @@ impl Elements {
         if kept.len() == existing.len() {
             return (self.clone(), false);
         }
-        (self.relinked(self.linked_to(&kept)), true)
+        let mut left = self.relinked(self.linked_to(&kept));
+        // Notes that are not linked beside the tables are written on their own.
+        if matches!(self.linked, Linked::TablesOnly { .. }) {
+            left.notes = self.notes.clone();
+        }
+        (left, true)
     }
 
     // The file's relationships for this sheet point at `links`, as the package was read.

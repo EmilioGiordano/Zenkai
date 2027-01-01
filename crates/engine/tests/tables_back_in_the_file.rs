@@ -355,3 +355,25 @@ fn an_undone_edit_of_a_note_beside_linked_tables_is_no_loss() {
         assert_note(&path, "H1", "beside");
     }
 }
+
+// Only one of the tables goes back: the other was deleted before.
+#[test]
+fn a_note_stays_beside_the_one_table_that_goes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened_with(&path, with_note);
+    book.delete_rows(DATA, RowIdx::new(9).unwrap(), 1).unwrap();
+    save(&book, &path);
+    book.clear(DATA, Range::parse_a1("A1:B4").unwrap()).unwrap();
+    save(&book, &path);
+    for _ in 0..2 {
+        book.undo().unwrap();
+    }
+    for cell in ["J8", "J9"] {
+        save(&book, &path);
+        let data = part(&path, DATA_PART);
+        assert_eq!(data.matches("<tablePart ").count(), 1, "{data}");
+        assert_note(&path, "H1", "beside");
+        book.set_input(DATA, at(cell), "1").unwrap();
+    }
+}
