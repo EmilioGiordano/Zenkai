@@ -276,6 +276,29 @@ fn sorted_lookups_answer_as_excel_does() {
     );
 }
 
+// The answers of Excel 16 to the cases of #1093.
+#[test]
+fn a_search_of_values_out_of_order_looks_at_the_cells_that_excel_looks_at() {
+    let mut model = filled(&[
+        ("Q1", "1"),
+        ("Q2", "9"),
+        ("Q3", "2"),
+        ("Q4", "8"),
+        ("Q5", "3"),
+    ]);
+    let whole_column = ("MATCH(4,Q:Q)", "1");
+    check(
+        &mut model,
+        &[
+            ("MATCH(4,Q1:Q5)", "3"),
+            ("MATCH(4,Q1:Q500)", "5"),
+            whole_column,
+        ],
+    );
+    model._set("R500", "1");
+    check(&mut model, &[whole_column]);
+}
+
 #[test]
 fn the_last_of_equal_values_is_found_and_the_first_when_they_descend() {
     let mut model = new_empty_model();
