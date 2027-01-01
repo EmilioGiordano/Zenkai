@@ -9,6 +9,7 @@ use crate::expressions::parser::structured_reference::{
 };
 use crate::expressions::parser::Node;
 use crate::expressions::token::TableReference;
+use crate::expressions::utils::decode_xlsx_escapes;
 use crate::model::Model;
 use crate::sheet_references::SheetLosses;
 
@@ -125,7 +126,10 @@ impl ColumnRenames {
                 _ => column.push(c),
             }
         }
-        Some(escape_column(self.new_name(&column)?))
+        let new = self
+            .new_name(&column)
+            .or_else(|| self.new_name(&decode_xlsx_escapes(&column)))?;
+        Some(escape_column(new))
     }
 
     // The stored form of a parsed formula with the new names, `None` when it stays.
@@ -291,6 +295,13 @@ mod tests {
         let renamed = renames(&[("it's [x]", "Plain")]);
         let found = renamed.in_formula("SUM(Sales[it''s '[x']])", None);
         assert_eq!(found.as_deref(), Some("SUM(Sales[Plain])"));
+    }
+
+    #[test]
+    fn a_name_the_formula_escapes_as_a_file_does_is_found() {
+        let renamed = renames(&[("a\nb", "Plain"), ("a_x000a_c", "Other")]);
+        let found = renamed.in_formula("Sales[a_x000a_b]+Sales[[a_x005F_x000a_c]]", None);
+        assert_eq!(found.as_deref(), Some("Sales[Plain]+Sales[[Other]]"));
     }
 
     #[test]
