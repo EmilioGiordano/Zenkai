@@ -158,6 +158,13 @@ impl Moves {
         self.step_from = None;
     }
 
+    pub(crate) fn abandon_step(&mut self) -> Option<MoveTaken> {
+        let from = self.step_from.take()?;
+        (self.undone.len() > from)
+            .then(|| self.undone.pop())
+            .flatten()
+    }
+
     pub(crate) fn pop(&mut self, step: HistoryStep) -> Option<MoveTaken> {
         match step {
             HistoryStep::Undo => self.undone.pop(),

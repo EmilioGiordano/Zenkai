@@ -12,7 +12,9 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use roxmltree::Node;
-use zenkai_types::{CellNote, GoToTarget, LineAxis, LineOp, Range, parse_go_to};
+use zenkai_types::{
+    CellNote, CellPos, GoToTarget, LineAxis, LineOp, NotesDeleted, Range, parse_go_to,
+};
 use zenkai_xlsx_reader::{
     BesideNotes, NoteParts, SheetLink, SheetLinks, SheetNotes, with_sheets_renamed_in_xml,
 };
@@ -25,8 +27,8 @@ use crate::preflight::element_kind;
 use crate::row_moves::{Landing, RowMoves};
 use crate::saved::Remains;
 use crate::sheet_notes::{
-    Notes, empty_notes, ref_value, reorder_shown, shift_shown, spliced, still_held_shown,
-    weigh_shown,
+    Notes, delete_shown, empty_notes, ref_value, reorder_shown, shift_shown, spliced,
+    still_held_shown, weigh_shown,
 };
 
 pub(crate) const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -1053,23 +1055,83 @@ impl Elements {
         }
     }
 
+    fn linked_has_comments(&self) -> bool {
+        match &self.linked {
+            Linked::Kept { kinds, .. } | Linked::WithNotes { kinds, .. } => {
+                kinds.contains(&Unsupported::Comments)
+            }
+            Linked::TablesOnly { .. } | Linked::Dropped => false,
+        }
+    }
+
     // The note parts the relationships point at, as the package was read.
     pub fn notes_read(&mut self, notes: &SheetNotes) {
         self.notes = match notes {
             SheetNotes::Read(parts) => self.shown_notes(parts),
             SheetNotes::Absent | SheetNotes::Unread => None,
         };
-        self.notes_unread = self.notes.is_none() && *notes != SheetNotes::Absent;
+        self.notes_unread =
+            self.notes.is_none() && (*notes != SheetNotes::Absent || self.linked_has_comments());
     }
 
     // For workbooks whose saves write whole: shows readable notes without refusing sorts.
     pub(crate) fn notes_read_if_understood(&mut self, notes: &SheetNotes) {
-        if let SheetNotes::Read(parts) = notes {
-            self.display_notes = self
-                .shown_notes(parts)
-                .map(|notes| notes.shown())
-                .filter(|shown| !shown.is_empty());
+        match notes {
+            SheetNotes::Read(parts) => match self.shown_notes(parts) {
+                Some(read) => {
+                    let shown = read.shown();
+                    self.display_notes = (!shown.is_empty()).then_some(shown);
+                    self.notes_unread = false;
+                }
+                None => {
+                    self.display_notes = None;
+                    self.notes_unread = true;
+                }
+            },
+            SheetNotes::Absent => {
+                self.display_notes = None;
+                self.notes_unread = false;
+            }
+            SheetNotes::Unread => {
+                self.display_notes = None;
+                self.notes_unread = true;
+            }
         }
+    }
+
+    pub(crate) fn mark_notes_unread(&mut self) {
+        self.notes_unread = true;
+    }
+
+    // Returns the elements or display notes as they were before the deletion, only when at
+    // least one note was deleted.
+    pub(crate) fn delete_notes(
+        &mut self,
+        matches: impl Fn(CellPos) -> bool,
+    ) -> Result<(NotesDeleted, Option<Elements>, ShownBefore), EngineError> {
+        if self.notes_unread {
+            return Err(EngineError::NotesUnreadable);
+        }
+        if self.notes.is_some() {
+            let before = self.snapshot_without_display();
+            let outcome = self
+                .notes
+                .as_mut()
+                .map_or_else(NotesDeleted::default, |notes| {
+                    notes.delete_matching(matches)
+                });
+            let taken = (!outcome.deleted.is_empty()).then_some(before);
+            return Ok((outcome, taken, None));
+        }
+        if let Some(shown) = self.display_notes.as_deref() {
+            let (outcome, next) = delete_shown(shown, matches);
+            let taken = next.map(|next| {
+                let replacement = (!next.is_empty()).then_some(next);
+                std::mem::replace(&mut self.display_notes, replacement)
+            });
+            return Ok((outcome, None, taken));
+        }
+        Ok((NotesDeleted::default(), None, None))
     }
 
     pub(crate) fn has_legacy_drawing(&self) -> bool {

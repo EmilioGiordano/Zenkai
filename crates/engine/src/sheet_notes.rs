@@ -13,7 +13,9 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use roxmltree::{Document, Node};
-use zenkai_types::{CellNote, CellPos, ColIdx, LineAxis, LineChange, LineOp, NoteKind, RowIdx};
+use zenkai_types::{
+    CellNote, CellPos, ColIdx, LineAxis, LineChange, LineOp, NoteKind, NotesDeleted, RowIdx,
+};
 use zenkai_xlsx_reader::{BesideNotes, NotePart, NoteParts, decoded_xlsx_chars};
 
 use crate::error::EngineError;
@@ -258,6 +260,24 @@ impl Notes {
         Some(moved)
     }
 
+    pub(crate) fn delete_matching(&mut self, matches: impl Fn(CellPos) -> bool) -> NotesDeleted {
+        let (outcome, next) = delete_shown(&self.shown, matches);
+        if let Some(shown) = next {
+            for note in &mut self.notes {
+                if let Some(at) = note.at
+                    && outcome
+                        .deleted
+                        .binary_search_by_key(&(at.row, at.col), |pos| (pos.row, pos.col))
+                        .is_ok()
+                {
+                    note.at = None;
+                }
+            }
+            self.shown = shown;
+        }
+        outcome
+    }
+
     // Where every note stands now, so a save can tell whether the file holds them there.
     pub(crate) fn print(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
@@ -332,6 +352,39 @@ pub(crate) fn shift_shown(shown: &[CellNote], op: LineOp) -> Option<Arc<[CellNot
 
 pub(crate) fn reorder_shown(shown: &[CellNote], moves: &RowMoves) -> Option<Arc<[CellNote]>> {
     moved_shown_if_changed(shown, |at| moves.cell(at))
+}
+
+pub(crate) fn delete_shown(
+    shown: &[CellNote],
+    matches: impl Fn(CellPos) -> bool,
+) -> (NotesDeleted, Option<Arc<[CellNote]>>) {
+    let mut deleted = Vec::new();
+    let mut threads_kept = 0;
+    let mut remaining = Vec::with_capacity(shown.len());
+    for note in shown {
+        if !matches(note.at) {
+            remaining.push(note.clone());
+        } else if note.kind == NoteKind::Threaded {
+            threads_kept += 1;
+            remaining.push(note.clone());
+        } else {
+            deleted.push(note.at);
+        }
+    }
+    let next = (!deleted.is_empty()).then(|| {
+        if remaining.is_empty() {
+            empty_notes()
+        } else {
+            Arc::from(remaining)
+        }
+    });
+    (
+        NotesDeleted {
+            deleted,
+            threads_kept,
+        },
+        next,
+    )
 }
 
 fn moved_shown_if_changed(

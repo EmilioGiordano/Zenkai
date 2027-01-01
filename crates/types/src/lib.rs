@@ -378,6 +378,12 @@ pub struct CellNote {
     pub kind: NoteKind,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotesDeleted {
+    pub deleted: Vec<CellPos>,
+    pub threads_kept: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SheetVisibility {
     #[default]

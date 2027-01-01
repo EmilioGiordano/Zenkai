@@ -14,7 +14,7 @@ use ironcalc::base::LostColumns;
 use ironcalc::base::types::{Color, DefaultSizes, Table, Workbook};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
-use zenkai_types::{CellNote, CellPos, Language, LineAxis, LineOp, SheetZoom};
+use zenkai_types::{CellNote, CellPos, Language, LineAxis, LineOp, NotesDeleted, SheetZoom};
 use zenkai_xlsx_reader::{DocumentDetails, ReadError, SheetRenames};
 
 use crate::carried_moves::{
@@ -1164,6 +1164,31 @@ impl Carried {
         });
     }
 
+    pub(crate) fn delete_notes(
+        &mut self,
+        sheet_id: u32,
+        matches: impl Fn(CellPos) -> bool,
+    ) -> Result<(NotesDeleted, Option<Taken>), EngineError> {
+        let Some(settings) = self.sheets.get_mut(&sheet_id) else {
+            return Ok((NotesDeleted::default(), None));
+        };
+        let (outcome, elements, display_notes) = settings.elements.delete_notes(matches)?;
+        let taken = Taken {
+            elements,
+            display_notes,
+            ..Taken::default()
+        };
+        Ok((outcome, (!taken.is_empty()).then_some(taken)))
+    }
+
+    pub(crate) fn record_notes_deleted(&mut self, sheet_id: u32, taken: Taken, model_depth: usize) {
+        self.taken.push(MoveTaken {
+            from: model_depth,
+            sheets: vec![(sheet_id, taken)],
+            ..MoveTaken::default()
+        });
+    }
+
     // Whether the step replayed to the depth `model_depth` moved what follows the rows.
     pub(crate) fn rows_followed_by(&self, step: HistoryStep, model_depth: usize) -> bool {
         let from = match step {
@@ -1499,6 +1524,37 @@ impl Carried {
 
     pub(crate) fn close_move_step(&mut self) {
         self.taken.close_step();
+    }
+
+    pub(crate) fn abandon_move_step(&mut self) {
+        let Some(taken) = self.taken.abandon_step() else {
+            return;
+        };
+        for (id, gone) in taken.sheets {
+            if let Some(settings) = self.sheets.get_mut(&id) {
+                drop(gone.exchange(settings));
+            }
+        }
+        for (id, saved) in taken.tables {
+            match saved {
+                Some(tables) => {
+                    self.tables.insert(id, tables);
+                }
+                None => {
+                    self.tables.remove(&id);
+                }
+            }
+        }
+        for lost in taken.kinds {
+            match lost.before {
+                Some(count) => {
+                    self.dropped.insert(lost.kind, count);
+                }
+                None => {
+                    self.dropped.remove(&lost.kind);
+                }
+            }
+        }
     }
 
     fn record(&mut self, lost: Vec<Unsupported>) {
