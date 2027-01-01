@@ -6,6 +6,7 @@ mod formulas;
 mod landed_formula;
 mod order;
 mod package;
+mod recalculation;
 mod reference;
 mod sheets;
 mod state;
