@@ -1592,13 +1592,15 @@ mod tests {
         (1..=ROWS + 1).flat_map(|row| (1..=COLUMNS + 1).map(move |column| (row, column)))
     }
 
+    fn looked_up_at(model: &Model, row: i32, column: i32) -> String {
+        let style = model.get_extended_style_for_cell(0, row, column).unwrap();
+        let is_formatted = model.is_conditionally_formatted(0, row, column);
+        format!("{is_formatted} {style:?}")
+    }
+
     fn looked_up(model: &Model) -> Vec<String> {
         cells()
-            .map(|(row, column)| {
-                let style = model.get_extended_style_for_cell(0, row, column).unwrap();
-                let is_formatted = model.is_conditionally_formatted(0, row, column);
-                format!("{is_formatted} {style:?}")
-            })
+            .map(|(row, column)| looked_up_at(model, row, column))
             .collect()
     }
 
@@ -1828,6 +1830,11 @@ mod tests {
                 assert!(
                     checked <= 2000,
                     "{checked} checks for {RULES} rules, {shape}, together {together}"
+                );
+                assert_eq!(
+                    looked_up_at(&model, 8, 3),
+                    walked(&model, 8, 3),
+                    "{shape}, together {together}"
                 );
             }
         }
