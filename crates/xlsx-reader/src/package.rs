@@ -12,6 +12,7 @@ use crate::shapes::SheetNames;
 use crate::skipped_part;
 use crate::stream::{Budgets, CompressedMeter, read_part, read_part_to_peek};
 use crate::styles_part::STYLES_PART;
+use crate::text::decode_xlsx_escapes;
 
 // Excel writes about 150 bytes per sheet in workbook.xml and 200 in its rels, so the
 // 20,000 entries the archive allows fit in 4 MB; 8 MB leaves room for defined names and
@@ -213,12 +214,14 @@ pub(crate) fn read_package<R: Read + Seek>(
             name.to_string(),
             scope,
             // A comment inside the element splits its text in several nodes.
-            node.children()
-                .filter(|child| child.is_text())
-                .filter_map(|text| text.text())
-                .collect::<String>()
-                .trim_end()
-                .to_string(),
+            decode_xlsx_escapes(
+                node.children()
+                    .filter(|child| child.is_text())
+                    .filter_map(|text| text.text())
+                    .collect::<String>()
+                    .trim_end(),
+            )
+            .into_owned(),
         ));
     }
 

@@ -191,7 +191,7 @@ impl<'a> Scanner<'a, '_> {
             reference: reference.map(Cow::into_owned),
             si: si.map(Cow::into_owned),
             calculate_always: ca.as_deref() == Some("1"),
-            text,
+            text: text.map(without_escapes),
         })
     }
 
@@ -338,6 +338,13 @@ fn attributes_run_together(raw: &[u8]) -> bool {
 
 pub(super) fn is_xml_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
+}
+
+fn without_escapes(text: Cow<'_, str>) -> Cow<'_, str> {
+    if let Cow::Owned(decoded) = decode_xlsx_escapes(&text) {
+        return Cow::Owned(decoded);
+    }
+    text
 }
 
 fn is_plain_name(name: &[u8]) -> bool {
