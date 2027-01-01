@@ -90,6 +90,8 @@ mod sheet_settings;
 mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
+#[cfg(test)]
+mod spare_room_tests;
 mod stale_temps;
 mod streamed_write;
 mod style_growth;
