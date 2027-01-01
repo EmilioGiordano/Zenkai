@@ -27,3 +27,59 @@ fn simple_cases() {
     assert_eq!(model._get_text("I2"), *"Jeden,dwa");
     assert_eq!(model._get_formula("I2"), *"=TEXTBEFORE(A2,\",\",2)");
 }
+
+#[test]
+fn a_delimiter_of_more_bytes_than_the_text_is_not_longer_than_it() {
+    let mut model = new_empty_model();
+    for (row, name) in [(1, "TEXTBEFORE"), (2, "TEXTAFTER")] {
+        model._set(
+            &format!("A{row}"),
+            &format!("={name}(\"a\",\"é\",1,0,0,\"none\")"),
+        );
+        model._set(
+            &format!("B{row}"),
+            &format!("={name}(\"a\",\"éé\",1,0,0,\"none\")"),
+        );
+    }
+
+    model.evaluate();
+
+    for row in [1, 2] {
+        assert_eq!(model._get_text(&format!("A{row}")), *"none");
+        assert_eq!(model._get_text(&format!("B{row}")), *"#VALUE!");
+    }
+}
+
+#[test]
+fn a_letter_that_takes_other_bytes_in_lower_case_moves_no_match() {
+    let mut model = new_empty_model();
+    for (cell, formula, text) in [
+        ("A1", "=TEXTAFTER(\"ȺaXbX\",\"x\",1,1)", "bX"),
+        ("A2", "=TEXTBEFORE(\"ȺaXbX\",\"x\",1,1)", "Ⱥa"),
+        ("A3", "=TEXTAFTER(\"İİİ\",\"İ\",3,1)", ""),
+        ("A4", "=TEXTBEFORE(\"İİİ\",\"İ\",-1,1)", "İİ"),
+        ("B1", "=TEXTBEFORE(\"1 ΟΔΟΣ\",\"οδος\",1,1)", "1 "),
+        ("B2", "=TEXTAFTER(\"οδος 1\",\"ΟΔΟΣ\",1,1)", " 1"),
+        (
+            "A5",
+            "=TEXTAFTER(\"aXb\",\"x\",-10000000000,1,0,\"none\")",
+            "none",
+        ),
+    ] {
+        model._set(cell, formula);
+        model.evaluate();
+        assert_eq!(model._get_text(cell), *text, "{formula}");
+    }
+}
+
+#[test]
+fn search_counts_the_letters_of_the_text_and_not_of_its_lower_case() {
+    let mut model = new_empty_model();
+    model._set("A1", "=SEARCH(\"A\",\"İa\")");
+    model._set("A2", "=SEARCH(\"a\",\"İaİA\",3)");
+    model._set("A3", "=SEARCH(\"s?ς\",\"1 SaΣ\")");
+    model.evaluate();
+    assert_eq!(model._get_text("A1"), *"2");
+    assert_eq!(model._get_text("A2"), *"4");
+    assert_eq!(model._get_text("A3"), *"3");
+}

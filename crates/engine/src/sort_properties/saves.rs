@@ -6,12 +6,27 @@ use super::DATA;
 use super::package::{UNTOUCHED, parts};
 use super::sheets::case;
 use super::state::{SheetState, first_difference};
+use crate::error::EngineError;
 use crate::file::open_xlsx;
 use crate::save::{SaveTarget, save_xlsx};
 use crate::workbook::{Engine, Workbook};
 
 fn reopened(path: &Path) -> SheetState {
     SheetState::of(&open_xlsx(path).unwrap().workbook, DATA)
+}
+
+// As the app does: each attempt can find one more sheet whose rows cannot be copied from the
+// file, and the next one writes it whole.
+fn save_copy(book: &Workbook, path: &Path) {
+    let save = || save_xlsx(book.save_snapshot(path, SaveTarget::Copy).unwrap());
+    let mut written = save();
+    for _ in 0..=book.sheets().len() {
+        if !matches!(written, Err(EngineError::RowsNotCopied { .. })) {
+            break;
+        }
+        written = save();
+    }
+    written.unwrap();
 }
 
 proptest! {
@@ -25,7 +40,7 @@ proptest! {
         case.sort(&mut book).unwrap();
         let sorted = SheetState::of(&book, DATA);
         let (patched, whole) = (dir.path().join("patched.xlsx"), dir.path().join("whole.xlsx"));
-        save_xlsx(book.save_snapshot(&patched, SaveTarget::Copy).unwrap()).unwrap();
+        save_copy(&book, &patched);
         std::fs::write(&whole, book.to_xlsx().unwrap()).unwrap();
         if !case.holds_a_spill() {
             // Copied as it was, so the first save is the one that writes only what changed.

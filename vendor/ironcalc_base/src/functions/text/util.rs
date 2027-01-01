@@ -35,6 +35,23 @@ pub(crate) fn substitute(text: &str, old_text: &str, new_text: &str, instance_nu
     text.to_string()
 }
 
+// Every place in the result is the same one in `text`: a letter that takes other bytes in lower
+// case, as `Ⱥ` does, stays as it is.
+pub(crate) fn lowered_in_place(text: &str) -> String {
+    let lowered = |letter: char| {
+        // `Σ` is written `ς` at the end of a word.
+        if letter == 'ς' {
+            return 'σ';
+        }
+        let mut lower = letter.to_lowercase();
+        match (lower.next(), lower.next()) {
+            (Some(lower), None) if lower.len_utf8() == letter.len_utf8() => lower,
+            _ => letter,
+        }
+    };
+    text.chars().map(lowered).collect()
+}
+
 fn match_text(
     text: &str,
     delimiter: &str,
@@ -46,21 +63,21 @@ fn match_text(
             if instance_num > 0 {
                 text_sensitive(text, delimiter, instance_num)
             } else {
-                text_sensitive_reverse(text, delimiter, -instance_num)
+                text_sensitive_reverse(text, delimiter, instance_num.saturating_neg())
             }
         }
         Case::Insensitive => {
             if instance_num > 0 {
                 text_sensitive(
-                    &text.to_lowercase(),
-                    &delimiter.to_lowercase(),
+                    &lowered_in_place(text),
+                    &lowered_in_place(delimiter),
                     instance_num,
                 )
             } else {
                 text_sensitive_reverse(
-                    &text.to_lowercase(),
-                    &delimiter.to_lowercase(),
-                    -instance_num,
+                    &lowered_in_place(text),
+                    &lowered_in_place(delimiter),
+                    instance_num.saturating_neg(),
                 )
             }
         }
