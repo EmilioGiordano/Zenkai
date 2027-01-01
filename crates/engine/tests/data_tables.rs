@@ -4,11 +4,15 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
+use rust_xlsxwriter::{Table, TableColumn};
+use zenkai_engine::find::{Case, Extent, Matcher, Scope, replace_all};
 use zenkai_engine::{
-    Engine, EngineError, FillMode, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx,
+    Blanks, Engine, EngineError, FillMode, MathPaste, Operand, Operation, Orientation, SaveTarget,
+    Workbook, XlsxReader, YearlessDates, open_xlsx_with, save_xlsx,
 };
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Language, Range, RowIdx, SheetId};
 
 const SHEET: SheetId = SheetId(0);
 const READERS: [XlsxReader; 2] = [XlsxReader::Fast, XlsxReader::IronCalc];
@@ -656,7 +660,6 @@ fn a_table_of_one_cell_is_written_over_and_never_moved() {
     for reader in READERS {
         let mut book = try_open(&sheet, reader).unwrap();
         for refused in [
-            book.set_input(SHEET, pos("C5"), "=TABLE(,B2)"),
             book.sort(SHEET, range("C5:C6"), col("C"), false),
             cut(&mut book, "C5", SHEET, "E5"),
             book.insert_rows(SHEET, row(5), 1),
@@ -673,6 +676,204 @@ fn a_table_of_one_cell_is_written_over_and_never_moved() {
             assert_cells(&book, SHEET, &[("C5", input)]);
             book.undo().unwrap();
             assert_written(&saved(&book), &[cell]);
+        }
+    }
+}
+
+const DATES: YearlessDates = YearlessDates {
+    language: Language::English,
+    this_year: 2027,
+};
+
+fn one_cell_table() -> String {
+    worksheet(
+        r#"<row r="1"><c r="A1"><v>5</v></c></row><row r="5"><c r="C5"><f t="dataTable" ref="C5" dt2D="0" dtr="0" r1="A1"/><v>6</v></c></row>"#,
+    )
+}
+
+// Excel takes TABLE in no formula that is entered, so the text of a table never replaces it.
+#[test]
+fn the_formula_of_a_table_is_not_entered_in_any_way() {
+    type Enter = fn(&mut Workbook, &str, &str) -> Result<(), EngineError>;
+    let ways: [(&str, Enter); 7] = [
+        ("the formula bar", |book, area, text| {
+            book.enter_typed(SHEET, range(area).start, text, DATES)
+        }),
+        ("Ctrl+Enter", |book, area, text| {
+            book.fill_typed(SHEET, range(area).start, text, range(area), DATES)
+        }),
+        ("a fill", |book, area, text| {
+            book.fill_with(SHEET, range(area).start, text, range(area))
+        }),
+        ("a fill over more", |book, area, text| {
+            book.fill_with(SHEET, range(area).start, text, range("C2:U10"))
+        }),
+        ("a block of texts", |book, area, text| {
+            let area = range(area);
+            let row = vec![text.to_string(); usize::from(area.cols())];
+            book.set_inputs(SHEET, area.start, &vec![row; area.rows() as usize])
+        }),
+        ("texts after others", |book, _, text| {
+            let rows = [vec!["1".to_string()], vec![text.to_string()]];
+            book.set_inputs(SHEET, pos("X1"), &rows)
+        }),
+        ("another cell", |book, _, text| {
+            book.set_input(SHEET, pos("X1"), text)
+        }),
+    ];
+    let tables = [
+        (one_cell_table(), "C5", "=TABLE(,A1)"),
+        (three_tables(), "C9:C10", "=TABLE(,A1)"),
+        (three_tables(), "S2:T4", "=TABLE(Q1,Q2)"),
+        (one_cell_table(), "C5", "=1+table (,A1)"),
+    ];
+    for reader in READERS {
+        for (sheet, area, text) in &tables {
+            let mut book = try_open(sheet, reader).unwrap();
+            let before = saved(&book);
+            assert!(
+                book.typed_refusal(SHEET, range(area).start, text).is_some()
+                    && book.fill_refusal(SHEET, text, &[range(area)]).is_some()
+            );
+            for (way, enter) in ways {
+                let entered = enter(&mut book, area, text);
+                assert!(entered.is_err(), "{way} {area} {text}");
+                assert_eq!(saved(&book), before, "{way} {area} {text}");
+                assert_eq!(book.undo_depth(), 0, "{way} {area} {text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_replacement_writes_no_formula_of_a_table() {
+    for reader in READERS {
+        let mut book = opened(reader);
+        let before = saved(&book);
+        for (find, with) in [("SUM", "TABLE"), ("TABLE", "SUM")] {
+            let matcher = Matcher::new(find, Case::Ignore, Extent::Part).unwrap();
+            let scope = Scope::Sheets(vec![SHEET]);
+            let never = AtomicBool::new(false);
+            let (_, result) = replace_all(&mut book, &matcher, with, &scope, DATES, &never);
+            result.unwrap();
+            assert_eq!(saved(&book), before, "{find}");
+            assert_eq!(book.undo_depth(), 0, "{find}");
+        }
+    }
+}
+
+#[test]
+fn the_word_table_is_entered_where_it_is_no_function() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.rename_sheet(SHEET, "Table (2)").unwrap();
+    for (cell, input, shown) in [
+        ("A1", "=LEN(\"TABLE(1)\")", "8"),
+        ("A2", "='Table (2)'!A1+1", "9"),
+        ("A3", "'=TABLE(1)", "=TABLE(1)"),
+        ("A4", "TABLE(1)", "TABLE(1)"),
+    ] {
+        book.set_input(SHEET, pos(cell), input).unwrap();
+        assert_cells(&book, SHEET, &[(cell, shown)]);
+    }
+}
+
+// Not a data table, but a formula that Excel does not know: it stays as it is, also when its
+// column grows.
+#[test]
+fn a_table_function_in_an_ordinary_formula_opens_and_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_formula(0, 5, "=TABLE(1,2)").unwrap();
+    let columns = [
+        TableColumn::new().set_header("Amount"),
+        TableColumn::new()
+            .set_header("Result")
+            .set_formula("TABLE(3,4)"),
+    ];
+    let table = Table::new().set_columns(&columns);
+    sheet.add_table(0, 0, 3, 1, &table).unwrap();
+    source.save(&path).unwrap();
+    for reader in READERS {
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        assert_eq!(book.data_tables(), 0);
+        let formulas = [("F1", "=TABLE(1,2)"), ("B2", "=TABLE(3,4)")];
+        assert_inputs(&book, SHEET, &formulas);
+        book.insert_rows(SHEET, row(3), 1).unwrap();
+        assert_inputs(&book, SHEET, &formulas);
+        assert_inputs(&book, SHEET, &[("B3", ""), ("B5", "=TABLE(3,4)")]);
+        copy(&mut book, "F1", "G1").unwrap();
+        assert_inputs(&book, SHEET, &[("G1", "=TABLE(1,2)")]);
+    }
+    let fields = [vec!["=TABLE(1,2)".to_string()]];
+    let book = Workbook::from_inputs_with_text(&fields, |_| false).unwrap();
+    assert_inputs(&book, SHEET, &[("A1", "=TABLE(1,2)")]);
+}
+
+// As over an array: "You can't change part of an array", also over all of it.
+#[test]
+fn a_paste_with_an_operation_over_a_table_of_one_cell_is_refused() {
+    let source = [vec![Operand::Number(5.0)]];
+    let never = AtomicBool::new(false);
+    for reader in READERS {
+        let mut book = try_open(&one_cell_table(), reader).unwrap();
+        let before = saved(&book);
+        for operation in [
+            Operation::Add,
+            Operation::Subtract,
+            Operation::Multiply,
+            Operation::Divide,
+        ] {
+            for target in ["C5", "B4:D6"] {
+                let math = MathPaste {
+                    source: &source,
+                    orientation: Orientation::AsCopied,
+                    operation,
+                    blanks: Blanks::Paste,
+                };
+                let losses = book.math_losses(SHEET, range(target), &math, &never);
+                assert!(
+                    matches!(losses, Err(EngineError::ArrayCellsKept)),
+                    "{operation:?} {target}: {losses:?}"
+                );
+                let pasted = book.paste_math(SHEET, range(target), &math, &[], &never);
+                assert!(
+                    matches!(pasted, Err(EngineError::ArrayCellsKept)),
+                    "{operation:?} {target}: {pasted:?}"
+                );
+                assert_eq!(saved(&book), before, "{operation:?} {target}");
+            }
+        }
+        assert_eq!(book.undo_depth(), 0);
+    }
+}
+
+#[test]
+fn a_fill_continues_the_results_of_a_table_as_numbers() {
+    for reader in READERS {
+        for (source, target, mode, filled) in [
+            (
+                "C9:C10",
+                "C9:C12",
+                FillMode::Auto,
+                [("C11", "12"), ("C12", "15")],
+            ),
+            (
+                "C4:D4",
+                "C4:F4",
+                FillMode::Auto,
+                [("E4", "18"), ("F4", "20")],
+            ),
+            ("C9", "C9:E9", FillMode::Series, [("D9", "7"), ("E9", "8")]),
+        ] {
+            let mut book = opened(reader);
+            book.extend(SHEET, range(source), range(target), mode)
+                .unwrap();
+            assert_inputs(&book, SHEET, &filled);
+            assert_tables(&book);
+            book.undo().unwrap();
+            assert_tables_written(&saved(&book));
         }
     }
 }
