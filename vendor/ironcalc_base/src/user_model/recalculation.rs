@@ -314,6 +314,27 @@ impl PendingRecalculation {
     }
 }
 
+/// Whether a step may change what some cell holds or gives. The edits of whole rows and columns
+/// are not told to [PendingRecalculation::add].
+pub(crate) fn changes_cells(diff_list: &[Diff]) -> bool {
+    let moves_lines = diff_list.iter().any(|diff| {
+        matches!(
+            diff,
+            Diff::InsertRows { .. }
+                | Diff::DeleteRows { .. }
+                | Diff::InsertColumns { .. }
+                | Diff::DeleteColumns { .. }
+                | Diff::MoveColumns { .. }
+                | Diff::MoveRows { .. }
+                | Diff::RestoreFormulas { .. }
+                | Diff::RestoreLineLosses { .. }
+        )
+    });
+    let mut pending = PendingRecalculation::nothing();
+    pending.add(diff_list);
+    moves_lines || !pending.changes_no_cell()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PendingRecalculation, MAX_PENDING_CELLS};
