@@ -5,6 +5,8 @@ mod beside;
 mod building;
 mod variants;
 
+pub(super) use self::building::OTHER;
+
 use std::ops::RangeInclusive;
 
 use proptest::prelude::*;
