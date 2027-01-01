@@ -182,3 +182,19 @@ fn an_edit_that_leaves_rules_out_tells_it_until_they_are_shown_again(cx: &mut Te
     assert_eq!(card(&mut app).as_deref(), Some(told));
     assert_eq!(times_told(&mut app), 2);
 }
+
+#[gpui_kit::test]
+fn rules_shown_again_take_back_only_their_part_of_the_notice(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    let id = open(&mut app, book(300), |workspace, cx| {
+        workspace.documents.active_mut().unwrap().read_only = true;
+        workspace.announce_opened(None, Opened::Requested, cx);
+    });
+    let other = WorkbookId(id.0 + 1);
+    let both = card(&mut app);
+    app.update(|workspace, cx| workspace.follow_rules_left_out(other, false, cx));
+    assert_eq!(card(&mut app), both);
+    app.update(|workspace, cx| workspace.follow_rules_left_out(id, false, cx));
+    let read_only = t!("notice.opened_read_only");
+    assert_eq!(card(&mut app).as_deref(), Some(read_only));
+}

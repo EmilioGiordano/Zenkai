@@ -3,6 +3,7 @@ use zenkai_engine::Engine;
 use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
+use super::notices::Lifetime;
 use super::{Severity, Workspace};
 
 impl Workspace {
@@ -23,17 +24,18 @@ impl Workspace {
         };
         let told = std::mem::replace(&mut document.rules_left_out_told, left_out);
         if left_out && !told {
-            self.warn_of_rules_left_out(since, cx);
+            self.warn_of_rules_left_out(id, since, cx);
         }
     }
 
-    fn warn_of_rules_left_out(&mut self, since: u64, cx: &mut Context<Self>) {
+    fn warn_of_rules_left_out(&mut self, id: WorkbookId, since: u64, cx: &mut Context<Self>) {
         let text = t!("notice.rules_left_out");
-        if self.notices.add_to_card(since, text) {
-            cx.notify();
-        } else {
-            self.notify_until_open(Severity::Warning, text, cx);
+        if !self.notices.add_rules_to_card(since, id, text) {
+            let notice = self.post(Severity::Warning, text.into(), None, Lifetime::UntilOpen);
+            self.notices.tie_to_rules(notice, id);
+            self.expire_warning_later(Severity::Warning, notice, cx);
         }
+        cx.notify();
     }
 
     // After an edit, which tells it again only if every rule was shown in between. A workbook an
@@ -51,10 +53,10 @@ impl Workspace {
         };
         if left_out {
             if is_shown && !std::mem::replace(&mut document.rules_left_out_told, true) {
-                self.warn_of_rules_left_out(self.notices.next_id(), cx);
+                self.warn_of_rules_left_out(id, self.notices.next_id(), cx);
             }
         } else if std::mem::take(&mut document.rules_left_out_told) {
-            self.notices.withdraw(t!("notice.rules_left_out"));
+            self.notices.withdraw_rules(id);
             self.announce_shown_update(cx);
             cx.notify();
         }
