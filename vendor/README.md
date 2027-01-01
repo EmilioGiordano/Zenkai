@@ -2778,6 +2778,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `="12:30"*24` gives 12.5 and gave `#VALUE!` (`cast_number` in `src/cast.rs`). It is read as a
   criterion reads it, but with no space other than after it. Needs the times of a criterion. Tests:
   `src/test/test_time_text.rs`.
+- VALUE reads the times, the dates with a time and the currency of the locale that arithmetic reads
+  (`value_of_text` in `src/cast.rs`, `fn_value` in `src/functions/text/common.rs`), so
+  `VALUE("12:30")` is no longer `#VALUE!`. Needs the patch above. Tests:
+  `src/test/test_time_text.rs`.
 - IMSUM and IMPRODUCT take any number of values, ranges and arrays, as Excel does, and not exactly
   two (`combine_complex` in `src/functions/engineering/complex.rs`; their arguments are vectors in
   `src/expressions/parser/static_analysis.rs`). A blank cell is zero and a real number goes with
