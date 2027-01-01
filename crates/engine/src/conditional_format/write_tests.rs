@@ -220,6 +220,37 @@ fn undoing_a_sheet_deletion_saves_its_rules() {
     assert_eq!(sheet_state(&reopened), before);
 }
 
+#[test]
+fn rules_left_out_for_their_memory_are_saved_as_they_were() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |left_out: usize| dir.path().join(format!("without-{left_out}.xlsx"));
+    let save_within = |limit: u64, left_out: usize| {
+        let mut book = column_a(&["5"; 300]);
+        book.limit_rule_results(limit);
+        for value in ["1", "2"] {
+            let rule = HighlightRule::GreaterThan(value.to_string());
+            book.add_highlight_rule(
+                SHEET,
+                &areas("A1:A300"),
+                &rule,
+                Preset::LightRedFill,
+                || false,
+            )
+            .unwrap();
+        }
+        assert_eq!(book.conditional_formatting_rules_left_out(), left_out);
+        save(&book, &path(left_out));
+        sheet_part(&path(left_out))
+    };
+    let whole = save_within(u64::MAX, 0);
+    assert_eq!(whole.matches("<cfRule").count(), 2);
+    assert_eq!(save_within(0, 2), whole);
+    let reopened = open_xlsx(&path(2)).unwrap().workbook;
+    assert_eq!(reopened.conditional_formatting_rules_left_out(), 0);
+    let fill = |a1: &str| reopened.shown_style(SHEET, CellPos::parse_a1(a1).unwrap());
+    assert_ne!(fill("A300").unwrap().fill, fill("B300").unwrap().fill);
+}
+
 fn sheet_part(path: &std::path::Path) -> String {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
     let mut part = String::new();

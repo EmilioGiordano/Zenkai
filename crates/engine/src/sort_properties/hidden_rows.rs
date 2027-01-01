@@ -92,13 +92,13 @@ fn hidden_titles_stay_above_the_records() {
 }
 
 #[test]
-fn a_hidden_row_does_not_make_the_titles_a_record() {
+fn a_hidden_row_counts_in_the_guess_of_the_titles() {
     let rows = [["Key", "Record"], ["none", "r1"], ["2", "3"], ["1", "4"]];
     let mut book = book_of(&rows, 1);
     sort(&mut book, 0, 3).unwrap();
     assert_eq!(
         records(&book, 0, 3),
-        ["Key Record", "none r1", "1 4", "2 3"]
+        ["1 4", "none r1", "2 3", "Key Record"]
     );
 }
 

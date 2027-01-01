@@ -119,6 +119,8 @@ pub(crate) enum Remains {
     Relinked,
     // Only the few a whole save writes too, which wrote the sheet from the model.
     Nothing,
+    // As `Nothing`, with the links to its tables.
+    TablesAlone,
 }
 
 impl Remains {
@@ -131,6 +133,7 @@ impl Remains {
             | Remains::Relinked
             | Remains::Unlinked => Remains::Unlinked,
             Remains::Unmatched | Remains::Nothing => self,
+            Remains::TablesAlone => Remains::Nothing,
         }
     }
 
@@ -143,7 +146,7 @@ impl Remains {
             | Remains::Relinked
             | Remains::Unmatched => Remains::Unmatched,
             Remains::NotesOnly | Remains::Unlinked => Remains::Unlinked,
-            Remains::Nothing => Remains::Nothing,
+            Remains::Nothing | Remains::TablesAlone => Remains::Nothing,
         }
     }
 
@@ -162,16 +165,22 @@ impl Remains {
             Remains::All | Remains::TablesOnly | Remains::NotesOnly | Remains::NotesAndTables => {
                 left
             }
-            Remains::Relinked if !left.links_tables() => Remains::Unlinked,
-            Remains::Unlinked | Remains::Unmatched | Remains::Relinked | Remains::Nothing => self,
+            Remains::Relinked | Remains::TablesAlone if !left.links_tables() => self.unlinked(),
+            Remains::Unlinked
+            | Remains::Unmatched
+            | Remains::Relinked
+            | Remains::Nothing
+            | Remains::TablesAlone => self,
         }
     }
 
     pub(crate) fn links_tables(self) -> bool {
         match self {
-            Remains::All | Remains::TablesOnly | Remains::NotesAndTables | Remains::Relinked => {
-                true
-            }
+            Remains::All
+            | Remains::TablesOnly
+            | Remains::NotesAndTables
+            | Remains::Relinked
+            | Remains::TablesAlone => true,
             Remains::NotesOnly | Remains::Unlinked | Remains::Unmatched | Remains::Nothing => false,
         }
     }
@@ -561,6 +570,13 @@ impl Contents {
             held.remove(&Unsupported::DataValidation);
         }
         held
+    }
+
+    pub(crate) fn sheets_with_tables(&self) -> HashSet<u32> {
+        let ids = self.sheet_ids.iter().enumerate();
+        ids.filter(|(index, _)| self.held.links_to(*index, Unsupported::Tables))
+            .map(|(_, id)| *id)
+            .collect()
     }
 
     // Those of a deleted sheet go with it. What the file holds of a sheet tells what it still

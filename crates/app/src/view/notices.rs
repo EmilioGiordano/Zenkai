@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use gpui_kit::SharedString;
+use zenkai_types::WorkbookId;
 
 use crate::updates::Version;
 
@@ -46,6 +47,13 @@ pub(super) enum NoticeKind {
     Updated(Version),
 }
 
+// The workbook whose formatting a notice tells is not all shown, and what the notice says without it.
+#[derive(Clone, Debug)]
+struct RulesLeftOut {
+    workbook: WorkbookId,
+    rest: Option<SharedString>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Notice {
     id: u64,
@@ -53,6 +61,7 @@ pub(super) struct Notice {
     pub severity: Severity,
     pub text: SharedString,
     detail: Option<SharedString>,
+    rules_left_out: Option<RulesLeftOut>,
     pub lifetime: Lifetime,
     pub time: SharedString,
 }
@@ -195,6 +204,7 @@ impl Notices {
             severity,
             text,
             detail,
+            rules_left_out: None,
             lifetime,
             time,
         };
@@ -241,6 +251,81 @@ impl Notices {
             .is_some_and(|status| status.id == card.id)
         {
             self.status = None;
+        }
+        self.restore_held_update();
+    }
+
+    pub fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
+    fn shown_with_id(&mut self, id: u64) -> impl Iterator<Item = &mut Notice> {
+        let shown = self.status.iter_mut().chain(&mut self.card);
+        shown.filter(move |notice| notice.id == id)
+    }
+
+    // The notice says only that the rules of the workbook are left out.
+    pub fn tie_to_rules(&mut self, id: u64, workbook: WorkbookId) {
+        for notice in self.shown_with_id(id) {
+            notice.rules_left_out = Some(RulesLeftOut {
+                workbook,
+                rest: None,
+            });
+        }
+    }
+
+    // Goes on with `text`, which tells that the rules of the workbook are left out, in the problem
+    // on the card, when it was posted from `since` on. False when there is none.
+    #[must_use]
+    pub fn add_rules_to_card(&mut self, since: u64, workbook: WorkbookId, text: &str) -> bool {
+        let Some(card) = self
+            .card
+            .as_ref()
+            .filter(|card| card.id >= since && !card.is_update())
+        else {
+            return false;
+        };
+        let (id, rest) = (card.id, card.text.clone());
+        let both = SharedString::from(format!("{rest} {text}"));
+        for notice in self.shown_with_id(id) {
+            notice.text = both.clone();
+            notice.rules_left_out = Some(RulesLeftOut {
+                workbook,
+                rest: Some(rest.clone()),
+            });
+        }
+        for notice in self.history.iter_mut().filter(|notice| notice.id == id) {
+            notice.text = both.clone();
+        }
+        true
+    }
+
+    // Every rule of the workbook is shown again, so what was said of them goes off the screen and
+    // the rest of its notice stays. The history keeps it.
+    pub fn withdraw_rules(&mut self, workbook: WorkbookId) {
+        self.withdraw_rules_of(|held| held == workbook);
+    }
+
+    // As `withdraw_rules`, of every workbook that is not the one on screen.
+    pub fn withdraw_rules_off_screen(&mut self, on_screen: Option<WorkbookId>) {
+        self.withdraw_rules_of(|held| Some(held) != on_screen);
+    }
+
+    fn withdraw_rules_of(&mut self, is_withdrawn: impl Fn(WorkbookId) -> bool) {
+        for shown in [&mut self.status, &mut self.card] {
+            let Some(notice) = shown else {
+                continue;
+            };
+            let Some(rules) = notice
+                .rules_left_out
+                .take_if(|rules| is_withdrawn(rules.workbook))
+            else {
+                continue;
+            };
+            match rules.rest {
+                Some(rest) => notice.text = rest,
+                None => *shown = None,
+            }
         }
         self.restore_held_update();
     }
@@ -316,6 +401,8 @@ impl Notices {
 
 #[cfg(test)]
 mod tests {
+    use zenkai_types::WorkbookId;
+
     use super::{Expiry, HISTORY_LIMIT, Lifetime, NoticeKind, Notices, Severity};
     use crate::updates::Version;
 
@@ -562,6 +649,64 @@ a.xlsx: Access denied (os error 5)",
         assert_eq!(notices.expire_warning(warning, false), Expiry::Closed);
         assert_eq!(card_text(&notices).as_deref(), Some("Zenkai 0.1.1"));
         assert_eq!(notices.take_shown_update(), Some(version("0.1.1")));
+    }
+
+    #[test]
+    fn rules_shown_again_take_back_only_what_was_said_of_their_workbook() {
+        let (one, other) = (WorkbookId(1), WorkbookId(2));
+        let mut notices = Notices::default();
+        post_update(&mut notices, "Zenkai 0.1.1");
+        let id = post(
+            &mut notices,
+            Severity::Warning,
+            "Rules.",
+            Lifetime::UntilOpen,
+        );
+        notices.tie_to_rules(id, one);
+        notices.withdraw_rules(other);
+        assert_eq!(card_text(&notices).as_deref(), Some("Rules."));
+        notices.withdraw_rules(one);
+        assert_eq!(card_text(&notices).as_deref(), Some("Zenkai 0.1.1"));
+
+        assert!(!notices.add_rules_to_card(0, one, "Rules."));
+        let since = notices.next_id();
+        post(
+            &mut notices,
+            Severity::Warning,
+            "Read-only.",
+            Lifetime::UntilOpen,
+        );
+        assert!(!notices.add_rules_to_card(since + 1, one, "Rules."));
+        assert!(notices.add_rules_to_card(since, one, "Rules."));
+        let both = Some("Read-only. Rules.");
+        assert_eq!(card_text(&notices).as_deref(), both);
+        assert_eq!(texts(&notices).first().map(String::as_str), both);
+        notices.withdraw_rules(other);
+        assert_eq!(card_text(&notices).as_deref(), both);
+        notices.withdraw_rules(one);
+        assert_eq!(card_text(&notices).as_deref(), Some("Read-only."));
+        let status = notices.status().map(|notice| notice.text.to_string());
+        assert_eq!(status.as_deref(), Some("Read-only."));
+        assert_eq!(texts(&notices).first().map(String::as_str), both);
+    }
+
+    #[test]
+    fn rules_are_told_only_while_their_workbook_is_on_screen() {
+        let (one, other) = (WorkbookId(1), WorkbookId(2));
+        for on_screen in [Some(other), None] {
+            let mut notices = Notices::default();
+            post(
+                &mut notices,
+                Severity::Error,
+                "Failed.",
+                Lifetime::UntilReplaced,
+            );
+            assert!(notices.add_rules_to_card(0, one, "Rules."));
+            notices.withdraw_rules_off_screen(Some(one));
+            assert_eq!(card_text(&notices).as_deref(), Some("Failed. Rules."));
+            notices.withdraw_rules_off_screen(on_screen);
+            assert_eq!(card_text(&notices).as_deref(), Some("Failed."));
+        }
     }
 
     #[test]

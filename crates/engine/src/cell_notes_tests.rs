@@ -633,6 +633,33 @@ fn sheet_whose_notes_are_not_understood_returns_an_empty_list() {
 }
 
 #[test]
+fn a_sheet_with_only_a_comment_of_excel_365_tells_a_csv_save_that_it_has_notes() {
+    const ONLY_THREADED: &str = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+        r#"<authors><author>tc</author></authors><commentList>"#,
+        r#"<comment ref="B3" authorId="0"><text><t>[Threaded comment]&#10;placeholder</t></text></comment>"#,
+        r#"</commentList></comments>"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("threaded.xlsx");
+    write_xlsx_with_notes(
+        &path,
+        ONLY_THREADED,
+        &vml_drawing(&["B3"]),
+        Some(SAMPLE_THREADED),
+    );
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let book = open_xlsx_with(&path, reader).unwrap().workbook;
+        assert_eq!(
+            &*book.cell_notes(SHEET).unwrap(),
+            [note("B3", None, "", NoteKind::Threaded)]
+        );
+        assert!(book.file_cells(SHEET, 0).unwrap().has_notes);
+    }
+}
+
+#[test]
 fn empty_and_missing_sheets_handle_cell_notes() {
     let book = Workbook::new_empty().unwrap();
     assert!(book.cell_notes(SHEET).unwrap().is_empty());

@@ -213,6 +213,50 @@ fn a_binary_search_for_an_empty_argument_finds_the_first_blank_after_texts() {
 }
 
 #[test]
+fn an_empty_argument_is_looked_up_as_a_blank_cell() {
+    let mut model = ten_numbers();
+    for (cell, value) in [
+        ("L1", "a"),
+        ("L2", "b"),
+        ("L3", "c"),
+        ("J1", "FALSE"),
+        ("J2", "TRUE"),
+    ] {
+        model._set(cell, value);
+    }
+    for value in ["", "Sheet1!Z1"] {
+        for (mode, above, above_backwards) in [
+            ("-1", "10", "1"),
+            ("0", "#N/A", "#N/A"),
+            ("1", "#N/A", "#N/A"),
+        ] {
+            check(
+                &mut model,
+                &[
+                    (value, "Sheet1!A1:A10", mode, "1", above),
+                    (value, "Sheet1!A1:A10", mode, "-1", above),
+                    (value, "Sheet1!A1:A10", mode, "2", above),
+                    (value, "Sheet1!A1:A10", mode, "-2", above_backwards),
+                    (value, "Sheet1!A:A", mode, "1", "11"),
+                    (value, "Sheet1!A:A", mode, "-1", "1048576"),
+                    (value, "Sheet1!A:A", mode, "2", "11"),
+                    (value, "Sheet1!A:A", mode, "-2", "1048576"),
+                    (value, "Sheet1!L:L", mode, "1", "4"),
+                    (value, "Sheet1!L:L", mode, "-1", "1048576"),
+                    (value, "Sheet1!J:J", mode, "2", "3"),
+                ],
+            );
+        }
+    }
+    for (mode, position) in [("-1", "2"), ("0", "#N/A"), ("1", "#N/A")] {
+        check(
+            &mut model,
+            &[("Sheet1!Z1", "Sheet1!J1:J2", mode, "2", position)],
+        );
+    }
+}
+
+#[test]
 fn an_exact_binary_search_misses_what_a_blank_hides() {
     let mut model = ten_numbers();
     for (cell, value) in WITH_BLANKS {

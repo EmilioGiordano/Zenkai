@@ -73,16 +73,18 @@ pub(crate) fn plan_inputs<'a>(
     Ok(plan)
 }
 
-// A cached array of more than one cell with a cell in `area`: its cells cannot be reordered
-// apart, as nothing computes them again.
-pub(crate) fn holds_cached_array(sheet_data: &CellStore, area: Range) -> bool {
+// An array of more than one cell with a cell in `area` that Excel does not let a sort touch: one
+// entered with Ctrl+Shift+Enter, or a cached one, which nothing computes again.
+pub(crate) fn holds_fixed_array(sheet_data: &CellStore, area: Range) -> bool {
     let mut holds = false;
     for_each_within(sheet_data, area, |_, _, cell| {
         holds |= match cell {
-            Cell::ArrayFormula(array) => array.v.is_cached() && array.r != (1, 1),
-            Cell::SpillCell(spill) => sheet_data
-                .get(spill.a.0, spill.a.1)
-                .is_some_and(Cell::is_cached_value),
+            Cell::ArrayFormula(array) => kept_whole(array) && array.r != (1, 1),
+            Cell::SpillCell(spill) => match sheet_data.get(spill.a.0, spill.a.1) {
+                Some(Cell::ArrayFormula(array)) => kept_whole(array),
+                Some(anchor) => anchor.is_cached_value(),
+                None => false,
+            },
             _ => false,
         };
     });

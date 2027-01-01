@@ -113,10 +113,12 @@ pub enum LoadCalculation {
 /// Every part of the xlsx package but the worksheets, as (path in the zip, content), in
 /// the order `save_xlsx_to_writer` writes them. The worksheets come from
 /// `write_worksheet_xml`. `load` is [LoadCalculation::Full] when one of them has a cell that
-/// [shows a circular error](ironcalc_base::types::Cell::shows_circular_error).
+/// [shows a circular error](ironcalc_base::types::Cell::shows_circular_error). A defined name
+/// reads by its name a table `keeps_table` accepts, whose part the caller writes.
 pub fn get_package_parts(
     model: &Model,
     load: LoadCalculation,
+    keeps_table: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<(String, String)>, XlsxError> {
     let workbook = &model.workbook;
     let milliseconds = get_milliseconds_since_epoch();
@@ -149,6 +151,7 @@ pub fn get_package_parts(
                 model.parser_tables(),
                 get_selected_sheet(workbook),
                 load,
+                keeps_table,
             ),
         ),
         (
@@ -208,7 +211,7 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
         true => LoadCalculation::Full,
         false => LoadCalculation::AsSet,
     };
-    for (name, content) in get_package_parts(model, load)? {
+    for (name, content) in get_package_parts(model, load, &|_| false)? {
         if let Some((directory, _)) = name.rsplit_once('/') {
             if !directories.iter().any(|d| d == directory) {
                 zip.add_directory(directory, options)?;
