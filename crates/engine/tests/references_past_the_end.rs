@@ -33,6 +33,7 @@ fn assert_edit(
     expected: &[(&str, &str)],
 ) {
     let mut book = Workbook::new_empty().unwrap();
+    book.add_sheet().unwrap();
     for (cell, text) in typed {
         book.set_input(SHEET, at(cell), text).unwrap();
     }
@@ -78,6 +79,42 @@ fn a_sort() {
             ("B1048576", "=#REF!"),
         ],
     );
+}
+
+// As measured in Excel, where a copy behaves otherwise: the part of a range that is left on the
+// sheet stays, and a reference with the name of a sheet goes on reading the cells it read.
+#[test]
+fn a_sorted_range() {
+    assert_edit(
+        &[
+            ("A1048575", "2"),
+            ("A1048576", "1"),
+            ("B1048575", "=SUM(C1048575:C1048576)"),
+        ],
+        |book| book.sort(SHEET, range("A1048575:B1048576"), at("A1").col, false),
+        &[("B1048575", ""), ("B1048576", "=SUM(C1048576:C1048576)")],
+    );
+    assert_edit(
+        &[("A1", "3"), ("A2", "2"), ("A3", "1"), ("B3", "=SUM(C1:C2)")],
+        |book| book.sort(SHEET, range("A1:B3"), at("A1").col, false),
+        &[("B1", "=SUM(#REF!)"), ("B3", "")],
+    );
+    for (typed, sorted) in [
+        ("=SUM(C1:C2)", "=SUM(C1:C1)"),
+        ("=SUM(C1:C$5)", "=SUM(C1:C$5)"),
+        ("=SUM(C$1:C1)", "=SUM(C$1:C1)"),
+        ("=SUM(C$5:C1)", "=SUM(C1:C$5)"),
+        ("=SUM(C:C)", "=SUM(C:C)"),
+        ("=SUM(Sheet2!C1:C2)", "=SUM(Sheet2!C1:C2)"),
+        ("=SUM(Sheet2!C1)", "=SUM(Sheet2!C1)"),
+        ("=SUM(Sheet1!C1:C2)", "=SUM(Sheet1!C1:C2)"),
+    ] {
+        assert_edit(
+            &[("A1", "2"), ("A2", "1"), ("B2", typed)],
+            |book| book.sort(SHEET, range("A1:B2"), at("A1").col, false),
+            &[("B1", sorted), ("B2", "")],
+        );
+    }
 }
 
 // Its rows only go up, so only the first row can be passed.
