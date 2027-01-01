@@ -5,6 +5,9 @@ use std::collections::HashMap;
 use std::mem::size_of;
 
 use crate::cf_parts::{Parts, FORMAT_PARTS};
+#[cfg(test)]
+use crate::cf_results::allocated_cells_bytes;
+use crate::cf_results::{cells_bytes, growth_with, list_bytes, list_places};
 use crate::cf_runs::{bounding_box, inside, Rect};
 
 // Splitting fewer areas than this saves no check worth the box it needs.
@@ -17,14 +20,22 @@ pub(crate) struct CfIndex {
     // The rules holding a result of their own for the cell, the one that wins first, which is the
     // order they are evaluated in. Never empty.
     cells: HashMap<(i32, i32), Vec<u32>>,
+    // What the lists take.
+    listed: usize,
     blanks: AreaTree,
+}
+
+fn runs_bytes(runs: &[u32]) -> usize {
+    list_bytes::<u32>(list_places(runs.len()))
 }
 
 impl CfIndex {
     pub(crate) fn add(&mut self, cell: (i32, i32), run: u32) {
         let runs = self.cells.entry(cell).or_default();
         if let Err(at) = place_of(runs, run) {
+            self.listed -= runs_bytes(runs);
             runs.insert(at, run);
+            self.listed += runs_bytes(runs);
         }
     }
 
@@ -34,11 +45,32 @@ impl CfIndex {
         };
         let runs = entry.get_mut();
         if let Ok(at) = place_of(runs, run) {
+            self.listed -= runs_bytes(runs);
             runs.remove(at);
+            self.listed += runs_bytes(runs);
         }
         if runs.is_empty() {
             entry.remove();
         }
+    }
+
+    pub(crate) fn growth_with(&self, cell: (i32, i32)) -> usize {
+        growth_with(&self.cells, cell)
+    }
+
+    /// What the cells take, once for all the rules with a result for them. What the areas do is
+    /// `AREA_BYTES` for each.
+    pub(crate) fn bytes(&self) -> usize {
+        cells_bytes(&self.cells) + self.listed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        let lists = self
+            .cells
+            .values()
+            .map(|runs| list_bytes::<u32>(runs.capacity()));
+        allocated_cells_bytes(&self.cells) + lists.sum::<usize>()
     }
 
     // `areas` are the ones of the rules that format blanks, each with its rule, and `parts` what

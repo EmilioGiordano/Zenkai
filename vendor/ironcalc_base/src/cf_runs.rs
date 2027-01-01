@@ -1,5 +1,4 @@
-use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::mem::size_of;
 
 use crate::{
@@ -8,7 +7,8 @@ use crate::{
     cell_store::CellStore,
     cf_index::{CfIndex, AREA_BYTES},
     cf_parts::{parts_of, parts_of_rule, Parts, STOPS},
-    cf_room::{kept_bytes, CfSink},
+    cf_results::{CfResults, Given},
+    cf_room::CfSink,
     cf_types::{CfCellResult, CfRule, Cfvo},
     conditional_formatting::parse_sqref,
     dependency_index::{
@@ -128,9 +128,9 @@ pub(crate) struct CfRun {
     hidden_rows_read: Option<SheetsRead>,
     // The day of the last evaluation, for the rules that depend on today.
     day: Option<i64>,
-    results: HashMap<(i32, i32), Vec<(CfCellResult, bool)>>,
+    results: CfResults,
     // What the rule gives to every position of its range that holds no cell.
-    blanks: Vec<(CfCellResult, bool)>,
+    blanks: Vec<Given>,
 }
 
 // The rules of a sheet in priority order, the one that wins last, with the index `cf_results`
@@ -161,6 +161,17 @@ impl CfSheet {
             .flat_map(|(at, run)| run.ranges.iter().map(move |&area| (area, at)))
             .collect();
         self.index.set_blank_areas(areas, parts);
+    }
+
+    // What the rule holds, and the index it shares with the others of the sheet.
+    fn bytes_with(&self, at: usize) -> u64 {
+        self.runs[at].held_bytes() + self.index.bytes() as u64
+    }
+
+    fn remove_results(&mut self, at: usize) {
+        for cell in std::mem::take(&mut self.runs[at].results).cells() {
+            self.index.remove(cell, at as u32);
+        }
     }
 
     // Whether to evaluate the first rule left out again, after an edit that changes `refresh` of it
@@ -344,6 +355,10 @@ impl CfRun {
         } else {
             0
         }
+    }
+
+    fn held_bytes(&self) -> u64 {
+        self.results.bytes() as u64 + self.indexed_bytes()
     }
 
     // Where the rule may give something else once the `changed` cells changed.
@@ -601,7 +616,7 @@ impl Model<'_> {
                     readers,
                     hidden_rows_read,
                     day: None,
-                    results: HashMap::new(),
+                    results: CfResults::default(),
                     blanks: Vec::new(),
                 };
                 self.cf_room.take(run.own_bytes());
@@ -658,6 +673,20 @@ impl Model<'_> {
     #[cfg(test)]
     pub(crate) fn cf_rules_left_out_of(&self, sheet: u32) -> usize {
         self.cf_runs[sheet as usize].left_out
+    }
+
+    /// What the results of every rule and their indexes are counted as, and what they take.
+    #[cfg(test)]
+    pub(crate) fn cf_counted_and_allocated_bytes(&self) -> (usize, usize) {
+        let counted = self.cf_runs.iter().map(|sheet| {
+            let results = sheet.runs.iter().map(|run| run.results.bytes());
+            sheet.index.bytes() + results.sum::<usize>()
+        });
+        let allocated = self.cf_runs.iter().map(|sheet| {
+            let results = sheet.runs.iter().map(|run| run.results.allocated_bytes());
+            sheet.index.allocated_bytes() + results.sum::<usize>()
+        });
+        (counted.sum(), allocated.sum())
     }
 
     /// Lowers the memory for what the conditional formatting rules give, from the next time they
@@ -769,22 +798,12 @@ impl Model<'_> {
         at: usize,
         today: Option<i64>,
     ) -> bool {
+        self.cf_room.give_back(cf_sheet.bytes_with(at));
+        cf_sheet.remove_results(at);
         let run = &mut cf_sheet.runs[at];
-        for (cell, results) in std::mem::take(&mut run.results) {
-            cf_sheet.index.remove(cell, at as u32);
-            self.give_back_cf_results(&results);
-        }
-        self.cf_room.give_back(run.indexed_bytes());
         run.day = today;
         run.blanks = self.cf_blank_results(sheet, &run.rule);
-        if run.indexed_bytes() > self.cf_room.left() {
-            run.blanks = Vec::new();
-            return false;
-        }
-        self.cf_room.take(run.indexed_bytes());
-        self.cf_sink = CfSink::within(self.cf_room.left());
-        self.apply_cf_rule(sheet, &run.rule, &run.ranges, &run.ranges);
-        self.keep_cf_results(cf_sheet, at)
+        self.evaluate_cf_visits(sheet, cf_sheet, at, None)
     }
 
     // A cell covered by several areas of the range is visited once per area, as a whole
@@ -796,12 +815,12 @@ impl Model<'_> {
         at: usize,
         cells: &[(i32, i32)],
     ) -> bool {
+        self.cf_room.give_back(cf_sheet.bytes_with(at));
         let run = &mut cf_sheet.runs[at];
         let mut visits = Vec::with_capacity(cells.len());
         for &(row, column) in cells {
-            if let Some(results) = run.results.remove(&(row, column)) {
+            if run.results.remove((row, column)) {
                 cf_sheet.index.remove((row, column), at as u32);
-                self.give_back_cf_results(&results);
             }
             for &rect in &run.ranges {
                 if inside(rect, row, column) {
@@ -809,38 +828,39 @@ impl Model<'_> {
                 }
             }
         }
-        self.cf_sink = CfSink::within(self.cf_room.left());
-        self.apply_cf_rule(sheet, &run.rule, &visits, &run.ranges);
-        self.keep_cf_results(cf_sheet, at)
+        self.evaluate_cf_visits(sheet, cf_sheet, at, Some(&visits))
     }
 
-    fn give_back_cf_results(&mut self, results: &[(CfCellResult, bool)]) {
-        for (result, _) in results {
-            self.cf_room.give_back(kept_bytes(result));
-        }
-    }
-
-    // The sink is taken, not drained in place, so a rule over a million cells does not leave
-    // its buffer behind.
-    fn keep_cf_results(&mut self, cf_sheet: &mut CfSheet, at: usize) -> bool {
+    // Adds what the rule gives at `visits`, or in its whole range, to what it holds. Nothing that
+    // the rule and the index take is to be in the count, where this puts it back.
+    fn evaluate_cf_visits(
+        &mut self,
+        sheet: u32,
+        cf_sheet: &mut CfSheet,
+        at: usize,
+        visits: Option<&[Rect]>,
+    ) -> bool {
+        let left = self.cf_room.left();
         let run = &mut cf_sheet.runs[at];
-        let Some(found) = std::mem::take(&mut self.cf_sink).found() else {
-            self.cf_room.give_back(run.indexed_bytes());
-            run.blanks = Vec::new();
-            return false;
-        };
-        for (row, column, result, stop_if_true) in found {
-            self.cf_room.take(kept_bytes(&result));
-            match run.results.entry((row, column)) {
-                Entry::Occupied(mut results) => results.get_mut().push((result, stop_if_true)),
-                // Almost every cell gets one result, and a list that grows starts with four places.
-                Entry::Vacant(place) => {
-                    place.insert(vec![(result, stop_if_true)]);
-                }
-            }
-            cf_sheet.index.add((row, column), at as u32);
+        self.cf_sink = CfSink::within(
+            left.saturating_sub(run.indexed_bytes()),
+            at as u32,
+            std::mem::take(&mut run.results),
+            std::mem::take(&mut cf_sheet.index),
+        );
+        let visits = visits.unwrap_or(&run.ranges);
+        self.apply_cf_rule(sheet, &run.rule, visits, &run.ranges);
+        let sink = std::mem::take(&mut self.cf_sink);
+        let is_over = sink.is_over();
+        run.results = sink.results;
+        cf_sheet.index = sink.index;
+        let fits = !is_over && cf_sheet.bytes_with(at) <= left;
+        if !fits {
+            cf_sheet.remove_results(at);
+            cf_sheet.runs[at].blanks = Vec::new();
         }
-        true
+        self.cf_room.take(cf_sheet.bytes_with(at));
+        fits
     }
 
     /// Returns the cells inside `shown` (first row, first column, last row, last column)
@@ -873,16 +893,13 @@ impl Model<'_> {
             Scope::Cell | Scope::Formula => shown_parts.clone(),
         };
         // Dropped below, so it takes nothing from what the stored rules may give.
-        self.cf_sink = CfSink::within(u64::MAX);
+        self.cf_sink = CfSink::unlimited();
         self.range_totals.start();
         self.apply_cf_rule(sheet, rule, &visits, &ranges);
         self.range_totals.finish();
-        let found = std::mem::take(&mut self.cf_sink)
-            .found()
-            .unwrap_or_default();
+        let found = std::mem::take(&mut self.cf_sink).results;
         let mut cells: HashSet<(i32, i32)> = found
-            .into_iter()
-            .map(|(row, column, _, _)| (row, column))
+            .cells()
             .filter(|&(row, column)| inside(shown, row, column))
             .collect();
         // As `CfRun::formats_blanks` decides for a stored rule.
@@ -930,7 +947,7 @@ impl Model<'_> {
                 continue;
             };
             // Without a result of its own, the rule is here for the blanks it formats.
-            let results = run.results.get(&(row, column)).unwrap_or(&run.blanks);
+            let results = run.results.get((row, column)).unwrap_or(&run.blanks);
             for (result, stop_if_true) in results.iter().rev() {
                 let parts = parts_of(result, dxfs);
                 if parts & !decided != 0 {
@@ -964,7 +981,7 @@ impl Model<'_> {
             .map_or(&[][..], |sheet| sheet.runs.as_slice());
         let mut every = Vec::new();
         for (at, run) in runs.iter().enumerate() {
-            let results = match run.results.get(&(row, column)) {
+            let results = match run.results.get((row, column)) {
                 Some(results) => results,
                 None if blank && run.formats_blanks() && run.holds(row, column) => &run.blanks,
                 None => continue,
@@ -1099,8 +1116,6 @@ pub(crate) mod forced {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::collections::HashMap;
-
     use super::{
         CellSet, CfRun, CfSheet, Changed, Rect, Refresh, MAX_CHECKED_RANGES, MAX_LISTED_READERS,
         MAX_PARTIAL_CELLS,
@@ -1137,29 +1152,33 @@ mod tests {
         }
     }
 
+    fn plant(model: &mut Model, row: i32) {
+        let results = &mut model.cf_runs[0].runs[0].results;
+        results.remove((row, 1));
+        results.add((row, 1), (CfCellResult::Dxf(99), false));
+    }
+
     // A model with the rule evaluated in full and a result planted at `row` of column A:
     // whether the plant survives an update tells whether the rule was evaluated there.
     fn planted(range: &str, rule: CfRuleInput, row: i32) -> Model<'static> {
         let mut model = new_empty_model();
         model.add_conditional_formatting(0, range, rule).unwrap();
         model.evaluate_indexed();
-        model.cf_runs[0].runs[0]
-            .results
-            .insert((row, 1), vec![(CfCellResult::Dxf(99), false)]);
+        plant(&mut model, row);
         model
     }
 
     fn survives(model: &Model, row: i32) -> bool {
         model.cf_runs[0].runs[0]
             .results
-            .get(&(row, 1))
+            .get((row, 1))
             .is_some_and(|results| matches!(results[0].0, CfCellResult::Dxf(99)))
     }
 
     fn is_matched(model: &Model, row: i32) -> bool {
         model.cf_runs[0].runs[0]
             .results
-            .get(&(row, 1))
+            .get((row, 1))
             .is_some_and(|results| matches!(results[0].0, CfCellResult::Dxf(id) if id != 99))
     }
 
@@ -1242,9 +1261,7 @@ mod tests {
             model.new_sheet();
             model.add_conditional_formatting(0, "A1:A10", rule).unwrap();
             model.evaluate_indexed();
-            model.cf_runs[0].runs[0]
-                .results
-                .insert((9, 1), vec![(CfCellResult::Dxf(99), false)]);
+            plant(&mut model, 9);
             edit(&mut model, "D5", "1");
             assert!(survives(&model, 9));
             model.set_row_hidden(1, 2, true).unwrap();
@@ -1345,7 +1362,7 @@ mod tests {
             readers,
             hidden_rows_read,
             day: None,
-            results: HashMap::new(),
+            results: CfResults::default(),
             blanks: Vec::new(),
         }
     }
@@ -1829,7 +1846,10 @@ mod tests {
                 for (result, _) in &given {
                     *parts |= parts_of(result, dxfs);
                 }
-                run.results.insert((1, 1), given);
+                run.results.remove((1, 1));
+                for given in given {
+                    run.results.add((1, 1), given);
+                }
                 index.add((1, 1), at);
             }
             assert_eq!(looked_up(&model), all_walked(&model), "seed {seed}");

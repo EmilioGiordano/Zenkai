@@ -101,6 +101,39 @@ fn a_workbook_within_the_limit_is_shown_as_without_one() {
 }
 
 #[test]
+fn the_results_are_counted_as_what_they_take() {
+    for seed in 0..8 {
+        let model = within(&model_without_circles(seed).to_bytes(), u64::MAX);
+        let (counted, allocated) = model.get_model().cf_counted_and_allocated_bytes();
+        assert_ne!(counted, 0);
+        assert_eq!(counted, allocated, "seed {seed}");
+    }
+}
+
+// Each rule over the same cells has its own results, and they share the places of the cells.
+#[test]
+fn ten_rules_over_the_same_cells_take_less_than_ten_times_what_one_does() {
+    let counted = |rules: usize| {
+        let mut model = new_empty_model();
+        for row in 1..=1000 {
+            model.set_user_input(0, row, 1, "1".to_string()).unwrap();
+        }
+        for _ in 0..rules {
+            let positive = cell_is(ValueOperator::GreaterThan, "0", None);
+            model
+                .add_conditional_formatting(0, "A1:A1000", positive)
+                .unwrap();
+        }
+        model.evaluate();
+        let (counted, allocated) = model.cf_counted_and_allocated_bytes();
+        assert_eq!(counted, allocated, "{rules} rules");
+        counted
+    };
+    let (one, ten) = (counted(1), counted(10));
+    assert!(ten > 5 * one && ten < 8 * one, "{one} and {ten}");
+}
+
+#[test]
 fn past_the_limit_the_rules_of_lowest_priority_are_left_out_whole() {
     for seed in 0..4 {
         let workbook = model_without_circles(seed).to_bytes();

@@ -412,7 +412,7 @@ impl<'a> Model<'a> {
     ) -> bool {
         #[cfg(test)]
         crate::cf_room::offered::count();
-        self.cf_sink.add((row, col, result, stop_if_true))
+        self.cf_sink.add((row, col), (result, stop_if_true))
     }
 
     /// Collects all numeric values from the given set of ranges on `sheet`.

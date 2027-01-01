@@ -1975,9 +1975,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - What the conditional formatting rules give takes no more than what the workbook left of its open
   budget, or than the whole budget in a new workbook (`src/cf_room.rs`). Each sheet is evaluated
   from the rule that wins on, and the first one that does not fit is left out whole, with every rule
-  it wins over, as soon as its results pass what is left. The count takes the results, their places
-  in the index, the areas of the rules that format blanks and what is known of each rule; the last
-  of these is never refused, as the file bounds it. An edit that passes the limit evaluates every
+  it wins over, as soon as its results pass what is left. The count is the memory of the tables and
+  lists that hold the results (`src/cf_results.rs`), of the index of their cells, once for all the
+  rules of a sheet, and of the areas of the rules that format blanks, and what is known of each rule,
+  which is never refused, as the file bounds it. Results go to their place as they are found, so
+  evaluating a rule keeps no second copy of them. An edit that passes the limit evaluates every
   rule again to tell which to leave out, and one that gives room back tries the first rule left out
   again: at once for a short rule, after more changed cells or at the next whole pass for a long one.
   The rules stay in the workbook. `Model::conditional_formatting_rules_left_out` tells how many are
