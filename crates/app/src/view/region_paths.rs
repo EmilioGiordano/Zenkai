@@ -115,6 +115,20 @@ fn sort_from_one_cell_on_a_small_sheet_sorts_its_table(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn whole_columns_are_sorted_and_undone(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, small_table());
+    app.select("A1:B1048576");
+    app.dispatch(actions::SortDescending);
+    assert_eq!(app.input("A1"), "Name");
+    assert_eq!(app.input("A2"), "Bruno");
+    assert_eq!(app.input("B3"), "5");
+    assert!(notice_texts(&mut app).is_empty());
+    app.dispatch(actions::Undo);
+    assert_eq!(app.input("A2"), "Ana");
+    assert_eq!(app.input("B3"), "7");
+}
+
+#[gpui_kit::test]
 fn remove_duplicates_from_one_cell_takes_a_table_past_a_million_rows(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, long_table());
     app.select("B2");
