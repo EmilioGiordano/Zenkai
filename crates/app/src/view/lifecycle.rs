@@ -251,6 +251,27 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(document) = self.documents.get(id) else {
+            return;
+        };
+        let due = autosave::due(
+            document.since_last_edit(),
+            document.since_last_autosave_attempt(),
+            document.recovery_stale_for(),
+            every,
+        );
+        if due != Due::No {
+            self.renew_recovery_copy(id, due, window, cx);
+        }
+    }
+
+    pub(super) fn renew_recovery_copy(
+        &mut self,
+        id: WorkbookId,
+        due: Due,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(directory) = self.recovery_dir.clone() else {
             return;
         };
@@ -260,15 +281,6 @@ impl Workspace {
         let Some(document) = self.documents.get_mut(id) else {
             return;
         };
-        let due = autosave::due(
-            document.since_last_edit(),
-            document.since_last_autosave_attempt(),
-            document.recovery_stale_for(),
-            every,
-        );
-        if due == Due::No {
-            return;
-        }
         let target = recovery::document_file(&directory, id);
         if !document.needs_recovery() {
             document.mark_autosave_attempt();
