@@ -1869,15 +1869,14 @@ proptest! {
         }
 
         // Second save after one more mutation (add or delete).
-        if !model.notes.contains_key(&at("H8")) {
+        if model.notes.remove(&at("H8")).is_some() {
+            book.delete_notes(SHEET, &[range("H8")]).unwrap();
+        } else {
             book.add_note(SHEET, at("H8"), Some("Alice"), "second save")
                 .unwrap();
             model
                 .notes
                 .insert(at("H8"), (Some("Alice".to_string()), "second save".to_string()));
-        } else {
-            book.delete_notes(SHEET, &[range("H8")]).unwrap();
-            model.notes.remove(&at("H8"));
         }
         save_over(&book, &path);
         assert_valid_note_package(&path);
