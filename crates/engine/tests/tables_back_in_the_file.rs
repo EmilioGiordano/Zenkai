@@ -173,3 +173,26 @@ fn a_table_deleted_before_stays_out() {
     assert_eq!(data.matches("<tablePart ").count(), 1, "{data}");
     assert!(part(&path, OTHER_PART).contains("<f>SUM(Ventas[Qty])</f>"));
 }
+
+// Such a save writes every part, and no table, so it has to tell before it writes.
+#[test]
+fn a_save_tells_of_the_table_a_name_reads_before_it_loses_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut source = Source::new();
+    let data = source.add_worksheet().set_name("Data").unwrap();
+    data.add_table(0, 0, 3, 1, &table("Ventas")).unwrap();
+    source.define_name("sold", "=Ventas[Qty]").unwrap();
+    source.save(&path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.clear(DATA, Range::parse_a1("A1:B4").unwrap()).unwrap();
+
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert!(snapshot.dropped().contains(&Unsupported::Tables));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    save_xlsx(snapshot).unwrap();
+    assert_eq!(try_part(&path, "xl/tables/table1.xml"), None);
+    let names = part(&path, "xl/workbook.xml");
+    assert!(names.contains(">Data!$B$2:$B$4</definedName>"), "{names}");
+}
