@@ -66,6 +66,8 @@ pub enum EngineError {
     PartOfArray,
     #[error("part of an array cannot be changed")]
     ArrayCellsKept,
+    #[error("TABLE only belongs to what-if data tables and cannot be entered in a formula")]
+    DataTableFunction,
     #[error("the insert would push cells in use off the end of the sheet")]
     CellsPastEnd,
     #[error("the lines to insert would copy too many formatted cells; insert fewer at once")]

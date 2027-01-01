@@ -15,6 +15,7 @@ mod content_cells_property;
 mod copy;
 #[cfg(test)]
 mod copy_tests;
+mod data_table_formula;
 mod data_validations;
 mod date_names;
 mod date_system;
