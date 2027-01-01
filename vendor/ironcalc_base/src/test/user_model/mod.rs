@@ -24,6 +24,7 @@ mod test_delete_row_column_formatting;
 mod test_diff_queue;
 mod test_duplicate_sheet;
 mod test_dynamic_arrays;
+mod test_empty_step;
 mod test_evaluation;
 mod test_extend_copied_value;
 mod test_fill_formula;

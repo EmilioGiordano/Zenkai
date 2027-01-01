@@ -2679,6 +2679,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `@` of a plain formula on the whole call (`static_analysis_formulatext` in
   `src/expressions/parser/static_analysis.rs`, `src/functions/one_value.rs`). LEFTB, RIGHTB and
   MIDB are known to spill. Tests: `src/test/test_functions_over_ranges.rs`.
+- `UserModel::push_empty_step` records an undo step with no cell changes, or marks an open edit
+  group to record one even when no cell diff was added, without evaluating the model
+  (`src/user_model/common.rs`). Stands on its own. Tests:
+  `src/test/user_model/test_empty_step.rs`.
 
 Zenkai-only, not for upstream:
 
