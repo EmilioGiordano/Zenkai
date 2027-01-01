@@ -104,6 +104,29 @@ impl Workbook {
         Ok(())
     }
 
+    // `block`, the formulas of one column, repeated with their formats over `cells`, which are
+    // in that column past it.
+    pub(crate) fn repeat_shared(
+        &mut self,
+        sheet: SheetId,
+        block: Range,
+        cells: Range,
+    ) -> Result<(), EngineError> {
+        let (source, target) = (area(sheet, block), area(sheet, cells));
+        let repeated = self
+            .model
+            .fill_within(sheet, cells, |model| {
+                model.repeat_formulas(&source, &target)
+            })
+            .map_err(rejected)?;
+        if !repeated {
+            return Err(rejected(format!(
+                "the formulas of {block} could not be repeated over {cells}"
+            )));
+        }
+        Ok(())
+    }
+
     // Inside a step that is open, which leaves evaluation paused or evaluates each edit.
     pub(crate) fn evaluated_once<T>(&mut self, write: impl FnOnce(&mut Workbook) -> T) -> T {
         let was_paused = self.model.is_evaluation_paused();

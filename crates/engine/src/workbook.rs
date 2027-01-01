@@ -1181,7 +1181,7 @@ impl Workbook {
     fn prepare_lines(
         &self,
         sheet: SheetId,
-        lines: Vec<(Option<CellPos>, Range)>,
+        lines: Vec<(Option<Range>, Range)>,
         text_at: &TextAt,
         watch: &mut Watch,
     ) -> Result<Vec<PreparedLine>, EngineError> {
@@ -1189,31 +1189,50 @@ impl Workbook {
         let mut prepared = PreparedLines::default();
         for (source, line) in lines {
             let shared = match source {
-                Some(source) => self
-                    .model
-                    .can_fill_formula(
-                        (row_i32(source.row), col_i32(source.col)),
-                        &area(sheet, line),
-                    )
-                    .map_err(rejected)?
-                    .then_some(source),
+                Some(source) => self.shared_line(sheet, source, line)?,
                 None => None,
             };
             match shared {
-                Some(source) => {
+                Some(shared) => {
                     watch.tick(line.cell_count())?;
-                    let held = self.held_formula(sheet, source);
-                    prepared.push(PreparedLine::Shared { source, line }, held);
+                    let held = match &shared {
+                        PreparedLine::Shared { source, .. } => self.held_formula(sheet, *source),
+                        PreparedLine::Repeated { .. } | PreparedLine::Texts { .. } => None,
+                    };
+                    prepared.push(shared, held);
                 }
                 None => {
                     let model = self.model.get_model();
                     let rows = line_rows(model, line, text_at, || watch.tick(1))?;
+                    let source = source.map(|source| source.start);
                     prepared.push(PreparedLine::Texts { source, line, rows }, None);
                 }
             }
         }
         watch.flush()?;
         Ok(prepared.lines)
+    }
+
+    // `line` filled with the formulas of `source` as they are stored, when every cell can hold
+    // them so.
+    fn shared_line(
+        &self,
+        sheet: SheetId,
+        source: Range,
+        line: Range,
+    ) -> Result<Option<PreparedLine>, EngineError> {
+        let target = area(sheet, line);
+        let shared = if source.cell_count() == 1 {
+            let source = source.start;
+            self.model
+                .can_fill_formula((row_i32(source.row), col_i32(source.col)), &target)
+                .map(|fills| fills.then_some(PreparedLine::Shared { source, line }))
+        } else {
+            self.model
+                .can_repeat_formulas(&area(sheet, source), &target)
+                .map(|repeats| repeats.then_some(PreparedLine::Repeated { source, line }))
+        };
+        shared.map_err(rejected)
     }
 
     fn held_formula(&self, sheet: SheetId, pos: CellPos) -> Option<HeldFormula> {
@@ -1248,6 +1267,16 @@ impl Workbook {
                     .map_err(rejected)?;
                 check_input(&longest)
             }
+            PreparedLine::Repeated { source, line } => {
+                let model = self.model.get_model();
+                let col = col_i32(line.start.col);
+                last_repeats(*source, *line).try_for_each(|(from, to)| {
+                    let longest = model
+                        .extend_to(sheet.0, row_i32(from), col, row_i32(to), col)
+                        .map_err(rejected)?;
+                    check_input(&longest)
+                })
+            }
         })
     }
 
@@ -1264,7 +1293,7 @@ impl Workbook {
             .iter()
             .filter_map(|prepared| match prepared {
                 PreparedLine::Texts { source, line, .. } => source.map(|source| (source, *line)),
-                PreparedLine::Shared { .. } => None,
+                PreparedLine::Shared { .. } | PreparedLine::Repeated { .. } => None,
             })
             .collect();
         self.in_fill_group(sheet, rest, |book| {
@@ -1332,31 +1361,26 @@ impl Workbook {
         } else {
             u32::from(source.cols())
         };
-        let rest_line = |index: u32| {
+        let line_of = |area: Range, index: u32| {
             if columns {
                 let col = source.start.col.offset(i64::from(index));
                 Range::new(
-                    CellPos::new(rest.start.row, col),
-                    CellPos::new(rest.end.row, col),
+                    CellPos::new(area.start.row, col),
+                    CellPos::new(area.end.row, col),
                 )
             } else {
                 let row = source.start.row.offset(i64::from(index));
                 Range::new(
-                    CellPos::new(row, rest.start.col),
-                    CellPos::new(row, rest.end.col),
+                    CellPos::new(row, area.start.col),
+                    CellPos::new(row, area.end.col),
                 )
             }
         };
         let lines_to_fill = (0..source_line_count(source, direction))
             .map(|index| {
-                let line = rest_line(index);
-                let shared = if line_length == 1 && matches!(lines.get(index as usize), Some(None))
-                {
-                    source_line(source, direction, index).next()
-                } else {
-                    None
-                };
-                (shared, line)
+                let is_copied = matches!(lines.get(index as usize), Some(None));
+                let shared = is_copied && (columns || line_length == 1);
+                (shared.then(|| line_of(source, index)), line_of(rest, index))
             })
             .collect();
         // As `fill`, the rows a filter hides keep what they hold.
@@ -1432,7 +1456,7 @@ impl Workbook {
                         entered_as_default: formats.iter().all(|format| format.entered_under == 0),
                     })
                 }
-                PreparedLine::Shared { .. } => None,
+                PreparedLine::Shared { .. } | PreparedLine::Repeated { .. } => None,
             })
             .collect();
         // Asked before any format is written, so a fill that is refused changes nothing.
@@ -1472,7 +1496,7 @@ impl Workbook {
 
     // Only the user fills: an agent enters each of its cells.
     fn log_filled(&mut self, sheet: SheetId, rest: Range, skipped: &HashSet<u32>) {
-        let written = crate::auto_filter::lines_around(vec![(None, rest)], skipped);
+        let written = crate::auto_filter::lines_around(vec![((), rest)], skipped);
         self.log_overwritten(sheet, written.into_iter().map(|(_, area)| area));
     }
 
@@ -1485,6 +1509,7 @@ impl Workbook {
             PreparedLine::Shared { source, line } => {
                 self.fill_shared(sheet, source, line, FilledFormat::OfSource)
             }
+            PreparedLine::Repeated { source, line } => self.repeat_shared(sheet, source, line),
         })
     }
 
@@ -3327,7 +3352,7 @@ impl Engine for Workbook {
         if rest.cell_count() > MAX_FILL_CELLS {
             return Err(EngineError::FillTooManyCells);
         }
-        let lines: Vec<(Option<CellPos>, Range)> = if down {
+        let lines: Vec<(Option<Range>, Range)> = if down {
             (rest.start.col.get()..=rest.end.col.get())
                 .map(|col| {
                     let col = ColIdx::clamped(i64::from(col));
@@ -3336,7 +3361,7 @@ impl Engine for Workbook {
                         CellPos::new(rest.start.row, col),
                         CellPos::new(rest.end.row, col),
                     );
-                    (Some(source), line)
+                    (Some(Range::single(source)), line)
                 })
                 .collect()
         } else {
@@ -3348,21 +3373,18 @@ impl Engine for Workbook {
                         CellPos::new(row, rest.start.col),
                         CellPos::new(row, rest.end.col),
                     );
-                    (Some(source), line)
+                    (Some(Range::single(source)), line)
                 })
                 .collect()
         };
         let skipped = self.skipped_rows(sheet, rest)?;
         let lines = crate::auto_filter::lines_around(lines, &skipped);
-        let style_sources: Vec<(CellPos, Range)> = lines
-            .iter()
-            .filter_map(|(source, line)| source.map(|source| (source, *line)))
-            .collect();
+        let sources = || lines.iter().filter_map(|(source, _)| *source);
         let styled = match (
-            style_sources.iter().map(|(source, _)| source.row).min(),
-            style_sources.iter().map(|(source, _)| source.row).max(),
-            style_sources.iter().map(|(source, _)| source.col).min(),
-            style_sources.iter().map(|(source, _)| source.col).max(),
+            sources().map(|source| source.start.row).min(),
+            sources().map(|source| source.start.row).max(),
+            sources().map(|source| source.start.col).min(),
+            sources().map(|source| source.start.col).max(),
         ) {
             (Some(first_row), Some(last_row), Some(first_col), Some(last_col)) => self
                 .range_has_style(
@@ -4723,6 +4745,11 @@ enum PreparedLine {
         source: CellPos,
         line: Range,
     },
+    // The formulas of a block of a column, one under the other again and again.
+    Repeated {
+        source: Range,
+        line: Range,
+    },
     Texts {
         source: Option<CellPos>,
         line: Range,
@@ -4762,6 +4789,17 @@ impl PreparedLines {
         self.last = held;
         self.lines.push(next);
     }
+}
+
+// The last row of `line` that repeats each row of `source` used in it, with that row.
+fn last_repeats(source: Range, line: Range) -> impl Iterator<Item = (RowIdx, RowIdx)> {
+    let first = i64::from(source.start.row.get());
+    let height = i64::from(source.rows());
+    (0..height.min(i64::from(line.rows()))).map(move |up| {
+        let to = line.end.row.offset(-up);
+        let step = (i64::from(to.get()) - first).rem_euclid(height);
+        (source.start.row.offset(step), to)
+    })
 }
 
 // The texts of the cells of `line`, laid out as rows for `set_inputs`; `each_cell` runs
