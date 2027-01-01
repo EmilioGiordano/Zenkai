@@ -295,6 +295,50 @@ fn a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out() {
 }
 
 #[test]
+fn a_name_reads_no_sheet_the_exported_workbook_lacks() {
+    use ironcalc_base::types::DefinedName;
+
+    let mut model = new_empty_model();
+    // Only a file gives a name such a formula.
+    for (name, formula) in [
+        ("Auto_Open", "Macro1!$A$1"),
+        ("Both", "SUM(sheet1!$A$1:$A$2,'My Macros'!$B$1)"),
+        ("List", "Sheet1!$A$1,Macro1!$A$1"),
+        ("Other", "'[1]Macro1'!$A$1"),
+        ("Text", "\"Macro1!$A$1\""),
+    ] {
+        model.new_defined_name(name, None, "Sheet1!$A$1").unwrap();
+        let added = model.workbook.defined_names.last_mut().unwrap();
+        added.formula = formula.to_string();
+    }
+    // A caller that writes into a file with other sheets keeps them.
+    let names: Vec<&DefinedName> = model.workbook.defined_names.iter().take(1).collect();
+    let kept = get_defined_name_formulas(&model.workbook, &names, &|_| true);
+    assert_eq!(kept, ["Macro1!$A$1"]);
+
+    let temp_file_name = "temp_file_test_name_of_a_missing_sheet.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let model = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    fs::remove_file(temp_file_name).unwrap();
+    let formulas: Vec<&str> = model
+        .workbook
+        .defined_names
+        .iter()
+        .map(|name| name.formula.as_str())
+        .collect();
+    assert_eq!(
+        formulas,
+        [
+            "#REF!",
+            "SUM(Sheet1!$A$1:$A$2,#REF!)",
+            "Sheet1!$A$1,#REF!",
+            "'[1]Macro1'!$A$1",
+            "\"Macro1!$A$1\"",
+        ]
+    );
+}
+
+#[test]
 fn shown_grid_lines_and_headers_write_no_attribute() {
     let model = new_empty_model();
     let temp_file_name = "temp_file_test_shown_grid_lines_and_headers.xlsx";
