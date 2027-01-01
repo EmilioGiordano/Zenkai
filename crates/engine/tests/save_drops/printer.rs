@@ -148,13 +148,13 @@ fn printer_of(bytes: &[u8], sheet: &str) -> Option<Vec<u8>> {
         .children()
         .find(|node| node.tag_name().name() == "pageSetup")?;
     let id = setup.attribute((RELATIONSHIPS, "id"))?;
-    let rels = part(bytes, &rels_of(sheet)).expect("the page setup points into no part");
+    let rels = part(bytes, &rels_of(sheet)).unwrap();
     let rels = String::from_utf8(rels).unwrap();
     let rels = roxmltree::Document::parse(&rels).unwrap();
     let found = rels
         .descendants()
         .find(|node| node.attribute("Id") == Some(id))
-        .expect("the page setup points at a missing relationship");
+        .unwrap();
     assert!(
         found
             .attribute("Type")
@@ -163,7 +163,7 @@ fn printer_of(bytes: &[u8], sheet: &str) -> Option<Vec<u8>> {
     );
     let (folder, _) = sheet.rsplit_once('/').unwrap();
     let target = resolved(folder, found.attribute("Target").unwrap());
-    Some(part(bytes, &target).expect("the printer settings are not in the file"))
+    Some(part(bytes, &target).unwrap())
 }
 
 fn assert_printer_kept(saved: &Saved, edit: &str) {
