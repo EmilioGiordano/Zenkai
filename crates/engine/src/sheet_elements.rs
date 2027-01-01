@@ -577,13 +577,22 @@ impl Elements {
     // them: the kinds, and what the relationships point at, which no element names a kind for.
     pub(crate) fn restored_kinds(&self) -> BTreeSet<Unsupported> {
         let mut kinds = self.kinds();
-        if self.notes.is_some() {
+        if self
+            .notes
+            .as_ref()
+            .is_some_and(|notes| !notes.is_new() || !notes.is_empty())
+        {
             kinds.insert(Unsupported::Comments);
         }
         if let Linked::Kept { kinds: linked, .. } | Linked::WithNotes { kinds: linked, .. } =
             &self.linked
         {
-            kinds.extend(linked);
+            let drawn_by_notes = self.notes.as_ref().is_some_and(Notes::own_the_only_drawing);
+            kinds.extend(
+                linked
+                    .iter()
+                    .filter(|kind| !(drawn_by_notes && **kind == Unsupported::Images)),
+            );
         }
         kinds
     }
@@ -923,7 +932,9 @@ impl Elements {
             self.notes_unread = false;
             self.links_unread = false;
         }
-        if !matches!(linked, Linked::WithNotes { .. }) {
+        if !matches!(linked, Linked::WithNotes { .. })
+            && !self.notes.as_ref().is_some_and(Notes::is_new)
+        {
             self.notes = None;
         }
         self.linked = linked;
@@ -956,6 +967,18 @@ impl Elements {
 
     // What a save may write into a file that holds `remains` of the sheet.
     pub(crate) fn left_in(&self, remains: Remains) -> Elements {
+        let new_notes = || {
+            self.notes
+                .as_ref()
+                .filter(|notes| notes.is_new() && !notes.is_empty())
+                .cloned()
+        };
+        let whole_notes = || {
+            self.notes
+                .as_ref()
+                .filter(|notes| notes.can_write_whole() && !notes.is_empty())
+                .cloned()
+        };
         match remains {
             Remains::All => self.snapshot_without_display(),
             Remains::TablesOnly => Elements {
@@ -973,7 +996,7 @@ impl Elements {
                     Linked::Dropped => Linked::Dropped,
                 },
                 standalone: self.standalone.clone(),
-                notes: None,
+                notes: new_notes(),
                 display_notes: None,
                 notes_unread: false,
                 links_unread: false,
@@ -989,10 +1012,11 @@ impl Elements {
                 kept.display_notes = None;
                 kept
             }
+            // The notes an undo brought back go into parts of their own.
             Remains::Unlinked => Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
-                notes: None,
+                notes: whole_notes(),
                 display_notes: None,
                 notes_unread: false,
                 links_unread: false,
@@ -1007,7 +1031,7 @@ impl Elements {
                     .filter(|element| WRITTEN_WHOLE.contains(&element.name))
                     .cloned()
                     .collect(),
-                notes: None,
+                notes: whole_notes(),
                 display_notes: None,
                 notes_unread: false,
                 links_unread: false,
@@ -1193,6 +1217,63 @@ impl Elements {
         Ok((edit, Some(before)))
     }
 
+    pub(crate) fn takes_new_notes(&self) -> Result<(), EngineError> {
+        if self.notes_unread {
+            return Err(EngineError::NotesUnreadable);
+        }
+        if self.display_notes.is_some() {
+            return Err(EngineError::NotesNotSaved);
+        }
+        if self.notes.is_none() && self.has_legacy_drawing() {
+            return Err(EngineError::NotesBesideControls);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_note(
+        &mut self,
+        at: CellPos,
+        author: Option<&str>,
+        text: &str,
+    ) -> Result<Elements, EngineError> {
+        self.takes_new_notes()?;
+        if let Some(notes) = &self.notes
+            && notes.has_note_at(at)
+        {
+            return Err(EngineError::NoteExists);
+        }
+        if text.is_empty() {
+            return Err(EngineError::Rejected("a note cannot be empty".to_string()));
+        }
+        let before = self.snapshot_without_display();
+        self.notes
+            .get_or_insert_with(Notes::new_empty)
+            .add(at, author, text)?;
+        Ok(before)
+    }
+
+    pub(crate) fn with_legacy_drawing(&mut self, rel_id: &str) {
+        if self.has_legacy_drawing() {
+            return;
+        }
+        let Some(order) = CARRIED.iter().position(|(name, _)| *name == LEGACY_DRAWING) else {
+            return;
+        };
+        let mut xml = String::from("<legacyDrawing r:id=\"");
+        if push_escaped(&mut xml, rel_id, attribute_entity, MAX_ELEMENT_BYTES).is_err() {
+            return;
+        }
+        xml.push_str("\"/>");
+        self.standalone.push(Element {
+            order,
+            name: LEGACY_DRAWING,
+            place: Place::AfterBreaks,
+            digest: digest(&xml),
+            reach: Reach::SHEET,
+            xml: xml.into(),
+        });
+    }
+
     pub(crate) fn has_legacy_drawing(&self) -> bool {
         self.all().any(|element| element.name == LEGACY_DRAWING)
     }
@@ -1261,6 +1342,7 @@ impl Elements {
             return NotesShown::NotAll;
         }
         match &self.notes {
+            Some(notes) if notes.is_new() && notes.is_empty() => NotesShown::NoNotes,
             Some(notes) => NotesShown::Plain {
                 drawing: notes.drawing_of_notes_alone(),
             },
@@ -1275,7 +1357,7 @@ impl Elements {
     fn movable_notes(&self) -> Option<&Notes> {
         self.notes
             .as_ref()
-            .filter(|notes| notes.beside == BesideNotes::AtMostTables)
+            .filter(|notes| !notes.is_new() && notes.beside == BesideNotes::AtMostTables)
     }
 
     fn links(&self) -> Option<&Element> {
@@ -1373,20 +1455,24 @@ impl Elements {
         // 1-based, the first row or column that moved.
         let from = op.at.saturating_add(1);
         self.set_number_text_ignores(None);
-        let changed = self.linked != Linked::Dropped
+        let mut changed = self.linked != Linked::Dropped
             || self
                 .standalone
                 .iter()
                 .any(|e| !e.reach.survives(axis, from));
-        let before = changed.then(|| self.snapshot_without_display());
+        let needs_snapshot = changed || self.notes.as_ref().is_some_and(Notes::is_new);
+        let before = needs_snapshot.then(|| self.snapshot_without_display());
         let shifts = self.movable_notes().is_some() && notes == NotesOnMove::Shift;
         if shifts && let Some(notes) = &mut self.notes {
             notes.shift(op);
         } else {
             self.link(Linked::Dropped);
+            if let Some(new_notes) = self.notes.as_mut().filter(|notes| notes.is_new()) {
+                changed |= new_notes.shift(op);
+            }
         }
         self.keep_standalone(|e| e.reach.survives(axis, from));
-        before
+        changed.then_some(before).flatten()
     }
 
     // Same as `moved`, except that the tables named by `rel_ids` shifted cleanly and stay
@@ -1412,18 +1498,19 @@ impl Elements {
         // 1-based, the first row or column that moved.
         let from = op.at.saturating_add(1);
         self.set_number_text_ignores(None);
-        let changed = self.linked != next_linked
+        let mut changed = self.linked != next_linked
             || self
                 .standalone
                 .iter()
                 .any(|e| !e.reach.survives(axis, from));
-        let before = changed.then(|| self.snapshot_without_display());
+        let needs_snapshot = changed || self.notes.is_some();
+        let before = needs_snapshot.then(|| self.snapshot_without_display());
         self.link(next_linked);
         if let Some(notes) = &mut self.notes {
-            notes.shift(op);
+            changed |= notes.shift(op);
         }
         self.keep_standalone(|e| e.reach.survives(axis, from));
-        before
+        changed.then_some(before).flatten()
     }
 
     // Rows or columns were inserted or deleted on `moved`, another sheet. Unless the parts the
@@ -2896,8 +2983,9 @@ mod tests {
         assert_ne!(sheet.notes().unwrap().print(), read);
         assert_eq!(sheet.moved_elsewhere("Moved"), None);
         assert!(sheet.notes().is_some());
-        assert_eq!(sheet.left_in(Remains::Unlinked).notes(), None);
-        assert_eq!(sheet.left_in(Remains::Nothing).notes(), None);
+        assert_eq!(sheet.left_in(Remains::TablesOnly).notes(), None);
+        assert!(sheet.left_in(Remains::Unlinked).notes().is_some());
+        assert!(sheet.left_in(Remains::Nothing).notes().is_some());
     }
 
     #[test]

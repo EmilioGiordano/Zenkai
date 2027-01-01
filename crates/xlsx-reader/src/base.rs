@@ -30,7 +30,7 @@ use crate::styles_part::{
     STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts, styles_text,
 };
 
-pub(crate) const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
+pub const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
 pub(crate) const WORKBOOK_RELS_PART: &str = "xl/_rels/workbook.xml.rels";
 pub const WORKBOOK_PART: &str = "xl/workbook.xml";
 // The hidden, sheet-scoped name in which Excel keeps the range of a sheet's AutoFilter.
@@ -1071,6 +1071,63 @@ impl BasePackage {
             }
         }
         Ok(scan.appendable_items())
+    }
+
+    pub fn all_known_parts(
+        &mut self,
+        names: &[String],
+        rewritten: &HashMap<String, Vec<u8>>,
+    ) -> Result<HashSet<String>, ReadError> {
+        let mut known: HashSet<String> = names
+            .iter()
+            .chain(rewritten.keys())
+            .filter_map(|name| entry_part(name))
+            .collect();
+        let (_, types_text) = self.text_of(CONTENT_TYPES_PART, rewritten)?;
+        let types = roxmltree::Document::parse(&types_text).map_err(unreadable)?;
+        known.extend(
+            types
+                .descendants()
+                .filter(|node| node.has_tag_name("Override"))
+                .filter_map(|node| node.attribute("PartName").and_then(entry_part)),
+        );
+        let rels_names: Vec<String> = rewritten
+            .keys()
+            .chain(names.iter())
+            .filter(|name| name.to_ascii_lowercase().ends_with(".rels"))
+            .cloned()
+            .collect();
+        let mut seen_rels = HashSet::new();
+        for rels_name in rels_names {
+            if !seen_rels.insert(rels_name.to_ascii_lowercase()) {
+                continue;
+            }
+            let text = match rewritten.get(&rels_name) {
+                Some(bytes) => String::from_utf8(bytes.clone()).map_err(unreadable)?,
+                None => {
+                    let entry = self.archive.by_name(&rels_name).map_err(unreadable)?;
+                    if entry.size() > MAX_RELATIONSHIPS_BYTES as u64 {
+                        return Err(unreadable(format!("{rels_name} is too large to read")));
+                    }
+                    let capped = entry.take(MAX_RELATIONSHIPS_BYTES as u64 + 1);
+                    let bytes = read_part(capped, &self.meter, &rels_name, &self.budgets)?;
+                    if bytes.len() > MAX_RELATIONSHIPS_BYTES {
+                        return Err(unreadable(format!("{rels_name} is too large to read")));
+                    }
+                    String::from_utf8(bytes).map_err(unreadable)?
+                }
+            };
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            let document = roxmltree::Document::parse(text).map_err(unreadable)?;
+            let source = relationships_source(&rels_name);
+            known.extend(
+                document
+                    .descendants()
+                    .filter(|node| node.has_tag_name("Relationship"))
+                    .filter_map(|node| named_part(&source, &node)),
+            );
+        }
+        Ok(known)
     }
 }
 

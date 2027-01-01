@@ -16,6 +16,7 @@ mod load_calculation;
 mod lost_references;
 mod moved_links;
 mod nesting;
+mod note_parts;
 mod notes;
 mod package;
 mod parallel;
@@ -51,8 +52,8 @@ use ironcalc::import::{AmbiguousPart, PartEntries, relationship_part_name};
 
 pub use added_parts::shared_strings_part;
 pub use base::{
-    BaseFacts, BasePackage, CalcChain, FILTER_DATABASE, NameFormula, NamesPlace, WORKBOOK_PART,
-    may_read_several_sheets,
+    BaseFacts, BasePackage, CONTENT_TYPES_PART, CalcChain, FILTER_DATABASE, NameFormula,
+    NamesPlace, WORKBOOK_PART, may_read_several_sheets,
 };
 pub use diff::workbook_differences;
 pub use document_details::{DocumentDetails, document_details};
@@ -69,6 +70,7 @@ pub use links::{
 pub use load_calculation::with_full_calculation;
 pub use moved_links::MovedLinks;
 pub use nesting::check_joined_nesting;
+pub use note_parts::{allocate_note_parts, content_types_with_notes, sheet_rels_with_notes};
 pub use notes::{
     BesideNotes, MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts, SheetNotes,
     VmlDrawing,
