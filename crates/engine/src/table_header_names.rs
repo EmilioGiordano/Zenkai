@@ -83,6 +83,16 @@ impl Workbook {
         typed: &str,
     ) -> Result<(), EngineError> {
         let names = names_with(&header.columns, header.at, typed);
+        // `[@x]` in a formula is also the cell of column x in the same row, and how Excel writes
+        // a name with that sign is not known yet.
+        if header
+            .columns
+            .iter()
+            .chain(&names)
+            .any(|name| name.contains('@'))
+        {
+            return Ok(());
+        }
         let renamed: Vec<usize> = (0..names.len())
             .filter(|&column| names[column] != header.columns[column])
             .collect();
