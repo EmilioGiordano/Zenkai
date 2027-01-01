@@ -398,8 +398,8 @@ enum FormulaPlace {
 /// The formula of a file without the escapes of its texts and of the names of columns in
 /// brackets. The names of sheets, tables and defined names keep theirs, as the file gives them.
 ///
-/// Only the escapes a file needs are read, those of an underscore and of the characters XML has
-/// no place for. So no escape can hide a quote or a parenthesis from a check of the formula.
+/// As Excel does, any escape is read, but for those of a character that would end the text or the
+/// name, or change what it says.
 pub fn decode_formula_escapes(formula: &str) -> String {
     if !formula.contains("_x") {
         return formula.to_string();
@@ -448,8 +448,7 @@ fn formula_escape_at(text: &str) -> Option<char> {
         return None;
     }
     let code = u32::from_str_radix(&text[2..6], 16).ok()?;
-    let is_needed = matches!(code, 0x00..=0x1F | 0x5F | 0xFFFE | 0xFFFF);
-    char::from_u32(code).filter(|_| is_needed)
+    char::from_u32(code).filter(|c| !"\"[]'#@".contains(*c))
 }
 
 #[cfg(test)]
@@ -463,6 +462,8 @@ mod formula_escape_tests {
             ("\"a\"\"_x005f_x0041_\"", "\"a\"\"_x0041_\""),
             ("\"_x005F_x005F_x005F_x0041_\"", "\"_x005F_x0041_\""),
             ("\"a_x000D_b_xFFFF_\"", "\"a\rb\u{FFFF}\""),
+            ("\"_x0041_\"&_x0041_", "\"A\"&_x0041_"),
+            ("\"_x0028_\"", "\"(\""),
             ("SUM(T[a_x005F_x000a_b])", "SUM(T[a_x000a_b])"),
             ("T[[#This Row],[a_x000a_b]]*2", "T[[#This Row],[a\nb]]*2"),
             ("T[a'[\"b]&\"_x005F_x0041_\"", "T[a'[\"b]&\"_x0041_\""),
@@ -483,10 +484,10 @@ mod formula_escape_tests {
     }
 
     #[test]
-    fn an_escape_no_file_needs_stays() {
+    fn the_escape_of_a_character_with_a_meaning_stays() {
         for formula in [
-            "\"_x0041_\"",
-            "\"_x0022_&_x0028_\"",
+            "\"_x0022_&_x0022_\"",
+            "T[_x0027_]",
             "T[_x005D_]",
             "\"_xD800_\"",
             "\"_x004\u{e9}_\"",
