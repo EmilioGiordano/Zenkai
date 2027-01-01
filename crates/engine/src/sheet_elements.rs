@@ -2960,6 +2960,7 @@ mod tests {
             },
             other_drawing: None,
             threaded: None,
+            persons: Arc::default(),
             note_ids: vec![drawing_id.to_string(), "rId9".to_string()],
             table_ids: table_ids.iter().map(|id| id.to_string()).collect(),
             beside: BesideNotes::AtMostTables,

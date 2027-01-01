@@ -2,7 +2,7 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use zenkai_types::{CellNote, CellPos, ColIdx, NoteKind, Range, RowIdx, SheetId};
+use zenkai_types::{CellNote, CellPos, ColIdx, NoteKind, Range, RowIdx, SheetId, ThreadComment};
 
 use crate::duplicates::HeaderRow;
 use crate::error::EngineError;
@@ -25,6 +25,14 @@ fn note(a1: &str, author: Option<&str>, text: &str, kind: NoteKind) -> CellNote 
         text: Arc::from(text),
         kind,
         styled: false,
+        thread: if kind == NoteKind::Threaded {
+            Arc::from([ThreadComment {
+                author: None,
+                text: Arc::from("reply"),
+            }])
+        } else {
+            Arc::default()
+        },
     }
 }
 
