@@ -2502,6 +2502,18 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   criteria index and range totals patches above. Tests: `src/test/test_indexes_over_spills.rs` (every
   answer against a model that keeps nothing, and how many indexes are built), `src/spill_writes.rs`,
   `src/lookup_indexes.rs` and `src/criteria_ranges.rs`.
+- RANK, RANK.EQ, RANK.AVG, LARGE, SMALL, PERCENTILE, QUARTILE and PERCENTRANK (each with its .INC and
+  .EXC), and MEDIAN of one argument, share the numbers of a range of 64 cells or more in order during
+  one evaluation, or one run of the conditional formatting rules (`src/ordered_ranges.rs`, the hooks
+  in `src/model.rs`, `src/incremental.rs`, `src/cf_runs.rs`, `src/new_empty.rs` and
+  `src/spill_writes.rs`). The first formula over a range reads it as before and the second keeps it,
+  within 64 MB, or keeps where its first error is. It is kept only when every number was finite, no
+  circular reference was met and no spill wrote while it was read. The numbers still count for the
+  bytes that a formula holds, and a name evaluated again still reads each cell, so the limits refuse
+  the same formulas. Needs the patches above on the numbers of a range, the bytes of a formula, the
+  work of names, the range totals, for the places of its hooks, and what a spill drops. Tests:
+  `src/ordered_ranges.rs` and `src/test/test_ordered_ranges.rs` (against a model that keeps nothing,
+  and how many times a range is ordered).
 - The functions that take one value answer once per element of a range or an array, so
   `SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds instead of giving `#N/IMPL!`. One table says which
   arguments of which functions (`src/functions/one_value.rs`), used by `Model::evaluate_function`
