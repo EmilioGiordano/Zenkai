@@ -376,6 +376,8 @@ pub trait Engine: Send {
     fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> DirectDependents;
     fn unknown_functions(&self) -> &[String];
     fn unparsed_formulas(&self) -> usize;
+    // The rules of lowest priority, whose formats would take too much memory to show.
+    fn conditional_formatting_rules_left_out(&self) -> usize;
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos>;
     // The first `limit` filled cells inside `range`, by row; the rest of the sheet is not read.
     fn filled_cells_within(&self, sheet: SheetId, range: Range, limit: usize) -> Vec<CellPos>;
@@ -4368,6 +4370,10 @@ impl Engine for Workbook {
 
     fn unparsed_formulas(&self) -> usize {
         self.model.unparsed_formulas()
+    }
+
+    fn conditional_formatting_rules_left_out(&self) -> usize {
+        self.model.conditional_formatting_rules_left_out()
     }
 
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {
