@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
 use crate::error::EngineError;
-use crate::paste_block::{corners, past_part};
+use crate::paste_block::{BlankPaint, corners, past_part};
 use crate::range_set::RangeSet;
 use crate::shared_copies::FilledFormat;
 use crate::workbook::{
@@ -113,7 +113,6 @@ struct Tile<'a> {
     skip_blanks: bool,
     styled: bool,
     spans: (i32, i32),
-    used_end: CellPos,
     sheet_name: String,
     parser: Option<Parser<'static>>,
 }
@@ -137,8 +136,7 @@ pub(crate) fn paste_special(
         u32::from(target.start.col.get()) + u32::from(copied.range.cols()),
     );
     let lands_whole = !is_whole_lines(copied.range)
-        || content != PasteContent::Formats
-            && orientation == Orientation::AsCopied
+        || orientation == Orientation::AsCopied
             && blanks == Blanks::Paste
             && past_row <= MAX_ROWS
             && past_col <= u32::from(MAX_COLS);
@@ -170,7 +168,6 @@ pub(crate) fn paste_special(
         .worksheet(sheet.0)
         .map_err(|_| EngineError::UnknownSheet(sheet))?
         .get_name();
-    let used_end = book.used_end(sheet);
     let parser = (transposed && content != PasteContent::Formats).then(|| formula_parser(book));
     let mut tile = Tile {
         source: &source,
@@ -179,7 +176,6 @@ pub(crate) fn paste_special(
         skip_blanks: blanks == Blanks::Skip,
         styled: copied.styled,
         spans,
-        used_end,
         sheet_name,
         parser,
     };
@@ -209,7 +205,8 @@ pub(crate) fn paste_special(
     };
     let mut paste_at = |book: &mut Workbook, at: CellPos| {
         if whole {
-            book.paste_block(sheet, at, copied, source.block, Some(used_end), false)
+            let paint = BlankPaint::AfterAllTiles;
+            book.paste_block(sheet, at, copied, source.block, paint, false)
         } else {
             tile.paste(book, sheet, at)
         }
@@ -227,11 +224,12 @@ pub(crate) fn paste_special(
                 paste_at(book, pasted.start)
             });
         }
-        if whole && is_whole_lines(source.block) {
+        let brings_formats = content != PasteContent::Formulas && blanks == Blanks::Paste;
+        if brings_formats && !transposed && is_whole_lines(source.block) {
             book.paint_lines(sheet, pasted, copied)?;
         }
         origins.iter().try_for_each(|at| paste_at(book, *at))?;
-        if blanks == Blanks::Paste && content != PasteContent::Formulas {
+        if brings_formats {
             book.paint_blanks(sheet, pasted, copied, content, orientation)?;
         }
         Ok(())
@@ -382,12 +380,12 @@ impl Tile<'_> {
             at,
             (held_rows as i32 - 1, held_cols as i32 - 1),
         )?;
-        if self.skip_blanks {
+        if self.skip_blanks || self.content == PasteContent::Formats {
             return Ok(());
         }
         past_part(whole_target, held_rows, held_cols)
             .into_iter()
-            .try_for_each(|blank| book.clear_blank(sheet, blank, self.used_end))
+            .try_for_each(|blank| book.clear_contents(sheet, blank))
     }
 
     // The cells the copy holds, over as many rows and columns as `spans` says past the first.

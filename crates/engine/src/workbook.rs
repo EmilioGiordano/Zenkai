@@ -36,6 +36,7 @@ use crate::number_text::{
     Affix, ENGLISH, ParsedNumber, Separators, SkipReason, is_ambiguous_text, parse_number_text,
     skip_reason,
 };
+use crate::paste_block::BlankPaint;
 use crate::paste_operation::{self, Loss, MathPaste, MathPasted};
 use crate::paste_special::{self, Blanks, Orientation, PasteContent};
 use crate::range_set::RangeSet;
@@ -3260,7 +3261,14 @@ impl Engine for Workbook {
         copied: &Copied,
         cut: bool,
     ) -> Result<(), EngineError> {
-        self.paste_block(sheet, at, copied, copied.range, None, cut)
+        self.paste_block(
+            sheet,
+            at,
+            copied,
+            copied.range,
+            BlankPaint::WithTheBlock,
+            cut,
+        )
     }
 
     fn paste_special(

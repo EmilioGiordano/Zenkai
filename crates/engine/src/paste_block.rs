@@ -45,6 +45,24 @@ pub fn past_part(target: Range, rows: u32, cols: u32) -> Vec<Range> {
     past
 }
 
+// Who gives the formats of the blank cells of a block: a paste of many tiles does it once for all.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlankPaint {
+    WithTheBlock,
+    AfterAllTiles,
+}
+
+// A paste with more formats than one paint takes still brings its cells, which have their own.
+fn without_formats(error: EngineError) -> Result<(), EngineError> {
+    match error {
+        EngineError::PaintTooManyCells | EngineError::PaintPatternNotSupported => {
+            tracing::warn!(%error, "the blank cells of a paste keep the formats they had");
+            Ok(())
+        }
+        error => Err(error),
+    }
+}
+
 fn rows_i32(range: Range) -> i32 {
     row_i32(range.end.row) - row_i32(range.start.row) + 1
 }
@@ -85,17 +103,6 @@ impl Copied {
 }
 
 impl Workbook {
-    pub(crate) fn clear_blank(
-        &mut self,
-        sheet: SheetId,
-        range: Range,
-        used_end: CellPos,
-    ) -> Result<(), EngineError> {
-        range
-            .clip_to(used_end)
-            .map_or(Ok(()), |filled| self.clear_contents(sheet, filled))
-    }
-
     // Gives `target`, filled with repetitions of `copied`, the formats of its blank cells that the
     // payload does not hold. Those of whole lines come with `paint_lines`.
     pub(crate) fn paint_blanks(
@@ -139,11 +146,15 @@ impl Workbook {
                 },
             )
         });
-        if painted.map_err(paint_error)?.is_some() {
-            self.model.count_number_format_edit();
-            self.model.count_style_edit();
+        match painted.map_err(paint_error) {
+            Ok(Some(_)) => {
+                self.model.count_number_format_edit();
+                self.model.count_style_edit();
+                Ok(())
+            }
+            Ok(None) => Ok(()),
+            Err(error) => without_formats(error),
         }
-        Ok(())
     }
 
     // Gives `target` the formats of the whole lines `copied`, before their cells land, which bring
@@ -154,25 +165,19 @@ impl Workbook {
         target: Range,
         copied: &Copied,
     ) -> Result<(), EngineError> {
-        match self.paint_format(copied.sheet()?, copied.range, sheet, target) {
-            Ok(_) | Err(EngineError::PaintTooManyCells | EngineError::PaintPatternNotSupported) => {
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
+        self.paint_format(copied.sheet()?, copied.range, sheet, target)
+            .map_or_else(without_formats, |_| Ok(()))
     }
 
     // Pastes the copied cells as the block `source`, which starts where they do. What the block
-    // has past the cells the payload holds is blank, and it lands as blank cells do. A paste of
-    // many tiles gives the `used_end` the sheet had before the first one, as reading it again after
-    // each of them would walk the whole sheet, and paints the blank cells of all of them itself.
+    // has past the cells the payload holds is blank, and it lands as blank cells do.
     pub(crate) fn paste_block(
         &mut self,
         sheet: SheetId,
         at: CellPos,
         copied: &Copied,
         source: Range,
-        used_end: Option<CellPos>,
+        blank_formats: BlankPaint,
         cut: bool,
     ) -> Result<(), EngineError> {
         let data: ClipboardData =
@@ -193,12 +198,7 @@ impl Workbook {
         }
         self.check_paste_rows(sheet, target)?;
         let blank = past_part(target, held.rows(), u32::from(held.cols()));
-        let paints = used_end.is_none() && !blank.is_empty();
-        let blank_end = match used_end {
-            Some(used_end) => used_end,
-            None if blank.is_empty() => target.end,
-            None => self.used_end(sheet),
-        };
+        let paints = blank_formats == BlankPaint::WithTheBlock && !blank.is_empty();
         self.model
             .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;
         self.log_content(sheet, target);
@@ -232,7 +232,7 @@ impl Workbook {
             pasted.map_err(rejected)?;
             // After the paste: a cut can land over the cells it takes.
             for range in &blank {
-                book.clear_blank(sheet, *range, blank_end)?;
+                book.clear_contents(sheet, *range)?;
             }
             if paints {
                 book.paint_blanks(
