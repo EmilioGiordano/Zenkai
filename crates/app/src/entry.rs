@@ -96,7 +96,8 @@ impl FileSeen {
     pub fn changed(&self, now: Stamp) -> bool {
         match self.stamp {
             Some(seen) => seen != now,
-            None => now.modified() > self.at,
+            // A file put back from elsewhere can be older than the one it replaced.
+            None => now.modified() != self.at,
         }
     }
 }

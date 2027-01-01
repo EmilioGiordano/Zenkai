@@ -1401,7 +1401,7 @@ mod tests {
     }
 
     #[test]
-    fn without_an_engine_stamp_a_file_modified_after_the_unload_counts_as_changed() {
+    fn without_an_engine_stamp_a_file_of_another_time_counts_as_changed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         std::fs::write(&path, b"first").unwrap();
@@ -1409,7 +1409,7 @@ mod tests {
         setup.link.rested = Some(Box::new(Rested {
             file: FileSeen {
                 stamp: None,
-                at: SystemTime::now(),
+                at: recovery::written_at(&path).unwrap(),
             },
             hibernation: None,
             zooms: Vec::new(),

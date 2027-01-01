@@ -707,9 +707,14 @@ mod tests {
     }
 
     #[test]
-    fn a_record_without_a_file_stamp_restores_unguarded() {
+    fn any_file_counts_as_changed_for_a_record_without_a_file_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a.xlsx");
+        std::fs::write(&target, b"original").unwrap();
         let documents = restored_from_recovery(None);
-        assert!(documents.active().unwrap().file_guard().is_none());
+        let guard = documents.active().unwrap().file_guard().unwrap();
+        assert!(guard.changed(zenkai_engine::Stamp::of(&target).unwrap()));
+        assert_eq!(recorded(&documents).file_modified, None);
     }
 
     #[test]

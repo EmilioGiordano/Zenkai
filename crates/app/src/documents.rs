@@ -8,7 +8,7 @@ use zenkai_types::{SheetId, WorkbookId};
 use crate::csv_options::{CsvBinding, Losses};
 use crate::document::{self, CopyLacks, Document, FileJob, SharedWorkbook};
 use crate::edit_log::EditLog;
-use crate::entry::{CsvLoad, Entry, Link, LinkStatus, Slot};
+use crate::entry::{CsvLoad, Entry, FileSeen, Link, LinkStatus, Slot};
 use crate::files;
 use crate::pdf_tab::PdfTab;
 use crate::spaces::{SpaceId, Spaces};
@@ -164,6 +164,8 @@ impl Loaded {
         document.dirty = from_copy && link.dirty;
         if from_copy && let Some(rested) = &link.rested {
             document.guard_file(rested.file);
+        } else if from_copy && link.path.is_some() {
+            document.guard_file(FileSeen::unknown());
         }
         if self.provenance == Provenance::Dump && link.recovery.is_some() {
             // The recovery copy was written from this very work, and the new document has

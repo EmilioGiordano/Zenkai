@@ -6,12 +6,14 @@ use std::time::Duration;
 
 use gpui_kit::TestAppContext;
 use rust_xlsxwriter::{Chart, ChartType, Workbook as Source};
-use zenkai_engine::{Engine, Workbook, open_xlsx};
+use zenkai_engine::{Engine, Unsupported, Workbook, open_xlsx};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, RowIdx, SheetId};
 
 use super::harness::Harness;
+use super::lifecycle::Lifecycle;
 use crate::actions;
+use crate::close_prompt::ClosePlan;
 use crate::session::{Loaded, Session};
 
 const PAGE: &str = "https://example.com/plan";
@@ -62,8 +64,6 @@ impl Desk {
         app
     }
 
-    // Autosaves and answers the session a close would leave. The copy gets the name that another
-    // process gives it, as the next start never has the same one.
     fn leave(&self, app: &mut Harness<'_>, copy: &str) -> Session {
         app.update_in(|workspace, window, cx| {
             let id = workspace.documents.active_id().unwrap();
@@ -72,6 +72,22 @@ impl Desk {
             workspace.autosave(id, Duration::ZERO, window, cx);
         });
         app.settle();
+        self.recorded(app, copy)
+    }
+
+    // The closed app stays in the test, so it can still be asked for the session it wrote.
+    fn close(&self, app: &mut Harness<'_>, copy: &str) -> Session {
+        app.update_in(|workspace, window, cx| {
+            workspace.run_close(ClosePlan::default(), window, cx);
+        });
+        app.settle();
+        app.update(|workspace, _| workspace.lifecycle = Lifecycle::Running);
+        self.recorded(app, copy)
+    }
+
+    // The session as the next start reads it. The copy gets the name that another process gives
+    // it, as the next start never has the same one.
+    fn recorded(&self, app: &mut Harness<'_>, copy: &str) -> Session {
         let session = app.update(|workspace, cx| {
             workspace.persist_session(cx);
             workspace.saved_session.clone().unwrap()
@@ -184,6 +200,100 @@ fn save_after_a_restart_still_asks_when_one_of_two_links_is_gone(
     lose_one_link(&mut app);
     type_in_a1(&mut app, "mine");
     let session = desk.leave(&mut app, "autosave-1-1-7.xlsx");
+
+    let mut app = desk.start(session, "mine", after);
+    app.update(|workspace, _| {
+        let document = workspace.documents.active().unwrap();
+        assert_eq!(document.unseen_losses(), [Unsupported::Hyperlinks]);
+    });
+    desk.assert_save_asks(&mut app);
+    app.dispatch(actions::SaveAs);
+    app.choose_new_path(&desk.file());
+    app.answer_prompt(t!("button.cancel"));
+    desk.assert_file("old");
+}
+
+#[gpui_kit::test]
+fn a_normal_close_records_that_its_copy_lacks_nothing(
+    before: &mut TestAppContext,
+    after: &mut TestAppContext,
+) {
+    let desk = Desk::new();
+    let mut app = desk.open(before);
+    type_in_a1(&mut app, "mine");
+    let session = desk.close(&mut app, "autosave-1-1-7.xlsx");
+
+    let mut app = desk.start(session, "mine", after);
+    app.dispatch(actions::Save);
+
+    desk.assert_file("mine");
+}
+
+#[gpui_kit::test]
+fn a_normal_close_records_what_its_copy_lacks(
+    before: &mut TestAppContext,
+    after: &mut TestAppContext,
+) {
+    let desk = Desk::new();
+    let mut app = desk.open(before);
+    lose_one_link(&mut app);
+    type_in_a1(&mut app, "mine");
+    let session = desk.close(&mut app, "autosave-1-1-7.xlsx");
+
+    let mut app = desk.start(session, "mine", after);
+    desk.assert_save_asks(&mut app);
+}
+
+#[gpui_kit::test]
+fn save_as_onto_the_file_after_a_restart_writes_it_when_its_copy_lacks_nothing(
+    before: &mut TestAppContext,
+    after: &mut TestAppContext,
+) {
+    let desk = Desk::new();
+    let mut app = desk.open(before);
+    type_in_a1(&mut app, "mine");
+    let session = desk.leave(&mut app, "autosave-1-1-7.xlsx");
+
+    let mut app = desk.start(session, "mine", after);
+    app.dispatch(actions::SaveAs);
+    app.choose_new_path(&desk.file());
+
+    desk.assert_file("mine");
+}
+
+#[gpui_kit::test]
+fn save_after_a_restart_asks_about_a_file_put_back_with_an_older_time(
+    before: &mut TestAppContext,
+    after: &mut TestAppContext,
+) {
+    let desk = Desk::new();
+    let mut app = desk.open(before);
+    type_in_a1(&mut app, "mine");
+    let session = desk.leave(&mut app, "autosave-1-1-7.xlsx");
+    let file = std::fs::File::options()
+        .write(true)
+        .open(desk.file())
+        .unwrap();
+    let older = file.metadata().unwrap().modified().unwrap() - Duration::from_secs(3600);
+    file.set_modified(older).unwrap();
+    drop(file);
+
+    let mut app = desk.start(session, "mine", after);
+    desk.assert_save_asks(&mut app);
+}
+
+#[gpui_kit::test]
+fn save_after_a_restart_asks_when_the_session_does_not_know_the_time_of_the_file(
+    before: &mut TestAppContext,
+    after: &mut TestAppContext,
+) {
+    let desk = Desk::new();
+    let mut app = desk.open(before);
+    type_in_a1(&mut app, "mine");
+    let mut session = desk.leave(&mut app, "autosave-1-1-7.xlsx");
+    for file in session.spaces.iter_mut().flat_map(|space| &mut space.files) {
+        file.file_modified = None;
+    }
 
     let mut app = desk.start(session, "mine", after);
     desk.assert_save_asks(&mut app);

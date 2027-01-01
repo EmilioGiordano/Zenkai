@@ -338,7 +338,7 @@ pub fn record_of(link: &Link, active: bool) -> FileRecord {
                     .stamp
                     .map_or(rested.file.at, |stamp| stamp.modified())
             })
-            // Without it the workbook restores unguarded, so Save asks.
+            // Without it nothing is known of the file, so Save asks.
             .filter(is_known_time),
         pdf: link.pdf,
         text_zoom: link.text_zoom,
