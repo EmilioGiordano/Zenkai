@@ -40,6 +40,7 @@ mod verify;
 mod workbook_settings;
 mod written_limits;
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek};
 use std::num::NonZeroU64;
@@ -132,6 +133,8 @@ pub struct OpenedBook {
     pub layout: PackageLayout,
     // By position, as the layout's worksheets.
     pub notes: Vec<SheetNotes>,
+    // By position too: the ids that lead to the printer settings the package holds.
+    pub printer_settings: Vec<BTreeSet<String>>,
     // The positions of the sheets read without all their conditional formatting rules.
     pub sheets_with_rules_cut: Vec<usize>,
 }
@@ -441,6 +444,7 @@ fn read_phases<R: Read + Seek>(
     let links::SheetLinksAndTables {
         links: sheet_links,
         tables: sheet_tables,
+        printer_settings,
         owners: link_owners,
     } = tracing::info_span!("open_sheet_links").in_scope(|| {
         links::sheet_links_and_tables(&mut archive, meter, &budgets, &worksheet_paths)
@@ -527,6 +531,7 @@ fn read_phases<R: Read + Seek>(
             sheet_tables,
             layout,
             notes,
+            printer_settings,
             sheets_with_rules_cut,
         })
 }

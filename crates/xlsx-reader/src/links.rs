@@ -290,6 +290,23 @@ impl<'a, R: Read + Seek> Reader<'a, R> {
         self.names.contains_key(part)
     }
 
+    // The ids that lead to printer settings held once in the package. One given to two
+    // relationships leads to neither.
+    fn printer_settings(&self, found: &Found) -> BTreeSet<String> {
+        let mut given: HashMap<&str, usize> = HashMap::new();
+        for entry in found {
+            *given.entry(&entry.id).or_default() += 1;
+        }
+        let held_once = |part: &String| matches!(self.names.get(part), Some(Some(_)));
+        found
+            .iter()
+            .filter(|entry| entry.link == SheetLink::PrinterSettings && !entry.id.is_empty())
+            .filter(|entry| given.get(entry.id.as_str()) == Some(&1))
+            .filter(|entry| entry.part.as_ref().is_some_and(held_once))
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+
     // A part without a relationships part points at nothing.
     fn relationships(&mut self, source: &str) -> Result<Option<Found>, ReadError> {
         let name = normalized_part_name(&relationships_part(source));
@@ -402,6 +419,7 @@ impl<R: Read> Read for Inflating<'_, R> {
 pub(crate) struct SheetLinksAndTables {
     pub(crate) links: Vec<SheetLinks>,
     pub(crate) tables: Vec<Option<Vec<SheetTablePart>>>,
+    pub(crate) printer_settings: Vec<BTreeSet<String>>,
     pub(crate) owners: LinkOwners,
 }
 
@@ -428,8 +446,12 @@ pub(crate) fn sheet_links_and_tables<R: Read + Seek>(
     let mut claimed_tables: HashMap<String, usize> = HashMap::new();
     let mut all = Vec::with_capacity(worksheets.len());
     let mut all_tables: Vec<Option<Vec<SheetTablePart>>> = Vec::with_capacity(worksheets.len());
+    let mut all_printers = Vec::with_capacity(worksheets.len());
     'sheets: for (sheet_index, sheet) in worksheets.iter().enumerate() {
-        let Some(found) = reader.relationships(sheet)? else {
+        let found = reader.relationships(sheet)?;
+        let printers = found.as_ref().map(|found| reader.printer_settings(found));
+        all_printers.push(printers.unwrap_or_default());
+        let Some(found) = found else {
             all.push(SheetLinks::Unknown);
             all_tables.push(None);
             continue;
@@ -504,6 +526,7 @@ pub(crate) fn sheet_links_and_tables<R: Read + Seek>(
     Ok(SheetLinksAndTables {
         links: all,
         tables: all_tables,
+        printer_settings: all_printers,
         owners: link_owners(reader.names.keys(), worksheets),
     })
 }
@@ -755,6 +778,62 @@ mod tests {
             let unlisted = relationship(1, kind, "../other/part1.xml");
             assert_eq!(drawing_with(&unlisted), [SheetLinks::Unknown], "{kind}");
         }
+    }
+
+    fn printers_of(entries: &[(&str, String)]) -> Vec<String> {
+        let bytes = zipped(entries, zip::CompressionMethod::Deflated);
+        let meter = CompressedMeter::new();
+        let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes))).unwrap();
+        let sheets = [SHEET.to_string()];
+        let budgets = Budgets::production();
+        let read = sheet_links_and_tables(&mut archive, &meter, &budgets, &sheets).unwrap();
+        let [printers] = read.printer_settings.as_slice() else {
+            panic!("one list for each sheet");
+        };
+        printers.iter().cloned().collect()
+    }
+
+    #[test]
+    fn printer_settings_are_told_by_the_ids_that_lead_to_them() {
+        const PRINTER: &str = "xl/printerSettings/printerSettings1.bin";
+        let to = |id: u32, target: &str| relationship(id, "printerSettings", target);
+        let of = |body: &str, parts: &[&str]| {
+            let mut entries = vec![(SHEET, String::new()), (SHEET_RELS, rels(body))];
+            entries.extend(parts.iter().map(|part| (*part, String::new())));
+            printers_of(&entries)
+        };
+        let link = relationship(1, "hyperlink", "https://example.com");
+        let near = "../printerSettings/printerSettings1.bin";
+        let body = format!(
+            "{link}{}{}",
+            to(2, near),
+            to(3, "/XL/printersettings/PrinterSettings1.bin")
+        );
+        assert_eq!(of(&body, &[PRINTER]), ["rId2", "rId3"]);
+        // A drawing that cannot be followed leaves the rest of the sheet unknown, not its ids.
+        let drawing = relationship(1, "drawing", "../drawings/missing.xml");
+        assert_eq!(
+            of(&format!("{drawing}{}", to(2, near)), &[PRINTER]),
+            ["rId2"]
+        );
+
+        let none: [String; 0] = [];
+        assert_eq!(of(&to(2, near), &[]), none);
+        assert_eq!(
+            of(&format!("{}{}", to(2, near), to(2, near)), &[PRINTER]),
+            none
+        );
+        let linked_too = relationship(2, "hyperlink", "https://example.com");
+        assert_eq!(
+            of(&format!("{linked_too}{}", to(2, near)), &[PRINTER]),
+            none
+        );
+        let unnamed = to(2, near).replace(r#"Id="rId2" "#, "");
+        assert_eq!(of(&unnamed, &[PRINTER]), none);
+        let outside = to(2, near).replace("/>", r#" TargetMode="External"/>"#);
+        assert_eq!(of(&outside, &[PRINTER]), none);
+        assert_eq!(of(&link, &[PRINTER]), none);
+        assert_eq!(printers_of(&[(SHEET, String::new())]), none);
     }
 
     fn with_drawing(drawing: String) -> [(&'static str, String); 3] {
