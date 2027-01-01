@@ -567,6 +567,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formula (`src/line_edit/renamed_columns.rs`, `src/line_edit/lost_columns.rs`) (#1075). Needs
   the structured references patch above. Tests: `src/line_edit/renamed_columns.rs` and
   `crates/engine/tests/renamed_table_headers.rs`.
+- In the formulas kept as text, `Sales[@x]` also names the column called `@x`, as Excel writes it in
+  a file, when a column is renamed or deleted (`src/line_edit/renamed_columns.rs`,
+  `src/line_edit/lost_columns.rs`). Needs the patch above. Test:
+  `a_name_with_an_at_sign_is_told_from_the_row_of_the_formula`.
 - Table names, column names and the special items of a structured reference match ignoring
   case, as in Excel, and the reference keeps the table's and column's own case
   (`src/expressions/parser/mod.rs`, `src/expressions/lexer/structured_references.rs`)
@@ -1409,6 +1413,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   at their size (`Model::evaluate_range`, `src/arithmetic.rs`, `src/functions/macros.rs`), as
   one that grows reserves four elements for a single one. Stands on its own. Tests:
   `src/test/test_array_room.rs`.
+- PROB pairs its two ranges by position and leaves out a pair with a blank or a text on either side,
+  as Excel does; upstream dropped the blanks of each range on its own, so a value could take the
+  probability of another row (`PlacedNumbers` in `src/functions/statistical/prob.rs`, #1064). Ranges
+  with another number of cells are `#N/A`. Needs the patch above, whose sparse reading it uses
+  (`visit_numbers` in `src/functions/statistical/chisq.rs`). Tests:
+  `src/test/test_numbers_of_ranges.rs`.
 - The 1 GiB is for the arrays that a formula holds at once, and not for each one: `live_bytes` in
   `src/model.rs` counts them, the arrays of LET variables, waiting operands and the result being
   built included. `Model::evaluate_node_in_context` leaves only the value of a node counted once
@@ -2028,6 +2038,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formats blanks, against 16 for the area (`src/cf_index.rs`, `src/cf_runs.rs`). Needs the
   conditional formatting runs patch and the cellIs comparison patch (blank results). Tests:
   the end of `src/cf_runs.rs`.
+- A cell that many rules over one area reach takes only the results that tell how it looks: the
+  last one to change each part of a format, from the last rule that stops the others on
+  (`src/cf_parts.rs`, `Model::cf_results` in `src/cf_runs.rs`). A blank looks at few of the rules.
+  A cell with a value goes back from the last rule with a result for it until all that the rules of
+  the sheet may change is decided, which may take every one of them. The tree of the areas that format
+  blanks keeps, for each node with halves, the last rule below it to change each part, so a blank
+  finds those without listing the rest, and equal areas end up together in it
+  (`src/cf_index.rs`). It adds at most 14 bytes per area and 4 per rule. The same results as
+  applying every rule. Needs the rule index above. Tests:
+  `a_blank_that_many_rules_format_looks_at_few_of_them`,
+  `many_rules_over_the_same_cells_look_as_applying_every_one`,
+  `results_of_every_kind_at_one_cell_look_as_applying_every_one` and
+  `the_indexed_lookup_gives_what_looking_at_every_rule_gives` in `src/cf_runs.rs`.
 - `Model::is_conditionally_formatted` tells whether a rule gave something to a cell, so a
   caller that already read the cell's own style reads no other for a cell no rule formats
   (`src/conditional_formatting.rs`). Needs the rule index above to be cheap. Test:
