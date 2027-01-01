@@ -85,7 +85,7 @@ fn the_blank_cells_a_reorder_writes_are_told_before_it() {
         .unwrap();
     let before = cells(&model).len();
     let whole = area(1, 1, 5, 3);
-    for (moves, told) in [(vec![(2, 3), (3, 2)], 0), (vec![(1, 2), (2, 1)], 4 + 3)] {
+    for (moves, told) in [(vec![(2, 3), (3, 2)], 0), (vec![(1, 3), (3, 1)], 4 + 3)] {
         assert_eq!(model.cells_reordering_restyles(&whole, &moves), Ok(told));
         model.reorder_rows(&whole, &moves).unwrap();
         assert_eq!(cells(&model).len() - before, told as usize);
