@@ -9,8 +9,9 @@ use std::rc::Rc;
 use ironcalc::base::Model;
 use ironcalc::base::cell_store::CellStore;
 use ironcalc::base::types::{Cell, FormulaValue, Style, Worksheet};
-use zenkai_types::{CellPos, SheetId};
+use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 
+use crate::sheet_elements::Elements;
 use crate::sheet_settings::SheetSettings;
 use crate::workbook::{Engine, Workbook};
 
@@ -232,6 +233,48 @@ impl SheetState {
         self.rows.get(&row).is_some_and(|line| line.hidden)
     }
 
+    // The sheet with these cells. A row that loses all of its own is not kept, and one that had
+    // none stays until it has one.
+    pub(super) fn with_cells(&self, cells: BTreeMap<(i32, i32), StoredCell>) -> SheetState {
+        let filled: BTreeSet<i32> = cells.keys().map(|(row, _)| *row).collect();
+        let rows_without_cells: BTreeSet<i32> = self
+            .rows_without_cells
+            .difference(&filled)
+            .copied()
+            .collect();
+        let last_row = filled.last().max(rows_without_cells.last());
+        let last_column = cells.keys().map(|(_, column)| column).max();
+        let used_end = last_row
+            .zip(last_column)
+            .map(|(row, column)| {
+                CellPos::new(
+                    RowIdx::clamped(i64::from(*row) - 1),
+                    ColIdx::clamped(i64::from(*column) - 1),
+                )
+            })
+            .unwrap_or_default();
+        SheetState {
+            cells,
+            rows_without_cells,
+            used_end,
+            ..self.clone()
+        }
+    }
+
+    // Without what a sort is known to change beside the cells: the results of the formulas, the
+    // last sort a filter remembers, and the elements with the notes and the links, which are
+    // looked at in the file.
+    pub(super) fn without_what_follows(mut self) -> SheetState {
+        self.cells = without_results(self.cells);
+        if let Some(filter) = &mut self.around.auto_filter {
+            filter.sort_state = None;
+        }
+        if let Some(settings) = &mut self.settings {
+            settings.elements = Elements::default();
+        }
+        self
+    }
+
     // The first thing that is not the same, or nothing.
     pub(super) fn difference(&self, other: &SheetState) -> Option<String> {
         self.cell_difference(other)
@@ -265,6 +308,16 @@ impl SheetState {
         (self.settings != other.settings)
             .then(|| apart("settings", &self.settings, &other.settings))
     }
+}
+
+// Without the results of the formulas, which follow from the rest.
+pub(super) fn without_results(
+    mut cells: BTreeMap<(i32, i32), StoredCell>,
+) -> BTreeMap<(i32, i32), StoredCell> {
+    for cell in cells.values_mut().filter(|cell| cell.formula.is_some()) {
+        cell.value = Value::Nothing;
+    }
+    cells
 }
 
 pub(super) fn first_difference(one: &[SheetState], two: &[SheetState]) -> Option<String> {

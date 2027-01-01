@@ -115,13 +115,3 @@ pub(super) fn sorted_cells(case: &Case, before: &SheetState) -> BTreeMap<(i32, i
     }
     cells
 }
-
-// Without the results of the formulas, which follow from the rest.
-pub(super) fn without_results(
-    mut cells: BTreeMap<(i32, i32), StoredCell>,
-) -> BTreeMap<(i32, i32), StoredCell> {
-    for cell in cells.values_mut().filter(|cell| cell.formula.is_some()) {
-        cell.value = Value::Nothing;
-    }
-    cells
-}

@@ -4,34 +4,32 @@ use proptest::prelude::*;
 use zenkai_types::{CellPos, RowIdx};
 
 use super::DATA;
-use super::package::{Files, carried, expected_carried};
-use super::reference::{landings, sorted_cells, without_results};
+use super::package::{Files, beside_cells, carried, expected_carried};
+use super::reference::{landings, sorted_cells};
 use super::sheets::case;
-use super::state::SheetState;
+use super::state::{SheetState, without_results};
 use crate::workbook::Engine;
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
 
     #[test]
-    fn a_sort_leaves_the_cells_a_plain_sort_of_the_rows_gives(case in case()) {
+    fn a_sort_leaves_the_sheet_a_plain_sort_of_the_rows_gives(case in case()) {
         let dir = tempfile::tempdir().unwrap();
         let mut book = case.open(dir.path());
         let before = SheetState::of(&book, DATA);
         case.sort(&mut book).unwrap();
-        let mut after = SheetState::of(&book, DATA);
-        let mut expected = before.clone();
-        expected.cells = without_results(sorted_cells(&case, &before));
-        after.cells = without_results(after.cells);
-        prop_assert_eq!(expected.cell_difference(&after), None);
-        prop_assert_eq!(&before.rows, &after.rows);
+        let after = SheetState::of(&book, DATA).without_what_follows();
+        let expected = before.with_cells(sorted_cells(&case, &before)).without_what_follows();
+        prop_assert_eq!(expected.difference(&after), None);
     }
 
     #[test]
     fn a_sort_takes_each_note_and_link_to_the_row_of_its_cell(case in case()) {
         let dir = tempfile::tempdir().unwrap();
         let mut book = case.open(dir.path());
-        prop_assert_eq!(carried(&Files::of(&book, dir.path()).patched), expected_carried(&case, |at| at));
+        let before = Files::of(&book, dir.path());
+        prop_assert_eq!(carried(&before.patched), expected_carried(&case, |at| at));
         let landings = landings(&case, &SheetState::of(&book, DATA));
         case.sort(&mut book).unwrap();
         let columns = case.range();
@@ -43,7 +41,10 @@ proptest! {
                 None => at,
             }
         };
-        prop_assert_eq!(carried(&Files::of(&book, dir.path()).patched), expected_carried(&case, landed));
+        let after = Files::of(&book, dir.path());
+        prop_assert_eq!(carried(&after.patched), expected_carried(&case, landed));
+        prop_assert_eq!(beside_cells(&before.patched), beside_cells(&after.patched));
+        prop_assert_eq!(beside_cells(&before.whole), beside_cells(&after.whole));
     }
 
     // Against the sheet itself, whatever order the sort gives its rows.
@@ -65,16 +66,11 @@ proptest! {
             without_results(cells)
         };
         prop_assert_eq!(outside(&before), outside(&after));
-        // The filter remembers the last sort it was given.
-        let around = |state: &SheetState| {
-            let mut around = state.around.clone();
-            if let Some(filter) = &mut around.auto_filter {
-                filter.sort_state = None;
-            }
-            around
-        };
-        prop_assert_eq!(around(&before), around(&after));
-        prop_assert_eq!(&before.rows, &after.rows);
+        let (plain, sorted) = (before.clone(), after.clone());
+        prop_assert_eq!(
+            plain.without_what_follows().difference_beside_cells(&sorted.without_what_follows()),
+            None
+        );
         for (before, after) in others.iter().zip(SheetState::of_all(&book)).skip(1) {
             let of = |state: &SheetState| without_results(state.cells.clone());
             prop_assert_eq!(of(before), of(&after));
