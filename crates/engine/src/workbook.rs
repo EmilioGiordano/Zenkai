@@ -996,7 +996,7 @@ impl Workbook {
         }
     }
 
-    fn cell_text(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
+    pub(crate) fn cell_text(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
         let model = self.model.get_model();
         let cell = model
             .workbook
@@ -2268,6 +2268,20 @@ impl Workbook {
             .map_err(rejected)
     }
 
+    // Enters `text` in the cell alone, whatever the cell is for the sheet.
+    pub(crate) fn enter_in_cell(
+        &mut self,
+        sheet: SheetId,
+        pos: CellPos,
+        text: &str,
+    ) -> Result<(), EngineError> {
+        self.log_content(sheet, Range::single(pos));
+        let written = self.write_cell(sheet, pos, text, |model, row, col| {
+            model.set_user_input(sheet.0, row, col, text)
+        });
+        self.settled(written)
+    }
+
     // `set_input` with the edit, the recalculation and the refresh of the used areas timed
     // apart, for the edit benchmark.
     pub fn set_input_profiled(
@@ -2351,6 +2365,11 @@ impl Workbook {
         }
         .map_err(rejected);
         self.carried.close_move_step();
+        if taken_back {
+            self.carried
+                .sheet_changes_taken_back(self.model.undo_depth());
+            self.sync_parser_tables(DroppedTables::Unresolved);
+        }
         self.settle_step();
         if taken_back {
             ended?;
@@ -2695,11 +2714,7 @@ impl Engine for Workbook {
     }
 
     fn set_input(&mut self, sheet: SheetId, pos: CellPos, text: &str) -> Result<(), EngineError> {
-        self.log_content(sheet, Range::single(pos));
-        let written = self.write_cell(sheet, pos, text, |model, row, col| {
-            model.set_user_input(sheet.0, row, col, text)
-        });
-        self.settled(written)
+        self.enter_input(sheet, pos, text)
     }
 
     // One engine paste, so a whole paste, import or fill is a single undo step.
