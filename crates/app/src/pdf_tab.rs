@@ -33,6 +33,7 @@ impl PdfTab {
             dirty: false,
             read_only: true,
             unsupported: Vec::new(),
+            copy_lacks: None,
             sheet: SheetId(0),
             view: zenkai_grid::ViewState::default(),
             size: None,

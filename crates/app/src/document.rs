@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use zenkai_i18n::t;
 
 use zenkai_agent::protected_view::FileOrigin;
@@ -115,9 +115,10 @@ pub struct Document {
     // What the document's file holds that this workbook may not, for the open notice and a
     // restored session.
     pub unsupported: Vec<Unsupported>,
-    // Restored from a recovery copy, which may lack content the file holds: no snapshot of
-    // the copy can tell what saving over the file drops.
-    pub restored: bool,
+    // Restored from a recovery copy: what that copy lacks of the file, as no snapshot of the
+    // copy can tell it.
+    pub restored: Option<Vec<Unsupported>>,
+    pub copy_lacks: Option<CopyLacks>,
     pub read_only: bool,
     // Its warnings about `unsupported` and `read_only` were shown, so they are no news when it
     // comes back from rest.
@@ -182,6 +183,20 @@ pub fn unknown_functions_notice(names: &[String]) -> Option<String> {
 
 pub fn unparsed_formulas_notice(count: usize) -> Option<String> {
     (count > 0).then(|| t!("notice.unparsed_formulas", count = count))
+}
+
+// What a recovery copy lacks of the document's file. It counts only for the copy `written` at
+// that time: a crash can leave a newer one than the session knows of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopyLacks {
+    pub kinds: Vec<Unsupported>,
+    pub written: SystemTime,
+}
+
+fn add_kinds(kinds: &mut Vec<Unsupported>, more: &[Unsupported]) {
+    kinds.extend(more);
+    kinds.sort();
+    kinds.dedup();
 }
 
 fn unsupported_label(unsupported: Unsupported) -> &'static str {
@@ -287,7 +302,8 @@ impl Document {
             left_hidden: None,
             sheets_version: 0,
             unsupported,
-            restored: false,
+            restored: None,
+            copy_lacks: None,
             read_only: false,
             announced: false,
             csv,
@@ -688,22 +704,21 @@ impl Document {
                 .is_some_and(|left| if redo { !left.redo } else { !left.undo })
     }
 
-    // A copy that lacks some of the file's content keeps it listed, so a restored session
-    // still warns before saving over the file. Returns whether the list grew.
-    pub fn recovery_lacks(&mut self, lacks: &[Unsupported]) -> bool {
-        let before = self.unsupported.len();
-        for kind in lacks {
-            if !self.unsupported.contains(kind) {
-                self.unsupported.push(*kind);
-            }
-        }
-        self.unsupported.sort();
-        self.unsupported.len() != before
+    // A restored session warns about what the copy lacks before saving over the file. Returns
+    // whether the session has to hear of the copy.
+    pub fn recovery_lacks(&mut self, lacks: &[Unsupported], written: Option<SystemTime>) -> bool {
+        add_kinds(&mut self.unsupported, lacks);
+        // The snapshot only knows what was lost since the copy this document came from.
+        let mut kinds = self.restored.clone().unwrap_or_default();
+        add_kinds(&mut kinds, lacks);
+        self.copy_lacks = written.map(|written| CopyLacks { kinds, written });
+        !self.unsupported.is_empty()
     }
 
     pub fn saved_over_file(&mut self, kept: Vec<Unsupported>) {
         self.unsupported = kept;
-        self.restored = false;
+        self.restored = None;
+        self.copy_lacks = None;
         self.file_guard = None;
     }
 
@@ -717,7 +732,11 @@ impl Document {
 
     // Before a save is tried: the engine answers for every other case once it has run.
     pub fn may_lose_unseen_content(&self) -> bool {
-        self.restored && !self.unsupported.is_empty()
+        !self.unseen_losses().is_empty()
+    }
+
+    pub fn unseen_losses(&self) -> &[Unsupported] {
+        self.restored.as_deref().unwrap_or_default()
     }
 
     pub fn is_macro_enabled(&self) -> bool {
@@ -2723,18 +2742,40 @@ mod tests {
     #[test]
     fn a_restored_document_warns_until_it_is_saved_over_its_file() {
         let mut document = document();
-        document.restored = true;
+        document.unsupported = vec![Unsupported::Charts, Unsupported::Outline];
+        document.restored = Some(Vec::new());
         assert!(!document.may_lose_unseen_content());
-        assert!(document.recovery_lacks(&[Unsupported::Outline, Unsupported::Charts]));
-        assert!(!document.recovery_lacks(&[Unsupported::Charts]));
-        assert_eq!(
-            document.unsupported,
-            [Unsupported::Charts, Unsupported::Outline]
-        );
+        document.restored = Some(vec![Unsupported::Outline]);
         assert!(document.may_lose_unseen_content());
+        assert_eq!(document.unseen_losses(), [Unsupported::Outline]);
         document.saved_over_file(vec![Unsupported::Charts]);
         assert_eq!(document.unsupported, [Unsupported::Charts]);
         assert!(!document.may_lose_unseen_content());
+    }
+
+    #[test]
+    fn the_last_copy_says_what_is_lost_on_top_of_what_the_restored_one_lacked() {
+        let written = Some(SystemTime::UNIX_EPOCH);
+        let kinds = |document: &Document| document.copy_lacks.clone().unwrap().kinds;
+        let mut document = document();
+        assert!(!document.recovery_lacks(&[], written));
+        assert!(document.recovery_lacks(&[Unsupported::Hyperlinks], written));
+        assert_eq!(kinds(&document), [Unsupported::Hyperlinks]);
+        document.recovery_lacks(&[], written);
+        assert_eq!(kinds(&document), []);
+        assert_eq!(document.unsupported, [Unsupported::Hyperlinks]);
+
+        document.restored = Some(vec![Unsupported::Outline]);
+        document.recovery_lacks(&[Unsupported::Charts], written);
+        assert_eq!(
+            kinds(&document),
+            [Unsupported::Charts, Unsupported::Outline]
+        );
+        assert_eq!(document.unseen_losses(), [Unsupported::Outline]);
+        document.recovery_lacks(&[], written);
+        assert_eq!(kinds(&document), [Unsupported::Outline]);
+        document.recovery_lacks(&[], None);
+        assert_eq!(document.copy_lacks, None);
     }
 
     #[test]

@@ -265,6 +265,7 @@ impl TextDocument {
             dirty: self.dirty,
             read_only: false,
             unsupported: Vec::new(),
+            copy_lacks: None,
             sheet: zenkai_types::SheetId(0),
             view: zenkai_grid::ViewState::default(),
             size: None,

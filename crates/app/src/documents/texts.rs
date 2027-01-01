@@ -157,6 +157,7 @@ mod tests {
                     pdf: Default::default(),
                     text_zoom: TextZoom::nearest(150),
                     unsupported: Vec::new(),
+                    copy_lacks: None,
                     active,
                     sheet: 0,
                     view: ViewRecord {

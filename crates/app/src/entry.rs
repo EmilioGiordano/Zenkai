@@ -8,7 +8,7 @@ use zenkai_i18n::t;
 use zenkai_types::{SheetId, SheetZoom, WorkbookId};
 
 use crate::csv_options::{CsvBinding, CsvOptions};
-use crate::document::{Document, FileJob};
+use crate::document::{CopyLacks, Document, FileJob};
 use crate::notes_tab::NotesTab;
 use crate::pdf::PdfPosition;
 use crate::pdf_tab::PdfTab;
@@ -35,6 +35,7 @@ pub struct Link {
     pub dirty: bool,
     pub read_only: bool,
     pub unsupported: Vec<Unsupported>,
+    pub copy_lacks: Option<CopyLacks>,
     pub sheet: SheetId,
     pub view: ViewState,
     pub size: Option<u64>,
@@ -114,8 +115,8 @@ pub struct CsvLoad {
 pub struct Hibernation {
     pub dump: PathBuf,
     pub kept: Kept,
-    // Whether the workbook came from a recovery copy, which can lack what its file holds.
-    pub restored: bool,
+    // `Document::restored` when it went to rest.
+    pub restored: Option<Vec<Unsupported>>,
 }
 
 #[derive(Clone, Debug)]
@@ -325,6 +326,7 @@ impl Document {
             dirty: self.dirty,
             read_only: self.read_only,
             unsupported: self.unsupported.clone(),
+            copy_lacks: self.copy_lacks.clone(),
             sheet: self.sheet,
             view: self.view,
             size: None,
@@ -366,7 +368,7 @@ impl Document {
                 hibernation: Some(Hibernation {
                     dump,
                     kept,
-                    restored: self.restored,
+                    restored: self.restored.clone(),
                 }),
                 zooms: self.zooms().all(),
                 announced: self.announced,

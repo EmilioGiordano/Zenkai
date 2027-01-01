@@ -914,7 +914,7 @@ impl Workspace {
                     // A save that ran meanwhile removed the copy and the document no longer
                     // stands on it; a copy moved after that is replaced or removed by the next
                     // autosave.
-                    if document.restored || document.path.is_none() {
+                    if document.restored.is_some() || document.path.is_none() {
                         document.mark_recovery_adopted();
                     }
                 }
@@ -1057,6 +1057,7 @@ mod tests {
             dirty: true,
             read_only: false,
             unsupported: Vec::new(),
+            copy_lacks: None,
             sheet: zenkai_types::SheetId(0),
             view: ViewState::default(),
             size: None,
@@ -1077,7 +1078,7 @@ mod tests {
                 hibernation: Some(Hibernation {
                     dump: dump.clone(),
                     kept,
-                    restored: false,
+                    restored: None,
                 }),
                 zooms: Vec::new(),
                 announced: false,

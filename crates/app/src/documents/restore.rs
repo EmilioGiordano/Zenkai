@@ -160,6 +160,7 @@ mod tests {
             pdf: Default::default(),
             text_zoom: Default::default(),
             unsupported: Vec::new(),
+            copy_lacks: None,
             active,
             sheet: 1,
             view: ViewRecord {
