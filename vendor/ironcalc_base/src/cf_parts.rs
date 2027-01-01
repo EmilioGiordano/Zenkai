@@ -1,4 +1,4 @@
-use crate::cf_types::CfCellResult;
+use crate::cf_types::{CfCellResult, CfRule};
 use crate::types::{Dxf, Font};
 
 /// What a result of a rule changes of how its cell looks, a bit for each thing that two rules may
@@ -29,14 +29,30 @@ const RATING: Parts = 1 << 16;
 
 /// The `dxfs` are the formats a result tells by their place.
 pub(crate) fn parts_of(result: &CfCellResult, dxfs: &[Dxf]) -> Parts {
-    let own = match result {
-        CfCellResult::Dxf(id) => dxfs.get(*id as usize).map_or(0, parts_of_format),
-        CfCellResult::ColorScale(_) => FILL,
-        CfCellResult::DataBar { .. } => DATA_BAR,
-        CfCellResult::Icon { .. } => ICON,
-        CfCellResult::Rating { .. } => RATING,
-    };
-    ANY | own
+    match result {
+        CfCellResult::Dxf(id) => parts_of_dxf(*id, dxfs),
+        CfCellResult::ColorScale(_) => ANY | FILL,
+        CfCellResult::DataBar { .. } => ANY | DATA_BAR,
+        CfCellResult::Icon { .. } => ANY | ICON,
+        CfCellResult::Rating { .. } => ANY | RATING,
+    }
+}
+
+/// Those of every result the rule may give.
+pub(crate) fn parts_of_rule(rule: &CfRule, dxfs: &[Dxf]) -> Parts {
+    match rule {
+        CfRule::ColorScale { .. } => ANY | FILL,
+        CfRule::DataBar { .. } => ANY | DATA_BAR,
+        CfRule::IconSet { .. } => ANY | ICON,
+        CfRule::IconRating { .. } => ANY | RATING,
+        _ => rule
+            .dxf_id()
+            .map_or(Parts::MAX, |id| parts_of_dxf(id, dxfs)),
+    }
+}
+
+fn parts_of_dxf(id: u32, dxfs: &[Dxf]) -> Parts {
+    ANY | dxfs.get(id as usize).map_or(0, parts_of_format)
 }
 
 // What `Dxf::apply_to` changes.

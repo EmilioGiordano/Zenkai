@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
@@ -46,14 +47,19 @@ impl CfIndex {
     // The rules to read for a cell, in priority order: the ones with a result for it and, when it
     // is blank, the last one to change each part among those that format the blanks of an area
     // holding it. How a cell looks does not depend on the others.
-    pub(crate) fn runs_at(&self, row: i32, column: i32, blank: bool) -> Vec<u32> {
-        let mut runs = self.cells.get(&(row, column)).cloned().unwrap_or_default();
-        if blank {
-            runs.extend(self.blanks.last_at((row, column)));
-            runs.sort_unstable();
-            runs.dedup();
+    pub(crate) fn runs_at(&self, row: i32, column: i32, blank: bool) -> Cow<'_, [u32]> {
+        let own = self
+            .cells
+            .get(&(row, column))
+            .map_or(&[][..], Vec::as_slice);
+        if !blank {
+            return Cow::Borrowed(own);
         }
-        runs
+        let mut runs = own.to_vec();
+        runs.extend(self.blanks.last_at((row, column)));
+        runs.sort_unstable();
+        runs.dedup();
+        Cow::Owned(runs)
     }
 }
 

@@ -5,7 +5,7 @@ use crate::{
     cell_hash::CellHashMap,
     cell_store::CellStore,
     cf_index::CfIndex,
-    cf_parts::{parts_of, Parts, STOPS},
+    cf_parts::{parts_of, parts_of_rule, Parts, STOPS},
     cf_types::{CfCellResult, CfRule, Cfvo},
     conditional_formatting::parse_sqref,
     dependency_index::{
@@ -131,6 +131,8 @@ pub(crate) struct CfRun {
 pub(crate) struct CfSheet {
     runs: Vec<CfRun>,
     index: CfIndex,
+    // All that the rules may change: once the last ones have, no other tells how a cell looks.
+    parts: Parts,
 }
 
 impl CfSheet {
@@ -490,7 +492,13 @@ impl Model<'_> {
                 });
                 self.evaluate_cf_run(sheet, &mut cf_sheet, at, today);
             }
-            cf_sheet.index_blanks(&self.workbook.styles.dxfs);
+            let dxfs = &self.workbook.styles.dxfs;
+            cf_sheet.index_blanks(dxfs);
+            let parts = cf_sheet
+                .runs
+                .iter()
+                .map(|run| parts_of_rule(&run.rule, dxfs));
+            cf_sheet.parts = parts.fold(0, |all, parts| all | parts);
             sheets.push(cf_sheet);
         }
         self.cf_runs = sheets;
@@ -765,7 +773,7 @@ impl Model<'_> {
         let blank = cell_with_value(&worksheet.sheet_data, row, column).is_none();
         let mut decided = 0;
         let runs = cf_sheet.index.runs_at(row, column, blank);
-        'runs: for at in runs.into_iter().rev() {
+        'runs: for &at in runs.iter().rev() {
             #[cfg(test)]
             crate::cf_index::checks::count(1);
             let Some(run) = cf_sheet.runs.get(at as usize) else {
@@ -779,7 +787,7 @@ impl Model<'_> {
                     decided |= parts;
                     shown.push(result);
                 }
-                if *stop_if_true {
+                if *stop_if_true || decided == cf_sheet.parts {
                     break 'runs;
                 }
             }
@@ -1642,11 +1650,16 @@ mod tests {
             }
             model.workbook.styles.dxfs = (0..12).map(|_| random.format()).collect();
             model.evaluate();
-            let CfSheet { runs, index } = &mut model.cf_runs[0];
+            let dxfs = &model.workbook.styles.dxfs;
+            let CfSheet { runs, index, parts } = &mut model.cf_runs[0];
+            *parts = 0;
             for (at, run) in (0u32..).zip(runs) {
-                let given = (0..1 + random.below(2))
+                let given: Vec<_> = (0..1 + random.below(2))
                     .map(|_| (random.result(12), random.below(10) == 0))
                     .collect();
+                for (result, _) in &given {
+                    *parts |= parts_of(result, dxfs);
+                }
                 run.results.insert((1, 1), given);
                 index.add((1, 1), at);
             }
@@ -1716,6 +1729,37 @@ mod tests {
                 ..Dxf::default()
             },
         ]
+    }
+
+    #[test]
+    fn a_value_reads_no_rule_after_the_ones_that_decide_all_that_the_sheet_may_change() {
+        let mut model = new_empty_model();
+        let bold = |b: bool| DxfFont {
+            b: Some(b),
+            ..DxfFont::default()
+        };
+        for at in 0..100 {
+            let format = Dxf {
+                font: Some(bold(at % 2 == 0)),
+                fill: (at % 10 == 5).then(Fill::default),
+                ..Dxf::default()
+            };
+            let rule = CfRuleInput::CellIs {
+                operator: ValueOperator::LessThan,
+                formula: "5".to_string(),
+                formula2: None,
+                format,
+                stop_if_true: false,
+            };
+            model.add_conditional_formatting(0, "A1:B9", rule).unwrap();
+        }
+        model._set("A1", "1");
+        model.evaluate();
+        checks::take();
+        let found = model.cf_results(0, 1, 1).len();
+        // The rules 99, which makes it not bold, to 95, which has a fill.
+        assert_eq!((found, checks::take()), (2, 5));
+        assert_eq!(looked_up(&model), all_walked(&model));
     }
 
     #[test]
@@ -1890,7 +1934,7 @@ mod tests {
     fn a_rule_that_formats_a_cell_no_more_leaves_no_entry_in_the_index() {
         let mut model = planted("A1:A10", text_contains_a(), 9);
         edit(&mut model, "A2", "a");
-        assert_eq!(model.cf_runs[0].index.runs_at(2, 1, false), [0]);
+        assert_eq!(*model.cf_runs[0].index.runs_at(2, 1, false), [0]);
         edit(&mut model, "A2", "b");
         assert!(model.cf_runs[0].index.runs_at(2, 1, false).is_empty());
     }
