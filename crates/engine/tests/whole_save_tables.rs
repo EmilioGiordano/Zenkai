@@ -35,6 +35,10 @@ fn table(name: &str) -> Table {
 // their total, beside a note and a link. Other holds Third over A1:B4. Other!E1 and the name
 // `sold` read First, Other!E2 reads Second and Data!E1 reads Third.
 fn source(path: &Path) {
+    source_with(path, true);
+}
+
+fn source_with(path: &Path, link: bool) {
     let mut source = Source::new();
     let data = source.add_worksheet().set_name("Data").unwrap();
     data.add_table(0, 0, 3, 1, &table("First")).unwrap();
@@ -64,7 +68,9 @@ fn source(path: &Path) {
     }
     let note = Note::new("beside").add_author_prefix(false);
     data.insert_note(0, 7, &note).unwrap();
-    data.write_url(1, 7, "https://example.com/").unwrap();
+    if link {
+        data.write_url(1, 7, "https://example.com/").unwrap();
+    }
     let sum =
         |table: &str, value: &str| Formula::new(format!("=SUM({table}[Qty])")).set_result(value);
     data.write_formula(0, 4, sum("Third", "9")).unwrap();
@@ -347,7 +353,8 @@ fn a_table_a_name_reads_comes_back_into_its_own_file() {
 fn a_note_stays_beside_a_table_that_is_left_out() {
     let dir = tempfile::tempdir().unwrap();
     let book = dir.path().join("book.xlsx");
-    source(&book);
+    // A note beside a link stays where it was read.
+    source_with(&book, false);
     edit_part(&book, SECOND, |xml| {
         xml.replacen("<table ", r#"<table tableType="queryTable" "#, 1)
     });
