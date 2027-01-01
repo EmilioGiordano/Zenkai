@@ -14,7 +14,7 @@ use crate::{
         token::Error,
         types::CellReferenceIndex,
     },
-    formatter::format::{format_number_with_date_system, parse_formatted_number},
+    formatter::format::format_number_with_date_system,
     functions::{
         lift::{ElementError, ElementResult},
         math_and_trigonometry::array_size::check_array_size,
@@ -1169,14 +1169,10 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         self.lift(args, cell, |model, elements| match elements[0] {
-            ArrayNode::String(text) => parse_formatted_number(
-                text,
-                &["$", "€"],
-                model.locale,
-                model.workbook.settings.date_system,
-            )
-            .map(|(value, _)| ArrayNode::Number(value))
-            .map_err(|_| ElementError::new(Error::VALUE, "Invalid number")),
+            ArrayNode::String(text) => model
+                .value_of_text(text)
+                .map(ArrayNode::Number)
+                .ok_or_else(|| ElementError::new(Error::VALUE, "Invalid number")),
             ArrayNode::Number(number) => Ok(ArrayNode::Number(*number)),
             ArrayNode::Boolean(_) => Err(ElementError::new(Error::VALUE, "Invalid number")),
             ArrayNode::Empty => Ok(ArrayNode::Number(0.0)),

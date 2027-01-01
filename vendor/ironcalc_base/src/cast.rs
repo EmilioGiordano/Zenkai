@@ -6,7 +6,7 @@ use crate::{
         types::CellReferenceIndex,
     },
     formatter::format::parse_formatted_number,
-    functions::util::criterion_number,
+    functions::util::date_or_time,
     model::Model,
     number_format::to_excel_precision,
 };
@@ -65,15 +65,27 @@ pub(crate) fn array_node_to_string(node: &ArrayNode) -> Result<String, Error> {
 impl<'a> Model<'a> {
     /// The number a text is worth where one is needed: also a time, or a date with a time.
     pub(crate) fn cast_number(&self, s: &str) -> Option<f64> {
-        self.cast_number_or_date(s).or_else(|| {
-            // Excel takes the spaces after a date or a time and nothing else around it, where a
-            // criterion takes any.
-            let text = s.trim_end_matches(' ');
-            if text.trim() != text {
-                return None;
-            }
-            criterion_number(text, self.locale, self.workbook.settings.date_system)
-        })
+        self.cast_number_or_date(s).or_else(|| self.time_or_date(s))
+    }
+
+    /// The number VALUE reads in a text, in the locale of the workbook.
+    pub(crate) fn value_of_text(&self, s: &str) -> Option<f64> {
+        self.formatted_number(s).or_else(|| self.time_or_date(s))
+    }
+
+    fn time_or_date(&self, s: &str) -> Option<f64> {
+        // Excel takes the spaces after a date or a time and nothing else around it, where a
+        // criterion takes any.
+        let text = s.trim_end_matches(' ');
+        if text.trim() != text {
+            return None;
+        }
+        date_or_time(
+            text,
+            self.locale,
+            self.workbook.settings.date_system,
+            |_| true,
+        )
     }
 
     pub(crate) fn cast_number_or_date(&self, s: &str) -> Option<f64> {
@@ -87,25 +99,27 @@ impl<'a> Model<'a> {
     fn read_number(&self, s: &str) -> Option<f64> {
         match s.trim().parse::<f64>() {
             Ok(f) => Some(f),
-            _ => {
-                let currency = &self.locale.currency.symbol;
-                let mut currencies = vec!["$", "€"];
-                if !currencies.iter().any(|e| *e == currency) {
-                    currencies.push(currency);
-                }
-                // Try to parse as a formatted number (e.g., dates, currencies, percentages)
-                if let Ok((v, _number_format)) = parse_formatted_number(
-                    s,
-                    &currencies,
-                    self.locale,
-                    self.workbook.settings.date_system,
-                ) {
-                    return Some(v);
-                }
-                None
-            }
+            _ => self.formatted_number(s),
         }
     }
+
+    // A number, a date, a currency or a percentage.
+    fn formatted_number(&self, s: &str) -> Option<f64> {
+        let currency = &self.locale.currency.symbol;
+        let mut currencies = vec!["$", "€"];
+        if !currencies.iter().any(|e| *e == currency) {
+            currencies.push(currency);
+        }
+        parse_formatted_number(
+            s,
+            &currencies,
+            self.locale,
+            self.workbook.settings.date_system,
+        )
+        .ok()
+        .map(|(value, _)| value)
+    }
+
     pub(crate) fn get_number_or_array(
         &mut self,
         node: &Node,
