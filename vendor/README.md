@@ -799,6 +799,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
   match patch above. Tests in
   `src/test/lookup_and_reference/test_sorted_lookups.rs`.
+- The binary searches of XLOOKUP and XMATCH for an equal or the next smaller item in values that
+  ascend keep an equal value they have seen, as Excel does; upstream went on to its left and lost
+  it when a blank, larger than anything else, was there (`binary_search_or_smaller` in
+  `src/functions/binary_search.rs`, #1093). Stands on its own. Tests:
+  `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- XLOOKUP refuses wildcards in a binary search always, as XMATCH does; upstream refused them only
+  when it found something (`Model::xlookup_position` in `src/functions/xlookup.rs`, #1093). Stands
+  on its own. Tests: `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- The binary searches of XLOOKUP and XMATCH look at all of a whole column or row, as Excel does,
+  and not only up to the last used cell. The cells after it count as blanks without being read or
+  walked, so a search still halves (`SearchedCells` in `src/functions/binary_search.rs`, #1093).
+  Needs the patch for the next smaller or larger item above, whose count of the
+  whole line it uses, and the one that keeps an equal value. Tests: `src/test/test_binary_search.rs`,
+  `src/test/lookup_and_reference/test_binary_lookups.rs`.
 - VLOOKUP, HLOOKUP and MATCH with an exact match look for 0 when the value searched is blank or
   omitted, as Excel does (`blank_as_zero` in `src/functions/lookup_and_reference/mod.rs`, #632).
   Upstream gave `#N/A`. Tests in `src/test/test_lookup_indexes.rs`.
