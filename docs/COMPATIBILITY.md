@@ -54,5 +54,5 @@ Content of a kind Zenkai does not detect is never warned about and may be droppe
 | notes.xlsx | drawings, comments, writer version (not content), workbook flags (not content) | - | - | - |
 | page-layout-outline.xlsx | writer version (not content), workbook flags (not content) | - | page breaks, row and column grouping | - |
 | sheet-edges.xlsx | writer version (not content), workbook flags (not content) | - | edit rejected: Cannot shift cells because that would delete cells at the end of a column | - |
-| table.xlsx | tables, writer version (not content), workbook flags (not content) | tables | - | - |
+| table.xlsx | tables, writer version (not content), workbook flags (not content) | - | - | - |
 | unicode.xlsx | writer version (not content), workbook flags (not content) | - | - | - |
