@@ -304,7 +304,7 @@ fn a_name_reads_no_sheet_the_exported_workbook_lacks() {
         ("Auto_Open", "Macro1!$A$1"),
         ("Both", "SUM(sheet1!$A$1:$A$2,'My Macros'!$B$1)"),
         ("List", "Sheet1!$A$1,Macro1!$A$1"),
-        ("Other", "'[1]Macro1'!$A$1"),
+        ("Other", "[1]Macro1!$A$1"),
         ("Text", "\"Macro1!$A$1\""),
     ] {
         model.new_defined_name(name, None, "Sheet1!$A$1").unwrap();
@@ -332,7 +332,7 @@ fn a_name_reads_no_sheet_the_exported_workbook_lacks() {
             "#REF!",
             "SUM(Sheet1!$A$1:$A$2,#REF!)",
             "Sheet1!$A$1,#REF!",
-            "'[1]Macro1'!$A$1",
+            "[1]Macro1!$A$1",
             "\"Macro1!$A$1\"",
         ]
     );
