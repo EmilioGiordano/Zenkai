@@ -1,0 +1,226 @@
+// Spec: a formula with a reference over several sheets, which is not calculated here, shows and
+// saves the value Excel stored, and the cells that read it calculate with that value.
+#![allow(clippy::unwrap_used)]
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use zenkai_engine::{Engine, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx};
+use zenkai_types::{CellPos, SheetId};
+
+const READERS: [XlsxReader; 2] = [XlsxReader::Fast, XlsxReader::IronCalc];
+
+const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
+const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const PART_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+const DECLARATION: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
+
+// Each of the first three has one number, in A1.
+const SHEETS: [&str; 4] = ["Sheet1", "Sheet2", "My Sheet", "Total"];
+const NUMBERS: [u32; 3] = [1, 10, 100];
+const TOTAL: SheetId = SheetId(3);
+const TOTAL_PART: &str = "xl/worksheets/sheet4.xml";
+
+// The cells of Total with the formulas and the values Excel stored.
+const TOTALS: [(&str, &str, &str); 4] = [
+    ("A1", "SUM(Sheet1:Sheet2!A1)", "11"),
+    ("A2", "A1*2", "22"),
+    ("A3", "SUM('Sheet1:My Sheet'!A1)", "111"),
+    ("A4", "A3*2", "222"),
+];
+
+fn stored((cell, formula, value): (&str, &str, &str)) -> String {
+    let formula = formula.replace('\'', "&apos;");
+    format!(r#"<c r="{cell}"><f>{formula}</f><v>{value}</v></c>"#)
+}
+
+fn sheet_xml(dimension: &str, rows: &str) -> String {
+    format!(
+        r#"{DECLARATION}<worksheet xmlns="{MAIN}"><dimension ref="{dimension}"/><sheetData>{rows}</sheetData></worksheet>"#
+    )
+}
+
+fn write_totals(path: &Path) {
+    let parts = (1..=SHEETS.len()).map(|number| format!("worksheets/sheet{number}.xml"));
+    let parts: Vec<String> = parts.collect();
+    let relationships = |list: &str| {
+        format!(
+            r#"{DECLARATION}<Relationships xmlns="{PACKAGE}/relationships">{list}</Relationships>"#
+        )
+    };
+    let relationship = |id: usize, kind: &str, target: &str| {
+        format!(r#"<Relationship Id="rId{id}" Type="{RELATIONSHIPS}/{kind}" Target="{target}"/>"#)
+    };
+    let sheet_types: String = parts
+        .iter()
+        .map(|part| {
+            format!(r#"<Override PartName="/xl/{part}" ContentType="{PART_TYPE}.worksheet+xml"/>"#)
+        })
+        .collect();
+    let sheet_list: String = (1..)
+        .zip(SHEETS)
+        .map(|(id, name)| format!(r#"<sheet name="{name}" sheetId="{id}" r:id="rId{id}"/>"#))
+        .collect();
+    let sheet_relationships: String = (1..)
+        .zip(&parts)
+        .map(|(id, part)| relationship(id, "worksheet", part))
+        .collect();
+    let styles = relationship(SHEETS.len() + 1, "styles", "styles.xml");
+    let totals: String = (1..)
+        .zip(TOTALS)
+        .map(|(row, total)| format!(r#"<row r="{row}">{}</row>"#, stored(total)))
+        .collect();
+    let mut package = vec![
+        (
+            "[Content_Types].xml".to_string(),
+            format!(
+                r#"{DECLARATION}<Types xmlns="{PACKAGE}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="{PART_TYPE}.sheet.main+xml"/>{sheet_types}<Override PartName="/xl/styles.xml" ContentType="{PART_TYPE}.styles+xml"/></Types>"#
+            ),
+        ),
+        (
+            "_rels/.rels".to_string(),
+            relationships(&relationship(1, "officeDocument", "xl/workbook.xml")),
+        ),
+        (
+            "xl/workbook.xml".to_string(),
+            format!(
+                r#"{DECLARATION}<workbook xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}"><sheets>{sheet_list}</sheets><calcPr calcId="191029"/></workbook>"#
+            ),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels".to_string(),
+            relationships(&format!("{sheet_relationships}{styles}")),
+        ),
+        (
+            "xl/styles.xml".to_string(),
+            format!(
+                r#"{DECLARATION}<styleSheet xmlns="{MAIN}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
+            ),
+        ),
+    ];
+    let numbers = NUMBERS.map(|number| {
+        let row = format!(r#"<row r="1"><c r="A1"><v>{number}</v></c></row>"#);
+        sheet_xml("A1", &row)
+    });
+    let sheets = numbers.into_iter().chain([sheet_xml("A1:A4", &totals)]);
+    package.extend(parts.iter().map(|part| format!("xl/{part}")).zip(sheets));
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, body) in package {
+        zip.start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        zip.write_all(body.as_bytes()).unwrap();
+    }
+    std::fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
+}
+
+fn at(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+fn open(path: &Path, reader: XlsxReader) -> Workbook {
+    let opened = open_xlsx_with(path, reader).unwrap();
+    assert_eq!(opened.fallback, None);
+    opened.workbook
+}
+
+fn total_part(path: &Path) -> String {
+    let file = std::fs::File::open(path).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    let mut xml = String::new();
+    let mut part = archive.by_name(TOTAL_PART).unwrap();
+    part.read_to_string(&mut xml).unwrap();
+    xml
+}
+
+// Opens the file, does `edit`, saves it with `name` in the same folder and gives the saved file.
+fn saved_as(
+    folder: &Path,
+    name: &str,
+    target: SaveTarget,
+    reader: XlsxReader,
+    edit: impl FnOnce(&mut Workbook),
+) -> PathBuf {
+    let path = folder.join("totals.xlsx");
+    write_totals(&path);
+    let mut book = open(&path, reader);
+    edit(&mut book);
+    let saved = folder.join(name);
+    save_xlsx(book.save_snapshot(&saved, target).unwrap()).unwrap();
+    saved
+}
+
+fn assert_values_kept(path: &Path, reader: XlsxReader) {
+    let part = total_part(path);
+    for total in TOTALS {
+        let cell = stored(total);
+        assert!(part.contains(&cell), "{reader:?}: {cell} in {part}");
+    }
+    let reopened = open(path, reader);
+    for (cell, _, value) in TOTALS {
+        let shown = reopened.cell(TOTAL, at(cell)).text;
+        assert_eq!(shown, value, "{reader:?} {cell}");
+    }
+}
+
+#[test]
+fn the_text_of_references_over_several_sheets_is_saved_as_it_was() {
+    for reader in READERS {
+        for (name, target) in [
+            ("totals.xlsx", SaveTarget::Document),
+            ("totals.xlsm", SaveTarget::Document),
+            ("recovery.xlsx", SaveTarget::Copy),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let saved = saved_as(folder.path(), name, target, reader, |_| {});
+            let reopened = open(&saved, reader);
+            for (cell, formula, _) in TOTALS {
+                let text = reopened.input(TOTAL, at(cell));
+                assert_eq!(text, format!("={formula}"), "{reader:?} {name} {cell}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_save_over_the_same_file_without_edits_keeps_their_values() {
+    for reader in READERS {
+        let folder = tempfile::tempdir().unwrap();
+        let target = SaveTarget::Document;
+        let saved = saved_as(folder.path(), "totals.xlsx", target, reader, |_| {});
+        assert_values_kept(&saved, reader);
+    }
+}
+
+#[test]
+fn a_save_over_the_same_file_after_an_edit_beside_them_keeps_their_values() {
+    for reader in READERS {
+        let folder = tempfile::tempdir().unwrap();
+        let target = SaveTarget::Document;
+        let saved = saved_as(folder.path(), "totals.xlsx", target, reader, |book| {
+            book.set_input(TOTAL, at("C1"), "5").unwrap();
+        });
+        assert_values_kept(&saved, reader);
+    }
+}
+
+// Nothing of the file is copied into one of another kind.
+#[test]
+fn a_save_as_another_kind_of_file_keeps_their_values() {
+    for reader in READERS {
+        let folder = tempfile::tempdir().unwrap();
+        let target = SaveTarget::Document;
+        let saved = saved_as(folder.path(), "totals.xlsm", target, reader, |_| {});
+        assert_values_kept(&saved, reader);
+    }
+}
+
+#[test]
+fn a_recovery_copy_keeps_their_values() {
+    for reader in READERS {
+        let folder = tempfile::tempdir().unwrap();
+        let target = SaveTarget::Copy;
+        let saved = saved_as(folder.path(), "recovery.xlsx", target, reader, |_| {});
+        assert_values_kept(&saved, reader);
+    }
+}
