@@ -160,8 +160,8 @@ fn extent_of(model: &Model<'_>, sheet: SheetId, worksheet: &Worksheet) -> Extent
 }
 
 // Visits the cells of `sheet_data` inside `area`, walking whichever side is smaller, until
-// `visit` breaks. `ordered` walks the cells of each row in order, which costs a sort of what is
-// in the way; the rows come in order either way.
+// `visit` breaks. `ordered` walks the rows and the cells of each in order, which costs a
+// sort of what is in the way.
 pub(crate) fn walk_within(
     sheet_data: &CellStore,
     area: Range,
@@ -203,7 +203,11 @@ pub(crate) fn walk_within(
             }
         }
     } else {
-        for row in sheet_data.rows().filter(|row| rows.contains(row)) {
+        let mut present: Vec<i32> = sheet_data.rows().filter(|row| rows.contains(row)).collect();
+        if ordered {
+            present.sort_unstable();
+        }
+        for row in present {
             if in_row(row).is_break() {
                 return;
             }
@@ -221,20 +225,6 @@ pub(crate) fn for_each_within(
         visit(row, col, cell);
         ControlFlow::Continue(())
     });
-}
-
-// Stops at the first cell with contents, which an empty text and a spilled one are too.
-pub(crate) fn any_content_within(sheet_data: &CellStore, area: Range) -> bool {
-    let mut found = false;
-    walk_within(sheet_data, area, false, |_, _, cell| {
-        found = !matches!(cell, Cell::EmptyCell { .. });
-        if found {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    });
-    found
 }
 
 // Cells holding contents (not just a style) inside `area`, in no particular order.
