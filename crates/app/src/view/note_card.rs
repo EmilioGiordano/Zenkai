@@ -59,7 +59,7 @@ impl ShownCard {
         if let Some(measured) = cached {
             return measured;
         }
-        let measured = measure_card(self.author.as_ref(), &self.body, None, false, window, cx);
+        let measured = measure_card(self.author.as_ref(), &self.body, None, 0.0, window, cx);
         *self.measured.borrow_mut() = Some((family.clone(), measured));
         measured
     }
@@ -108,7 +108,7 @@ pub(super) fn measure_card(
     author: Option<&SharedString>,
     text: &SharedString,
     hint: Option<&str>,
-    always_gutter: bool,
+    right_margin: f32,
     window: &Window,
     cx: &App,
 ) -> MeasuredCard {
@@ -178,7 +178,7 @@ pub(super) fn measure_card(
             text.clone(),
             px(FONT_SIZE),
             &[run],
-            Some(px(max_text_w)),
+            Some(px(max_text_w - right_margin)),
             None,
         ) {
             Ok(lines) => {
@@ -189,7 +189,7 @@ pub(super) fn measure_card(
                     widest = widest.max(f32::from(measured.width));
                     total_h += f32::from(measured.height);
                 }
-                (widest.min(max_text_w), total_h.max(LINE_HEIGHT))
+                (widest.min(max_text_w - right_margin), total_h.max(LINE_HEIGHT))
             }
             Err(error) => {
                 tracing::debug!(%error, "could not measure note card text");
@@ -198,10 +198,10 @@ pub(super) fn measure_card(
         }
     };
 
-    let gutter = if always_gutter || body_h > MAX_BODY_HEIGHT {
-        SCROLL_GUTTER
+    let gutter = if body_h > MAX_BODY_HEIGHT {
+        right_margin.max(SCROLL_GUTTER)
     } else {
-        0.0
+        right_margin
     };
     let content_w = body_w.max(author_w).max(hint_w) + gutter + 2.0;
     let width = (content_w.ceil() + chrome_x).clamp(MIN_WIDTH, MAX_WIDTH);

@@ -1,23 +1,32 @@
 use gpui_kit::*;
+use zenkai_types::{CellPos, SheetId, WorkbookId};
 
 use super::Workspace;
 use super::fill_series::Session as FillSeriesSession;
 use super::goal_seek::Session as GoalSeekSession;
 use super::remove_duplicates::Duplicates;
 use crate::actions::*;
+use crate::document::Document;
 
 macro_rules! refuse_while {
     ($root:expr, $cx:expr, $covered:ident; $($action:ty),+ $(,)?) => {{
         let mut root = $root;
         $(
-            root = root.capture_action($cx.listener(|this, _: &$action, window, cx| {
-                if this.$covered(window, cx) {
+            root = root.capture_action($cx.listener(|this, action: &$action, window, cx| {
+                if this.$covered(action, window, cx) {
                     cx.stop_propagation();
                 }
             }));
         )+
         root
     }};
+}
+
+// A command given while a note was open, until the note is written: it reads the cells, and a
+// workbook that is writing gives none.
+pub(super) struct HeldCommand {
+    action: Box<dyn Action>,
+    place: (WorkbookId, SheetId, CellPos),
 }
 
 impl Workspace {
@@ -51,29 +60,81 @@ impl Workspace {
             || self.note_editor_has_dialog()
     }
 
-    fn the_cells_are_covered(&mut self, _: &mut Window, _: &mut Context<Self>) -> bool {
+    fn the_cells_are_covered(
+        &mut self,
+        _: &dyn Action,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> bool {
         self.a_dialog_covers_the_cells()
     }
 
-    // An open note is written before a command acts on the cells under it.
-    fn the_cells_or_a_note_wait(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.a_dialog_covers_the_cells() || !self.close_note_editor(window, cx)
+    fn the_cells_or_a_note_wait(
+        &mut self,
+        action: &dyn Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.a_dialog_covers_the_cells() || self.a_note_waits(action, window, cx)
     }
 
-    fn the_csv_preview_is_open(&mut self, _: &mut Window, _: &mut Context<Self>) -> bool {
+    fn the_csv_preview_is_open(
+        &mut self,
+        _: &dyn Action,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> bool {
         self.csv_preview.is_some()
     }
 
     fn the_csv_preview_or_a_note_waits(
         &mut self,
+        action: &dyn Action,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.csv_preview.is_some() || !self.close_note_editor(window, cx)
+        self.csv_preview.is_some() || self.a_note_waits(action, window, cx)
     }
 
-    fn a_note_waits(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        !self.close_note_editor(window, cx)
+    // An open note is written before a command acts on the cells under it.
+    fn a_note_waits(
+        &mut self,
+        action: &dyn Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.note_editor.is_none() {
+            return false;
+        }
+        if !self.close_note_editor(window, cx) {
+            return true;
+        }
+        if !self.documents.active().is_some_and(Document::has_pending) {
+            return false;
+        }
+        self.held_command = self.command_place(cx).map(|place| HeldCommand {
+            action: action.boxed_clone(),
+            place,
+        });
+        true
+    }
+
+    fn command_place(&self, cx: &App) -> Option<(WorkbookId, SheetId, CellPos)> {
+        let document = self.documents.active()?;
+        let active = self.grid.read(cx).selection().active;
+        Some((document.id, document.sheet, active))
+    }
+
+    // Not given when the user went to another cell meanwhile.
+    pub(super) fn give_held_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.documents.active().is_some_and(Document::has_pending) {
+            return;
+        }
+        if let Some(held) = self.held_command.take()
+            && self.command_place(cx) == Some(held.place)
+        {
+            window.dispatch_action(held.action, cx);
+        }
     }
 
     // A key the dialog does not use, and a command of the palette, would act on what is

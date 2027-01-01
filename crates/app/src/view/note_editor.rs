@@ -1,5 +1,6 @@
 use gpui_kit::base::v_flex;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::{Sizable, Size};
 use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError};
 use zenkai_grid::Grid;
@@ -18,6 +19,10 @@ use crate::note_card::{
     HINT_LINE_HEIGHT, LINE_HEIGHT, MAX_BODY_HEIGHT, MAX_EDITOR_LINES, MAX_NOTE_UTF16, PADDING_X,
     PADDING_Y, RADIUS, Rect, Side, cut_to_utf16_limit, find_active_note, place,
 };
+
+// The text box of gpui-component wraps this much before its right edge, for the caret and the
+// scroll bar.
+const INPUT_RIGHT_MARGIN: f32 = 10.0;
 
 #[derive(Clone)]
 pub(super) struct Theirs {
@@ -41,6 +46,9 @@ pub(super) struct NoteEditor {
     pub(super) moves_seen: u64,
     pub(super) input: Entity<TextareaState>,
     pub(super) dialog: Option<NoteDialog>,
+    // Where the system has no menus, as on Linux, the one of the text box is drawn in the
+    // window, outside the card: the next click is on it or only closes it.
+    pub(super) menu_asked: bool,
     pub(super) _subscription: Subscription,
 }
 
@@ -196,6 +204,7 @@ impl Workspace {
             moves_seen,
             input: input.clone(),
             dialog: None,
+            menu_asked: false,
             _subscription: subscription,
         });
         self.sync_note_outline(cx);
@@ -280,9 +289,15 @@ impl Workspace {
                 })
             })
         } else {
-            self.edit_on(sheet, window, cx, move |wb, sheet| {
+            let Some(place) = self.documents.active().map(|doc| doc.place_of(sheet)) else {
+                return false;
+            };
+            self.edit(window, cx, move |wb| {
                 refused
-                    .keep_if_refused(&text, wb, |wb| wb.set_note_text(sheet, at, &text))
+                    .keep_if_refused(&text, wb, |wb| {
+                        let sheet = place.now(wb)?;
+                        wb.set_note_text(sheet, at, &text)
+                    })
                     .map(|_| ())
             })
         };
@@ -408,7 +423,7 @@ impl Workspace {
             editor.author.as_ref(),
             &current_text,
             Some(hint),
-            true,
+            INPUT_RIGHT_MARGIN,
             window,
             cx,
         );
@@ -430,9 +445,15 @@ impl Workspace {
                         return;
                     }
                     let closed = workspace.update(cx, |this, cx| {
-                        // On Linux the menu of the text box is drawn in the window and has the
-                        // focus: a click on it is not one outside the note.
-                        if !this.note_editor_holds_focus(window, cx) {
+                        if this.note_editor_has_dialog() {
+                            return true;
+                        }
+                        let in_menu = !this.note_editor_holds_focus(window, cx)
+                            && this
+                                .note_editor
+                                .as_mut()
+                                .is_some_and(|editor| std::mem::take(&mut editor.menu_asked));
+                        if in_menu {
                             return true;
                         }
                         this.close_note_editor(window, cx)
@@ -463,6 +484,11 @@ impl Workspace {
             .max_h(px(placed.max_height))
             .overflow_hidden()
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                if let Some(editor) = this.note_editor.as_mut() {
+                    editor.menu_asked = event.button == MouseButton::Right;
+                }
+            }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_action(|_: &Undo, _, _| {})
@@ -503,12 +529,14 @@ impl Workspace {
                         .id("note-editor-body")
                         .min_h(px(LINE_HEIGHT))
                         .max_h(px(body_max_h))
+                        .overflow_hidden()
                         .min_w_0()
-                        .w_full()
-                        .text_size(px(FONT_SIZE))
-                        .line_height(px(LINE_HEIGHT))
+                        .mx(-Size::XSmall.input_px())
                         .child(
                             Textarea::new(&editor.input)
+                                .with_size(Size::XSmall)
+                                .text_size(px(FONT_SIZE))
+                                .line_height(px(LINE_HEIGHT))
                                 .appearance(false)
                                 .bordered(false)
                                 .readonly(read_only)
@@ -517,6 +545,7 @@ impl Workspace {
                 )
                 .child(
                     div()
+                        .debug_selector(|| "note-editor-hint".to_string())
                         .flex_none()
                         .mt(px(HINT_GAP))
                         .text_size(px(HINT_FONT_SIZE))
