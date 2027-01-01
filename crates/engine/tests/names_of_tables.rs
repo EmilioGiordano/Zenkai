@@ -10,6 +10,8 @@ use rust_xlsxwriter::{Formula, Table, TableColumn, Workbook as Source};
 use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, RowIdx, SheetId};
 
+mod support;
+
 const DATA: SheetId = SheetId(0);
 const USES: SheetId = SheetId(1);
 
@@ -131,7 +133,7 @@ fn a_save_that_drops_the_table_writes_the_cells_it_covers_now() {
         let dir = tempfile::tempdir().unwrap();
         let mut book = opened(&dir.path().join("table.xlsx"));
         book.insert_rows(DATA, RowIdx::new(0).unwrap(), 1).unwrap();
-        book.set_input(DATA, at("B3"), "=\"Renamed\"").unwrap();
+        support::lose_header(&mut book, DATA, at("B3"));
         assert_eq!(shown(&book), ["36", "50", "100"]);
         let path = dir.path().join("saved.xlsx");
         let names = ["Sheet1!$B$4:$B$6", "SUM(Sheet1!$B$4:$B$6)+Sheet1!$B$6"];
@@ -222,15 +224,14 @@ fn a_file_that_keeps_the_table_keeps_the_names_of_all_of_it() {
 
 #[test]
 fn a_save_that_drops_the_table_writes_all_its_cells_in_the_names() {
-    // A formula in the header, also in another kind of file, which writes every part.
-    let drops = [("=\"Renamed\"", "xlsx"), ("=\"Renamed\"", "xlsm")];
-    for (target, (header, extension)) in TARGETS
+    // A header that names nothing, also in another kind of file, which writes every part.
+    for (target, extension) in TARGETS
         .into_iter()
-        .flat_map(|target| drops.map(|d| (target, d)))
+        .flat_map(|target| ["xlsx", "xlsm"].map(|extension| (target, extension)))
     {
         let dir = tempfile::tempdir().unwrap();
         let mut book = opened_whole(&dir.path().join("table.xlsx"));
-        book.set_input(DATA, at("B2"), header).unwrap();
+        support::lose_header(&mut book, DATA, at("B2"));
         let path = dir.path().join("saved").with_extension(extension);
         let names = [
             "ROWS(Sheet1!$A$3:$B$5)",

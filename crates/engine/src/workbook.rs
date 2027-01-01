@@ -2963,7 +2963,8 @@ impl Engine for Workbook {
 
     fn set_input(&mut self, sheet: SheetId, pos: CellPos, text: &str) -> Result<(), EngineError> {
         self.naming_headers(sheet, &[Range::single(pos)], |book| {
-            book.enter_in_cell(sheet, pos, text)
+            book.enter_in_cell(sheet, pos, text)?;
+            book.formula_typed_over_header(sheet, pos)
         })
     }
 

@@ -11,6 +11,8 @@ use zenkai_engine::{
 };
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
+mod support;
+
 const SHEET: SheetId = SheetId(0);
 
 fn at(text: &str) -> CellPos {
@@ -292,7 +294,7 @@ fn a_patch_save_that_drops_the_table_writes_ranges() {
     let path = dir.path().join("table.xlsx");
     table_book(&path, "Tbl1");
     let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
-    book.set_input(SHEET, at("A1"), "=\"Renamed\"").unwrap();
+    support::lose_header(&mut book, SHEET, at("A1"));
 
     let saved = dir.path().join("saved.xlsx");
     save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
@@ -351,7 +353,7 @@ fn a_patch_save_that_drops_the_table_writes_ref_for_missing_totals() {
     let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
     book.set_input(SHEET, at("F1"), "=SUM(Tbl1[#Totals])")
         .unwrap();
-    book.set_input(SHEET, at("A1"), "=\"Renamed\"").unwrap();
+    support::lose_header(&mut book, SHEET, at("A1"));
 
     let saved = dir.path().join("saved.xlsx");
     save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
@@ -443,7 +445,7 @@ fn unlinking_a_table_writes_ranges_on_another_sheet(edit_on_reader: Option<&str>
     let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
     let reader = SheetId(1);
     assert_eq!(book.cell(reader, at("A1")).text, "36");
-    book.set_input(SHEET, at("A1"), "=\"Renamed\"").unwrap();
+    support::lose_header(&mut book, SHEET, at("A1"));
     if let Some(cell) = edit_on_reader {
         book.set_input(reader, at(cell), "7").unwrap();
     }
