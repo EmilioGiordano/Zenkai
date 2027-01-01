@@ -1980,7 +1980,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   rules of a sheet, and of the areas of the rules that format blanks, and what is known of each rule,
   which is never refused, as the file bounds it. Results go to their place as they are found, so
   evaluating a rule keeps no second copy of them. An edit that passes the limit evaluates every
-  rule again to tell which to leave out, and one that gives room back tries the first rule left out
+  rule again to tell which to leave out, as does one after which a rule of an earlier sheet may take
+  the place of those of a later one, and one that gives room back tries the first rule left out
   again: at once for a short rule, after more changed cells or at the next whole pass for a long one.
   The rules stay in the workbook. `Model::conditional_formatting_rules_left_out` tells how many are
   left out and `Model::limit_conditional_formatting` lowers the limit. Needs the two patches above

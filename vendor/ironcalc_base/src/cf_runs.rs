@@ -168,6 +168,11 @@ impl CfSheet {
         self.runs[at].held_bytes() + self.index.bytes() as u64
     }
 
+    fn held_bytes(&self) -> u64 {
+        let runs = self.runs.iter().map(CfRun::held_bytes);
+        self.index.bytes() as u64 + runs.sum::<u64>()
+    }
+
     fn remove_results(&mut self, at: usize) {
         for cell in std::mem::take(&mut self.runs[at].results).cells() {
             self.index.remove(cell, at as u32);
@@ -230,6 +235,19 @@ fn intersection(
         column2.min(other_column2),
     );
     (rect.0 <= rect.2 && rect.1 <= rect.3).then_some(rect)
+}
+
+// What the sheets after each one hold of the memory for the results.
+fn held_after_each(sheets: &[CfSheet]) -> Vec<u64> {
+    let mut later = 0;
+    let after = sheets.iter().rev().map(|sheet| {
+        let after = later;
+        later += sheet.held_bytes();
+        after
+    });
+    let mut after: Vec<u64> = after.collect();
+    after.reverse();
+    after
 }
 
 // A rule that did not fit in `not_enough` bytes is tried again once an eighth more is left, so
@@ -623,15 +641,18 @@ impl Model<'_> {
                 cf_sheet.runs.push(run);
             }
             cf_sheet.left_out = cf_sheet.runs.len();
-            self.evaluate_cf_left_out(sheet, &mut cf_sheet, today);
             let dxfs = &self.workbook.styles.dxfs;
-            cf_sheet.index_blanks(dxfs);
             let parts = cf_sheet
                 .runs
                 .iter()
                 .map(|run| parts_of_rule(&run.rule, dxfs));
             cf_sheet.parts = parts.fold(0, |all, parts| all | parts);
             sheets.push(cf_sheet);
+        }
+        // Once what is known of every rule is counted, as it is when an edit updates them.
+        for (sheet, cf_sheet) in (0u32..).zip(&mut sheets) {
+            self.evaluate_cf_left_out(sheet, cf_sheet, today, 0);
+            cf_sheet.index_blanks(&self.workbook.styles.dxfs);
         }
         self.cf_runs = sheets;
         self.range_totals.finish();
@@ -651,17 +672,25 @@ impl Model<'_> {
     }
 
     // Evaluates the rules of the sheet that are left out, from the one that wins on, until one
-    // does not fit.
-    fn evaluate_cf_left_out(&mut self, sheet: u32, cf_sheet: &mut CfSheet, today: Option<i64>) {
+    // does not fit. False when it might fit without the `later` bytes that the sheets after this
+    // one hold, which a whole pass would only give out after this sheet.
+    fn evaluate_cf_left_out(
+        &mut self,
+        sheet: u32,
+        cf_sheet: &mut CfSheet,
+        today: Option<i64>,
+        later: u64,
+    ) -> bool {
         while let Some(at) = cf_sheet.left_out.checked_sub(1) {
             let left = self.cf_room.left();
             if !self.evaluate_cf_run(sheet, cf_sheet, at, today) {
                 cf_sheet.not_enough = left;
                 cf_sheet.changed = 0;
-                return;
+                return later == 0;
             }
             cf_sheet.left_out = at;
         }
+        true
     }
 
     /// How many conditional formatting rules the last evaluation left out because what they give
@@ -741,7 +770,8 @@ impl Model<'_> {
     // `evaluate_conditional_formatting` gives, provided nothing but the `changed` cells and
     // which rows of those sheets are hidden changed since it ran. A rule that was left out is
     // only tried again when it has a chance to fit, so it may come back later than there. False
-    // when what the other rules give fits no more: then only a whole pass tells which to leave out.
+    // when what the other rules give fits no more, or when a rule could take the place of some on a
+    // later sheet: then only a whole pass tells which to leave out.
     fn reevaluate_conditional_formatting(
         &mut self,
         changed: &Changed,
@@ -771,15 +801,18 @@ impl Model<'_> {
             }
         }
         // Once every sheet gave back what it holds no more.
-        for ((sheet, cf_sheet), blanks_changed) in (0u32..).zip(&mut sheets).zip(blanks_changed) {
+        let later = held_after_each(&sheets);
+        let sheets_with_later = (0u32..).zip(&mut sheets).zip(later);
+        for (((sheet, cf_sheet), later), blanks_changed) in sheets_with_later.zip(blanks_changed) {
             let first_left_out = cf_sheet.runs[..cf_sheet.left_out].last();
             let refresh =
                 first_left_out.map(|run| (run.refresh(sheet, changed, rows, today), run.cells()));
-            let left = self.cf_room.left();
+            let left = self.cf_room.left().saturating_add(later);
             let tries_again =
                 refresh.is_some_and(|(refresh, cells)| cf_sheet.may_fit_now(&refresh, cells, left));
-            if tries_again {
-                self.evaluate_cf_left_out(sheet, cf_sheet, today);
+            if tries_again && !self.evaluate_cf_left_out(sheet, cf_sheet, today, later) {
+                self.range_totals.finish();
+                return false;
             }
             if blanks_changed || tries_again {
                 cf_sheet.index_blanks(&self.workbook.styles.dxfs);

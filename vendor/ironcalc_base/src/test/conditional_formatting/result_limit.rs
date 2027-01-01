@@ -150,10 +150,27 @@ fn past_the_limit_the_rules_of_lowest_priority_are_left_out_whole() {
     }
 }
 
+// A rule may come back later than evaluating every one would bring it, and until then the sheets
+// after its own have more room. Otherwise the same rules are left out, and count the same.
+fn is_as_a_whole_pass(updated: &UserModel, whole: &UserModel, what: &str) -> bool {
+    let (updated, whole) = (updated.get_model(), whole.get_model());
+    for sheet in 0..SHEETS {
+        let left_out = updated.cf_rules_left_out_of(sheet);
+        let least = whole.cf_rules_left_out_of(sheet);
+        assert!(left_out >= least, "{what}, sheet {sheet}");
+        if left_out > least {
+            return false;
+        }
+    }
+    assert_eq!(updated.cf_room.used(), whole.cf_room.used(), "{what}");
+    true
+}
+
 #[test]
 fn edits_leave_out_and_bring_back_only_the_rules_of_lowest_priority() {
-    const WAYS: [Option<bool>; 2] = [Some(false), None];
+    const WAYS: [Option<bool>; 3] = [Some(true), Some(false), None];
     let (mut less, mut more, mut incremental) = (0, 0, 0);
+    let (mut as_whole, mut late) = (0, 0);
     for seed in 0..8 {
         let workbook = model_without_circles(seed).to_bytes();
         let limit = least(&workbook) * (4 + seed % 4) / 8;
@@ -184,8 +201,17 @@ fn edits_leave_out_and_bring_back_only_the_rules_of_lowest_priority() {
                 incremental += usize::from(recalculation == Recalculation::Incremental);
                 assert_only_the_weakest_are_missing(model, &unlimited, &what);
             }
+            let [whole, updated @ ..] = &models;
+            for (model, way) in updated.iter().zip(&WAYS[1..]) {
+                let what = format!("seed {seed}, step {step}, {way:?}");
+                match is_as_a_whole_pass(model, whole, &what) {
+                    true => as_whole += 1,
+                    false => late += 1,
+                }
+            }
         }
     }
+    assert!(as_whole > late, "{as_whole} as a whole pass, {late} late");
     assert!(less > 5 && more > 5, "{less} less, {more} more");
     assert!(incremental > 50, "only {incremental} incremental");
 }
@@ -230,6 +256,37 @@ fn a_rule_comes_back_when_it_fits_again() {
     let emptied = (11..=200).map(|row| (row, 1, String::new()));
     model.set_user_inputs(0, emptied).unwrap();
     assert!(all_shown(&model));
+}
+
+// The rule of the first sheet fits again only without what the one of the second gives, and the
+// sheets take their room in order.
+#[test]
+fn a_rule_comes_back_in_the_place_of_one_on_a_later_sheet() {
+    let fill = |first: i32, last: i32, input: &str| {
+        let inputs = (first..=last).map(|row| (row, 1, input.to_string()));
+        inputs.collect::<Vec<_>>()
+    };
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+    model.new_sheet().unwrap();
+    for sheet in 0..2 {
+        let positive = cell_is(ValueOperator::GreaterThan, "0", None);
+        model
+            .add_conditional_formatting(sheet, "A1:A200", positive)
+            .unwrap();
+    }
+    model.set_user_inputs(0, fill(1, 100, "1")).unwrap();
+    let limit = least(&model.to_bytes());
+    model.set_user_inputs(0, fill(101, 200, "1")).unwrap();
+    model.set_user_inputs(1, fill(1, 100, "1")).unwrap();
+    let mut model = within(&model.to_bytes(), limit);
+    let left_out = |model: &UserModel| [0, 1].map(|at| model.get_model().cf_rules_left_out_of(at));
+    assert_eq!(left_out(&model), [1, 0]);
+    model.set_user_inputs(0, fill(101, 200, "0")).unwrap();
+    let recalculation = model.get_model().last_recalculation();
+    assert_eq!(recalculation, Recalculation::Incremental);
+    assert_eq!(left_out(&model), [0, 1]);
+    model.evaluate();
+    assert_eq!(left_out(&model), [0, 1]);
 }
 
 #[test]
