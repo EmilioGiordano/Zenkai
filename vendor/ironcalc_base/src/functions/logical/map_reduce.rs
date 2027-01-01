@@ -72,6 +72,9 @@ impl<'a> Model<'a> {
             }
         }
 
+        if let Err(error) = self.room_for_array(num_rows, num_cols, cell) {
+            return error;
+        }
         let mut result = vec![vec![ArrayNode::Empty; num_cols]; num_rows];
 
         for i in 0..num_rows {
@@ -80,11 +83,16 @@ impl<'a> Model<'a> {
                     .iter()
                     .map(|arr| array_node_to_calc_result(&arr[i][j], cell))
                     .collect();
+                let held = self.live_bytes;
                 let cell_result = self.call_lambda_with_values(lambda_result.clone(), values, cell);
                 if let Some(error) = self.refused_lambda_call(cell) {
                     return error;
                 }
-                result[i][j] = calc_result_to_array_node(cell_result);
+                let node = calc_result_to_array_node(cell_result);
+                if self.end_step(held) || !self.has_room_for_text(&node) {
+                    return self.array_too_large(cell);
+                }
+                result[i][j] = node;
             }
         }
 
@@ -123,6 +131,7 @@ impl<'a> Model<'a> {
             return CalcResult::new_error(Error::VALUE, cell, "empty array".to_string());
         }
 
+        let held = self.live_bytes;
         let (mut accumulator, start) = if has_initial {
             let init = self.evaluate_node_in_context(&args[0], cell);
             if init.is_error() {
@@ -140,6 +149,11 @@ impl<'a> Model<'a> {
                 vec![accumulator, current],
                 cell,
             );
+            // Without the one before, or every step would add up.
+            self.leave_only(held, &mut accumulator, cell);
+            if self.is_array_refused {
+                return self.array_too_large(cell);
+            }
             if accumulator.is_error() {
                 return accumulator;
             }

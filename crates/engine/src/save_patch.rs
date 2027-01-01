@@ -1227,6 +1227,19 @@ fn check_marks(
     Ok(())
 }
 
+// Into the part just started.
+fn write_styles<W: Write + Seek>(
+    base: &mut BasePackage,
+    saved: &SavedFile,
+    appendix: &StyleAppendix,
+    parts: &mut PartWriter<W>,
+) -> Result<(), EngineError> {
+    let mut buffered = BufWriter::new(parts);
+    base.copy_styles(saved.contents.styles.counts, appendix, &mut buffered)
+        .map_err(|error| base_unusable(saved)(&error))?;
+    buffered.flush().map_err(rejected)
+}
+
 // Returns what was written, part by part, for the verification.
 pub(crate) fn write_patch<W: Write + Seek>(
     mut plan: PatchPlan,
@@ -1268,6 +1281,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
         Some(StringsPatch::Append(appended)) => (Some(appended), None),
         Some(StringsPatch::Add { part, packing }) => (None, Some((part, packing))),
         None => (None, None),
+    };
+    let (mut styles_left, new_styles) = match names.contains(&styles_part) {
+        true => (plan.styles, None),
+        false => (None, plan.styles),
     };
     // Appending and repairing check the count as they copy.
     if writes_cells && strings_left.is_none() {
@@ -1464,11 +1481,18 @@ pub(crate) fn write_patch<W: Write + Seek>(
         new_parts = lists.add_links(plan.links, &names).map_err(read_failed)?;
         rewritten.extend(part_names.into_iter().zip(lists.into_parts()));
     }
-    if new_strings.is_some() {
+    if new_strings.is_some() || new_styles.is_some() {
         let (part_names, mut lists) = package_lists(&mut base, &rewritten).map_err(read_failed)?;
-        lists
-            .add_shared_strings()
-            .map_err(|error| list_failed(saved, refused, &error))?;
+        if new_strings.is_some() {
+            lists
+                .add_shared_strings()
+                .map_err(|error| list_failed(saved, refused, &error))?;
+        }
+        if new_styles.is_some() {
+            lists
+                .add_styles()
+                .map_err(|error| list_failed(saved, refused, &error))?;
+        }
         rewritten.extend(part_names.into_iter().zip(lists.into_parts()));
     }
     if let Some(load) = plan.load {
@@ -1566,7 +1590,6 @@ pub(crate) fn write_patch<W: Write + Seek>(
     for sheet_notes in &plan.notes {
         notes.extend(sheet_notes.parts()?);
     }
-    let mut styles_left = plan.styles;
     let mut parts = PartWriter::new(writer)?;
     for (index, name) in names.into_iter().enumerate() {
         let rows = match worksheets.contains(name.as_str()) {
@@ -1640,10 +1663,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
         } else if let Some(appendix) = styles_left.take_if(|_| name == styles_part) {
             let _span = tracing::debug_span!("save_part", kind = "styles", part = %name).entered();
             parts.start_generated(&name)?;
-            let mut buffered = BufWriter::new(&mut parts);
-            base.copy_styles(saved.contents.styles.counts, &appendix, &mut buffered)
-                .map_err(copy_failed)?;
-            buffered.flush().map_err(rejected)?;
+            write_styles(&mut base, saved, &appendix, &mut parts)?;
         } else if let Some(strings) = strings_left.take_if(|_| name == strings_part) {
             let _span = tracing::debug_span!("save_part", kind = "strings", part = %name).entered();
             parts.start_packed(&name, strings.packing)?;
@@ -1701,6 +1721,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
     if let Some((part, packing)) = new_strings {
         parts.start_packed(SHARED_STRINGS_PART, packing)?;
         parts.write_all(part.as_bytes()).map_err(rejected)?;
+    }
+    if let Some(appendix) = new_styles {
+        parts.start_generated(STYLES_PART)?;
+        write_styles(&mut base, saved, &appendix, &mut parts)?;
     }
     let (writer, mut written) =
         tracing::info_span!("save_zip_finish").in_scope(|| parts.finish())?;

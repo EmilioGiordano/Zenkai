@@ -30,7 +30,7 @@ fn rejected(message: &str) -> EngineError {
 }
 
 fn model_error(message: String) -> EngineError {
-    EngineError::Rejected(message)
+    EngineError::of_model(message)
 }
 
 fn row_index(row: i32) -> RowIdx {

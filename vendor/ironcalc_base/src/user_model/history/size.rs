@@ -15,7 +15,7 @@ use crate::{
     },
     cut_paste::FormulaChange,
     expressions::parser::structured_reference::TableMoves,
-    line_edit::{LineLosses, LostFormula, LostName},
+    line_edit::{ColumnRenames, LineLosses, LostFormula, LostName},
     name_rename::{RenamedFormula, RenamedTexts},
     sheet_references::{FormulaRun, LostRuleFormula, SheetLosses},
     types::{
@@ -650,6 +650,13 @@ impl HeapBytes for LineLosses {
     }
 }
 
+impl HeapBytes for ColumnRenames {
+    fn heap_bytes(&self) -> usize {
+        let (table, names) = self.parts();
+        table.heap_bytes() + names.heap_bytes()
+    }
+}
+
 impl HeapBytes for SheetLosses {
     fn heap_bytes(&self) -> usize {
         let SheetLosses {
@@ -821,6 +828,14 @@ impl HeapBytes for Diff {
                 old_value,
                 old_style,
             } => old_value.heap_bytes() + old_style.heap_bytes(),
+            Diff::RemoveCells {
+                sheet: _,
+                row: _,
+                column: _,
+                width: _,
+                height: _,
+                old_cells,
+            } => old_cells.heap_bytes(),
             Diff::CellClearFormatting {
                 sheet: _,
                 row: _,
@@ -898,6 +913,9 @@ impl HeapBytes for Diff {
                 new_value,
                 losses,
             } => old_value.heap_bytes() + new_value.heap_bytes() + losses.heap_bytes(),
+            Diff::RenameTableColumns { renames, losses } => {
+                renames.heap_bytes() + losses.heap_bytes()
+            }
             Diff::SetLocale {
                 old_value,
                 new_value,

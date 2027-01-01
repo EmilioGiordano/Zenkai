@@ -41,6 +41,7 @@ use crate::{
 };
 
 use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
+use crate::array_room::MAX_ARRAY_BYTES;
 use crate::cf_runs::CfSheet;
 use crate::circles::OpenedValues;
 use crate::criteria_ranges::CriteriaRanges;
@@ -248,6 +249,13 @@ pub struct Model<'a> {
     /// Last lambda id used. It is incremented every time a new lambda is created.
     pub(crate) last_lambda_id: usize,
     pub(crate) lambda_use: LambdaUse,
+    pub(crate) max_array_bytes: usize,
+    /// What the arrays of the formula being evaluated take now. A cell it reads has its own. A
+    /// function that is done with an argument before the next one, or with a step, sets it back.
+    pub(crate) live_bytes: usize,
+    /// Whether an array of that formula was refused and nothing took the error: the formula is then
+    /// `#VALUE!`, as a function that skips an error or gives a value for it would hide it.
+    pub(crate) is_array_refused: bool,
     /// The list of cells that might spill
     pub(crate) spill_cells: Vec<CellReferenceIndex>,
     /// The cells left out of `spill_cells` that spilled all the same.
@@ -456,10 +464,7 @@ impl<'a> Model<'a> {
                 child,
             } => match self.first_of_reference(child, cell) {
                 Some(first) => first,
-                None => {
-                    let operand = self.evaluate_node_with_reference(child, cell);
-                    self.intersect(operand, cell)
-                }
+                None => self.intersected(child, cell, Self::evaluate_node_with_reference),
             },
             Node::ParenthesesKind { child } => self.evaluate_node_with_reference(child, cell),
             _ => self.evaluate_node_in_context(node, cell),
@@ -802,8 +807,8 @@ impl<'a> Model<'a> {
             NamedFunctionKind { name, args, id } => {
                 let lambda_result = if let Some(var_id) = id {
                     // Bound by LET — look up the variable, which should be a Lambda.
-                    match self.variable_stack.get(&(*var_id as usize)) {
-                        Some(v) => v.clone(),
+                    match self.variable(*var_id as usize) {
+                        Some(value) => value,
                         None => {
                             return CalcResult::new_error(
                                 Error::NAME,
@@ -878,16 +883,14 @@ impl<'a> Model<'a> {
                 cell,
                 format!("table name \"{s}\" not supported."),
             ),
-            NamedVariableKind { name, id: Some(id) } => {
-                match self.variable_stack.get(&(*id as usize)) {
-                    Some(v) => v.clone(),
-                    None => CalcResult::new_error(
-                        Error::NAME,
-                        cell,
-                        format!("Variable \"{name}\" not found in scope."),
-                    ),
-                }
-            }
+            NamedVariableKind { name, id: Some(id) } => match self.variable(*id as usize) {
+                Some(value) => value,
+                None => CalcResult::new_error(
+                    Error::NAME,
+                    cell,
+                    format!("Variable \"{name}\" not found in scope."),
+                ),
+            },
             NamedVariableKind { name, id: None } => CalcResult::new_error(
                 Error::NAME,
                 cell,
@@ -983,8 +986,7 @@ impl<'a> Model<'a> {
                 }
                 // Evaluated once: a LAMBDA that calls itself, or a chain of names, would double it
                 // at each one.
-                let operand = self.evaluate_node_with_reference(child, cell);
-                match self.intersect(operand, cell) {
+                match self.intersected(child, cell, Self::evaluate_node_with_reference) {
                     CalcResult::Range { left, .. } => self.evaluate_cell(left),
                     value => value,
                 }
@@ -1556,9 +1558,11 @@ impl<'a> Model<'a> {
         if bytes > MAX_TEXT_ARRAY_BYTES {
             return Err(too_large());
         }
-        let mut result = Vec::new();
+        self.room_for_array(rows as usize, columns as usize, cell)?;
+        // Within the limit above. A row that grows would reserve four elements for a single one.
+        let mut result = Vec::with_capacity(rows as usize);
         for r in left.row..=right.row {
-            let mut row_result = Vec::new();
+            let mut row_result = Vec::with_capacity(columns as usize);
             for c in left.column..=right.column {
                 let cell_reference = CellReferenceIndex {
                     sheet: left.sheet,
@@ -1573,7 +1577,11 @@ impl<'a> Model<'a> {
                         if bytes > MAX_TEXT_ARRAY_BYTES {
                             return Err(too_large());
                         }
-                        ArrayNode::String(s)
+                        let text = ArrayNode::String(s);
+                        if !self.has_room_for_text(&text) {
+                            return Err(self.array_too_large(cell));
+                        }
+                        text
                     }
                     CalcResult::Error { error, .. } => ArrayNode::Error(error),
                     CalcResult::EmptyCell | CalcResult::EmptyArg => ArrayNode::Empty,
@@ -1761,7 +1769,13 @@ impl<'a> Model<'a> {
                                 "Spill would exceed worksheet bounds".to_string(),
                             )
                         } else {
-                            match self.evaluate_range(left, right, cell_reference) {
+                            // Not of the formula that reads this cell, if one does.
+                            let outer_bytes = std::mem::take(&mut self.live_bytes);
+                            let outer_refused = self.is_array_refused;
+                            let array = self.evaluate_range(left, right, cell_reference);
+                            self.live_bytes = outer_bytes;
+                            self.is_array_refused = outer_refused;
+                            match array {
                                 Ok(array) => CalcResult::Array(array),
                                 Err(error) => error,
                             }
@@ -2015,6 +2029,9 @@ impl<'a> Model<'a> {
             lambdas: HashMap::new(),
             last_lambda_id: 0,
             lambda_use: LambdaUse::default(),
+            max_array_bytes: MAX_ARRAY_BYTES,
+            live_bytes: 0,
+            is_array_refused: false,
             spill_cells: Vec::new(),
             late_spills: Vec::new(),
             spill_reads: SpillReads::default(),
@@ -4040,31 +4057,37 @@ impl<'a> Model<'a> {
                     && row + height <= bounds.row + bounds.height
             })
         };
-        for row in area.row..area.row + area.height {
-            for column in area.column..area.column + area.width {
-                match self.get_cell_structure(sheet, row, column)? {
-                    CellStructure::ArrayFormula { range: r } => {
-                        if !is_inside((row, column), r) {
-                            return Ok(false);
-                        }
+        let last = (area.row + area.height - 1, area.column + area.width - 1);
+        for (row, column) in [(area.row, area.column), last] {
+            let is_empty = area.height <= 0 || area.width <= 0;
+            if !is_empty && (!is_valid_row(row) || !is_valid_column_number(column)) {
+                return Err("Row or column is outside valid range.".to_string());
+            }
+        }
+        let cells = &self.workbook.worksheet(sheet)?.sheet_data;
+        for (row, column, _) in cells.iter_between((area.row, area.column), last) {
+            match self.get_cell_structure(sheet, row, column)? {
+                CellStructure::ArrayFormula { range: r } => {
+                    if !is_inside((row, column), r) {
+                        return Ok(false);
                     }
-                    CellStructure::SpillDynamic { anchor, .. }
-                        if !self.is_cached_anchor(sheet, anchor.0, anchor.1)? => {}
-                    CellStructure::SpillArray {
-                        anchor: a,
-                        range: r,
+                }
+                CellStructure::SpillDynamic { anchor, .. }
+                    if !self.is_cached_anchor(sheet, anchor.0, anchor.1)? => {}
+                CellStructure::SpillArray {
+                    anchor: a,
+                    range: r,
+                }
+                | CellStructure::SpillDynamic {
+                    anchor: a,
+                    range: r,
+                } => {
+                    if !is_inside(a, r) {
+                        return Ok(false);
                     }
-                    | CellStructure::SpillDynamic {
-                        anchor: a,
-                        range: r,
-                    } => {
-                        if !is_inside(a, r) {
-                            return Ok(false);
-                        }
-                    }
-                    _ => {
-                        // noop
-                    }
+                }
+                _ => {
+                    // noop
                 }
             }
         }

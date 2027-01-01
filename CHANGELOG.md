@@ -13,6 +13,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files and saving
 
+- Typing another text over the header of a table names its column, as in Excel, and the saved file keeps the table with its filter and style. Before, the save dropped the table.
+  ([#1075](https://github.com/EmilioGiordano/Zenkai/issues/1075))
+- After a restart with unsaved work, saving over the file asks only about what the recovered copy really lacks. Before, it said that charts, images and links would be lost although they were kept.
+  ([#1122](https://github.com/EmilioGiordano/Zenkai/issues/1122))
+- An `.xlsx` without a styles part, as some programs write it, opens for editing instead of read-only.
+  ([#1123](https://github.com/EmilioGiordano/Zenkai/issues/1123))
+- A damaged sheet made to keep Zenkai busy for minutes now opens, or is refused, at once.
+  ([#1107](https://github.com/EmilioGiordano/Zenkai/issues/1107))
 - Notes of Excel files are now shown: a red corner on the cell and a card with the text on hover.
   ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
 - A workbook whose notes are written one per line no longer opens read-only, and texts added to files made by other programs are saved where those programs read them.
@@ -88,6 +96,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
 - Notes on cells can be edited in their card with `Shift+F2`, the cell menu or the command palette, with undo, redo and saving back to the file. Opening a workbook no longer lists them among the content Zenkai cannot show.
   ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
+- Cutting a whole column or row takes with it the formulas and names that read all of it: after cutting column A to D, `=SUM(A:A)` becomes `=SUM(D:D)`, as in Excel. Before, it stayed on the empty column and gave 0.
+  ([#721](https://github.com/EmilioGiordano/Zenkai/issues/721))
 - Paste Special closes when another sheet is shown, so it no longer pastes into a sheet it was not opened on.
   ([#1007](https://github.com/EmilioGiordano/Zenkai/issues/1007))
 - Editing a cell with thousands of lines stays fast, and the line of the caret is always in view.
@@ -131,6 +141,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas
 
+- A formula that builds or holds more than 1 GB of arrays at the same time now gives `#VALUE!` instead of using up the memory of the computer. The limit is the same on every computer, about 40 whole columns of numbers.
+  ([#233](https://github.com/EmilioGiordano/Zenkai/issues/233)), ([#810](https://github.com/EmilioGiordano/Zenkai/issues/810))
+- Array formulas over whole columns are faster and use less memory: `SUMPRODUCT` takes a third less time, and `LARGE` over almost empty columns is instant.
+  ([#810](https://github.com/EmilioGiordano/Zenkai/issues/810))
 - MATCH, VLOOKUP and HLOOKUP with an exact match find the 0 when the value searched is blank or left out, as in Excel.
   ([#632](https://github.com/EmilioGiordano/Zenkai/issues/632))
 - An `@` inside a function reads one cell or one value, as in Excel, and FORMULATEXT, ISFORMULA and ISREF follow the cell that LET or an `@` gives.
@@ -177,6 +191,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Window and appearance
 
+- What's New uses the width of the window, up to a comfortable reading width, and its text follows the interface size.
+  ([#1113](https://github.com/EmilioGiordano/Zenkai/issues/1113))
+- An edit that Zenkai refuses, such as typing over part of an array, is explained in Spanish when the interface is in Spanish.
+  ([#1057](https://github.com/EmilioGiordano/Zenkai/issues/1057))
 - What's New shows the notes of the installed version and the earlier ones when Zenkai is up to date, also without a connection. Before, it was empty after an update.
   ([#1111](https://github.com/EmilioGiordano/Zenkai/issues/1111))
 - Muted text can be read on highlighted rows and on the status bar in every theme, and the buttons of the title bar keep their focus line when the mouse moves.

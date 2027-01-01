@@ -923,11 +923,12 @@ fn deleting_the_header_row_of_a_table_drops_its_tables_and_says_so() {
 // Excel repairs a file whose table header cells differ from the column names the table
 // part holds, and the part is copied unchanged.
 #[test]
-fn editing_a_table_header_drops_its_tables_and_says_so() {
+fn a_formula_in_a_table_header_drops_its_tables_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let path = source(dir.path(), with_table);
     let mut book = open_xlsx(&path).unwrap().workbook;
-    book.set_input(SheetId(0), pos("A1"), "Renamed").unwrap();
+    book.set_input(SheetId(0), pos("A1"), "=\"Renamed\"")
+        .unwrap();
     let saved = save(&book, &dir.path().join("header.xlsx"));
     assert!(
         saved.dropped.contains(&Unsupported::Tables),

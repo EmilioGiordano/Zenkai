@@ -45,15 +45,23 @@ impl<'a> Model<'a> {
         }
 
         let num_cols = data[0].len();
+        if let Err(error) = self.room_for_array(1, num_cols, cell) {
+            return error;
+        }
         let mut results = Vec::with_capacity(num_cols);
 
         for j in 0..num_cols {
+            let held = self.live_bytes;
             let column: Vec<Vec<ArrayNode>> = data.iter().map(|row| vec![row[j].clone()]).collect();
             let result = self.call_lambda(lambda_result.clone(), &[Node::ArrayKind(column)], cell);
             if let Some(error) = self.refused_lambda_call(cell) {
                 return error;
             }
-            results.push(calc_result_to_array_node(result));
+            let node = calc_result_to_array_node(result);
+            if self.end_step(held) || !self.has_room_for_text(&node) {
+                return self.array_too_large(cell);
+            }
+            results.push(node);
         }
 
         CalcResult::Array(vec![results])
@@ -82,9 +90,13 @@ impl<'a> Model<'a> {
             return lambda_result;
         }
 
+        if let Err(error) = self.room_for_array(data.len(), 1, cell) {
+            return error;
+        }
         let mut results = Vec::with_capacity(data.len());
 
         for row in &data {
+            let held = self.live_bytes;
             let result = self.call_lambda(
                 lambda_result.clone(),
                 &[Node::ArrayKind(vec![row.clone()])],
@@ -93,7 +105,11 @@ impl<'a> Model<'a> {
             if let Some(error) = self.refused_lambda_call(cell) {
                 return error;
             }
-            results.push(vec![calc_result_to_array_node(result)]);
+            let node = calc_result_to_array_node(result);
+            if self.end_step(held) || !self.has_room_for_text(&node) {
+                return self.array_too_large(cell);
+            }
+            results.push(vec![node]);
         }
 
         CalcResult::Array(results)
@@ -146,10 +162,14 @@ impl<'a> Model<'a> {
             return lambda_result;
         }
 
+        if let Err(error) = self.room_for_array(rows, cols, cell) {
+            return error;
+        }
         let mut result = Vec::with_capacity(rows);
         for r in 1..=rows {
             let mut row = Vec::with_capacity(cols);
             for c in 1..=cols {
+                let held = self.live_bytes;
                 let cell_result = self.call_lambda_with_values(
                     lambda_result.clone(),
                     vec![CalcResult::Number(r as f64), CalcResult::Number(c as f64)],
@@ -158,7 +178,11 @@ impl<'a> Model<'a> {
                 if let Some(error) = self.refused_lambda_call(cell) {
                     return error;
                 }
-                row.push(calc_result_to_array_node(cell_result));
+                let node = calc_result_to_array_node(cell_result);
+                if self.end_step(held) || !self.has_room_for_text(&node) {
+                    return self.array_too_large(cell);
+                }
+                row.push(node);
             }
             result.push(row);
         }

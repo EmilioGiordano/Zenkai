@@ -80,6 +80,7 @@ impl Crashed {
                     pdf: Default::default(),
                     text_zoom: Default::default(),
                     unsupported: listed.iter().map(|kind| kind.to_string()).collect(),
+                    copy_lacks: None,
                     active: true,
                     sheet: 0,
                     view: ViewRecord {
@@ -183,7 +184,7 @@ fn a_workbook_of_the_last_session_saves_its_chart_and_link(cx: &mut TestAppConte
     assert_holds_everything(&crashed.file(), "mine");
 }
 
-// Save then asks for another name, as the copy might lack what is listed.
+// A session of an older version does not say what the copy lacks, so Save asks for another name.
 #[gpui_kit::test]
 fn a_workbook_saved_under_the_name_it_asks_for_keeps_its_chart_and_link(cx: &mut TestAppContext) {
     let crashed = Crashed::new();

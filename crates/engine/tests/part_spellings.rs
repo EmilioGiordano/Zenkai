@@ -162,7 +162,7 @@ fn a_sheet_spelled_another_way_is_saved_where_the_package_keeps_it() {
     }
 }
 
-// A header edit writes the sheet whole without its relationships; the relationships part
+// A formula in a header writes the sheet whole without its relationships; the relationships part
 // must leave too, under whatever spelling the package keeps it.
 #[test]
 fn a_sheet_written_whole_leaves_no_relationships_part_behind() {
@@ -171,7 +171,7 @@ fn a_sheet_written_whole_leaves_no_relationships_part_behind() {
     for index in 0..SPELLINGS.len() {
         let spelled = spelled(&plain, index);
         let mut book = open_xlsx(&spelled).unwrap().workbook;
-        book.set_input(DATA, pos("A1"), "Renamed").unwrap();
+        book.set_input(DATA, pos("A1"), "=\"Renamed\"").unwrap();
         let target = dir.path().join(format!("renamed{index}.xlsx"));
         save_xlsx(book.save_snapshot(&target, SaveTarget::Document).unwrap()).unwrap();
         let left: Vec<String> = names(&target)

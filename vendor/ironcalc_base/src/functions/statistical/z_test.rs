@@ -14,14 +14,13 @@ impl<'a> Model<'a> {
 
         let array_arg = self.evaluate_node_in_context(&args[0], cell);
 
-        // Flatten first argument into Vec<Option<f64>> (numeric / non-numeric)
-        let values = match array_arg {
-            CalcResult::Range { left, right } => match self.values_from_range(left, right) {
+        let values: Vec<f64> = match array_arg {
+            CalcResult::Range { left, right } => match self.numbers_from_range(left, right, cell) {
                 Ok(v) => v,
                 Err(error) => return error,
             },
             CalcResult::Array(array) => match self.values_from_array(array) {
-                Ok(v) => v,
+                Ok(v) => v.into_iter().flatten().collect(),
                 Err(error) => {
                     return CalcResult::new_error(
                         Error::VALUE,
@@ -30,7 +29,7 @@ impl<'a> Model<'a> {
                     );
                 }
             },
-            CalcResult::Number(v) => vec![Some(v)],
+            CalcResult::Number(v) => vec![v],
             error @ CalcResult::Error { .. } => return error,
             _ => {
                 return CalcResult::new_error(
@@ -45,7 +44,7 @@ impl<'a> Model<'a> {
         let mut sum = 0.0;
         let mut count: u64 = 0;
 
-        for x in values.iter().flatten() {
+        for x in &values {
             sum += x;
             count += 1;
         }
@@ -115,7 +114,7 @@ impl<'a> Model<'a> {
 
             // Compute sum of squared deviations
             let mut sumsq_dev = 0.0;
-            for x in values.iter().flatten() {
+            for x in &values {
                 let d = x - mean;
                 sumsq_dev += d * d;
             }

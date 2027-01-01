@@ -73,6 +73,10 @@ impl<'a> Model<'a> {
             ArrayNode::Error(Error::NA)
         };
 
+        let mut room = match self.room_for_array(target_rows, target_cols, cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
         let mut result: Vec<Vec<ArrayNode>> = Vec::with_capacity(target_rows);
         for r in 0..target_rows {
             let mut row: Vec<ArrayNode> = Vec::with_capacity(target_cols);
@@ -82,6 +86,9 @@ impl<'a> Model<'a> {
                     .and_then(|src| src.get(c))
                     .cloned()
                     .unwrap_or_else(|| pad.clone());
+                if !room.fits(&val) {
+                    return self.array_too_large(cell);
+                }
                 row.push(val);
             }
             result.push(row);

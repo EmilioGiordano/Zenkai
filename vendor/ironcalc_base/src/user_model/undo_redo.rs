@@ -208,6 +208,12 @@ impl<'a> UserModel<'a> {
                         old_cells,
                     )?;
                 }
+                Diff::RemoveCells {
+                    sheet, old_cells, ..
+                } => {
+                    needs_evaluation = true;
+                    self.put_back_cells(*sheet, old_cells)?;
+                }
                 Diff::RemoveDuplicateRows {
                     sheet,
                     row,
@@ -563,6 +569,10 @@ impl<'a> UserModel<'a> {
                     losses,
                 } => {
                     self.model.restore_sheet_name(*index, old_value, losses)?;
+                }
+                Diff::RenameTableColumns { renames, losses } => {
+                    needs_evaluation = true;
+                    self.model.restore_table_columns(renames, losses)?;
                 }
                 Diff::MoveSheet {
                     sheet_index,
@@ -985,6 +995,15 @@ impl<'a> UserModel<'a> {
                     };
                     self.fill_formula_again((*source_row, *source_column), &area, *style)?;
                 }
+                Diff::RemoveCells {
+                    sheet, old_cells, ..
+                } => {
+                    needs_evaluation = true;
+                    self.model
+                        .workbook
+                        .worksheet_mut(*sheet)?
+                        .remove_cells(old_cells);
+                }
                 Diff::RemoveDuplicateRows {
                     sheet,
                     row,
@@ -1272,6 +1291,10 @@ impl<'a> UserModel<'a> {
                     losses: _,
                 } => {
                     self.model.rename_sheet_by_index(*index, new_value)?;
+                }
+                Diff::RenameTableColumns { renames, losses: _ } => {
+                    needs_evaluation = true;
+                    self.model.rename_table_columns(renames);
                 }
                 Diff::MoveSheet {
                     sheet_index,

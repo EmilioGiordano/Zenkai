@@ -156,7 +156,7 @@ impl Workspace {
             Ok(outlook) => outlook,
             Err(error) => {
                 self.focus_grid(window, cx);
-                self.notify(Severity::Error, error.to_string(), cx);
+                self.notify_edit_error(&error, cx);
                 return;
             }
         };
