@@ -437,13 +437,15 @@ impl BasePackage {
                 continue;
             }
             if !worksheets.contains(name.as_str()) {
-                let reads = self.names_any_sheet_of(&gone, &name, RowFormulas::OfThePart)?
-                    && match rewritten.get(&name) {
-                        Some(part) => {
-                            names_renamed_sheet(part.as_slice(), &gone, RowFormulas::OfThePart)?
-                        }
-                        None => true,
-                    };
+                let in_file = self.names_any_sheet_of(&gone, &name, RowFormulas::OfThePart);
+                let reads = match (rewritten.get(&name), in_file) {
+                    (None, in_file) => in_file?,
+                    (Some(_), Ok(false)) => false,
+                    (Some(_), Err(error)) if !is_cannot_splice(&error) => return Err(error),
+                    (Some(part), Ok(true) | Err(_)) => {
+                        names_renamed_sheet(part.as_slice(), &gone, RowFormulas::OfThePart)?
+                    }
+                };
                 if reads {
                     if rewritten.contains_key(&name) {
                         return Err(cannot_splice("a part reads a deleted sheet"));

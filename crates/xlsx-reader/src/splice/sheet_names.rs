@@ -135,13 +135,11 @@ impl SheetRenames {
         }
     }
 
-    // Not for sheets that are deleted: what is left of a reference over several is not known.
     pub(crate) fn among<'a>(&self, sheets: impl IntoIterator<Item = &'a str>) -> SheetRenames {
-        let mut renames = self.clone();
-        if self.links == Links::Follow {
-            renames.sheets = sheets.into_iter().map(str::to_uppercase).collect();
+        SheetRenames {
+            sheets: sheets.into_iter().map(str::to_uppercase).collect(),
+            ..self.clone()
         }
-        renames
     }
 
     // To find what reads sheets that are deleted, which get a name no sheet can have.

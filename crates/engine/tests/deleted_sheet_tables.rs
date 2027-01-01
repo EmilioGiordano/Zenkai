@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::Path;
 
 use rust_xlsxwriter::{Formula, Table, TableColumn, TableFunction, Workbook as Source};
-use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
+use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, RowIdx, SheetId};
 
 const KEEP: SheetId = SheetId(0);
@@ -193,21 +193,36 @@ fn tables_that_name_nothing_deleted_keep_their_parts() {
     assert_eq!([STAY_PART, COSTS_PART].map(|name| part(&path, name)), held);
 }
 
-// No one can tell what is left of a span of sheets, so its table is not written with it.
 #[test]
-fn a_table_that_reads_a_span_of_sheets_with_the_deleted_one_is_left_to_a_whole_save() {
+fn a_table_that_reads_a_span_of_sheets_reads_those_left() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
-    let mut book = opened(&path, "SUM(Other[Q])+SUM(Costs:Gone!$A$2)");
-    let held = std::fs::read(&path).unwrap();
+    let formula = "SUM(Other[Q])+SUM(Costs:Gone!$A$2)";
+    let mut book = opened(&path, formula);
+    let in_file = part(&path, STAY_PART);
+    let lost = with_formulas(&in_file, formula, "SUM(#REF!)+SUM(Costs!$A$2)");
     book.delete_sheet(GONE).unwrap();
-    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
-    let refused = save_xlsx(snapshot).unwrap_err();
-    assert!(
-        matches!(refused, EngineError::SheetListNotCopied { .. }),
-        "{refused}"
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), held);
-    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
-    assert!(snapshot.dropped().contains(&Unsupported::Tables));
+    assert_eq!(copied(&book, dir.path()), lost);
+    book.undo().unwrap();
+    assert_eq!(copied(&book, dir.path()), in_file);
+    book.redo().unwrap();
+    save(&book, &path, SaveTarget::Document);
+    assert_eq!(part(&path, STAY_PART), lost);
+}
+
+#[test]
+fn a_table_that_reads_a_span_of_sheets_loses_an_end_that_goes_past_the_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let formula = "SUM(Costs:Gone!$A$2)*2";
+    let mut book = opened(&path, formula);
+    let in_file = part(&path, STAY_PART);
+    book.move_sheet(GONE, COSTS.0).unwrap();
+    let moved = with_formulas(&in_file, formula, "SUM(Costs!$A$2)*2");
+    assert_eq!(copied(&book, dir.path()), moved);
+    book.undo().unwrap();
+    assert_eq!(copied(&book, dir.path()), in_file);
+    book.redo().unwrap();
+    save(&book, &path, SaveTarget::Document);
+    assert_eq!(part(&path, STAY_PART), moved);
 }
