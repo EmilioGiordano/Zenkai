@@ -15,13 +15,18 @@ fn reopened(path: &Path) -> SheetState {
     SheetState::of(&open_xlsx(path).unwrap().workbook, DATA)
 }
 
-// As the app does: a sheet whose rows cannot be copied from the file is written whole.
+// As the app does: each attempt can find one more sheet whose rows cannot be copied from the
+// file, and the next one writes it whole.
 fn save_copy(book: &Workbook, path: &Path) {
     let save = || save_xlsx(book.save_snapshot(path, SaveTarget::Copy).unwrap());
-    match save() {
-        Err(EngineError::RowsNotCopied { .. }) => save().unwrap(),
-        written => written.unwrap(),
+    let mut written = save();
+    for _ in 0..=book.sheets().len() {
+        if !matches!(written, Err(EngineError::RowsNotCopied { .. })) {
+            break;
+        }
+        written = save();
     }
+    written.unwrap();
 }
 
 proptest! {
