@@ -13,7 +13,7 @@ use ironcalc::base::types::{
     SpillValue, Style, VerticalAlignment,
 };
 use ironcalc::base::{
-    BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
+    BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, SheetTaken, UserModel,
 };
 use ironcalc::import::{LoadedWorkbook, load_from_xlsx_bytes_reporting};
 
@@ -4432,7 +4432,7 @@ impl Engine for Workbook {
             ));
         }
         let id = self.sheet_key(sheet);
-        let name = self.sheet_name(sheet);
+        let names = self.model.get_model().workbook.get_worksheet_names();
         let tables = self.table_names(sheet);
         let before = self.sheet_states();
         let depth = self.model.undo_depth();
@@ -4445,13 +4445,11 @@ impl Engine for Workbook {
             }
             self.carried.sheet_deleted(id, depth);
         }
-        if let Some(name) = name {
-            let change = SheetEdit::Deleted {
-                name: &name,
-                tables: &tables,
-            };
-            self.carried.sheet_changed(change, depth);
-        }
+        let change = SheetEdit::Taken {
+            sheet: SheetTaken::deleted(&names, sheet.0 as usize),
+            tables: &tables,
+        };
+        self.carried.sheet_changed(change, depth);
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.
         self.model.record_unknown();
@@ -4463,9 +4461,17 @@ impl Engine for Workbook {
     }
 
     fn move_sheet(&mut self, sheet: SheetId, to: u32) -> Result<(), EngineError> {
+        let names = self.model.get_model().workbook.get_worksheet_names();
+        let depth = self.model.undo_depth();
         self.model.move_sheet(sheet.0, to).map_err(rejected)?;
         if sheet.0 != to {
+            let change = SheetEdit::Taken {
+                sheet: SheetTaken::moved(&names, sheet.0 as usize, to as usize),
+                tables: &[],
+            };
+            self.carried.sheet_changed(change, depth);
             self.last_sheet_change = SheetChangeCause::Command;
+            self.settle_step();
         }
         Ok(())
     }

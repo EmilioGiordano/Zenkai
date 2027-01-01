@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::types::{Workbook, Worksheet};
-use ironcalc::base::{ColumnRenames, LostColumns};
+use ironcalc::base::{ColumnRenames, LostColumns, SheetTaken};
 use zenkai_types::{Language, LineOp, Range};
 use zenkai_xlsx_reader::{SheetRenames, SheetTablePart, with_sheets_renamed_in_xml};
 
 use crate::kept_beside::Weight;
 use crate::table_cells::TablesAsCells;
 use crate::table_columns::{
-    columns_after, edit_columns, formulas_without, formulas_without_sheet, inserted_inside,
+    columns_after, edit_columns, formulas_with_sheet_taken, formulas_without, inserted_inside,
 };
 use crate::table_header_names::with_columns_renamed;
 use crate::table_headers::header_matches_at;
@@ -88,11 +88,15 @@ impl SheetTables {
         })
     }
 
-    // Takes the deleted `sheet` and its tables, which are in `lost`, out of the formulas of the
-    // tables. Returns the tables as they were when one changes.
-    pub(crate) fn lose_sheet(&mut self, sheet: &str, lost: &LostColumns) -> Option<SheetTables> {
+    // Gives the formulas of the tables what is left of them once `sheet` is deleted, with its
+    // tables, which are in `lost`, or moved. Returns the tables as they were when one changes.
+    pub(crate) fn follow_sheet(
+        &mut self,
+        sheet: &SheetTaken<'_>,
+        lost: &LostColumns,
+    ) -> Option<SheetTables> {
         self.replace(|table| {
-            let xml = formulas_without_sheet(&table.xml, sheet, lost)?;
+            let xml = formulas_with_sheet_taken(&table.xml, sheet, lost)?;
             Some(CarriedTable {
                 digest: xml_digest(&xml),
                 xml: xml.into(),

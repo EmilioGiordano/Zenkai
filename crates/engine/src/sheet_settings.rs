@@ -1239,7 +1239,7 @@ impl Carried {
         MAX_WORKBOOK_ELEMENT_BYTES.saturating_sub(held)
     }
 
-    // The step after `model_depth` renamed or deleted a sheet, which the elements and the
+    // The step after `model_depth` renamed, deleted or moved a sheet, which the elements and the
     // tables of the sheets that are left follow.
     pub(crate) fn sheet_changed(&mut self, change: SheetEdit<'_>, model_depth: usize) {
         let mut left = self.element_bytes_left();
@@ -1264,12 +1264,12 @@ impl Carried {
                 let renames = SheetRenames::new([(old, new)]);
                 self.change_tables(|tables| tables.rename_sheets(&renames))
             }
-            SheetEdit::Deleted { name, tables } => {
+            SheetEdit::Taken { sheet, tables } => {
                 let mut lost = LostColumns::default();
                 for table in tables {
                     lost.insert_table(table);
                 }
-                self.change_tables(|tables| tables.lose_sheet(name, &lost))
+                self.change_tables(|tables| tables.follow_sheet(&sheet, &lost))
             }
         };
         self.changes.push(SheetChange {

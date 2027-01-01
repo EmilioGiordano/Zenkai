@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::ops::Range as ByteRange;
 
-use ironcalc::base::{LostColumns, with_sheet_lost};
+use ironcalc::base::{LostColumns, SheetTaken};
 use roxmltree::Node;
 use zenkai_types::{Language, LineAxis, LineChange, LineOp, MAX_COLS, Range};
 
@@ -100,11 +100,15 @@ pub(crate) fn formulas_without(xml: &str, table: &str, lost: &LostColumns) -> Op
     with_column_formulas(xml, |_, formula| lost.taken_out(formula, Some(table)))
 }
 
-// The XML of a table with `#REF!` in its column formulas where they read the deleted `sheet` or
-// one of its tables, which are in `lost`, `None` when it stays as it is.
-pub(crate) fn formulas_without_sheet(xml: &str, sheet: &str, lost: &LostColumns) -> Option<String> {
+// The XML of a table with what is left of its column formulas once `sheet` is deleted, with its
+// tables, which are in `lost`, or moved, `None` when it stays as it is.
+pub(crate) fn formulas_with_sheet_taken(
+    xml: &str,
+    sheet: &SheetTaken<'_>,
+    lost: &LostColumns,
+) -> Option<String> {
     with_column_formulas(xml, |_, formula| {
-        let left = with_sheet_lost(formula, sheet);
+        let left = sheet.in_formula(formula);
         let without_tables = lost.taken_out(left.as_deref().unwrap_or(formula), None);
         without_tables.or(left)
     })
