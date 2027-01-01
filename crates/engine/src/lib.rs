@@ -29,6 +29,7 @@ mod duplicates;
 mod edit_notes_tests;
 mod edit_profile;
 mod error;
+mod excel_request;
 mod extended_rules;
 mod external_links;
 mod file;

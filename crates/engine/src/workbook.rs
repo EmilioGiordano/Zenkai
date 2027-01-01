@@ -13,9 +13,8 @@ use ironcalc::base::types::{
     SpillValue, Style, VerticalAlignment,
 };
 use ironcalc::base::{
-    BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
+    BorderArea, ClipboardData, LeftToExcel, Model, PaintFormatError, Recalculation, UserModel,
 };
-use ironcalc::export::LoadCalculation;
 use ironcalc::import::{LoadedWorkbook, load_from_xlsx_bytes_reporting};
 
 use crate::cell_moves::CellMove;
@@ -2323,13 +2322,10 @@ impl Workbook {
         self.save_snapshot_within(path, target, TextLimits::OF_AN_OPEN)
     }
 
-    // Deliberate: Excel trusts the values of a file, and calculates a cell marked by itself
-    // without those that read it, so the whole workbook is asked for.
-    fn asked_calculation(&self) -> LoadCalculation {
-        let asks = self.model.has_cell_edits() && self.model.get_model().leaves_formulas_to_excel();
-        match asks {
-            true => LoadCalculation::Full,
-            false => LoadCalculation::AsSet,
+    fn left_to_excel(&self) -> LeftToExcel {
+        match self.model.has_cell_edits() {
+            true => self.model.get_model().left_to_excel(),
+            false => LeftToExcel::Nothing,
         }
     }
 
@@ -2350,7 +2346,7 @@ impl Workbook {
                 target,
                 history,
                 text_limits,
-                load: self.asked_calculation(),
+                left: self.left_to_excel(),
             },
             model,
             &self.carried,
@@ -4569,8 +4565,8 @@ impl Engine for Workbook {
     }
 
     fn to_xlsx(&self) -> Result<Vec<u8>, EngineError> {
-        let load = self.asked_calculation();
-        let plan = crate::save::full_plan(self.model.get_model(), load, &self.carried)?;
+        let left = self.left_to_excel();
+        let plan = crate::save::full_plan(self.model.get_model(), left, &self.carried)?;
         let (xlsx, _) = crate::save::write_full(plan, Cursor::new(Vec::new()))?;
         Ok(xlsx.into_inner())
     }

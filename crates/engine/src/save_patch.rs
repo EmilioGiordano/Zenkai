@@ -20,6 +20,7 @@ use zenkai_xlsx_reader::{
 
 use crate::circular_errors::{CircularErrors, changed_load, load_calculation};
 use crate::error::EngineError;
+use crate::excel_request::{PivotTables, asked_load};
 use crate::external_links::NamedLinks;
 use crate::file::Unsupported;
 use crate::fingerprint::{BookPrint, DynamicArrays, SheetPrint, filter_areas, name_formulas};
@@ -821,12 +822,16 @@ pub(crate) fn patch_plan(
     for print in prints {
         circular_errors.join(print.circular_errors());
     }
+    let pivot_tables = match dropped.contains(&Unsupported::PivotTables) {
+        true => PivotTables::Missing,
+        false => saved.pivot_tables,
+    };
     // Only the 0 written for a circle is worth a save that writes everything.
-    let asked_load = match (asked.load, base.sheet_list) {
+    let asked_now = match (asked_load(asked.left, pivot_tables), base.sheet_list) {
         (LoadCalculation::Full, SheetList::Refused) => saved.load,
         (load, _) => load,
     };
-    let load_now = load_calculation(asked_load, [circular_errors]);
+    let load_now = load_calculation(asked_now, [circular_errors]);
     let load = changed_load(saved, data.book, load_now);
     if load.is_some() && base.sheet_list == SheetList::Refused {
         tracing::info!("the options of the file cannot be edited; the save writes everything");
@@ -874,6 +879,7 @@ pub(crate) fn patch_plan(
         stored_errors,
         links: saved.links.saturating_add(links.len()),
         load: load_now,
+        pivot_tables,
     };
     Ok(Some(Patched {
         plan: PatchPlan {
@@ -1769,6 +1775,7 @@ mod tests {
 
     use super::patch_plan;
     use crate::error::EngineError;
+    use crate::excel_request::PivotTables;
     use crate::fingerprint::{book_print, filter_areas, name_formulas};
     use crate::held::Held;
     use crate::save::{Asked, History, ModelData, SaveTarget};
@@ -1829,6 +1836,7 @@ mod tests {
                 stored_errors: Vec::new(),
                 links: 0,
                 load: ironcalc::export::LoadCalculation::AsSet,
+                pivot_tables: PivotTables::Missing,
             },
             unspliceable: Vec::new(),
             sheet_list: SheetList::Editable,
@@ -1844,7 +1852,7 @@ mod tests {
                 target: SaveTarget::Document,
                 history: History::Edited,
                 text_limits: TextLimits::OF_AN_OPEN,
-                load: ironcalc::export::LoadCalculation::AsSet,
+                left: ironcalc::base::LeftToExcel::Nothing,
             },
             &carried,
         ) else {

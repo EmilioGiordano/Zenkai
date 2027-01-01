@@ -51,12 +51,26 @@ const LEFT_TO_EXCEL: [&str; 6] = [
     "USDOLLAR",
 ];
 
+// Excel calculates it too, but only while the file has the pivot table that it reads.
+const READS_PIVOT_TABLE: &str = "GETPIVOTDATA";
+
+/// What Excel can calculate of a workbook and the evaluation here does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LeftToExcel {
+    /// Nothing, or another cell would lose the value that it keeps.
+    Nothing,
+    Formulas,
+    /// A cell keeps a value read from a pivot table, and would lose it in a file without them.
+    FormulasOverPivotTables,
+}
+
 fn is_left_to_excel(function: &str) -> bool {
     let upper = function.to_uppercase();
     LEFT_TO_EXCEL.contains(&upper.strip_prefix("_XLFN.").unwrap_or(&upper))
 }
 
-// Whether a text that does not parse may call a function that Excel does not know either.
+// Whether a text that does not parse may call a function that Excel does not know either. One that
+// reads a pivot table counts as such, as nothing else tells that the text has it.
 fn may_call_foreign(text: &str) -> bool {
     let is_foreign =
         |name: &&str| !is_left_to_excel(name) && !is_known_function(get_default_language(), name);
@@ -147,8 +161,9 @@ enum Step<'n> {
 // the value the file holds is kept, but there is no function name to report. `reads_link` marks
 // one that reads another workbook, whose cells are not here to evaluate it, and `reads_several` one
 // that reads several sheets or areas at once, which the evaluation does not know how to.
-// `calls_excel` marks one with a function that Excel is known to have, and `may_call_foreign` one
-// that may have a function of an add-in or a macro.
+// `calls_excel` marks one with a function that Excel is known to have, `reads_pivot_table` one
+// whose function needs a pivot table, and `may_call_foreign` one that may have a function of an
+// add-in or a macro.
 #[derive(Default)]
 struct Calls {
     unknown: Vec<String>,
@@ -157,6 +172,7 @@ struct Calls {
     reads_link: bool,
     reads_several: bool,
     calls_excel: bool,
+    reads_pivot_table: bool,
     may_call_foreign: bool,
 }
 
@@ -170,7 +186,7 @@ impl Calls {
     }
 
     fn is_left_to_excel(&self) -> bool {
-        self.reads_several || self.calls_excel
+        self.reads_several || self.calls_excel || self.reads_pivot_table
     }
 }
 
@@ -297,9 +313,12 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &Names) ->
                             Some(key) => calls.names.push(key),
                             None => {
                                 calls.unknown.push(normalize_unknown_name(name));
-                                match is_left_to_excel(name) {
-                                    true => calls.calls_excel = true,
-                                    false => calls.may_call_foreign = true,
+                                if is_left_to_excel(name) {
+                                    calls.calls_excel = true;
+                                } else if name.eq_ignore_ascii_case(READS_PIVOT_TABLE) {
+                                    calls.reads_pivot_table = true;
+                                } else {
+                                    calls.may_call_foreign = true;
                                 }
                             }
                         }
@@ -523,12 +542,14 @@ fn names_that_reach(
 
 // The names with a formula a sheet's formulas reach through any chain of calls, each body walked
 // once, those among them that reach a function IronCalc does not know, those that reach what
-// it does not read, and those that reach what Excel can calculate and what it may not.
+// it does not read, and those that reach what Excel can calculate, a pivot table and what Excel
+// may not calculate.
 struct NameReach {
     calls: HashMap<NameKey, Calls>,
     tainted: HashSet<NameKey>,
     unread: HashSet<NameKey>,
     left_to_excel: HashSet<NameKey>,
+    over_pivot_tables: HashSet<NameKey>,
     foreign: HashSet<NameKey>,
 }
 
@@ -562,12 +583,14 @@ impl NameReach {
         let tainted = names_that_reach(&calls, &callers, Calls::keeps_cached_value);
         let unread = names_that_reach(&calls, &callers, Calls::is_unread);
         let left_to_excel = names_that_reach(&calls, &callers, Calls::is_left_to_excel);
+        let over_pivot_tables = names_that_reach(&calls, &callers, |calls| calls.reads_pivot_table);
         let foreign = names_that_reach(&calls, &callers, |calls| calls.may_call_foreign);
         NameReach {
             calls,
             tainted,
             unread,
             left_to_excel,
+            over_pivot_tables,
             foreign,
         }
     }
@@ -586,6 +609,14 @@ impl NameReach {
                 .names
                 .iter()
                 .any(|key| self.left_to_excel.contains(key))
+    }
+
+    fn reads_pivot_table(&self, calls: &Calls) -> bool {
+        calls.reads_pivot_table
+            || calls
+                .names
+                .iter()
+                .any(|key| self.over_pivot_tables.contains(key))
     }
 
     fn may_call_foreign(&self, calls: &Calls) -> bool {
@@ -650,13 +681,13 @@ impl Model<'_> {
             .collect()
     }
 
-    /// Whether some cell has a formula that Excel can calculate and the evaluation here does not,
-    /// over several sheets or areas at once or with a function of Excel that is not known here,
-    /// whatever the cell shows. Not when another keeps the value of a formula that Excel may not
-    /// calculate either, as one with a function of an add-in: asked to, it would lose it.
-    pub fn leaves_formulas_to_excel(&self) -> bool {
+    /// The formulas that Excel can calculate and the evaluation here does not, over several sheets
+    /// or areas at once or with a function of Excel that is not known here, whatever their cells
+    /// show. Nothing when another cell keeps the value of a formula that Excel may not calculate
+    /// either, as one with a function of an add-in: asked to, it would lose it.
+    pub fn left_to_excel(&self) -> LeftToExcel {
         let names = self.names_as_written();
-        let mut leaves_any = false;
+        let mut left = LeftToExcel::Nothing;
         for ((sheet, worksheet), parsed) in (0u32..)
             .zip(&self.workbook.worksheets)
             .zip(&self.parsed_formulas)
@@ -674,16 +705,18 @@ impl Model<'_> {
                 let Some(calls) = index.and_then(|index| per_formula.get(index)) else {
                     continue;
                 };
-                if cell.is_cached_value()
-                    && !cell.is_circular_value()
-                    && reach.may_call_foreign(calls)
-                {
-                    return false;
+                let keeps_value = cell.is_cached_value() && !cell.is_circular_value();
+                if keeps_value && reach.may_call_foreign(calls) {
+                    return LeftToExcel::Nothing;
                 }
-                leaves_any |= reach.is_left_to_excel(calls);
+                if keeps_value && reach.reads_pivot_table(calls) {
+                    left = LeftToExcel::FormulasOverPivotTables;
+                } else if reach.is_left_to_excel(calls) {
+                    left = left.max(LeftToExcel::Formulas);
+                }
             }
         }
-        leaves_any
+        left
     }
 
     /// The formula of a cell for the row it moves to together with the value it keeps: as
@@ -825,7 +858,7 @@ mod tests {
         cell::CellValue,
         expressions::token::Error,
         types::{Cell, CellType, DefinedName, FormulaValue},
-        Model, UserModel,
+        LeftToExcel, Model, UserModel,
     };
 
     fn workbook_with_unknown_functions() -> crate::types::Workbook {
@@ -1226,6 +1259,7 @@ mod tests {
             ("Over", "Twice+1"),
             ("Areas", "Sheet1!$B$1,Sheet1!$C$1:$C$2"),
             ("Added", "MYADDIN(1)+1"),
+            ("Amount", "GETPIVOTDATA(\"Sum\",Sheet1!$C$1)"),
         ] {
             book.defined_names.push(DefinedName {
                 name: name.to_string(),
@@ -1251,29 +1285,32 @@ mod tests {
             "=FORECAST.ETS(3,B1:B2,C1:C2)",
         ] {
             let mut model = opened_with(&[formula, "=B1*2"]);
-            assert!(model.leaves_formulas_to_excel(), "{formula}");
+            assert_eq!(model.left_to_excel(), LeftToExcel::Formulas, "{formula}");
             model.set_user_input(0, 1, 1, "5".to_string()).unwrap();
-            assert!(!model.leaves_formulas_to_excel(), "{formula}");
+            assert_eq!(model.left_to_excel(), LeftToExcel::Nothing, "{formula}");
         }
         for formula in ["=B1*2", "=[1]Sheet1!A1", "=SUM(B1:B2 B2:B3)"] {
             let model = opened_with(&[formula]);
-            assert!(!model.leaves_formulas_to_excel(), "{formula}");
+            assert_eq!(model.left_to_excel(), LeftToExcel::Nothing, "{formula}");
         }
     }
 
     #[test]
     fn formulas_excel_may_not_know_are_not_left_to_it() {
         let several = "=SUM(Sheet1:Sheet2!B1)";
+        let over_pivot = "=GETPIVOTDATA(\"Sum\",C1)";
         for formula in [
             "=MYADDIN(1)",
             "=Added",
             "=_xll.MYADDIN(1)",
             "=RTD(\"server\",,\"topic\")",
             "=SUM(B1:B2 B2:B3)+MYADDIN(1)",
+            "=SUM(B1:B2 B2:B3)+GETPIVOTDATA(\"Sum\",C1)",
         ] {
-            assert!(!opened_with(&[formula]).leaves_formulas_to_excel());
-            let model = opened_with(&[formula, several]);
-            assert!(!model.leaves_formulas_to_excel(), "{formula}");
+            for formulas in [&[formula][..], &[formula, several], &[formula, over_pivot]] {
+                let left = opened_with(formulas).left_to_excel();
+                assert_eq!(left, LeftToExcel::Nothing, "{formulas:?}");
+            }
         }
         // Typed here, it keeps no value that could be lost.
         let mut model = opened_with(&[several]);
@@ -1281,7 +1318,30 @@ mod tests {
             .set_user_input(0, 2, 1, "=MYADDIN(1)".to_string())
             .unwrap();
         model.evaluate();
-        assert!(model.leaves_formulas_to_excel());
+        assert_eq!(model.left_to_excel(), LeftToExcel::Formulas);
+    }
+
+    #[test]
+    fn a_kept_value_of_a_pivot_table_is_told_apart() {
+        let over_pivot = "=GETPIVOTDATA(\"Sum\",C1)";
+        let several = "=SUM(Sheet1:Sheet2!B1)";
+        for formulas in [
+            &[over_pivot][..],
+            &[over_pivot, several],
+            &[several, over_pivot],
+            &["=Amount"],
+            &["=IFERROR(getpivotdata(\"Sum\",C1),0)"],
+        ] {
+            let left = opened_with(formulas).left_to_excel();
+            assert_eq!(left, LeftToExcel::FormulasOverPivotTables, "{formulas:?}");
+        }
+        // Typed here, it keeps no value that could be lost.
+        let mut model = opened_with(&[]);
+        model
+            .set_user_input(0, 1, 1, over_pivot.to_string())
+            .unwrap();
+        model.evaluate();
+        assert_eq!(model.left_to_excel(), LeftToExcel::Formulas);
     }
 
     #[test]

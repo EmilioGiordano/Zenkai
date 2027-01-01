@@ -276,6 +276,10 @@ impl Held {
             .is_some_and(|owned| owned.linked.contains(&kind))
     }
 
+    pub(crate) fn any_sheet_links_to(&self, kind: Unsupported) -> bool {
+        self.sheets.iter().any(|owned| owned.linked.contains(&kind))
+    }
+
     // Sheet `index` is rewritten with elements that hold `written`, keeping its
     // relationships part or not. Returns what it held and no longer does.
     pub(crate) fn rewrite(

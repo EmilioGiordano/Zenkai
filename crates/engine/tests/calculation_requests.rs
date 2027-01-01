@@ -23,6 +23,7 @@ const COPIED: &str = "<fileVersion";
 
 const SEVERAL: (&str, &str) = ("SUM(Sheet1:Sheet2!A1)", "11");
 const ADD_IN: (&str, &str) = ("MYADDIN(1)", "5");
+const OVER_PIVOT: (&str, &str) = ("GETPIVOTDATA(\"Sum\",$L$1)", "42");
 const LINK: (&str, &str) = ("[1]Sheet1!A1", "7");
 const NAMES: [(&str, &str); 4] = [
     ("Areas", "Total!$D$20,Total!$E$20:$E$21"),
@@ -35,18 +36,23 @@ fn at(a1: &str) -> CellPos {
     CellPos::parse_a1(a1).unwrap()
 }
 
-// The parts of the package with `edit` done to the one of the workbook.
-fn edit_workbook_part(path: &Path, edit: impl Fn(&str) -> String) {
+// The parts of the package with `edit` done to the one called `edited`, and the `added` ones.
+fn edit_part(path: &Path, edited: &str, added: &[(&str, &str)], edit: impl Fn(&str) -> String) {
     let mut plain = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..plain.len() {
         let mut entry = plain.by_index(index).unwrap();
         let mut body = String::new();
         entry.read_to_string(&mut body).unwrap();
-        if entry.name() == WORKBOOK_PART {
+        if entry.name() == edited {
             body = edit(&body);
         }
         zip.start_file(entry.name(), zip::write::FileOptions::default())
+            .unwrap();
+        zip.write_all(body.as_bytes()).unwrap();
+    }
+    for (name, body) in added {
+        zip.start_file(*name, zip::write::FileOptions::default())
             .unwrap();
         zip.write_all(body.as_bytes()).unwrap();
     }
@@ -75,7 +81,7 @@ fn file_with(dir: &Path, formulas: &[(&str, &str)], options: &str) -> PathBuf {
         .iter()
         .map(|(name, text)| format!(r#"<definedName name="{name}">{text}</definedName>"#))
         .collect();
-    edit_workbook_part(&path, |part| {
+    edit_part(&path, WORKBOOK_PART, &[], |part| {
         let start = part.find("<calcPr").unwrap();
         let end = start + part[start..].find("/>").unwrap() + "/>".len();
         assert!(part.contains(COPIED) && !part.contains("<definedNames>"));
@@ -86,6 +92,26 @@ fn file_with(dir: &Path, formulas: &[(&str, &str)], options: &str) -> PathBuf {
         )
     });
     path
+}
+
+// In the sheet with the formulas, which nothing but its relationships tells.
+fn add_pivot_table(path: &Path) {
+    let parts = [
+        (
+            "xl/pivotTables/pivotTable1.xml",
+            r#"<pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="Pivot1" cacheId="1" dataCaption="Values"><location ref="L1:M3" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/></pivotTableDefinition>"#,
+        ),
+        (
+            "xl/worksheets/_rels/sheet4.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#,
+        ),
+    ];
+    edit_part(path, "[Content_Types].xml", &parts, |types| {
+        types.replace(
+            "</Types>",
+            r#"<Override PartName="/xl/pivotTables/pivotTable1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml"/></Types>"#,
+        )
+    });
 }
 
 fn open(path: &Path, reader: XlsxReader) -> Workbook {
@@ -185,6 +211,8 @@ fn a_kept_value_of_a_function_excel_may_not_know_asks_for_nothing() {
             &[("_xll.MYADDIN(1)", "5"), SEVERAL],
             &[("_xlfn.STOCKHISTORY(\"MSFT\",1)", "9"), SEVERAL],
             &[("SUM(Sheet1:Sheet2!A1)+MYADDIN(1)", "16")],
+            // The file has no pivot table for it.
+            &[OVER_PIVOT, SEVERAL],
             // Formulas that are not read here at all.
             &[("SUM(D1:D2 D2:D3)+MYADDIN(1)", "5"), SEVERAL],
         ] {
@@ -193,6 +221,56 @@ fn a_kept_value_of_a_function_excel_may_not_know_asks_for_nothing() {
                 "{reader:?} {formulas:?}"
             );
         }
+    }
+}
+
+// Without the pivot table, Excel would give #REF! for the value that the formula keeps.
+#[test]
+fn a_formula_over_a_pivot_table_asks_only_in_a_file_that_keeps_it() {
+    for reader in READERS {
+        for formulas in [&[OVER_PIVOT][..], &[OVER_PIVOT, SEVERAL]] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = file_with(dir.path(), formulas, OPTIONS);
+            add_pivot_table(&path);
+            let mut book = open(&path, reader);
+            let copy = path.with_file_name("recovery.xlsx");
+            save(&book, &copy, SaveTarget::Copy);
+            assert!(!asks(&copy), "{reader:?} {formulas:?}");
+            for number in ["20", "30"] {
+                type_in(&mut book, SHEET2, "A1", number);
+                save(&book, &copy, SaveTarget::Copy);
+                assert!(asks(&copy), "{reader:?} {formulas:?}");
+                let whole = path.with_file_name("package.xlsx");
+                std::fs::write(&whole, book.to_xlsx().unwrap()).unwrap();
+                assert!(!asks(&whole), "{reader:?} {formulas:?}");
+                save(&book, &path, SaveTarget::Document);
+                assert!(asks(&path), "{reader:?} {formulas:?}");
+            }
+            // Another kind of file copies nothing, and the next save starts from it.
+            let other = path.with_file_name("book.xlsm");
+            for number in ["40", "50"] {
+                type_in(&mut book, SHEET2, "A1", number);
+                save(&book, &other, SaveTarget::Document);
+                assert!(!asks(&other), "{reader:?} {formulas:?}");
+            }
+            assert_eq!(book.cell(TOTAL, at("A1")).text, OVER_PIVOT.1);
+        }
+    }
+}
+
+// The copy is written without the pivot table, and its formula reads the one it would have.
+#[test]
+fn a_copied_sheet_without_its_pivot_table_asks_for_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_with(dir.path(), &[OVER_PIVOT, SEVERAL], OPTIONS);
+    add_pivot_table(&path);
+    let mut book = open(&path, XlsxReader::Fast);
+    book.duplicate_sheet(TOTAL).unwrap();
+    for number in ["20", "30"] {
+        type_in(&mut book, SHEET2, "A1", number);
+        save(&book, &path, SaveTarget::Document);
+        let part = workbook_part(&path);
+        assert!(part.contains(COPIED) && !part.contains(ASKS), "{part}");
     }
 }
 
