@@ -1,4 +1,5 @@
 use ironcalc::base::cf_types::CfRule;
+use ironcalc::base::types::Style;
 use ironcalc::base::{ClipboardData, UserModel};
 use serde_json::Value;
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
@@ -6,6 +7,7 @@ use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 use crate::cell_moves::CellMove;
 use crate::error::EngineError;
 use crate::model::{for_each_within, position};
+use crate::paste_special::PasteContent;
 use crate::rectangles::covering_rectangles;
 use crate::workbook::{
     Copied, Engine, MAX_STYLED_CELLS, Workbook, area, col_i32, is_whole_lines, rejected, row_i32,
@@ -70,13 +72,41 @@ impl Copied {
 }
 
 impl Workbook {
-    // Only the cells that have a format of their own, so the work does not follow the size of the
-    // range.
-    pub(crate) fn clear_formats_of_cells(
+    // Blank cells with no format, pasted over `range` inside the used area.
+    pub(crate) fn land_blank(
         &mut self,
         sheet: SheetId,
         range: Range,
+        content: PasteContent,
     ) -> Result<(), EngineError> {
+        match content {
+            PasteContent::All => {
+                self.clear_contents(sheet, range)?;
+                for formatted in self.formatted_rectangles(sheet, range)? {
+                    self.model
+                        .range_clear_formatting(&area(sheet, formatted))
+                        .map_err(rejected)?;
+                }
+            }
+            PasteContent::Formulas => return self.clear_contents(sheet, range),
+            PasteContent::Formats => {
+                for formatted in self.formatted_rectangles(sheet, range)? {
+                    self.leave_only_quotes(sheet, formatted)?;
+                }
+            }
+        }
+        self.model.count_number_format_edit();
+        self.model.count_style_edit();
+        Ok(())
+    }
+
+    // Only the cells that have a format of their own, so the work does not follow the size of the
+    // range.
+    fn formatted_rectangles(
+        &self,
+        sheet: SheetId,
+        range: Range,
+    ) -> Result<Vec<Range>, EngineError> {
         let worksheet = self
             .model
             .get_model()
@@ -89,20 +119,33 @@ impl Workbook {
                 formatted.push(position(row, col));
             }
         });
-        if formatted.is_empty() {
-            return Ok(());
-        }
         if formatted.len() as u64 > MAX_STYLED_CELLS {
             return Err(EngineError::StyleTooManyCells);
         }
-        for rectangle in covering_rectangles(formatted) {
-            self.model
-                .range_clear_formatting(&area(sheet, rectangle))
-                .map_err(rejected)?;
-        }
-        self.model.count_number_format_edit();
-        self.model.count_style_edit();
-        Ok(())
+        Ok(covering_rectangles(formatted))
+    }
+
+    // The quote of a text is a format, but it is part of what the cell holds.
+    fn leave_only_quotes(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
+        let model = self.model.get_model();
+        let styles = (row_i32(range.start.row)..=row_i32(range.end.row))
+            .map(|row| {
+                (col_i32(range.start.col)..=col_i32(range.end.col))
+                    .map(|col| {
+                        let own = model.get_style_for_cell(sheet.0, row, col)?;
+                        Ok(Style {
+                            quote_prefix: own.quote_prefix,
+                            ..Style::default()
+                        })
+                    })
+                    .collect()
+            })
+            .collect::<Result<Vec<Vec<Style>>, String>>()
+            .map_err(rejected)?;
+        select(&mut self.model, sheet, range)?;
+        self.model
+            .write_within(sheet, range, |model| model.on_paste_styles(&styles))
+            .map_err(rejected)
     }
 
     // Pastes the copied cells as the block `source`, which starts where they do. What the block
@@ -166,8 +209,7 @@ impl Workbook {
             pasted.map_err(rejected)?;
             // After the paste: a cut can land over the cells it takes.
             for range in &blank {
-                book.clear_contents(sheet, *range)?;
-                book.clear_formats_of_cells(sheet, *range)?;
+                book.land_blank(sheet, *range, PasteContent::All)?;
             }
             if copied.styled {
                 book.model.count_copy_edit();

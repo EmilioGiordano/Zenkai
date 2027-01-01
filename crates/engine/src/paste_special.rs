@@ -151,7 +151,8 @@ pub(crate) fn paste_special(
     if end_row >= i64::from(MAX_ROWS) || end_col >= i64::from(MAX_COLS) {
         return Err(EngineError::PastSheetEdge);
     }
-    if u64::from(rows) * u64::from(cols) > MAX_FILL_CELLS {
+    let tiles = u64::from(rows / block_rows) * u64::from(cols / block_cols);
+    if tiles.saturating_mul(source.held.cell_count()) > MAX_FILL_CELLS {
         return Err(EngineError::FillTooManyCells);
     }
     let sheet_name = book
@@ -221,7 +222,7 @@ pub(crate) fn paste_special(
     // Skip blanks pastes one IronCalc undo step per cell, so even a single tile is grouped.
     let areas: Vec<Range> = written.iter().collect();
     book.naming_headers(sheet, &areas, |book| match origins.as_slice() {
-        [_] if blanks == Blanks::Paste && !transposed => paste_tiles(book),
+        [_] if whole => paste_tiles(book),
         _ => book.as_one_undo_step_or_nothing(paste_tiles),
     })?;
     Ok(areas)
@@ -343,7 +344,47 @@ impl Tile<'_> {
         at: CellPos,
     ) -> Result<(), EngineError> {
         let (first_row, first_col, ..) = self.source.range;
-        let (new_rows_span, new_cols_span) = self.spans;
+        let held = self.source.held;
+        let (held_rows, held_cols) = if self.transposed {
+            (u32::from(held.cols()), held.rows())
+        } else {
+            (held.rows(), u32::from(held.cols()))
+        };
+        let whole_target = Range::new(
+            at,
+            CellPos::new(
+                at.row.offset(i64::from(self.spans.0)),
+                at.col.offset(i64::from(self.spans.1)),
+            ),
+        );
+        if self.content != PasteContent::Formats {
+            book.check_paste_rows(sheet, whole_target)?;
+        }
+        self.paste_held(
+            book,
+            sheet,
+            at,
+            (held_rows as i32 - 1, held_cols as i32 - 1),
+        )?;
+        if self.skip_blanks {
+            return Ok(());
+        }
+        let used_end = book.used_end(sheet);
+        past_part(whole_target, held_rows, held_cols)
+            .into_iter()
+            .filter_map(|blank| blank.clip_to(used_end))
+            .try_for_each(|blank| book.land_blank(sheet, blank, self.content))
+    }
+
+    // The cells the copy holds, over as many rows and columns as `spans` says past the first.
+    fn paste_held(
+        &mut self,
+        book: &mut Workbook,
+        sheet: SheetId,
+        at: CellPos,
+        (new_rows_span, new_cols_span): (i32, i32),
+    ) -> Result<(), EngineError> {
+        let (first_row, first_col, ..) = self.source.range;
         let target = Range::new(
             at,
             CellPos::new(
@@ -449,7 +490,6 @@ impl Tile<'_> {
             book.model.count_style_edit();
             return Ok(());
         }
-        book.check_paste_rows(sheet, target)?;
         if self.skip_blanks {
             book.log_bookkeeping(sheet, target);
             paste_cells_one_by_one(book, sheet, at, (first_row, first_col), &cells)?;
@@ -461,20 +501,6 @@ impl Tile<'_> {
             book.model
                 .paste_from_clipboard(NO_SHEET, new_range, &data, false)
                 .map_err(rejected)?;
-        }
-        if self.content == PasteContent::All && !self.skip_blanks {
-            let held = self.source.held;
-            let (rows, cols) = if self.transposed {
-                (u32::from(held.cols()), held.rows())
-            } else {
-                (held.rows(), u32::from(held.cols()))
-            };
-            let used_end = book.used_end(sheet);
-            for blank in past_part(target, rows, cols) {
-                if let Some(blank) = blank.clip_to(used_end) {
-                    book.clear_formats_of_cells(sheet, blank)?;
-                }
-            }
         }
         if self.content == PasteContent::All && self.styled {
             book.model.count_copy_edit();
