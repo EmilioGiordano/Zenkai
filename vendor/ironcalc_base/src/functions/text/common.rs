@@ -14,11 +14,11 @@ use crate::{
         token::Error,
         types::CellReferenceIndex,
     },
-    formatter::format::{format_number_with_date_system, parse_formatted_number},
+    formatter::format::format_number_with_date_system,
     functions::{
         lift::{ElementError, ElementResult},
         math_and_trigonometry::array_size::check_array_size,
-        text::util::{substitute, text_after, text_before, Case},
+        text::util::{lowered_in_place, substitute, text_after, text_before, Case},
         util::from_wildcard_to_regex,
     },
     model::Model,
@@ -511,13 +511,13 @@ impl<'a> Model<'a> {
             let start = find_start(model, elements.get(2), &text)?;
             if !matches!(&compiled, Some((last, _)) if *last == *wanted) {
                 // SEARCH is case insensitive
-                let pattern = from_wildcard_to_regex(&wanted.to_lowercase(), false).ok();
+                let pattern = from_wildcard_to_regex(&lowered_in_place(&wanted), false).ok();
                 compiled = Some((wanted.into_owned(), pattern));
             }
             let position = compiled
                 .as_ref()
                 .and_then(|(_, pattern)| pattern.as_ref())
-                .and_then(|pattern| search(pattern, &text.to_lowercase(), start));
+                .and_then(|pattern| search(pattern, &lowered_in_place(&text), start));
             found_at(position)
         })
     }
@@ -711,7 +711,7 @@ impl<'a> Model<'a> {
         };
         // In i64: an i32 product overflows for a long text, and would let its result past
         // the limit.
-        let text_len = text.len() as i64;
+        let text_len = text_length(&text) as i64;
 
         // We normally don't follow Excel's sometimes archaic size's restrictions
         // But this might be a security issue
@@ -789,7 +789,7 @@ impl<'a> Model<'a> {
                 message: "instance_num must be <> 0".to_string(),
             };
         }
-        if delimiter.len() > text.len() {
+        if text_length(&delimiter) > text_length(&text) {
             // so this is fun(!)
             // if the function was provided with two arguments is a #VALUE!
             // if it had more is a #N/A (irrespective of their values)
@@ -894,7 +894,7 @@ impl<'a> Model<'a> {
                 message: "instance_num must be <> 0".to_string(),
             };
         }
-        if delimiter.len() > text.len() {
+        if text_length(&delimiter) > text_length(&text) {
             // so this is fun(!)
             // if the function was provided with two arguments is a #VALUE!
             // if it had more is a #N/A (irrespective of their values)
@@ -1169,14 +1169,10 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         self.lift(args, cell, |model, elements| match elements[0] {
-            ArrayNode::String(text) => parse_formatted_number(
-                text,
-                &["$", "€"],
-                model.locale,
-                model.workbook.settings.date_system,
-            )
-            .map(|(value, _)| ArrayNode::Number(value))
-            .map_err(|_| ElementError::new(Error::VALUE, "Invalid number")),
+            ArrayNode::String(text) => model
+                .value_of_text(text)
+                .map(ArrayNode::Number)
+                .ok_or_else(|| ElementError::new(Error::VALUE, "Invalid number")),
             ArrayNode::Number(number) => Ok(ArrayNode::Number(*number)),
             ArrayNode::Boolean(_) => Err(ElementError::new(Error::VALUE, "Invalid number")),
             ArrayNode::Empty => Ok(ArrayNode::Number(0.0)),

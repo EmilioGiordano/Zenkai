@@ -37,3 +37,15 @@ filter = """
     test(~a_first_row_past_the_cap_goes_to_ironcalc)
 """
 threads-required = "num-test-threads"
+
+# CI runs them on optimized code (.github/optimized-tests.toml), about ten times faster, so the
+# 60 seconds that most of them allow would no longer tell a quadratic scan from a linear one.
+[[profile.ci.overrides]]
+filter = """
+    binary(hostile_files) |
+    test(~linear) |
+    test(~reasonable_time) |
+    test(~bounded_time) |
+    test(~not_a_hang)
+"""
+slow-timeout = { period = "20s", terminate-after = 1 }

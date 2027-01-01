@@ -9,6 +9,7 @@ use crate::expressions::parser::structured_reference::{
 };
 use crate::expressions::parser::Node;
 use crate::expressions::token::TableReference;
+use crate::expressions::utils::decode_xlsx_escapes;
 use crate::model::Model;
 use crate::sheet_references::SheetLosses;
 
@@ -44,6 +45,16 @@ impl ColumnRenames {
             .map(|(_, new)| new)
     }
 
+    /// The same with each new name as `write` gives it, for the formulas of a file, which hold
+    /// some characters escaped.
+    pub fn written_as(&self, write: impl Fn(&str) -> String) -> ColumnRenames {
+        let names = self.names.iter();
+        ColumnRenames {
+            table: self.table.clone(),
+            names: names.map(|(old, new)| (old.clone(), write(new))).collect(),
+        }
+    }
+
     pub(crate) fn opposite(&self) -> ColumnRenames {
         let names = self.names.iter();
         ColumnRenames {
@@ -73,6 +84,15 @@ impl ColumnRenames {
         };
         let inside = brackets.strip_suffix(']').unwrap_or(brackets);
         if !holds_brackets(inside) {
+            // A file writes `Sales[@x]` for the column called `@x`.
+            if inside.starts_with('@') {
+                if let Some(new) = self.in_brackets(inside) {
+                    return match new.trim() == new {
+                        true => format!("{table}[{new}]"),
+                        false => format!("{table}[[{new}]]"),
+                    };
+                }
+            }
             let (row, column) = match inside.strip_prefix('@') {
                 Some(column) => ("@", column),
                 None => ("", inside),
@@ -125,7 +145,10 @@ impl ColumnRenames {
                 _ => column.push(c),
             }
         }
-        Some(escape_column(self.new_name(&column)?))
+        let new = self
+            .new_name(&column)
+            .or_else(|| self.new_name(&decode_xlsx_escapes(&column)))?;
+        Some(escape_column(new))
     }
 
     // The stored form of a parsed formula with the new names, `None` when it stays.
@@ -291,6 +314,28 @@ mod tests {
         let renamed = renames(&[("it's [x]", "Plain")]);
         let found = renamed.in_formula("SUM(Sales[it''s '[x']])", None);
         assert_eq!(found.as_deref(), Some("SUM(Sales[Plain])"));
+    }
+
+    #[test]
+    fn a_name_the_formula_escapes_as_a_file_does_is_found() {
+        let renamed = renames(&[("a\nb", "Plain"), ("a_x000a_c", "Other")]);
+        let found = renamed.in_formula("Sales[a_x000a_b]+Sales[[a_x005F_x000a_c]]", None);
+        assert_eq!(found.as_deref(), Some("Sales[Plain]+Sales[[Other]]"));
+    }
+
+    #[test]
+    fn a_name_with_an_at_sign_is_told_from_the_row_of_the_formula() {
+        let renamed = renames(&[("@x", "Plain"), ("y", "@y")]);
+        for (formula, after) in [
+            ("Sales[@x]", "Sales[Plain]"),
+            ("Sales[[#This Row],[@x]]", "Sales[[#This Row],[Plain]]"),
+            ("Sales['@x]", "Sales[Plain]"),
+            ("Sales[y]", "Sales[@y]"),
+            ("Sales[@y]", "Sales[@[@y]]"),
+        ] {
+            let found = renamed.in_formula(formula, None);
+            assert_eq!(found.as_deref(), Some(after), "{formula}");
+        }
     }
 
     #[test]

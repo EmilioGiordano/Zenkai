@@ -46,7 +46,7 @@ use super::token::OpUnary;
 use super::token::TableReference;
 use super::token::TokenType;
 use super::types::*;
-use super::utils::{self, number_to_column};
+use super::utils::{self, decode_xlsx_escapes, number_to_column};
 
 use structured_reference::{without_cells, StructuredReference};
 use token::OpCompare;
@@ -85,19 +85,20 @@ pub(crate) fn parse_range(formula: &str) -> Result<(i32, i32, i32, i32), String>
 }
 
 fn get_table_column_by_name(table_column_name: &str, table: &Table) -> Option<i32> {
-    let exact = table
-        .columns
-        .iter()
-        .position(|column| column.name == table_column_name);
-    // Excel ignores the case of column names in a structured reference.
-    exact
-        .or_else(|| {
-            let lower = table_column_name.to_lowercase();
+    let place_of = |name: &str| {
+        let exact = table.columns.iter().position(|column| column.name == name);
+        // Excel ignores the case of column names in a structured reference.
+        exact.or_else(|| {
+            let lower = name.to_lowercase();
             table
                 .columns
                 .iter()
                 .position(|column| column.name.to_lowercase() == lower)
         })
+    };
+    // The formulas of a file can write a name with its escapes, as the table part does.
+    place_of(table_column_name)
+        .or_else(|| place_of(&decode_xlsx_escapes(table_column_name)))
         .map(|index| index as i32)
 }
 
@@ -730,12 +731,49 @@ impl<'a> Parser<'a> {
             if let Node::ParseErrorKind { .. } = p {
                 return p;
             }
+            let left = self.first_sheet_named(&t, &p).unwrap_or(t);
             return Node::OpRangeKind {
-                left: Box::new(t),
+                left: Box::new(left),
                 right: Box::new(p),
             };
         }
         t
+    }
+
+    // `Sales:Costs!A1` reads the sheets from Sales to Costs, also when a name or a table is called
+    // Sales too: the sheet as a name that is not known, which is what it is alone.
+    fn first_sheet_named(&self, left: &Node, right: &Node) -> Option<Node> {
+        let name = match left {
+            Node::DefinedNameKind((name, ..)) => name,
+            // A table without rows of data names no cells.
+            Node::RangeKind {
+                structured: Some(table),
+                ..
+            }
+            | Node::WrongRangeKind {
+                structured: Some(table),
+                ..
+            } if table.specifier.is_none() && table.table_reference.is_none() => &table.table_name,
+            _ => return None,
+        };
+        let names_last_sheet = matches!(
+            right,
+            Node::ReferenceKind {
+                sheet_name: Some(_),
+                structured: None,
+                ..
+            } | Node::RangeKind {
+                sheet_name: Some(_),
+                structured: None,
+                ..
+            }
+        );
+        (names_last_sheet && self.get_sheet_index_by_name(name).is_some()).then(|| {
+            Node::NamedVariableKind {
+                name: name.clone(),
+                id: None,
+            }
+        })
     }
 
     fn parse_implicit(&mut self) -> Node {
