@@ -271,6 +271,29 @@ fn a_moved_table_and_a_new_column_name_are_written_as_they_are_now() {
     }
 }
 
+// Formulas read a table by the name it shows, which a rename may leave apart from the other.
+#[test]
+fn a_table_keeps_both_of_its_names_and_follows_its_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("book.xlsx");
+    source(&book);
+    edit_part(&book, SECOND, |xml| {
+        assert!(xml.contains(r#" name="Second""#), "{xml}");
+        xml.replacen(r#" name="Second""#, r#" name="Before""#, 1)
+    });
+    let mut book = opened(&book);
+    book.rename_sheet(DATA, "Renamed").unwrap();
+    let path = dir.path().join("whole.xlsm");
+    for _ in 0..2 {
+        assert!(!save(&book, &path).contains(&Unsupported::Tables));
+        assert_linked(&path, &ALL);
+        let names = attributes(&part(&path, SECOND), "table", ["name", "displayName"]);
+        assert_eq!(names, [["Before", "Second"]]);
+        assert_read_by_name(&path);
+        book = opened(&path);
+    }
+}
+
 #[test]
 fn a_table_that_an_undo_brings_back_is_written_again() {
     let dir = tempfile::tempdir().unwrap();
