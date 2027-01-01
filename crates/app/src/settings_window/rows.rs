@@ -56,6 +56,8 @@ pub enum RowId {
     CloseWithUnsaved,
     CloseWindowWithUnsaved,
     Language,
+    NoteAuthor,
+    SignNotes,
     Autosave,
     RestAfter,
     MarkdownOpensIn,
@@ -92,11 +94,13 @@ pub struct RowInfo {
 }
 
 impl RowId {
-    pub const ALL: [RowId; 29] = [
+    pub const ALL: [RowId; 31] = [
         RowId::RestoreSession,
         RowId::CloseWithUnsaved,
         RowId::CloseWindowWithUnsaved,
         RowId::Language,
+        RowId::NoteAuthor,
+        RowId::SignNotes,
         RowId::Autosave,
         RowId::RestAfter,
         RowId::MarkdownOpensIn,
@@ -160,6 +164,20 @@ impl RowId {
                 t!("settings.row.language"),
                 t!("settings.row.language.description"),
                 &["english", "spanish", "espanol", "locale"],
+            ),
+            RowId::NoteAuthor => row(
+                Section::General,
+                t!("settings.group.notes"),
+                t!("settings.row.note_author"),
+                t!("settings.row.note_author.description"),
+                &["note", "comment", "author", "name", "signature", "sign"],
+            ),
+            RowId::SignNotes => row(
+                Section::General,
+                t!("settings.group.notes"),
+                t!("settings.row.sign_notes"),
+                t!("settings.row.sign_notes.description"),
+                &["note", "comment", "author", "signature", "sign", "name"],
             ),
             RowId::Autosave => row(
                 Section::General,
@@ -379,6 +397,8 @@ impl RowId {
                     != default.general.close_window_with_unsaved
             }
             RowId::Language => settings.language != default.language,
+            RowId::NoteAuthor => settings.general.note_author != default.general.note_author,
+            RowId::SignNotes => settings.general.sign_notes != default.general.sign_notes,
             RowId::Autosave => {
                 settings.general.autosave_seconds != default.general.autosave_seconds
             }
@@ -434,6 +454,8 @@ impl RowId {
                     default.general.close_window_with_unsaved
             }
             RowId::Language => settings.language = default.language,
+            RowId::NoteAuthor => settings.general.note_author = default.general.note_author,
+            RowId::SignNotes => settings.general.sign_notes = default.general.sign_notes,
             RowId::Autosave => settings.general.autosave_seconds = default.general.autosave_seconds,
             RowId::RestAfter => {
                 settings.general.rest_after_minutes = default.general.rest_after_minutes
@@ -635,12 +657,48 @@ mod tests {
                 RowId::CloseWithUnsaved,
                 RowId::CloseWindowWithUnsaved,
                 RowId::Language,
+                RowId::NoteAuthor,
+                RowId::SignNotes,
                 RowId::Autosave,
                 RowId::RestAfter,
                 RowId::MarkdownOpensIn
             ]
         );
         assert!(rows(Section::Keyboard, "", false, v).is_empty());
+    }
+
+    #[test]
+    fn the_note_rows_are_marked_when_changed_and_reset_to_their_defaults() {
+        let mut settings = Settings::default();
+        settings.general.note_author = "Ana".to_string();
+        settings.general.sign_notes = true;
+        let spaces = SpaceAppearance::default();
+        let v = values(&settings, &spaces);
+        assert!(v.modified(RowId::NoteAuthor));
+        assert!(v.modified(RowId::SignNotes));
+        assert_eq!(v.modified_in(Section::General), 2);
+
+        RowId::NoteAuthor.reset_settings(&mut settings);
+        assert_eq!(settings.general.note_author, "");
+        assert!(settings.general.sign_notes);
+        RowId::SignNotes.reset_settings(&mut settings);
+        assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn a_search_finds_the_note_rows_by_their_words() {
+        let (settings, spaces) = (Settings::default(), SpaceAppearance::default());
+        let v = values(&settings, &spaces);
+        let both = [RowId::NoteAuthor, RowId::SignNotes];
+        assert_eq!(rows(Section::Ai, "signature", false, v), both);
+        assert_eq!(
+            rows(Section::Ai, "your name", false, v),
+            [RowId::NoteAuthor]
+        );
+        assert_eq!(
+            rows(Section::Ai, "already have", false, v),
+            [RowId::SignNotes]
+        );
     }
 
     #[test]

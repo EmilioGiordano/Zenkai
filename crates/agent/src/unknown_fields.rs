@@ -19,6 +19,8 @@ const GENERAL: &[&str] = &[
     "check_for_updates",
     "status_summary",
     "formula_bar",
+    "note_author",
+    "sign_notes",
 ];
 const APPEARANCE: &[&str] = &["mode", "dark_theme", "light_theme", "interface_scale"];
 const AGENTS: &[&str] = &[
