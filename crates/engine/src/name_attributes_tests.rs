@@ -109,12 +109,13 @@ fn open_with_names(dir: &Path, names: &str) -> Workbook {
     open(&file_of(&two_sheets(), dir, names), XlsxReader::Fast)
 }
 
-// Another kind of file, so no part is copied.
+// With no file to copy parts from, a save writes every one.
 fn saved_whole(book: &Workbook, dir: &Path) -> PathBuf {
     let path = dir.join("whole.xlsm");
     if path.exists() {
         std::fs::remove_file(&path).unwrap();
     }
+    book.saved.set(None);
     save(book, &path, SaveTarget::Document);
     assert!(!workbook_part(&path).contains(COPIED), "a part was copied");
     path
