@@ -1198,6 +1198,122 @@ mod tests {
         assert!(is_cached(user.get_model(), 1, 1));
     }
 
+    fn book_over_several_sheets() -> UserModel<'static> {
+        let mut seed = Model::new_empty("sheets", "en", "UTC", "en").unwrap();
+        for name in ["First", "Inside", "Last", "My Sheet"] {
+            seed.add_sheet(name).unwrap();
+        }
+        let value = |number: i32| FormulaValue::Number(f64::from(number));
+        let mut book = with_cached(
+            seed,
+            &[
+                (1, 1, "=SUM(First:Last!B9)", value(1)),
+                (2, 1, "=SUM(First:Last!$A9:B$12)", value(2)),
+                (3, 1, "=SUM(First:Last!$B:$B)", value(3)),
+                (4, 1, "=SUM('First:My Sheet'!B9)", value(4)),
+                (5, 1, "=Twice", value(5)),
+                (6, 1, "=SUM(Span)", value(6)),
+            ],
+        );
+        for (name, formula) in [
+            ("Twice", "SUM(First:Last!$B$9)*2"),
+            ("Span", "'First:My Sheet'!$B$9"),
+        ] {
+            book.defined_names.push(DefinedName {
+                name: name.to_string(),
+                formula: formula.to_string(),
+                sheet_id: None,
+            });
+        }
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        model.evaluate_opened().unwrap();
+        UserModel::from_model(model)
+    }
+
+    // The cells of `book_over_several_sheets`, with its first formula in the row `first`.
+    fn assert_as_opened_from(user: &UserModel, first: i32, edit: &str) {
+        let texts = [
+            "=SUM(First:Last!B9)",
+            "=SUM(First:Last!$A9:B$12)",
+            "=SUM(First:Last!$B:$B)",
+            "=SUM('First:My Sheet'!B9)",
+            "=Twice",
+            "=SUM(Span)",
+        ];
+        let model = user.get_model();
+        for ((row, number), text) in (first..).zip(1..).zip(texts) {
+            let formula = model.get_cell_formula(0, row, 1).unwrap();
+            assert_eq!(formula.as_deref(), Some(text), "{edit}");
+            let value = user.get_formatted_cell_value(0, row, 1).unwrap();
+            assert_eq!(value, number.to_string(), "{edit}: {text}");
+            assert!(is_cached(model, row, 1), "{edit}: {text}");
+        }
+        let names = &model.workbook.defined_names;
+        assert_eq!(names[0].formula, "SUM(First:Last!$B$9)*2", "{edit}");
+        assert_eq!(names[1].formula, "'First:My Sheet'!$B$9", "{edit}");
+    }
+
+    fn cut_cell(user: &mut UserModel, sheet: u32, from: (i32, i32), to: (i32, i32)) {
+        user.set_selected_sheet(sheet).unwrap();
+        user.set_selected_cell(from.0, from.1).unwrap();
+        let copied = user.copy_to_clipboard().unwrap();
+        user.set_selected_cell(to.0, to.1).unwrap();
+        let range = (from.0, from.1, from.0, from.1);
+        user.paste_from_clipboard(sheet, range, &copied.data, true)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_reference_over_several_sheets_stays_when_cells_of_one_of_them_move() {
+        type Edit = fn(&mut UserModel, u32);
+        let edits: [(&str, Edit); 7] = [
+            ("insert rows", |user, sheet| {
+                user.insert_rows(sheet, 5, 2).unwrap();
+            }),
+            ("delete a row", |user, sheet| {
+                user.delete_rows(sheet, 9, 1).unwrap();
+            }),
+            ("insert a column", |user, sheet| {
+                user.insert_columns(sheet, 1, 1).unwrap();
+            }),
+            ("delete a column", |user, sheet| {
+                user.delete_columns(sheet, 2, 1).unwrap();
+            }),
+            ("move a row", |user, sheet| {
+                user.move_rows_action(sheet, 9, 1, 3).unwrap();
+            }),
+            ("cut the cell", |user, sheet| {
+                cut_cell(user, sheet, (9, 2), (20, 5));
+            }),
+            ("cut over the cell", |user, sheet| {
+                cut_cell(user, sheet, (20, 5), (9, 2));
+            }),
+        ];
+        let mut user = book_over_several_sheets();
+        for sheet in 1..=4 {
+            user.set_user_input(sheet, 9, 2, "3").unwrap();
+            user.set_user_input(sheet, 20, 5, "4").unwrap();
+        }
+        assert_as_opened_from(&user, 1, "opened");
+        for sheet in 1..=4 {
+            for (name, edit) in edits {
+                let name = format!("{name} on the sheet {sheet}");
+                edit(&mut user, sheet);
+                assert_as_opened_from(&user, 1, &name);
+                user.undo().unwrap();
+                assert_as_opened_from(&user, 1, &name);
+                user.redo().unwrap();
+                assert_as_opened_from(&user, 1, &name);
+                user.undo().unwrap();
+            }
+        }
+        // The formulas move, and name the same cells from where they are then.
+        user.insert_rows(0, 1, 2).unwrap();
+        assert_as_opened_from(&user, 3, "the formulas move");
+        user.undo().unwrap();
+        assert_as_opened_from(&user, 1, "the formulas move back");
+    }
+
     #[test]
     fn a_renamed_sheet_is_followed_by_the_references_over_several_sheets() {
         let mut seed = Model::new_empty("renamed", "en", "UTC", "en").unwrap();

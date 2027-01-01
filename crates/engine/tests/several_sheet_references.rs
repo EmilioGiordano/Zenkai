@@ -147,13 +147,13 @@ fn open(path: &Path, reader: XlsxReader) -> Workbook {
     opened.workbook
 }
 
-fn total_part(path: &Path) -> String {
+fn part_of(path: &Path, name: &str) -> String {
     let file = std::fs::File::open(path).unwrap();
     let mut archive = zip::ZipArchive::new(file).unwrap();
     let mut xml = String::new();
-    let mut part = archive.by_name(TOTAL_PART).unwrap();
+    let mut part = archive.by_name(name).unwrap();
     part.read_to_string(&mut xml).unwrap();
-    xml
+    xml.replace("&apos;", "'")
 }
 
 // Opens the file, does `edit`, saves it with `name` in the same folder and gives the saved file.
@@ -174,9 +174,9 @@ fn saved_as(
 }
 
 fn assert_values_kept(path: &Path, reader: XlsxReader) {
-    let part = total_part(path);
+    let part = part_of(path, TOTAL_PART);
     for total in TOTALS {
-        let cell = stored(total);
+        let cell = stored(total).replace("&apos;", "'");
         assert!(part.contains(&cell), "{reader:?}: {cell} in {part}");
     }
     assert_values_shown(&open(path, reader), reader);
@@ -305,15 +305,6 @@ fn a_formula_typed_here_has_no_value_to_keep() {
         }
         assert_values_shown(&book, reader);
     }
-}
-
-fn part_of(path: &Path, name: &str) -> String {
-    let file = std::fs::File::open(path).unwrap();
-    let mut xml = String::new();
-    let mut archive = zip::ZipArchive::new(file).unwrap();
-    let mut part = archive.by_name(name).unwrap();
-    part.read_to_string(&mut xml).unwrap();
-    xml.replace("&apos;", "'")
 }
 
 // What the cells of Total and the names hold once Sheet1 is `First` and Sheet2 is `Bob's`.
@@ -565,6 +556,62 @@ fn a_name_that_loses_one_of_its_areas_loses_the_values_read_through_it() {
             assert_lost(&book);
             save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
             assert_lost(&open(&path, reader));
+        }
+    }
+}
+
+#[test]
+fn cells_that_move_on_one_of_the_sheets_leave_them_as_they_are() {
+    type Edit = fn(&mut Workbook, SheetId);
+    let edits: [(&str, Edit); 5] = [
+        ("insert a row", |book, sheet| {
+            book.insert_rows(sheet, RowIdx::clamped(0), 1).unwrap();
+        }),
+        ("delete a row", |book, sheet| {
+            book.delete_rows(sheet, RowIdx::clamped(0), 1).unwrap();
+        }),
+        ("insert a column", |book, sheet| {
+            book.insert_columns(sheet, ColIdx::clamped(0), 1).unwrap();
+        }),
+        ("delete a column", |book, sheet| {
+            book.delete_columns(sheet, ColIdx::clamped(0), 1).unwrap();
+        }),
+        ("cut the cell", |book, sheet| {
+            let copied = book.copy(sheet, Range::new(at("A1"), at("A1"))).unwrap();
+            book.paste(sheet, at("C5"), &copied, true).unwrap();
+        }),
+    ];
+    for reader in READERS {
+        for (name, edit) in edits {
+            for sheet in [SheetId(0), SheetId(1), SheetId(2)] {
+                let context = format!("{reader:?}, {name} on {sheet:?}");
+                let folder = tempfile::tempdir().unwrap();
+                let path = folder.path().join("totals.xlsx");
+                write_totals(&path);
+                let mut book = open(&path, reader);
+                let assert_as_opened = |book: &Workbook| {
+                    for (cell, formula, value) in TOTALS {
+                        let input = book.input(TOTAL, at(cell));
+                        assert_eq!(input, format!("={formula}"), "{context}");
+                        assert_eq!(book.cell(TOTAL, at(cell)).text, value, "{context} {cell}");
+                    }
+                };
+                edit(&mut book, sheet);
+                assert_as_opened(&book);
+                book.undo().unwrap();
+                assert_as_opened(&book);
+                book.redo().unwrap();
+                assert_as_opened(&book);
+                save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+                assert_values_kept(&path, reader);
+                let names = part_of(&path, "xl/workbook.xml");
+                for (_, formula) in NAMES {
+                    assert!(
+                        names.contains(&format!(">{formula}<")),
+                        "{context}: {names}"
+                    );
+                }
+            }
         }
     }
 }
