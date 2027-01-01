@@ -251,6 +251,7 @@ fn the_attributes_keep_their_order_and_their_spelling() {
         r#"<f ca="0" r1="A1" ref="C2:C3" t="dataTable"/>"#,
         r#"<f t="dataTable" ref="C2:C3" dt2D="false" dtr="true" r1="A1"/>"#,
         r#"<f dtr="true" r2="A2" r1="A1" dt2D="true" ref="C2:C3" t="dataTable"/>"#,
+        r#"<f t="dataTable" ref="C2:C3" dt2D="1" dtr="1" r1="A1" r2="A2" ca="1"/>"#,
     ] {
         let sheet = worksheet(&format!(
             r#"<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="C2">{written}<v>1.5</v></c></row><row r="3"><c r="C3"><v>2</v></c></row>"#
