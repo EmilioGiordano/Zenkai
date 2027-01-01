@@ -1,13 +1,14 @@
 // FINDB, LEFTB, LENB, MIDB, REPLACEB, RIGHTB, SEARCHB
 //
 // IronCalc does not implement DBCS (Double Byte Character Set) locales.
-// For non-DBCS locales all *B functions behave identically to their non-B
+// For non-DBCS locales all *B functions but LENB behave identically to their non-B
 // counterparts, so we simply delegate.
 
 use crate::{
     calc_result::CalcResult,
     expressions::{parser::Node, types::CellReferenceIndex},
     model::Model,
+    text_limit::text_length,
 };
 
 impl<'a> Model<'a> {
@@ -20,7 +21,8 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_lenb(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        self.fn_len(args, cell)
+        // Deliberate: in Excel an emoji counts as two here in both versions.
+        self.lengths(args, cell, text_length)
     }
 
     pub(crate) fn fn_midb(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {

@@ -358,6 +358,27 @@ pub(crate) fn may_read_a_name(formula: &str) -> bool {
     false
 }
 
+/// The functions that a text calls, by the name it has for them. `None` when it leaves something
+/// open, as they are not known for sure then.
+pub(crate) fn called_functions(formula: &str) -> Option<Vec<&str>> {
+    let mut called = Vec::new();
+    let mut at = 0;
+    while let Some(c) = formula[at..].chars().next() {
+        let rest = &formula[at..];
+        let name = word(rest);
+        let length = match c {
+            '"' | '\'' => quoted(rest, c)?,
+            '[' => bracketed(rest)?,
+            _ => name.len().max(c.len_utf8()),
+        };
+        if !name.is_empty() && rest[name.len()..].starts_with('(') {
+            called.push(name);
+        }
+        at += length;
+    }
+    Some(called)
+}
+
 /// The formula of a rule or a validation, or of a name that does not parse, once a sheet is
 /// called `new`, `None` when it stays as it is.
 pub fn with_sheet_renamed(formula: &str, old: &str, new: &str) -> Option<String> {
@@ -559,6 +580,25 @@ mod tests {
         }
         let external = with_sheets_renamed("[1]!Total+Data!A1", |_| Some("New"));
         assert_eq!(external.as_deref(), Some("[1]!Total+New!A1"));
+    }
+
+    #[test]
+    fn the_functions_a_text_calls_are_found() {
+        for (text, called) in [
+            (
+                "SUM(D1:D2 D2:D3)+_xll.MY.ADDIN(1)",
+                vec!["SUM", "_xll.MY.ADDIN"],
+            ),
+            ("'My (Sheet'!A1+(B1)+\"F(1)\"", vec![]),
+            ("Book.xlam!Mine(Año(2))", vec!["Mine", "Año"]),
+            ("Sales[Net (total)]+ABS(1)", vec!["ABS"]),
+            ("", vec![]),
+        ] {
+            assert_eq!(called_functions(text), Some(called), "{text}");
+        }
+        for open in ["SUM(\"A1)", "SUM('My Sheet!A1)", "SUM(Sales[Net)"] {
+            assert_eq!(called_functions(open), None, "{open}");
+        }
     }
 
     #[test]

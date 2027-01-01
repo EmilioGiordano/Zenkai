@@ -265,6 +265,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `workbook_pr_date1904_sets_the_date_system` in `src/import/workbook.rs` and
   `the_1904_date_system_round_trips_and_the_1900_one_writes_nothing` in
   `src/export/test/test_export.rs`.
+- The xlsx import reads the compatibility version of Excel, an extension of the workbook part, into
+  `WorkbookSettings::compatibility_version` (`load_compatibility_version` in
+  `src/import/workbook.rs`, `src/import/worksheets.rs`, `src/import/mod.rs`). The export does not
+  write it: Zenkai carries the extension from the file. Needs the patch of LEN and the others in
+  `ironcalc_base`. Tests: `the_extension_of_excel_sets_the_compatibility_version` in
+  `src/import/workbook.rs` and `crates/engine/tests/text_count_versions.rs`.
 - The xlsx import reads the options of `calcPr` into `WorkbookSettings::calculation` and the
   export writes those that differ from the defaults of the schema, where it wrote a bare
   `<calcPr/>`: `calcMode`, `fullCalcOnLoad`, `refMode`, `iterate`, `iterateCount`,
@@ -1331,6 +1337,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   a `pub(crate)` `math_and_trigonometry`), limits Excel does not have (`src/text_limit.rs`,
   `src/arithmetic.rs`, `src/functions/text/common.rs`). Stands on its own. Tests:
   `src/test/test_text_limit.rs`, `src/text_limit.rs`.
+- LEN, MID, FIND, SEARCH and REPLACE count a character outside the Basic Multilingual Plane, such
+  as an emoji, as two in a workbook of Excel's compatibility Version 1, the one of a file that says
+  nothing, and as one in Version 2 (`CompatibilityVersion`, `WorkbookSettings::compatibility_version`
+  in `src/types.rs`). They counted it as one always. In both versions LENB counts it as two and a `?`
+  of SEARCH stands for half of it, as in Excel; LEFT and RIGHT never did and stay. Version 1 lets MID
+  and REPLACE cut it in two, and U+FFFD stands for each half, which a text here cannot hold
+  (`src/functions/text/counting.rs`). The bitcode encoding of `WorkbookSettings` changed, so `.ic`
+  files written by earlier builds do not load. Needs the text limit patch above, for `text_length`;
+  the import in `ironcalc` needs it. Tests: `src/test/text_functions/compatibility_version.rs`,
+  `src/functions/text/counting.rs`.
 - `evaluate_cell` reads a value cell, or a formula cell already evaluated, in place instead
   of cloning it first (`src/model.rs`). Stands on its own.
 - `Model::parsed_formulas` holds each sheet's formulas behind an `Arc`, so evaluating a
@@ -1630,6 +1646,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   a line edit does not change (`Names` in `src/unknown_functions.rs`). Needs the patch above.
   Tests: `a_kept_value_goes_when_an_area_of_its_name_is_deleted` and
   `a_kept_value_goes_by_the_text_its_name_has_now` in `src/unknown_functions.rs`.
+- `Model::left_to_excel` tells whether some cell has a formula that Excel calculates and the
+  evaluation here does not: over several sheets or areas at once, or with FORECAST.ETS and its
+  kin, AGGREGATE, BAHTTEXT, DBCS, HYPERLINK, PHONETIC or USDOLLAR, itself or through names. Not
+  when another cell keeps the value of a function that Excel may not know (`called_functions` in
+  `src/line_edit/name_text.rs` looks for them in what does not parse). A kept value of
+  GETPIVOTDATA is told apart, as Excel needs the pivot table in the file.
+  `UserModel::has_cell_edits` tells whether a step that is not undone may have changed a cell, here
+  or in Excel, which hides a row of height 0 (`changes_cells` in
+  `src/user_model/recalculation.rs`). Zenkai asks for `fullCalcOnLoad` with both. Needs the patches of the values kept for several sheets above.
+  Tests: `formulas_left_to_excel_are_told`, `a_kept_value_of_a_pivot_table_is_told_apart` and
+  `formulas_excel_may_not_know_are_not_left_to_it` in `src/unknown_functions.rs`,
+  `the_functions_a_text_calls_are_found` in `src/line_edit/name_text.rs`,
+  `src/test/user_model/test_cell_edits.rs` and `crates/engine/tests/calculation_requests.rs`.
 - A reference over several sheets, `Sheet1:Sheet3!A1`, keeps its text when rows, columns or cells
   move on one of the sheets, as the one with quotes already did: the parser holds its cells as those
   of a sheet that is missing (`held_over_several_sheets` in `src/expressions/parser/mod.rs`). Needs
