@@ -8,7 +8,8 @@ use crate::error::EngineError;
 use crate::model::{for_each_within, position};
 use crate::rectangles::covering_rectangles;
 use crate::workbook::{
-    Copied, MAX_STYLED_CELLS, Workbook, area, col_i32, is_whole_lines, rejected, row_i32, select,
+    Copied, Engine, MAX_STYLED_CELLS, Workbook, area, col_i32, is_whole_lines, rejected, row_i32,
+    select,
 };
 
 type Corners = (i32, i32, i32, i32);
