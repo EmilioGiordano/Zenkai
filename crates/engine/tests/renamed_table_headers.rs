@@ -144,6 +144,8 @@ fn undo_and_redo_take_the_name_with_them_before_and_after_a_save() {
 #[test]
 fn a_header_is_named_as_excel_names_it() {
     let long = "x".repeat(300);
+    let long = long.as_str();
+    let cut = format!("[{}]", &long[..255]);
     for (typed, header, column) in [
         ("qty", "qty", "[qty]"),
         ("name", "name2", "[name2]"),
@@ -154,7 +156,7 @@ fn a_header_is_named_as_excel_names_it() {
         ("it's #1 [x]", "it's #1 [x]", "[it''s '#1 '[x']]"),
         (" a ", " a ", "[ a ]"),
         ("a<b & \"c\"", "a<b & \"c\"", "[a<b & \"c\"]"),
-        (&long, &long[..255], &format!("[{}]", &long[..255])),
+        (long, &long[..255], cut.as_str()),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
