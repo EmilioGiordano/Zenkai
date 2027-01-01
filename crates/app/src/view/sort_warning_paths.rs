@@ -1,5 +1,5 @@
 use gpui_kit::TestAppContext;
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, Workbook, open_xlsx};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, Range, SheetId, StyleChange};
 
@@ -20,6 +20,11 @@ fn range(a1: &str) -> Range {
 // Each column puts the rows in another order, so a test tells which one was the key.
 fn records() -> Workbook {
     let mut book = Workbook::new_empty().unwrap();
+    write_records(&mut book, SHEET);
+    book
+}
+
+fn write_records(book: &mut Workbook, sheet: SheetId) {
     for (cell, text) in [
         ("A1", "c"),
         ("B1", "10"),
@@ -31,22 +36,29 @@ fn records() -> Workbook {
         ("B3", "20"),
         ("C3", "x1"),
     ] {
-        book.set_input(SHEET, at(cell), text).unwrap();
+        book.set_input(sheet, at(cell), text).unwrap();
     }
-    book
 }
 
 const AS_TYPED: [&str; 3] = ["c 10 x2", "a 30 x3", "b 20 x1"];
 const BY_A: [&str; 3] = ["a 30 x3", "b 20 x1", "c 10 x2"];
 const BY_B: [&str; 3] = ["c 10 x2", "b 20 x1", "a 30 x3"];
+const BY_B_DOWN: [&str; 3] = ["a 30 x3", "b 20 x1", "c 10 x2"];
 const BY_C: [&str; 3] = ["b 20 x1", "c 10 x2", "a 30 x3"];
 const ONLY_B: [&str; 3] = ["c 10 x2", "a 20 x3", "b 30 x1"];
 
 fn rows(app: &mut Harness<'_>) -> Vec<String> {
-    (1..=3)
-        .map(|row| ["A", "B", "C"].map(|column| app.input(&format!("{column}{row}"))))
-        .map(|cells| cells.join(" "))
-        .collect()
+    let shown = app.with_workbook(|_, sheet| sheet);
+    rows_of(app, shown)
+}
+
+fn rows_of(app: &mut Harness<'_>, sheet: SheetId) -> Vec<String> {
+    app.with_workbook(|book, _| {
+        (1..=3)
+            .map(|row| ["A", "B", "C"].map(|column| at(&format!("{column}{row}"))))
+            .map(|cells| cells.map(|cell| book.input(sheet, cell)).join(" "))
+            .collect()
+    })
 }
 
 fn selected(app: &mut Harness<'_>) -> Range {
@@ -85,16 +97,18 @@ fn write_behind(app: &mut Harness<'_>, a1: &'static str) {
     });
 }
 
-fn expanded(cx: &mut TestAppContext, selection: &str, whole: &str, sorted: [&str; 3]) {
+fn expanded(cx: &mut TestAppContext, selection: &str, sorted: [&str; 3]) {
     let mut app = Harness::open(cx, records());
     app.select(selection);
     let depth = undo_depth(&mut app);
+    let cursor = active(&mut app);
     app.dispatch(actions::SortAscending);
     assert!(asks(&mut app), "{selection}");
     assert_eq!(rows(&mut app), AS_TYPED);
     app.answer_prompt(t!("sort.warning.expand"));
     assert_eq!(rows(&mut app), sorted);
-    assert_eq!(selected(&mut app), range(whole));
+    assert_eq!(selected(&mut app), range(selection));
+    assert_eq!(active(&mut app), cursor);
     assert_eq!(undo_depth(&mut app), depth + 1);
     app.undo();
     assert_eq!(rows(&mut app), AS_TYPED);
@@ -105,52 +119,60 @@ fn expanded(cx: &mut TestAppContext, selection: &str, whole: &str, sorted: [&str
 fn expanding_to_both_sides_keeps_the_rows_whole_and_one_undo_brings_them_back(
     cx: &mut TestAppContext,
 ) {
-    expanded(cx, "B1:B3", "A1:C3", BY_B);
+    expanded(cx, "B1:B3", BY_B);
 }
 
 #[gpui_kit::test]
 fn expanding_to_the_right_takes_every_column_up_to_a_blank_one(cx: &mut TestAppContext) {
-    expanded(cx, "A1:A3", "A1:C3", BY_A);
+    expanded(cx, "A1:A3", BY_A);
 }
 
 #[gpui_kit::test]
 fn expanding_to_the_left_takes_every_column_up_to_the_edge(cx: &mut TestAppContext) {
-    expanded(cx, "C1:C3", "A1:C3", BY_C);
+    expanded(cx, "C1:C3", BY_C);
 }
 
 #[gpui_kit::test]
 fn a_selection_of_two_columns_expands_to_the_third(cx: &mut TestAppContext) {
-    expanded(cx, "A1:B3", "A1:C3", BY_A);
+    expanded(cx, "A1:B3", BY_A);
 }
 
+// A selection that moved to column A would sort by A the second time.
 #[gpui_kit::test]
-fn the_active_cell_stays_when_the_selection_grows_away_from_it(cx: &mut TestAppContext) {
-    for selection in ["A1:A3", "C1:C3"] {
-        let mut app = Harness::open(cx, records());
-        app.select(selection);
-        let before = active(&mut app);
-        app.dispatch(actions::SortDescending);
-        app.answer_prompt(t!("sort.warning.expand"));
-        assert_eq!(active(&mut app), before, "{selection}");
-        assert_eq!(selected(&mut app), range("A1:C3"), "{selection}");
-    }
+fn a_second_sort_after_expanding_asks_again_and_keeps_its_key(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, records());
+    app.select("B1:B3");
+    app.dispatch(actions::SortAscending);
+    app.answer_prompt(t!("sort.warning.expand"));
+    assert_eq!(rows(&mut app), BY_B);
+    app.dispatch(actions::SortDescending);
+    assert!(asks(&mut app));
+    app.answer_prompt(t!("sort.warning.expand"));
+    assert_eq!(rows(&mut app), BY_B_DOWN);
 }
 
 #[gpui_kit::test]
 fn expanding_stops_before_a_blank_column_and_takes_only_the_selected_rows(cx: &mut TestAppContext) {
     let mut book = records();
-    for cell in ["E1", "E2", "E3", "A4"] {
-        book.set_input(SHEET, at(cell), "apart").unwrap();
+    for (cell, text) in [
+        ("E1", "e1"),
+        ("E2", "e2"),
+        ("E3", "e3"),
+        ("A4", "below"),
+        ("B4", "5"),
+    ] {
+        book.set_input(SHEET, at(cell), text).unwrap();
     }
-    book.set_input(SHEET, at("B4"), "5").unwrap();
     let mut app = Harness::open(cx, book);
     app.select("B1:B3");
     app.dispatch(actions::SortAscending);
     app.answer_prompt(t!("sort.warning.expand"));
-    assert_eq!(selected(&mut app), range("A1:C3"));
     assert_eq!(rows(&mut app), BY_B);
-    assert_eq!(app.input("A4"), "apart");
-    assert_eq!(app.input("B4"), "5");
+    assert_eq!(
+        ["E1", "E2", "E3"].map(|cell| app.input(cell)),
+        ["e1", "e2", "e3"]
+    );
+    assert_eq!(["A4", "B4"].map(|cell| app.input(cell)), ["below", "5"]);
 }
 
 #[gpui_kit::test]
@@ -241,14 +263,17 @@ fn a_blank_cell_with_a_format_beside_does_not_ask(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_formula_beside_that_shows_nothing_asks(cx: &mut TestAppContext) {
-    let mut book = Workbook::new_empty().unwrap();
-    for (cell, text) in [("B1", "2"), ("B2", "1"), ("C2", "=\"\"")] {
-        book.set_input(SHEET, at(cell), text).unwrap();
+    // The second one is beside the selection only where it spills.
+    for (cell, formula) in [("C2", "=\"\""), ("C1", "=G1:G2&\"\"")] {
+        let mut book = Workbook::new_empty().unwrap();
+        for (cell, text) in [("B2", "2"), ("B3", "1"), (cell, formula)] {
+            book.set_input(SHEET, at(cell), text).unwrap();
+        }
+        let mut app = Harness::open(cx, book);
+        app.select("B2:B3");
+        app.dispatch(actions::SortAscending);
+        assert!(asks(&mut app), "{formula}");
     }
-    let mut app = Harness::open(cx, book);
-    app.select("B1:B2");
-    app.dispatch(actions::SortAscending);
-    assert!(asks(&mut app));
 }
 
 #[gpui_kit::test]
@@ -262,13 +287,69 @@ fn one_row_has_nothing_to_sort_and_does_not_ask(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn whole_columns_ask_and_expand_to_the_whole_columns_beside(cx: &mut TestAppContext) {
+fn whole_columns_ask_and_expanding_says_that_they_are_too_many_cells(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, records());
     app.select("A1:A1048576");
     app.dispatch(actions::SortAscending);
     assert!(asks(&mut app));
     app.answer_prompt(t!("sort.warning.expand"));
-    assert_eq!(selected(&mut app), range("A1:C1048576"));
+    let refused = t!("notice.sort_too_many_cells").to_string();
+    assert!(app.notice_texts().contains(&refused));
+    assert_eq!(rows(&mut app), AS_TYPED);
+    assert_eq!(selected(&mut app), range("A1:A1048576"));
+}
+
+fn with_merged_cells_beside() -> Workbook {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("merged.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    for (row, text) in [(0, "c"), (1, "a"), (2, "b")] {
+        sheet.write_string(row, 0, text).unwrap();
+    }
+    sheet
+        .merge_range(0, 1, 1, 1, "merged", &rust_xlsxwriter::Format::new())
+        .unwrap();
+    source.save(&path).unwrap();
+    open_xlsx(&path).unwrap().workbook
+}
+
+#[gpui_kit::test]
+fn expanding_over_merged_cells_is_refused_and_changes_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, with_merged_cells_beside());
+    app.select("A1:A3");
+    let (before, depth) = (rows(&mut app), undo_depth(&mut app));
+    app.dispatch(actions::SortAscending);
+    assert!(asks(&mut app));
+    app.answer_prompt(t!("sort.warning.expand"));
+    let refused = t!("notice.merged_cells").to_string();
+    assert!(app.notice_texts().contains(&refused));
+    assert_eq!(rows(&mut app), before);
+    assert_eq!(undo_depth(&mut app), depth);
+    assert_eq!(selected(&mut app), range("A1:A3"));
+}
+
+#[gpui_kit::test]
+fn a_hidden_column_beside_moves_with_its_rows(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, records());
+    app.select("C1:C1048576");
+    app.dispatch(actions::HideColumns);
+    app.select("A1:B3");
+    app.dispatch(actions::SortAscending);
+    assert!(asks(&mut app));
+    app.answer_prompt(t!("sort.warning.expand"));
+    assert_eq!(rows(&mut app), BY_A);
+}
+
+#[gpui_kit::test]
+fn several_areas_are_refused_without_a_question(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, records());
+    app.select_areas(&["A1:A3", "C1:C3"]);
+    app.dispatch(actions::SortAscending);
+    assert!(!asks(&mut app));
+    let refused = t!("notice.multiple_selections").to_string();
+    assert!(app.notice_texts().contains(&refused));
+    assert_eq!(rows(&mut app), AS_TYPED);
 }
 
 #[gpui_kit::test]
@@ -319,6 +400,25 @@ fn nothing_is_sorted_when_the_selection_moved_during_the_question(cx: &mut TestA
     for answer in [t!("sort.warning.expand"), t!("sort.warning.continue")] {
         stale_answer(cx, answer, |app| app.select("C1:C3"));
     }
+}
+
+#[gpui_kit::test]
+fn nothing_is_sorted_when_another_sheet_is_shown_during_the_question(cx: &mut TestAppContext) {
+    const OTHER: SheetId = SheetId(1);
+    let mut book = records();
+    book.add_sheet().unwrap();
+    write_records(&mut book, OTHER);
+    let mut app = Harness::open(cx, book);
+    app.select("B1:B3");
+    app.dispatch(actions::SortAscending);
+    assert!(app.update_in_window(|workspace, window, cx| workspace.show_sheet(OTHER, window, cx)));
+    app.select("B1:B3");
+    app.answer_prompt(t!("sort.warning.expand"));
+    for sheet in [SHEET, OTHER] {
+        assert_eq!(rows_of(&mut app, sheet), AS_TYPED);
+    }
+    let refused = t!("sort.warning.stale").to_string();
+    assert!(app.notice_texts().contains(&refused));
 }
 
 fn large_records() -> Workbook {
