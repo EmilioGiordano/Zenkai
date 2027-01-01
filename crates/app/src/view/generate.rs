@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::Datelike;
 use gpui_kit::*;
 use zenkai_datagen::Date;
-use zenkai_engine::Engine;
+use zenkai_engine::{Engine, Workbook, with_large_stack};
 use zenkai_i18n::t;
 use zenkai_types::Range;
 
@@ -73,12 +73,11 @@ impl Workspace {
             generate_verdict,
             move |workbook, sheet| {
                 let contents = workbook.contents(sheet)?;
-                Ok(Layout::from_selection(
-                    selection,
-                    workbook.used_end(sheet),
-                    |pos| contents(pos).is_filled(),
-                    |pos| workbook.input(sheet, pos),
-                ))
+                let filled = |pos| contents(pos).is_filled();
+                let end = workbook.used_end(sheet);
+                Ok(with_large_stack(|| {
+                    Layout::from_selection(selection, end, filled, |pos| workbook.input(sheet, pos))
+                }))
             },
             move |this, layout, window, cx| {
                 let Some(today) = today() else {
@@ -152,7 +151,8 @@ impl Workspace {
         else {
             return;
         };
-        let layout = Layout::from_range(range, |pos| workbook.input(target.sheet, pos));
+        let (book, sheet): (&Workbook, _) = (&workbook, target.sheet);
+        let layout = with_large_stack(|| Layout::from_range(range, |pos| book.input(sheet, pos)));
         drop(workbook);
         dialog.update(cx, |dialog, cx| dialog.apply_layout(layout, window, cx));
     }

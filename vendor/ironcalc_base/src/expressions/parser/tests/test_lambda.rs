@@ -1,5 +1,5 @@
 use crate::expressions::parser::tests::utils::new_parser;
-use crate::expressions::parser::{NamedVariable, Node};
+use crate::expressions::parser::{Child, NamedVariable, Node};
 use crate::expressions::token;
 use crate::expressions::types::CellReferenceRC;
 use crate::functions::Function;
@@ -23,24 +23,24 @@ fn sqrt_aa_bb() -> Node {
         kind: Function::Sqrt,
         args: vec![Node::OpSumKind {
             kind: token::OpSum::Add,
-            left: Box::new(Node::OpProductKind {
+            left: Child::new(Node::OpProductKind {
                 kind: token::OpProduct::Times,
-                left: Box::new(Node::NamedVariableKind {
+                left: Child::new(Node::NamedVariableKind {
                     name: "a".to_string(),
                     id: None,
                 }),
-                right: Box::new(Node::NamedVariableKind {
+                right: Child::new(Node::NamedVariableKind {
                     name: "a".to_string(),
                     id: None,
                 }),
             }),
-            right: Box::new(Node::OpProductKind {
+            right: Child::new(Node::OpProductKind {
                 kind: token::OpProduct::Times,
-                left: Box::new(Node::NamedVariableKind {
+                left: Child::new(Node::NamedVariableKind {
                     name: "b".to_string(),
                     id: None,
                 }),
-                right: Box::new(Node::NamedVariableKind {
+                right: Child::new(Node::NamedVariableKind {
                     name: "b".to_string(),
                     id: None,
                 }),
@@ -66,7 +66,7 @@ fn lambda_simple() {
                 is_optional: false,
             },
         ],
-        body: Box::new(sqrt_aa_bb()),
+        body: Child::new(sqrt_aa_bb()),
     };
     assert_eq!(t, expected);
 }
@@ -88,7 +88,7 @@ fn lambda_simple_optional() {
                 is_optional: true,
             },
         ],
-        body: Box::new(sqrt_aa_bb()),
+        body: Child::new(sqrt_aa_bb()),
     };
     assert_eq!(t, expected);
 }
@@ -98,7 +98,7 @@ fn lambda_called_immediately() {
     let mut p = parser();
     let t = p.parse("LAMBDA(a,b, SQRT(a*a+b*b))(3,4)", &cell());
     let expected = Node::LambdaCallKind {
-        lambda: Box::new(Node::LambdaDefKind {
+        lambda: Child::new(Node::LambdaDefKind {
             parameters: vec![
                 NamedVariable {
                     name: "a".to_string(),
@@ -111,7 +111,7 @@ fn lambda_called_immediately() {
                     is_optional: false,
                 },
             ],
-            body: Box::new(sqrt_aa_bb()),
+            body: Child::new(sqrt_aa_bb()),
         }),
         args: vec![Node::NumberKind(3.0), Node::NumberKind(4.0)],
     };
@@ -123,13 +123,13 @@ fn lambda_called_immediately_with_lambda_as_parameter() {
     let mut p = parser();
     let t = p.parse("LAMBDA(f, f(3,4))(LAMBDA(a,b, SQRT(a*a+b*b)))", &cell());
     let expected = Node::LambdaCallKind {
-        lambda: Box::new(Node::LambdaDefKind {
+        lambda: Child::new(Node::LambdaDefKind {
             parameters: vec![NamedVariable {
                 name: "f".to_string(),
                 id: None,
                 is_optional: false,
             }],
-            body: Box::new(Node::NamedFunctionKind {
+            body: Child::new(Node::NamedFunctionKind {
                 id: None,
                 name: "f".to_string(),
                 args: vec![Node::NumberKind(3.0), Node::NumberKind(4.0)],
@@ -148,7 +148,7 @@ fn lambda_called_immediately_with_lambda_as_parameter() {
                     is_optional: false,
                 },
             ],
-            body: Box::new(sqrt_aa_bb()),
+            body: Child::new(sqrt_aa_bb()),
         }],
     };
     assert_eq!(t, expected);
@@ -171,13 +171,13 @@ fn lambda_in_let() {
                     id: None,
                     is_optional: false,
                 }],
-                body: Box::new(Node::OpProductKind {
+                body: Child::new(Node::OpProductKind {
                     kind: token::OpProduct::Times,
-                    left: Box::new(Node::NamedVariableKind {
+                    left: Child::new(Node::NamedVariableKind {
                         name: "a".to_string(),
                         id: None,
                     }),
-                    right: Box::new(Node::NamedVariableKind {
+                    right: Child::new(Node::NamedVariableKind {
                         name: "a".to_string(),
                         id: None,
                     }),
@@ -200,7 +200,7 @@ fn lambda_no_params_just_body() {
     let t = p.parse("LAMBDA(42)", &cell());
     let expected = Node::LambdaDefKind {
         parameters: vec![],
-        body: Box::new(Node::NumberKind(42.0)),
+        body: Child::new(Node::NumberKind(42.0)),
     };
     assert_eq!(t, expected);
 }
@@ -232,7 +232,7 @@ fn lambda_optional_called_with_one_arg() {
     let mut p = parser();
     let t = p.parse("LAMBDA(a, [b], a+1)(12)", &cell());
     let expected = Node::LambdaCallKind {
-        lambda: Box::new(Node::LambdaDefKind {
+        lambda: Child::new(Node::LambdaDefKind {
             parameters: vec![
                 NamedVariable {
                     name: "a".to_string(),
@@ -245,13 +245,13 @@ fn lambda_optional_called_with_one_arg() {
                     is_optional: true,
                 },
             ],
-            body: Box::new(Node::OpSumKind {
+            body: Child::new(Node::OpSumKind {
                 kind: token::OpSum::Add,
-                left: Box::new(Node::NamedVariableKind {
+                left: Child::new(Node::NamedVariableKind {
                     name: "a".to_string(),
                     id: None,
                 }),
-                right: Box::new(Node::NumberKind(1.0)),
+                right: Child::new(Node::NumberKind(1.0)),
             }),
         }),
         args: vec![Node::NumberKind(12.0)],
@@ -278,13 +278,13 @@ fn lambda_r_and_c_parameters() {
                 is_optional: false,
             },
         ],
-        body: Box::new(Node::OpSumKind {
+        body: Child::new(Node::OpSumKind {
             kind: token::OpSum::Add,
-            left: Box::new(Node::NamedVariableKind {
+            left: Child::new(Node::NamedVariableKind {
                 name: "r".to_string(),
                 id: None,
             }),
-            right: Box::new(Node::NamedVariableKind {
+            right: Child::new(Node::NamedVariableKind {
                 name: "c".to_string(),
                 id: None,
             }),

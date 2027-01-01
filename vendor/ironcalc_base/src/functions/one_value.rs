@@ -4,7 +4,7 @@ use crate::{
     cast::calc_result_to_array_node,
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{
-        parser::{static_analysis::gives_an_argument, ArrayNode, Node},
+        parser::{static_analysis::gives_an_argument, ArrayNode, Child, Node},
         token::Error,
         types::CellReferenceIndex,
     },
@@ -590,7 +590,7 @@ fn element_node(element: ArrayNode) -> Node {
         ArrayNode::String(text) if !text.contains("\"\"") => Node::StringKind(text),
         element => Node::ImplicitIntersection {
             automatic: false,
-            child: Box::new(Node::ArrayKind(vec![vec![element]])),
+            child: Child::new(Node::ArrayKind(vec![vec![element]])),
         },
     }
 }

@@ -6,6 +6,7 @@ use ironcalc::base::expressions::parser::static_analysis::add_implicit_intersect
 use ironcalc::base::expressions::parser::stringify::to_rc_format;
 use ironcalc::base::expressions::parser::{DefinedNameS, Node, Parser, new_parser_english};
 use ironcalc::base::expressions::types::CellReferenceRC;
+use ironcalc::base::tell_stack_size;
 use ironcalc::base::types::Table;
 
 use crate::ReadError;
@@ -94,6 +95,7 @@ pub(crate) fn convert(
                 .name("zenkai-xlsx-formulas".to_string())
                 .stack_size(WORKER_STACK_BYTES)
                 .spawn_scoped(scope, || {
+                    tell_stack_size(WORKER_STACK_BYTES);
                     let output = work(sheets, &chunks, &next, names, stop);
                     if let Ok(mut outputs) = outputs.lock() {
                         outputs.push(output);

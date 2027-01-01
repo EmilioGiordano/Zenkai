@@ -187,6 +187,7 @@ pub use fill::{FillDirection, FillMode, FillOutlook, FilledDown};
 pub use goal_seek::{GoalCell, GoalSeek, GoalSeekEnd, MAX_ITERATIONS, TOLERANCE};
 pub use hibernation::{Kept, MAX_DUMP_BYTES};
 pub use ironcalc::base::implemented_function_names as function_names;
+pub use ironcalc::base::with_large_stack;
 pub use model::FormatEdits;
 pub use number_text::{ENGLISH, SPANISH, Separators};
 pub use paste_block::past_part;

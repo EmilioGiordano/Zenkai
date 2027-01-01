@@ -1,4 +1,5 @@
 use ironcalc::base::types::{Cell, FormulaValue, SpillValue};
+use ironcalc::base::with_large_stack;
 use zenkai_types::{CellPos, ColIdx, LoggedChange, MAX_COLS, Range, SheetId};
 
 use crate::column_units;
@@ -120,6 +121,10 @@ impl Workbook {
     }
 
     pub fn file_cells(&self, sheet: SheetId, seen_change: u64) -> Result<FileCells, EngineError> {
+        with_large_stack(|| self.read_file_cells(sheet, seen_change))
+    }
+
+    fn read_file_cells(&self, sheet: SheetId, seen_change: u64) -> Result<FileCells, EngineError> {
         let sheet_key = self
             .sheet_key(sheet)
             .ok_or(EngineError::UnknownSheet(sheet))?;

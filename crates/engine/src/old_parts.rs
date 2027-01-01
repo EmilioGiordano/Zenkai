@@ -2,6 +2,7 @@
 
 use std::io;
 
+use ironcalc::base::tell_stack_size;
 use zenkai_xlsx_reader::{BasePackage, RowFormulas};
 
 use crate::error::EngineError;
@@ -24,7 +25,10 @@ pub(crate) fn write_while_checking(
         let helper = std::thread::Builder::new()
             .name("zenkai-old-part".to_string())
             .stack_size(ENGINE_STACK_BYTES)
-            .spawn_scoped(scope, || look_through(base, part));
+            .spawn_scoped(scope, || {
+                tell_stack_size(ENGINE_STACK_BYTES);
+                look_through(base, part)
+            });
         let helper = match helper {
             Ok(helper) => helper,
             Err(error) => {

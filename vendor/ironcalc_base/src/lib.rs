@@ -97,6 +97,7 @@ mod sheet_references;
 mod sorted_formulas;
 mod spill_reads;
 mod spill_writes;
+mod stack_room;
 mod styles;
 mod table_names;
 mod text_limit;
@@ -124,6 +125,7 @@ pub use locale::get_supported_locales;
 pub use model::get_milliseconds_since_epoch;
 pub use model::FmtSettings;
 pub use model::Model;
+pub use stack_room::{tell_stack_size, with_large_stack};
 pub use trace::Dependents;
 pub use unknown_functions::{
     has_parse_error, may_keep_stored_value, reads_a_link, reads_a_name_over_names, LeftToExcel,

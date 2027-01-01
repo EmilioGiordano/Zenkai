@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use zenkai_engine::{Copied, Engine, EngineError, Workbook};
+use zenkai_engine::{Copied, Engine, EngineError, Workbook, with_large_stack};
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId, WorkbookId};
 
 use crate::clipboard::{self, LeftCopy, TextFields};
@@ -156,6 +156,17 @@ pub fn refused_for_areas(areas: u64, cut: bool) -> Option<CopyOutcome> {
 impl InternalClip {
     // Raising `cancel` ends it with `EngineError::Cancelled`.
     pub fn copy(
+        workbook: &Workbook,
+        sheet: SheetId,
+        range: Range,
+        shape: CopyShape,
+        cut: bool,
+        cancel: &AtomicBool,
+    ) -> Result<CopyOutcome, EngineError> {
+        with_large_stack(|| Self::read(workbook, sheet, range, shape, cut, cancel))
+    }
+
+    fn read(
         workbook: &Workbook,
         sheet: SheetId,
         range: Range,

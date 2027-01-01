@@ -8,7 +8,7 @@ use zenkai_i18n::t;
 use zenkai_agent::protected_view::FileOrigin;
 use zenkai_engine::{
     Engine, EngineError, FormatEdits, Kept, SaveSnapshot, SaveTarget, Separators, Stamp,
-    Unsupported, Workbook,
+    Unsupported, Workbook, with_large_stack,
 };
 use zenkai_grid::{GridCell, Layout, ViewState};
 use zenkai_types::{
@@ -1056,7 +1056,13 @@ impl Document {
     pub fn cells(&self, ranges: &[Range], formulas: bool) -> Option<HashMap<CellPos, GridCell>> {
         let workbook = self.workbook()?;
         let mut unread = None;
-        let mut cells = read_cells_noting(&workbook, self.sheet, ranges, formulas, &mut unread);
+        let (book, sheet): (&Workbook, _) = (&workbook, self.sheet);
+        let mut cells = if formulas {
+            let noted = &mut unread;
+            with_large_stack(move || read_cells_noting(book, sheet, ranges, formulas, noted))
+        } else {
+            read_cells_noting(book, sheet, ranges, formulas, &mut unread)
+        };
         add_formatted_blanks(&workbook, self.sheet, ranges, &mut cells, &mut unread);
         note_unread_styles(self.sheet, unread);
         Some(cells)

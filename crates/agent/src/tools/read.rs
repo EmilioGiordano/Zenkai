@@ -1,4 +1,4 @@
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, Workbook, with_large_stack};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, SheetInfo, SheetVisibility};
 
 use crate::tools::error::ToolError;
@@ -32,11 +32,11 @@ pub fn parse_cell(text: &str) -> Result<CellPos, ToolError> {
 }
 
 pub fn read(request: &ReadRequest, workbook: &Workbook) -> Result<ToolReply, ToolError> {
-    match request {
+    with_large_stack(|| match request {
         ReadRequest::ListSheets => Ok(ToolReply::Sheets(list_sheets(workbook))),
         ReadRequest::ReadRange(request) => read_range(request, workbook).map(ToolReply::Cells),
         ReadRequest::Find(request) => find(request, workbook).map(ToolReply::Found),
-    }
+    })
 }
 
 fn used_range(workbook: &Workbook, sheet: SheetId) -> Option<Range> {

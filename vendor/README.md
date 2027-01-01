@@ -1585,6 +1585,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/expressions/parser/stringify.rs`, `src/user_model/common.rs`). Needs the `CellStore`,
   incremental recalculation, criteria ranges and `from_reader_with_history` patches. Tests
   in `src/unknown_functions.rs`.
+- A formula of any length is written, copied, compared, dropped and read for its references on
+  the stack of any thread: each node holds the ones inside of it in a `Child`, and the
+  functions that call themselves for each level go on in a thread with a large stack when theirs
+  runs short. `tell_stack_size` is for a thread that has a large one already, and
+  `with_large_stack` moves the work over many formulas once (`src/stack_room.rs`, `src/expressions/parser/child.rs`,
+  `src/expressions/parser/mod.rs`, `src/expressions/parser/lambda.rs`,
+  `src/expressions/parser/stringify.rs`, `src/expressions/parser/static_analysis.rs`,
+  `src/dependency_index.rs`, `src/functions/one_value.rs`). `2^3^2` is written back without the
+  brackets it was given, as Excel reads it from left to right too. Stands on its own. Tests:
+  `src/expressions/parser/tests/test_long_chains.rs` and those of `src/stack_room.rs`.
 - A function the model does not know whose name one it knows shares, such as `TRUE()` typed
   in Spanish, is written `_xludf.TRUE()`, as Excel writes it, and `_xludf.` before a known
   name reads back as that unknown function; before, keeping the spelling above made its
