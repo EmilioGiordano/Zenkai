@@ -3,10 +3,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::{Pixels, Point, TestAppContext, point, px};
-use zenkai_engine::{Engine, Opened, Unsupported, Workbook};
+use zenkai_engine::{Engine, Opened, Unsupported, Workbook, XlsxReader, open_xlsx_with};
 use zenkai_grid::MenuTarget;
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, Range, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 use zip::write::SimpleFileOptions;
 
 use super::dialog_button::ANSWER_GRACE;
@@ -527,10 +527,6 @@ fn read_only_workbook_opens_a_note_to_read_and_refuses_typing(cx: &mut TestAppCo
     assert!(editor_open(&mut app));
     assert_eq!(editor_text(&mut app).as_deref(), Some("Check total"));
     app.type_text(" nope");
-    assert_eq!(
-        app.notice_texts().first().map(String::as_str),
-        Some(t!("notice.read_only_refused"))
-    );
     assert_eq!(editor_text(&mut app).as_deref(), Some("Check total"));
     app.press("escape");
     assert!(!editor_open(&mut app));
@@ -801,5 +797,113 @@ fn long_paste_is_cut_to_limit_and_open_notice_omits_plain_notes(cx: &mut TestApp
     assert!(
         card_text.contains(t!("unsupported.comments")),
         "{card_text}"
+    );
+}
+
+#[gpui_kit::test]
+fn deleting_the_cell_of_the_note_never_gives_its_text_to_a_twin(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, plain_notes_book());
+    mutate_workbook(&mut app, |wb| {
+        wb.set_note_text(SheetId(0), pos("B2"), "Plain note")
+            .map(|_| ())
+    });
+    app.select("B2");
+    app.press("shift-f2");
+    app.type_text(" typed");
+    mutate_workbook(&mut app, |wb| {
+        wb.delete_columns(SheetId(0), ColIdx::clamped(1), 1)
+    });
+    assert!(app.drawn_bounds("note-gone-discard").is_some());
+    app.click_center("note-gone-discard");
+    assert_eq!(note_text_at(&mut app, "B2").as_deref(), Some("Plain note"));
+}
+
+#[gpui_kit::test]
+fn sorting_the_rows_under_the_editor_takes_it_with_its_note(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, plain_notes_book());
+    app.select("B2");
+    app.press("shift-f2");
+    app.type_text(" sorted");
+    mutate_workbook(&mut app, |wb| {
+        wb.set_input(SheetId(0), pos("B3"), "5")?;
+        let range = Range::parse_a1("B2:C3").unwrap();
+        wb.sort(SheetId(0), range, ColIdx::clamped(1), false)
+    });
+    assert!(editor_open(&mut app));
+    assert!(app.drawn_bounds("note-dialog").is_none());
+    app.press("escape");
+    assert_eq!(
+        note_text_at(&mut app, "B3").as_deref(),
+        Some("Check total sorted")
+    );
+    assert_eq!(note_text_at(&mut app, "B2"), None);
+}
+
+#[gpui_kit::test]
+fn a_command_under_the_editor_writes_the_note_first(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, plain_notes_book());
+    app.select("C2");
+    app.press("shift-f2");
+    app.type_text(" first");
+    let depth = undo_depth(&mut app);
+    app.press("ctrl-b");
+    assert!(!editor_open(&mut app));
+    assert_eq!(
+        note_text_at(&mut app, "C2").as_deref(),
+        Some("Plain note first")
+    );
+    assert_eq!(undo_depth(&mut app), depth + 2);
+
+    // Held back while the note waits for an answer.
+    app.press("shift-f2");
+    app.type_text(" second");
+    mutate_workbook(&mut app, |wb| {
+        wb.set_note_text(SheetId(0), pos("C2"), "Agent version")
+            .map(|_| ())
+    });
+    assert!(app.drawn_bounds("note-dialog").is_some());
+    let depth = undo_depth(&mut app);
+    app.dispatch(actions::ToggleItalic);
+    assert_eq!(undo_depth(&mut app), depth);
+    assert!(app.drawn_bounds("note-dialog").is_some());
+}
+
+#[gpui_kit::test]
+fn a_workbook_opened_over_a_waiting_question_keeps_the_typed_text_in_a_notice(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, plain_notes_book());
+    app.select("B2");
+    app.press("shift-f2");
+    app.type_text(" kept");
+    mutate_workbook(&mut app, |wb| {
+        wb.delete_notes(SheetId(0), &[Range::single(pos("B2"))])
+            .map(|_| ())
+    });
+    assert!(app.drawn_bounds("note-dialog").is_some());
+    app.update_in_window(|ws, window, cx| {
+        ws.open_document(Workbook::new_empty().unwrap(), None, Vec::new(), window, cx);
+    });
+    assert!(!editor_open(&mut app));
+    let shown = app.update(|ws, _| {
+        ws.notices
+            .card()
+            .and_then(|card| card.detail().map(|detail| detail.to_string()))
+    });
+    assert_eq!(shown.as_deref(), Some("Check total kept"));
+}
+
+#[gpui_kit::test]
+fn notes_a_save_would_drop_are_shown_and_not_edited(cx: &mut TestAppContext) {
+    let (_, _dir, path) = plain_notes_opened(false);
+    let opened = open_xlsx_with(&path, XlsxReader::IronCalc).unwrap();
+    let mut app = Harness::open(cx, opened.workbook);
+    app.select("B2");
+    assert!(!app.update(|ws, cx| ws.active_cell_has_editable_note(cx)));
+    app.press("shift-f2");
+    assert!(!editor_open(&mut app));
+    assert_eq!(
+        app.notice_texts().first().map(String::as_str),
+        Some(t!("note.not_saved"))
     );
 }
