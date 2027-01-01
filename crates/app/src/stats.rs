@@ -1,47 +1,21 @@
 use std::num::NonZero;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{RwLock, RwLockReadGuard};
 use std::thread;
+use std::time::Duration;
 
-use crate::document::contents_of;
+use crate::document::read_shared;
 use zenkai_agent::status_summary::SummaryItem;
-use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, ColIdx, Contents, Range, RowIdx, SheetId};
+use zenkai_engine::{StoredRows, Workbook};
+use zenkai_types::{CellPos, Contents, Range, RowIdx, SheetId};
 
-const MAX_SCANNED: u64 = 500_000;
-// Below this many cells the threads cost more than the scan.
+// Below this many cells the threads cost more than the scan, which the UI thread can do.
 const PARALLEL_CELLS: u64 = 5_000;
-// Selections up to this size are summed on the UI thread; larger ones go to the background.
-pub const INLINE_CELLS: u64 = 50_000;
-
-// At most one background job runs; requests that arrive meanwhile collapse into one rerun
-// on the latest selection.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum StatsJob {
-    #[default]
-    Idle,
-    Running,
-    Queued,
-}
-
-impl StatsJob {
-    pub fn request(&mut self) -> bool {
-        match self {
-            Self::Idle => {
-                *self = Self::Running;
-                true
-            }
-            Self::Running | Self::Queued => {
-                *self = Self::Queued;
-                false
-            }
-        }
-    }
-
-    pub fn finish(&mut self) -> bool {
-        let rerun = *self == Self::Queued;
-        *self = if rerun { Self::Running } else { Self::Idle };
-        rerun
-    }
-}
+// Rows and cells looked at each time the workbook is locked: about a millisecond.
+const STEPS_PER_READ: usize = 16 * 1024;
+// The totals of the selection before stay this long while the new ones are made, so those that
+// take a moment do not blink.
+pub const OUTDATED_SHOWN: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SelectionStats {
@@ -53,6 +27,20 @@ pub struct SelectionStats {
 }
 
 impl SelectionStats {
+    fn add(&mut self, contents: Contents) {
+        match contents {
+            Contents::Empty => {}
+            Contents::Number(n) => {
+                self.count += 1;
+                self.numbers += 1;
+                self.sum += n;
+                self.min = extreme(self.min, Some(n), f64::min);
+                self.max = extreme(self.max, Some(n), f64::max);
+            }
+            Contents::NonNumeric => self.count += 1,
+        }
+    }
+
     fn merge(self, other: SelectionStats) -> SelectionStats {
         SelectionStats {
             count: self.count + other.count,
@@ -87,50 +75,88 @@ fn extreme(a: Option<f64>, b: Option<f64>, pick: fn(f64, f64) -> f64) -> Option<
     }
 }
 
-pub fn cells_in(areas: &[Range]) -> u64 {
+fn cells_in(areas: &[Range]) -> u64 {
     areas.iter().map(Range::cell_count).sum()
 }
 
+pub fn is_small(areas: &[Range]) -> bool {
+    cells_in(areas) < PARALLEL_CELLS
+}
+
+// For a selection that `is_small`, on the UI thread.
 // `skipped` are the runs of rows an AutoFilter hides, which the totals leave out as in Excel.
 // A cell inside two areas counts twice, as in Excel.
-pub fn compute(
+pub fn compute_small(
     workbook: &Workbook,
     sheet: SheetId,
     areas: &[Range],
     skipped: &[(RowIdx, RowIdx)],
 ) -> Option<SelectionStats> {
-    let end = workbook.used_end(sheet);
-    let clipped: Vec<Range> = areas.iter().filter_map(|area| area.clip_to(end)).collect();
-    let scanned = cells_in(&clipped);
-    if scanned > MAX_SCANNED {
+    let rows = rows_of(workbook, sheet)?;
+    let tallies = areas.iter().map(|area| {
+        let mut stats = SelectionStats::default();
+        tally(&rows, *area, skipped, usize::MAX, &mut stats);
+        stats
+    });
+    Some(tallies.fold(SelectionStats::default(), SelectionStats::merge))
+}
+
+// The same totals for a selection of any size. The workbook is let go on the way, so an
+// edit never waits for the whole selection, and the caller drops the totals if one came in
+// between. `None` when cancelled or without the sheet.
+pub fn compute(
+    shared: &RwLock<Workbook>,
+    sheet: SheetId,
+    areas: &[Range],
+    skipped: &[(RowIdx, RowIdx)],
+    cancel: &AtomicBool,
+) -> Option<SelectionStats> {
+    if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let contents = contents_of(workbook, sheet)?;
-    let workers = if scanned < PARALLEL_CELLS {
-        1
-    } else {
-        thread::available_parallelism().map_or(1, NonZero::get) as u32
+    let workers = thread::available_parallelism().map_or(1, NonZero::get) as u32;
+    compute_on(workers, shared, sheet, areas, skipped, cancel, &|| {})
+}
+
+// `before_read` is called each time a thread is about to lock the workbook and holds no lock.
+fn compute_on(
+    workers: u32,
+    shared: &RwLock<Workbook>,
+    sheet: SheetId,
+    areas: &[Range],
+    skipped: &[(RowIdx, RowIdx)],
+    cancel: &AtomicBool,
+    before_read: &(impl Fn() + Sync),
+) -> Option<SelectionStats> {
+    let known = read_shared(shared).used_end_if_known(sheet);
+    let end = match known {
+        Some(end) => end,
+        None => end_in_steps(shared, sheet, cancel, before_read)?,
     };
-    if workers == 1 {
-        let tallies = clipped.iter().map(|area| tally(*area, &contents, skipped));
-        return Some(tallies.fold(SelectionStats::default(), SelectionStats::merge));
+    let clipped: Vec<Range> = areas.iter().filter_map(|area| area.clip_to(end)).collect();
+    let tally_all = |bands: &[Range]| {
+        bands
+            .iter()
+            .map(|band| tally_in_steps(shared, sheet, *band, skipped, cancel, before_read))
+            .try_fold(SelectionStats::default(), |sum, stats| {
+                Some(sum.merge(stats?))
+            })
+    };
+    if workers == 1 || is_small(&clipped) {
+        return tally_all(&clipped);
     }
+    // A sum of decimals depends on the order it is made in: the bands and their groups follow
+    // from the sheet and the machine alone, never from which thread ends first.
     let bands: Vec<Range> = clipped
         .iter()
         .flat_map(|area| bands_of(*area, workers))
         .collect();
+    let tally_all = &tally_all;
     let per_thread = bands.len().div_ceil(workers as usize).max(1);
-    let totals = thread::scope(|scope| {
+    thread::scope(|scope| {
         let handles: Vec<_> = bands
             .chunks(per_thread)
-            .map(|group| {
-                scope.spawn(|| {
-                    group
-                        .iter()
-                        .map(|band| tally(*band, &contents, skipped))
-                        .fold(SelectionStats::default(), SelectionStats::merge)
-                })
-            })
+            .map(|group| scope.spawn(move || tally_all(group)))
             .collect();
         handles
             .into_iter()
@@ -139,9 +165,63 @@ pub fn compute(
                     .join()
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             })
-            .fold(SelectionStats::default(), SelectionStats::merge)
-    });
-    Some(totals)
+            .try_fold(SelectionStats::default(), |sum, stats| {
+                Some(sum.merge(stats?))
+            })
+    })
+}
+
+// What `used_end` gives, without keeping an edit out while it walks the whole sheet.
+fn end_in_steps(
+    shared: &RwLock<Workbook>,
+    sheet: SheetId,
+    cancel: &AtomicBool,
+    before_read: &(impl Fn() + Sync),
+) -> Option<CellPos> {
+    let mut end = CellPos::default();
+    let mut row = 0;
+    loop {
+        let workbook = next_read(shared, cancel, before_read)?;
+        let rows = rows_of(&workbook, sheet)?;
+        let Some(last) = rows.last_row() else {
+            return Some(end);
+        };
+        end.row = last;
+        let mut steps = STEPS_PER_READ;
+        while steps > 0 {
+            if row > last.get() {
+                return Some(end);
+            }
+            steps -= 1;
+            if let Some(column) = rows.last_column(RowIdx::clamped(i64::from(row))) {
+                end.col = end.col.max(column);
+                steps = steps.saturating_sub(usize::from(column.get()) + 1);
+            }
+            row += 1;
+        }
+    }
+}
+
+// `None` once cancelled. The guard is for one read: a waiting edit gets in when it is dropped.
+fn next_read<'a>(
+    shared: &'a RwLock<Workbook>,
+    cancel: &AtomicBool,
+    before_read: &(impl Fn() + Sync),
+) -> Option<RwLockReadGuard<'a, Workbook>> {
+    before_read();
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let workbook = read_shared(shared);
+    // An edit may have held the workbook meanwhile, and it cancels.
+    (!cancel.load(Ordering::Relaxed)).then_some(workbook)
+}
+
+fn rows_of(workbook: &Workbook, sheet: SheetId) -> Option<StoredRows<'_>> {
+    workbook
+        .stored_rows(sheet)
+        .inspect_err(|error| tracing::debug!(%error, "a sheet that is gone has no totals"))
+        .ok()
 }
 
 fn bands_of(area: Range, workers: u32) -> Vec<Range> {
@@ -160,55 +240,68 @@ fn bands_of(area: Range, workers: u32) -> Vec<Range> {
         .collect()
 }
 
-fn tally(
+fn tally_in_steps(
+    shared: &RwLock<Workbook>,
+    sheet: SheetId,
     band: Range,
-    contents: &(impl Fn(CellPos) -> Contents + Sync),
     skipped: &[(RowIdx, RowIdx)],
-) -> SelectionStats {
+    cancel: &AtomicBool,
+    before_read: &(impl Fn() + Sync),
+) -> Option<SelectionStats> {
     let mut stats = SelectionStats::default();
-    // The runs are sorted, so a row is found hidden by a binary search.
-    let hidden = |row: RowIdx| {
-        let at = skipped.partition_point(|(_, last)| *last < row);
-        skipped.get(at).is_some_and(|(first, _)| *first <= row)
-    };
-    let rows = band.start.row.get()..=band.end.row.get();
-    let visible = rows
-        .map(|row| RowIdx::clamped(i64::from(row)))
-        .filter(|row| !hidden(*row));
-    for pos in visible.flat_map(|row| {
-        (band.start.col.get()..=band.end.col.get())
-            .map(move |col| CellPos::new(row, ColIdx::clamped(i64::from(col))))
-    }) {
-        match contents(pos) {
-            Contents::Empty => {}
-            Contents::Number(n) => {
-                stats.count += 1;
-                stats.numbers += 1;
-                stats.sum += n;
-                stats.min = extreme(stats.min, Some(n), f64::min);
-                stats.max = extreme(stats.max, Some(n), f64::max);
-            }
-            Contents::NonNumeric => stats.count += 1,
-        }
+    let mut left = Some(band);
+    while let Some(area) = left {
+        let workbook = next_read(shared, cancel, before_read)?;
+        let rows = rows_of(&workbook, sheet)?;
+        left = tally(&rows, area, skipped, STEPS_PER_READ, &mut stats);
     }
-    stats
+    Some(stats)
+}
+
+// Adds the cells of `area` to `stats` row by row until it looked at `steps` rows and cells, and
+// gives the rows it did not reach.
+fn tally(
+    rows: &StoredRows<'_>,
+    area: Range,
+    skipped: &[(RowIdx, RowIdx)],
+    steps: usize,
+    stats: &mut SelectionStats,
+) -> Option<Range> {
+    let mut steps = steps;
+    let mut row = area.start.row.get();
+    while row <= area.end.row.get() {
+        let at = RowIdx::clamped(i64::from(row));
+        if steps == 0 {
+            return Some(Range::new(CellPos::new(at, area.start.col), area.end));
+        }
+        steps -= 1;
+        // The runs are sorted, so a row is found hidden by a binary search.
+        let run = skipped.partition_point(|(_, last)| *last < at);
+        if let Some((_, last)) = skipped.get(run).filter(|(first, _)| *first <= at) {
+            row = last.get() + 1;
+            continue;
+        }
+        let looked_at = rows.visit(at, area.start.col..=area.end.col, |contents| {
+            stats.add(contents);
+        });
+        steps = steps.saturating_sub(looked_at);
+        row += 1;
+    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zenkai_types::SheetId;
+    use zenkai_engine::Engine;
 
-    #[test]
-    fn requests_during_a_job_collapse_into_one_rerun() {
-        let mut job = StatsJob::default();
-        assert!(job.request());
-        assert!(!job.request());
-        assert!(!job.request());
-        assert!(job.finish());
-        assert!(!job.finish());
-        assert_eq!(job, StatsJob::Idle);
-        assert!(job.request());
+    fn computed(
+        workbook: &RwLock<Workbook>,
+        areas: &[Range],
+        skipped: &[(RowIdx, RowIdx)],
+    ) -> Option<SelectionStats> {
+        let running = AtomicBool::new(false);
+        compute(workbook, SheetId(0), areas, skipped, &running)
     }
 
     #[test]
@@ -218,7 +311,7 @@ mod tests {
         workbook
             .set_inputs(SheetId(0), CellPos::default(), &rows)
             .unwrap();
-        let stats = compute(
+        let stats = compute_small(
             &workbook,
             SheetId(0),
             &[Range::parse_a1("A1:A10").unwrap()],
@@ -229,8 +322,9 @@ mod tests {
     }
 
     fn tallied(cells: &[Contents]) -> SelectionStats {
-        let band = Range::parse_a1(&format!("A1:A{}", cells.len())).unwrap();
-        tally(band, &|pos: CellPos| cells[pos.row.get() as usize], &[])
+        let mut stats = SelectionStats::default();
+        cells.iter().for_each(|contents| stats.add(*contents));
+        stats
     }
 
     #[test]
@@ -294,20 +388,19 @@ mod tests {
             (RowIdx::clamped(1), RowIdx::clamped(3)),
             (RowIdx::clamped(9), RowIdx::clamped(9)),
         ];
-        let stats = compute(&workbook, SheetId(0), &[all], &hidden).unwrap();
+        let stats = compute_small(&workbook, SheetId(0), &[all], &hidden).unwrap();
         assert_eq!((stats.count, stats.sum), (6, 36.0));
+        assert_eq!(computed(&workbook.into(), &[all], &hidden), Some(stats));
     }
 
     #[test]
     fn a_missing_sheet_has_no_stats() {
         let workbook = Workbook::new_empty().unwrap();
+        let areas = [Range::parse_a1("A1:A10").unwrap()];
+        assert_eq!(compute_small(&workbook, SheetId(9), &areas, &[]), None);
+        let running = AtomicBool::new(false);
         assert_eq!(
-            compute(
-                &workbook,
-                SheetId(9),
-                &[Range::parse_a1("A1:A10").unwrap()],
-                &[]
-            ),
+            compute(&RwLock::new(workbook), SheetId(9), &areas, &[], &running),
             None
         );
     }
@@ -325,69 +418,49 @@ mod tests {
 
     #[test]
     fn several_areas_are_summed_together() {
-        let workbook = column_of_numbers(10);
+        let workbook = RwLock::new(column_of_numbers(10));
         let areas = [
             Range::parse_a1("A1:A10").unwrap(),
             Range::parse_a1("C1:C10").unwrap(),
         ];
-        let stats = compute(&workbook, SheetId(0), &areas, &[]).unwrap();
+        let stats = computed(&workbook, &areas, &[]).unwrap();
         assert_eq!((stats.count, stats.numbers, stats.sum), (20, 20, 165.0));
     }
 
     #[test]
     fn a_cell_in_two_areas_counts_once_per_area() {
-        let workbook = column_of_numbers(10);
+        let workbook = RwLock::new(column_of_numbers(10));
         let areas = [
             Range::parse_a1("A1:A10").unwrap(),
             Range::parse_a1("A1:XFD1").unwrap(),
         ];
-        let stats = compute(&workbook, SheetId(0), &areas, &[]).unwrap();
+        let stats = computed(&workbook, &areas, &[]).unwrap();
         assert_eq!(stats.count, 10 + 3);
         assert_eq!(stats.sum, 55.0 + 1.0 + 2.0);
     }
 
     #[test]
     fn whole_columns_are_summed_where_the_sheet_has_data() {
-        let workbook = column_of_numbers(10);
+        let workbook = RwLock::new(column_of_numbers(10));
         let areas = [
             Range::parse_a1("A1:A1048576").unwrap(),
             Range::parse_a1("C1:C1048576").unwrap(),
         ];
-        let stats = compute(&workbook, SheetId(0), &areas, &[]).unwrap();
+        let stats = computed(&workbook, &areas, &[]).unwrap();
         assert_eq!((stats.count, stats.sum), (20, 165.0));
     }
 
     #[test]
-    fn areas_that_add_up_past_the_scan_limit_have_no_stats() {
-        let mut workbook = Workbook::new_empty().unwrap();
-        for (cell, text) in [("A1", "1"), ("C200000", "7"), ("C400000", "5")] {
-            let cell = CellPos::parse_a1(cell).unwrap();
-            workbook.set_input(SheetId(0), cell, text).unwrap();
-        }
-        let areas = [
-            Range::parse_a1("A1:A300000").unwrap(),
-            Range::parse_a1("C1:C300000").unwrap(),
-        ];
-        assert_eq!(compute(&workbook, SheetId(0), &areas, &[]), None);
-        let fits = [
-            Range::parse_a1("A1:A200000").unwrap(),
-            Range::parse_a1("C1:C200000").unwrap(),
-        ];
-        let stats = compute(&workbook, SheetId(0), &fits, &[]).unwrap();
-        assert_eq!((stats.count, stats.sum), (2, 8.0));
-    }
-
-    #[test]
     fn many_small_areas_add_up_across_threads() {
-        let workbook = column_of_numbers(60);
+        let workbook = RwLock::new(column_of_numbers(60));
         let areas: Vec<Range> = (1..=60)
             .map(|row| Range::parse_a1(&format!("A{row}:C{row}")).unwrap())
             .collect();
         assert!(cells_in(&areas) < PARALLEL_CELLS);
         let doubled: Vec<Range> = areas.iter().cycle().take(3_000).copied().collect();
         assert!(cells_in(&doubled) >= PARALLEL_CELLS);
-        let once = compute(&workbook, SheetId(0), &areas, &[]).unwrap();
-        let many = compute(&workbook, SheetId(0), &doubled, &[]).unwrap();
+        let once = computed(&workbook, &areas, &[]).unwrap();
+        let many = computed(&workbook, &doubled, &[]).unwrap();
         assert_eq!(many.count, once.count * 50);
         assert_eq!(many.sum, once.sum * 50.0);
     }
@@ -402,9 +475,12 @@ mod tests {
             .set_inputs(SheetId(0), CellPos::default(), &rows)
             .unwrap();
         let all = Range::parse_a1("A1:B30000").unwrap();
-        let stats = compute(&workbook, SheetId(0), &[all], &[]).unwrap();
+        let stats = computed(&workbook.into(), &[all], &[]).unwrap();
         assert_eq!(stats.count, 60_000);
         assert_eq!(stats.numbers, 30_000);
         assert_eq!(stats.sum, 450_015_000.0);
     }
 }
+
+#[cfg(test)]
+mod property;

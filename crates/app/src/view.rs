@@ -197,6 +197,8 @@ mod sheet_layout_paths;
 mod sheet_zoom_paths;
 mod size_dialog;
 mod space_panel;
+#[cfg(test)]
+mod status_totals_paths;
 mod tab_color;
 mod text_actions;
 mod text_columns;
@@ -296,7 +298,8 @@ use crate::space_appearance::SpaceAppearance;
 use crate::spaces::Neighbour;
 use crate::stale_view::StaleRequest;
 use crate::start_view;
-use crate::stats::{self, SelectionStats, StatsJob};
+use crate::stats::{self, SelectionStats};
+use crate::stats_jobs::StatsJobs;
 use crate::tab_color_card::TabColorCard;
 use crate::theme;
 use crate::toolbar;
@@ -439,8 +442,10 @@ pub struct Workspace {
     grid: Entity<Grid>,
     stats: Option<SelectionStats>,
     stats_request: u64,
+    // The request `stats` answers, which is an earlier one while newer totals are being made.
+    stats_answered: u64,
+    stats_jobs: StatsJobs,
     trace_requests: u64,
-    stats_job: StatsJob,
     active_input: SharedString,
     active_style: CellStyle,
     notices: Notices,
@@ -756,8 +761,9 @@ impl Workspace {
             grid,
             stats: None,
             stats_request: 0,
+            stats_answered: 0,
+            stats_jobs: StatsJobs::default(),
             trace_requests: 0,
-            stats_job: StatsJob::default(),
             active_input: SharedString::default(),
             active_style: CellStyle::default(),
             notices: Notices::default(),
@@ -1327,8 +1333,25 @@ impl Workspace {
         .detach();
     }
 
+    // The grid leaves the screen: the bar shows no totals and none are made.
+    fn clear_stats(&mut self) {
+        self.stats_request += 1;
+        self.stats_jobs.cancel();
+        self.stats = None;
+    }
+
+    // Ends what `StatsJobs::hold` began.
+    fn release_stats(&mut self, cx: &mut Context<Self>) {
+        // With an edit queued the workbook may still be as it was; its end refreshes them.
+        let edited = self.documents.active().is_some_and(Document::has_pending);
+        if self.stats_jobs.release() && !edited {
+            self.refresh_stats(cx);
+        }
+    }
+
     fn refresh_stats(&mut self, cx: &mut Context<Self>) {
         self.stats_request += 1;
+        self.stats_jobs.cancel();
         let selection = self.grid.read(cx).selection();
         let Some(document) = self.documents.active() else {
             self.stats = None;
@@ -1337,15 +1360,13 @@ impl Workspace {
         };
         let sheet = document.sheet;
         let areas = self.grid.read(cx).selected_areas();
-        let inline = stats::cells_in(&areas) <= stats::INLINE_CELLS;
-        if !inline {
-            self.stats = None;
-        }
+        let small = stats::is_small(&areas);
         let (id, generation) = (document.id, document.generation());
         if let Some(wb) = document.workbook() {
             self.missed.stats_done(generation);
-            if inline {
-                self.stats = stats::compute(
+            if small {
+                self.stats_answered = self.stats_request;
+                self.stats = stats::compute_small(
                     &wb,
                     sheet,
                     &areas,
@@ -1368,53 +1389,73 @@ impl Workspace {
             self.missed.miss_stats(generation);
             self.wait_for_workbook(id, cx);
         }
-        if !inline && self.stats_job.request() {
-            self.start_stats_job(cx);
+        if !small {
+            self.drop_stats_if_late(cx);
+            self.start_stats_job(areas, cx);
         }
         cx.notify();
     }
 
-    // A result is dropped when the selection or the document changed while it ran; a
-    // queued request then reruns on the selection as it is at that point.
-    fn start_stats_job(&mut self, cx: &mut Context<Self>) {
-        let areas = self.grid.read(cx).selected_areas();
+    fn drop_stats_if_late(&mut self, cx: &mut Context<Self>) {
+        if self.stats.is_none() {
+            return;
+        }
+        let request = self.stats_request;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(stats::OUTDATED_SHOWN).await;
+            let update = this.update(cx, |this, cx| {
+                if this.stats_answered < request {
+                    this.stats = None;
+                    cx.notify();
+                }
+            });
+            if let Err(error) = update {
+                tracing::debug!(%error, "workspace closed during selection statistics");
+            }
+        })
+        .detach();
+    }
+
+    // A result is dropped when the selection or the document changed while it ran. After an
+    // edit the end of its batch asks for the totals again.
+    fn start_stats_job(&mut self, areas: Vec<Range>, cx: &mut Context<Self>) {
         let Some(document) = self.documents.active() else {
-            self.stats_job = StatsJob::Idle;
             return;
         };
         let sheet = document.sheet;
-        let shared = document.begin_read();
-        let Some(shared) = shared.filter(|_| stats::cells_in(&areas) > stats::INLINE_CELLS) else {
-            self.stats_job = StatsJob::Idle;
+        let (request, generation) = (self.stats_request, document.generation());
+        let Some(shared) = document.begin_read() else {
             return;
         };
-        let (request, generation) = (self.stats_request, document.generation());
+        let Some(reading) = self.stats_jobs.start() else {
+            return;
+        };
         let filter = self.filter_bar.clone();
         cx.spawn(async move |this, cx| {
             let stats = cx
                 .background_executor()
                 .spawn(async move {
-                    stats::compute(
-                        &document::read_shared(&shared),
+                    let stats = stats::compute(
+                        &shared,
                         sheet,
                         &areas,
                         crate::filter::visible::filtered_out(
                             filter.as_deref().map(|bar| &bar.view),
                         ),
-                    )
+                        &reading.cancel,
+                    );
+                    drop(reading);
+                    stats
                 })
                 .await;
             let update = this.update(cx, |this, cx| {
-                let current = this
-                    .documents
-                    .active()
-                    .is_some_and(|document| document.is_current(generation));
-                if this.stats_request == request && current {
+                let current = this.documents.active().is_some_and(|document| {
+                    document.is_current(generation) && !document.has_pending()
+                });
+                if this.stats_request == request && current && stats.is_some() {
                     this.stats = stats;
+                    this.stats_answered = request;
                     cx.notify();
-                }
-                if this.stats_job.finish() {
-                    this.start_stats_job(cx);
                 }
             });
             if let Err(error) = update {
@@ -1750,6 +1791,7 @@ impl Workspace {
 
     fn flush_edits(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
         let quiet = std::mem::take(&mut self.quiet_next_batch);
+        let shown = self.documents.active_id() == Some(id);
         let Some(document) = self.documents.get_mut(id) else {
             return;
         };
@@ -1757,6 +1799,10 @@ impl Workspace {
         let Some((shared, edits)) = document.take_batch() else {
             return;
         };
+        if shown {
+            // The totals would mix values from before and after the edit.
+            self.stats_jobs.cancel();
+        }
         let mut layouts = document.take_layouts_before_batch();
         let sheet_to_show = document.sheet_to_show();
         let generation = document.generation();
@@ -2712,7 +2758,7 @@ impl Workspace {
             self.save_ended(id, false, window, cx);
             return;
         };
-        let zooms = document.waiting_zooms();
+        let chosen = document.chosen_in_window();
         let edits_at_start = document.edit_count();
         let generation = document.generation();
         let guard = document.file_guard();
@@ -2727,7 +2773,7 @@ impl Workspace {
             let result =
                 cx.background_executor()
                     .spawn(async move {
-                        zooms.settle(&shared);
+                        chosen.settle(&shared);
                         let saved = match overwrite {
                             None => document::write_document_copy(&shared, &target, save_xlsx).map(
                                 |copy| Saved::Written {
@@ -4560,23 +4606,19 @@ impl Workspace {
                 .child(t!("whats_new.name"))
                 .child(t!("status.read_only"));
         }
-        match self.stats.filter(|_| self.documents.active().is_some()) {
-            Some(stats) if stats.count > 1 => {
-                let chosen = &cx.global::<AgentConfig>().settings().general.status_summary;
-                for item in chosen.items() {
-                    if let Some(value) = stats.value(*item) {
-                        right = right.child(format!(
-                            "{}: {}",
-                            summary_label(*item),
-                            format_number(value)
-                        ));
-                    }
+        if let Some(stats) = self.stats.filter(|stats| stats.count > 1)
+            && self.documents.active().is_some()
+        {
+            let chosen = &cx.global::<AgentConfig>().settings().general.status_summary;
+            for item in chosen.items() {
+                if let Some(value) = stats.value(*item) {
+                    right = right.child(format!(
+                        "{}: {}",
+                        summary_label(*item),
+                        format_number(value)
+                    ));
                 }
             }
-            None if self.documents.active().is_some() => {
-                right = right.child(t!("status.selection_too_large"))
-            }
-            _ => {}
         }
         // Modes that change what the sheet shows or allows are named, never only implied.
         if self.show_formulas {

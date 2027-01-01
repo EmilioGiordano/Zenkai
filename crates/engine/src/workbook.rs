@@ -789,6 +789,21 @@ pub(crate) fn col_i32(col: ColIdx) -> i32 {
     i32::from(col.get()) + 1
 }
 
+pub(crate) fn contents_of(cell: &Cell) -> Contents {
+    match cell {
+        Cell::EmptyCell { .. } => Contents::Empty,
+        Cell::NumberCell { v, .. } => Contents::Number(*v),
+        Cell::SpillCell(spill) => match spill.v {
+            SpillValue::Number(v) => Contents::Number(v),
+            _ => Contents::NonNumeric,
+        },
+        cell => match cell.formula_value().and_then(FormulaValue::number) {
+            Some(v) => Contents::Number(v),
+            None => Contents::NonNumeric,
+        },
+    }
+}
+
 // Rows of one length written as one engine paste. The engine's TSV reader drops records
 // whose width differs from the first, so a block of rows of mixed lengths is pasted as
 // one run per length, never padded: padding a wide row's block makes the work follow the
@@ -2007,6 +2022,10 @@ impl Workbook {
 
     // The app's own active sheet, so what a save writes as the active tab is what was
     // shown; a sheet that is not visible is never selected.
+    pub fn selected_sheet(&self) -> SheetId {
+        SheetId(self.model.get_selected_sheet())
+    }
+
     pub fn select_sheet(&mut self, sheet: SheetId) {
         let visible = self
             .model
@@ -2711,18 +2730,7 @@ impl Engine for Workbook {
     // thousands of cells does not build a string per cell.
     fn contents(&self, sheet: SheetId) -> Result<impl Fn(CellPos) -> Contents + Sync, EngineError> {
         let cell_at = self.cell_lookup(sheet)?;
-        Ok(move |pos| match cell_at(pos) {
-            None | Some(Cell::EmptyCell { .. }) => Contents::Empty,
-            Some(Cell::NumberCell { v, .. }) => Contents::Number(*v),
-            Some(Cell::SpillCell(spill)) => match spill.v {
-                SpillValue::Number(v) => Contents::Number(v),
-                _ => Contents::NonNumeric,
-            },
-            Some(cell) => match cell.formula_value().and_then(FormulaValue::number) {
-                Some(v) => Contents::Number(v),
-                None => Contents::NonNumeric,
-            },
-        })
+        Ok(move |pos| cell_at(pos).map_or(Contents::Empty, contents_of))
     }
 
     fn input(&self, sheet: SheetId, pos: CellPos) -> String {

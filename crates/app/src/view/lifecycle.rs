@@ -13,7 +13,7 @@ use super::text_save::write_recovery;
 use super::{Severity, Workspace};
 use crate::autosave::{self, Due};
 use crate::close_prompt::{CloseGoal, ClosePlan};
-use crate::document::{self, FileJob, SharedWorkbook, SnapshotOutcome};
+use crate::document::{self, ChosenInWindow, FileJob, SharedWorkbook, SnapshotOutcome};
 use crate::documents::Intent;
 use crate::entry::Entry;
 use crate::job_pill::LongJob;
@@ -23,7 +23,6 @@ use zenkai_agent::settings_file::{self, SettingsPaths};
 
 use crate::agent_settings;
 use crate::session::{self, Loaded, Session};
-use crate::sheet_zooms::WaitingZooms;
 use crate::space_settings;
 use crate::text_disk::Writing;
 use crate::text_file::Format;
@@ -62,7 +61,7 @@ struct RecoveryWrite {
     id: WorkbookId,
     generation: u64,
     workbook: SharedWorkbook,
-    zooms: WaitingZooms,
+    chosen: ChosenInWindow,
     target: PathBuf,
 }
 
@@ -227,7 +226,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn autosave_all(&mut self, every: Duration, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn autosave_all(
+        &mut self,
+        every: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Closing writes its own copies; a stray autosave could outlive a discarded workbook.
         if self.lifecycle == Lifecycle::Closing {
             return;
@@ -287,7 +291,7 @@ impl Workspace {
             Due::Overdue => Arc::new(AtomicBool::new(false)),
             Due::AfterPause | Due::No => document.autosave_cancel(),
         };
-        let zooms = document.waiting_zooms();
+        let chosen = document.chosen_in_window();
         let copied_zooms = document.zooms().all();
         let edits = document.edit_count();
         let generation = document.generation();
@@ -296,7 +300,7 @@ impl Workspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    zooms.settle(&shared);
+                    chosen.settle(&shared);
                     document::write_snapshot_unless(
                         &shared,
                         FileJob::Autosaving,
@@ -537,7 +541,7 @@ impl Workspace {
                     let workbooks = writes
                         .into_iter()
                         .map(|write| {
-                            write.zooms.settle(&write.workbook);
+                            write.chosen.settle(&write.workbook);
                             document::write_snapshot(
                                 &write.workbook,
                                 FileJob::Autosaving,
@@ -661,7 +665,7 @@ impl Workspace {
                     id: document.id,
                     generation: document.generation(),
                     workbook,
-                    zooms: document.waiting_zooms(),
+                    chosen: document.chosen_in_window(),
                     target: recovery::document_file(&directory, document.id),
                 }),
                 None => {
