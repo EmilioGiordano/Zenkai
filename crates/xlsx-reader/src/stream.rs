@@ -13,7 +13,7 @@ use crate::nesting::NestingCheck;
 
 pub(crate) const CHUNK_BYTES: usize = 64 * 1024;
 
-const CHECKED_ELEMENTS: [&[u8]; 20] = [
+const CHECKED_ELEMENTS: [&[u8]; 21] = [
     b"f",
     b"cfvo",
     b"formula",
