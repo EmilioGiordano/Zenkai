@@ -24,8 +24,6 @@ const SHARING: [(&str, IsValid); 7] = [
     ("saltValue", is_base64),
     ("spinCount", is_count),
 ];
-const FUNCTION_GROUPS: [(&str, IsValid); 1] = [("builtInGroupCount", is_count)];
-const FUNCTION_GROUP: [(&str, IsValid); 1] = [("name", |_| true)];
 const PROPERTIES: [(&str, IsValid); 17] = [
     ("showObjects", |value| {
         matches!(value, "all" | "placeholders" | "none")
@@ -90,8 +88,6 @@ pub(crate) struct WorkbookSettings {
     sharing: String,
     properties: String,
     view: String,
-    // A name says by its place here in which group its function is.
-    function_groups: String,
     calculation: String,
     recovery: String,
     extensions: String,
@@ -177,7 +173,6 @@ impl WorkbookSettings {
         add_before(workbook, first, &self.sharing)?;
         add_after(workbook, PROPERTIES_TAG, &self.properties)?;
         add_after(workbook, "<workbookView", &self.view)?;
-        add_before(workbook, "<definedNames>", &self.function_groups)?;
         add_after(workbook, "<calcPr", &self.calculation)?;
         add_before(workbook, "</workbook>", &self.recovery)?;
         add_before(workbook, "</workbook>", &self.extensions)?;
@@ -216,9 +211,6 @@ fn read(workbook: &Document<'_>) -> (WorkbookSettings, Outcome) {
     let sharing = child(root, "fileSharing");
     let written_sharing = sharing.and_then(|node| whole_sharing(node, &mut room));
     let loses_sharing = written_sharing.is_none() && sharing.is_some_and(restricts_writing);
-    let function_groups = child(root, "functionGroups")
-        .and_then(|node| whole_function_groups(node, &mut room))
-        .unwrap_or_default();
     let mut of_element = |node: Option<Node<'_, '_>>, known: &[(&str, IsValid)]| {
         node.map(|node| attributes(node, known, &skippable, &mut room))
             .unwrap_or_default()
@@ -234,7 +226,6 @@ fn read(workbook: &Document<'_>) -> (WorkbookSettings, Outcome) {
         sharing: written_sharing.unwrap_or_default(),
         properties,
         view,
-        function_groups,
         calculation,
         recovery: recovery(root),
         extensions,
@@ -248,44 +239,21 @@ fn read(workbook: &Document<'_>) -> (WorkbookSettings, Outcome) {
 
 // All of it or nothing: a part of a password would lock the file with no way to open it.
 fn whole_sharing(sharing: Node<'_, '_>, room: &mut Room) -> Option<String> {
-    let text = format!("{}/>", whole_start(sharing, &SHARING, room)?);
-    room.takes(&text).then_some(text)
-}
-
-// All of it or nothing: without one of them the places of the others would change.
-fn whole_function_groups(groups: Node<'_, '_>, room: &mut Room) -> Option<String> {
-    let mut text = format!("{}>", whole_start(groups, &FUNCTION_GROUPS, room)?);
-    for group in groups.children().filter(Node::is_element) {
-        if !group.has_tag_name((MAIN_NAMESPACE, "functionGroup")) {
-            return None;
-        }
-        text.push_str(&whole_start(group, &FUNCTION_GROUP, room)?);
-        text.push_str("/>");
-        if !room.fits(text.len()) {
-            return None;
-        }
-    }
-    text.push_str("</functionGroups>");
-    room.takes(&text).then_some(text)
-}
-
-// The start of its tag, up to the end of its attributes, when all of them can be written.
-fn whole_start(node: Node<'_, '_>, known: &[(&str, IsValid)], room: &Room) -> Option<String> {
-    let attributes = node.attributes();
+    let attributes = sharing.attributes();
     let length: usize = attributes
         .clone()
         .map(|held| held.name().len() + held.value().len())
         .sum();
     let is_valid = attributes
         .clone()
-        .all(|attribute| is_known(known, &attribute));
+        .all(|attribute| is_known(&SHARING, &attribute));
     if !is_valid || !room.fits(length) {
         return None;
     }
     let held: String = attributes
         .map(|attribute| written_attribute(attribute.name(), &attribute))
         .collect();
-    Some(format!("<{}{held}", node.tag_name().name()))
+    Some(format!("<fileSharing{held}/>")).filter(|text| room.takes(text))
 }
 
 fn restricts_writing(sharing: Node<'_, '_>) -> bool {
@@ -610,27 +578,6 @@ mod tests {
             let parsed = Document::parse(&source).unwrap();
             assert_eq!(WorkbookSettings::of(&parsed).sharing.is_empty(), is_lost);
             assert_eq!(loses_workbook_settings(&parsed), is_lost);
-        }
-    }
-
-    #[test]
-    fn the_groups_of_functions_are_kept_whole_or_not_at_all() {
-        let groups = |inside: &str| {
-            let source = format!(
-                r#"<x:workbook xmlns:x="{MAIN_NAMESPACE}"><x:functionGroups>{inside}</x:functionGroups></x:workbook>"#
-            );
-            WorkbookSettings::of(&Document::parse(&source).unwrap()).function_groups
-        };
-        assert_eq!(
-            groups(r#"<x:functionGroup name="Mine"/><x:functionGroup/>"#),
-            r#"<functionGroups><functionGroup name="Mine"/><functionGroup/></functionGroups>"#
-        );
-        for inside in [
-            r#"<x:functionGroup name="Mine"/><x:functionGroup other="1"/>"#.to_string(),
-            "<x:functionGroup/><x:other/>".to_string(),
-            "<x:functionGroup/>".repeat(MAX_SETTINGS_BYTES / 16),
-        ] {
-            assert_eq!(groups(&inside), "");
         }
     }
 
