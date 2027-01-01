@@ -3,8 +3,8 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 
 use super::{
-    Markup, Scanner, attribute_span, cannot_splice, check_encoding, head, root_prefix, scanner,
-    tag_name,
+    Markup, Scanner, attribute_span, cannot_splice, check_encoding, head, other_sheet_prefix,
+    scanner, tag_name,
 };
 
 // A sheet has one view per window of its workbook, each with a few selections; past this they
@@ -178,9 +178,9 @@ pub(crate) fn check_views<R: Read>(part: R, views: &ViewEdit) -> io::Result<()> 
     head(&mut scanner(part), &mut io::sink(), None, Some(views)).map(|_| ())
 }
 
-// A chart sheet with only its views changed. It has no sheet data, and always has views. Any other
-// part is refused, as a damaged file can name one as a chart sheet.
-pub(crate) fn copy_chart_sheet_with_views<R: Read, W: Write>(
+// A chart, macro or dialog sheet with only its views changed. One without views is refused, and so
+// is any other part, as a damaged file can name one as such a sheet.
+pub(crate) fn copy_other_sheet_with_views<R: Read, W: Write>(
     part: R,
     views: &ViewEdit,
     out: &mut W,
@@ -190,7 +190,7 @@ pub(crate) fn copy_chart_sheet_with_views<R: Read, W: Write>(
     let mut prefix = Vec::new();
     loop {
         if !scan.text(Some(&mut *out))? {
-            return Err(cannot_splice("the chart sheet has no views"));
+            return Err(cannot_splice("the sheet has no views"));
         }
         let kind = scan.markup()?;
         let name = tag_name(&scan.tag);
@@ -198,8 +198,8 @@ pub(crate) fn copy_chart_sheet_with_views<R: Read, W: Write>(
             Markup::Other if name == b"?xml" => check_encoding(&scan.tag)?,
             Markup::Other => {}
             Markup::Start if depth == 0 => {
-                prefix = root_prefix(&scan.tag, b"chartsheet")
-                    .ok_or_else(|| cannot_splice("the part is not a chart sheet"))?;
+                prefix = other_sheet_prefix(&scan.tag)
+                    .ok_or_else(|| cannot_splice("the part is not a sheet of a known kind"))?;
                 depth = 1;
             }
             Markup::Start | Markup::Empty
@@ -217,7 +217,8 @@ pub(crate) fn copy_chart_sheet_with_views<R: Read, W: Write>(
     }
 }
 
-// The windows a worksheet or a chart sheet has a view for, and whether its tab is selected there.
+// The windows a sheet of any kind has a view for, and whether its tab is selected there. Only a
+// dialog sheet can have neither views nor sheet data.
 pub(crate) fn tab_by_window<R: Read>(part: R) -> io::Result<BTreeMap<usize, bool>> {
     let mut scan = scanner(part);
     let mut windows = Vec::new();
@@ -231,7 +232,9 @@ pub(crate) fn tab_by_window<R: Read>(part: R) -> io::Result<BTreeMap<usize, bool
         let name = tag_name(&scan.tag);
         let local = name.rsplit(|byte| *byte == b':').next().unwrap_or(name);
         match (kind, local) {
-            (Markup::Start | Markup::Empty, b"sheetData") | (Markup::End, b"sheetViews") => break,
+            (Markup::Start | Markup::Empty, b"sheetData")
+            | (Markup::End, b"sheetViews")
+            | (Markup::End | Markup::Empty, b"dialogsheet") => break,
             (Markup::Start | Markup::Empty, b"sheetView") => {
                 read += scan.tag.len();
                 if read > MAX_VIEWS_BYTES {
@@ -404,7 +407,6 @@ mod tests {
             tabs(r#"<sheetView/><sheetView tabSelected="0"/>"#),
             [(0, false)]
         );
-        // Such a sheet can have no views.
         let dialog = "<dialogsheet><sheetFormatPr/></dialogsheet>";
         assert_eq!(tab_by_window(dialog.as_bytes()).unwrap().len(), 0);
         let error = tab_by_window(ROOT.as_bytes()).unwrap_err();
@@ -412,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chart_sheet_changes_only_its_views() {
+    fn a_sheet_the_model_does_not_hold_changes_only_its_views() {
         let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
         for prefix in ["", "x:"] {
             let sheet = |mark: &str| {
@@ -422,11 +424,35 @@ mod tests {
             };
             let mut out = Vec::new();
             let views = tabs(&[(0, false)]);
-            copy_chart_sheet_with_views(sheet("1").as_bytes(), &views, &mut out).unwrap();
+            copy_other_sheet_with_views(sheet("1").as_bytes(), &views, &mut out).unwrap();
             assert_eq!(String::from_utf8(out).unwrap(), sheet("0"));
         }
         let views = r#"<sheetViews><sheetView tabSelected="1"/></sheetViews>"#;
+        let macros = "http://schemas.microsoft.com/office/excel/2006/main";
+        for (start, end) in [
+            (
+                format!(
+                    r#"<xm:macrosheet xmlns="{main}" xmlns:xm="{macros}"><dimension ref="A1"/>"#
+                ),
+                "<sheetData/></xm:macrosheet>",
+            ),
+            (
+                format!(r#"<dialogsheet xmlns="{main}"><sheetPr/>"#),
+                "</dialogsheet>",
+            ),
+        ] {
+            let mut out = Vec::new();
+            let sheet = format!("{start}{views}{end}");
+            copy_other_sheet_with_views(sheet.as_bytes(), &tabs(&[(0, false)]), &mut out).unwrap();
+            let off = views.replace('1', "0");
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                format!("{start}{off}{end}")
+            );
+        }
         for refused in [
+            format!(r#"<xm:macrosheet xmlns:xm="{macros}">{views}</xm:macrosheet>"#),
+            format!(r#"<macrosheet xmlns="{main}">{views}</macrosheet>"#),
             format!(r#"<chartsheet xmlns="{main}"><sheetPr/></chartsheet>"#),
             format!(r#"<chartsheet xmlns="{main}"><sheetPr>{views}</sheetPr></chartsheet>"#),
             format!(r#"<worksheet xmlns="{main}">{views}<sheetData/></worksheet>"#),
@@ -434,7 +460,7 @@ mod tests {
             format!(r#"<Relationships xmlns="{main}">{views}</Relationships>"#),
         ] {
             let mark = tabs(&[(0, false)]);
-            let error = copy_chart_sheet_with_views(refused.as_bytes(), &mark, &mut Vec::new());
+            let error = copy_other_sheet_with_views(refused.as_bytes(), &mark, &mut Vec::new());
             assert!(is_cannot_splice(&error.unwrap_err()), "{refused}");
         }
     }

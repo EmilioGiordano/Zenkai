@@ -72,7 +72,7 @@ pub use notes::{
     BesideNotes, MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts, SheetNotes,
     VmlDrawing,
 };
-pub use package::{ChartSheet, TextUsers};
+pub use package::{OtherSheet, TextUsers};
 pub use rich_errors::importer_rich_errors;
 pub use shared_strings::{SHARED_STRINGS_PART, StringChanges, TakenItems};
 pub use sheet_list::{
