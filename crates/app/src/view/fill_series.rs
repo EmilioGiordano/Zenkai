@@ -230,7 +230,7 @@ impl Workspace {
             }
             Err(error) => {
                 tracing::warn!(%error, "Fill Series could not inspect the selection");
-                self.notify(Severity::Error, error.to_string(), cx);
+                self.notify_edit_error(&error, cx);
                 return;
             }
         }

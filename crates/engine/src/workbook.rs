@@ -80,7 +80,7 @@ const COLUMN_WIDTH_FACTOR: f64 = 9.0;
 // And its row height setter takes points times this factor.
 const ROW_HEIGHT_FACTOR: f64 = 1.5625;
 // Excel's own limit for a number format code.
-const MAX_FORMAT_CODE: usize = 255;
+pub(crate) const MAX_FORMAT_CODE: usize = 255;
 
 fn whole_lines(range: Range) -> bool {
     (range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST)
@@ -91,19 +91,14 @@ fn whole_lines(range: Range) -> bool {
 // cell by cell; a huge partial range would run for minutes.
 fn check_border_range(range: Range) -> Result<(), EngineError> {
     if !whole_lines(range) && range.cell_count() > MAX_FILL_CELLS {
-        return Err(rejected(format!(
-            "borders on {} cells at once are not supported; select whole rows or columns",
-            range.cell_count()
-        )));
+        return Err(EngineError::StyleTooManyCells);
     }
     Ok(())
 }
 
 fn check_format_code(code: &str) -> Result<(), EngineError> {
     if code.chars().count() > MAX_FORMAT_CODE {
-        return Err(rejected(format!(
-            "a number format is limited to {MAX_FORMAT_CODE} characters"
-        )));
+        return Err(EngineError::FormatCodeTooLong);
     }
     Ok(())
 }
@@ -479,7 +474,7 @@ pub(crate) fn select(
 pub(crate) fn check_input(text: &str) -> Result<(), EngineError> {
     // The engine, like Excel, turns "+1+2" and "-1+2" into formulas too.
     if text.starts_with(['=', '+', '-']) {
-        zenkai_xlsx_reader::limits::check_formula_text(text).map_err(EngineError::Rejected)?;
+        zenkai_xlsx_reader::limits::check_formula_text(text)?;
     }
     Ok(())
 }
@@ -582,7 +577,7 @@ fn profiled(
 }
 
 pub(crate) fn rejected(message: impl ToString) -> EngineError {
-    EngineError::Rejected(message.to_string())
+    EngineError::of_model(message.to_string())
 }
 
 // The heights IronCalc (16) and the reader (14.5, a row the file gives no height) store for
@@ -1473,21 +1468,14 @@ impl Workbook {
             return Ok(None);
         };
         if used.cell_count() > MAX_STYLED_CELLS {
-            return Err(rejected(format!(
-                "formatting {} cells at once is not supported; select whole rows or columns",
-                used.cell_count()
-            )));
+            return Err(EngineError::StyleTooManyCells);
         }
         Ok(Some(used))
     }
 
     fn formattable(&self, sheet: SheetId, range: Range) -> Result<Range, EngineError> {
-        self.style_target(sheet, range)?.ok_or_else(|| {
-            rejected(format!(
-                "formatting {} empty cells at once is not supported; select whole rows or columns",
-                range.cell_count()
-            ))
-        })
+        self.style_target(sheet, range)?
+            .ok_or(EngineError::StyleTooManyCells)
     }
 
     fn apply_borders(
@@ -1633,16 +1621,14 @@ impl Workbook {
             return Err(EngineError::SortTooManyCells);
         }
         // Excel refuses too: merged areas would stay put while their contents move.
-        if self
+        match self
             .merged(sheet)
-            .iter()
-            .any(|merge| merge.intersects(&range))
+            .into_iter()
+            .find(|merge| merge.intersects(&range))
         {
-            return Err(rejected(
-                "cells in the range are merged; unmerge them before sorting".to_string(),
-            ));
+            Some(merge) => Err(EngineError::MergedCells(merge)),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     // Pairs of 1-based `(source, target)` rows reordering `rows` (which lie in `range`) by
@@ -1676,9 +1662,7 @@ impl Workbook {
             .map_err(|_| EngineError::UnknownSheet(sheet))?
             .sheet_data;
         if holds_cached_array(sheet_data, range) {
-            return Err(rejected(
-                "the range holds an array with saved values that cannot be split".to_string(),
-            ));
+            return Err(EngineError::ArrayCellsKept);
         }
         let moves = order
             .into_iter()
@@ -4742,7 +4726,7 @@ pub fn format_preview(
         date_system.into(),
     );
     match formatted.error {
-        Some(error) => Err(rejected(error)),
+        Some(error) => Err(EngineError::BadFormatCode(error)),
         None => Ok(formatted.text),
     }
 }

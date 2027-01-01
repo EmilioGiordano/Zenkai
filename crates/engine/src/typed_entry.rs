@@ -12,7 +12,7 @@ use crate::date_system::DateSystem;
 use crate::date_time_text::{Moment, date_time_text};
 use crate::day_first_date::{DayFirst, read_day_first};
 use crate::error::EngineError;
-use crate::inputs_plan::{array_split_by, splits_an_array};
+use crate::inputs_plan::array_split_by;
 use crate::rectangles::covering_rectangles;
 use crate::text_convert::TargetFormat;
 use crate::text_write::TargetFormats;
@@ -160,11 +160,8 @@ impl Workbook {
     // Why `enter_typed` would refuse the text, without writing it.
     pub fn typed_refusal(&self, sheet: SheetId, pos: CellPos, text: &str) -> Option<EngineError> {
         check_input(text).err().or_else(|| {
-            self.is_part_of_array(sheet, pos).then(|| {
-                EngineError::Rejected(
-                    "Cannot write in a cell that is part of an array formula".to_string(),
-                )
-            })
+            self.is_part_of_array(sheet, pos)
+                .then_some(EngineError::ArrayCellsKept)
         })
     }
 
@@ -198,7 +195,7 @@ impl Workbook {
             array_split_by(cells, written).is_some()
         });
         if splits {
-            return Err(splits_an_array());
+            return Err(EngineError::ArrayCellsKept);
         }
         Ok(())
     }
