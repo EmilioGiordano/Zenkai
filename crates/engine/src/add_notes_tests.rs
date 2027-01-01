@@ -1223,8 +1223,12 @@ fn save_form_controls_refused_and_legacy_drawing_hf_handled() {
         .unwrap()
         .workbook;
     assert!(matches!(
+        ctrl.takes_new_notes(SHEET),
+        Err(EngineError::NotesBesideControls)
+    ));
+    assert!(matches!(
         ctrl.add_note(SHEET, at("A1"), Some("Alice"), "cannot share"),
-        Err(EngineError::Rejected(_))
+        Err(EngineError::NotesBesideControls)
     ));
     assert!(!ctrl.can_undo());
     ctrl.set_input(SHEET, at("A2"), "edited").unwrap();

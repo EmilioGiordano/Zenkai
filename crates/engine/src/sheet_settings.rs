@@ -1217,6 +1217,12 @@ impl Carried {
         Ok((edit, (!taken.is_empty()).then_some(taken)))
     }
 
+    pub(crate) fn takes_new_notes(&self, sheet_id: u32) -> Result<(), EngineError> {
+        self.sheets
+            .get(&sheet_id)
+            .map_or(Ok(()), |settings| settings.elements.takes_new_notes())
+    }
+
     pub(crate) fn add_note(
         &mut self,
         sheet_id: u32,

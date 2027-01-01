@@ -1209,12 +1209,7 @@ impl Elements {
         Ok((edit, Some(before)))
     }
 
-    pub(crate) fn add_note(
-        &mut self,
-        at: CellPos,
-        author: Option<&str>,
-        text: &str,
-    ) -> Result<Elements, EngineError> {
+    pub(crate) fn takes_new_notes(&self) -> Result<(), EngineError> {
         if self.notes_unread {
             return Err(EngineError::NotesUnreadable);
         }
@@ -1222,11 +1217,18 @@ impl Elements {
             return Err(EngineError::NotesNotSaved);
         }
         if self.notes.is_none() && self.has_legacy_drawing() {
-            return Err(EngineError::Rejected(
-                "this sheet has a legacy drawing that Zenkai cannot share with new notes"
-                    .to_string(),
-            ));
+            return Err(EngineError::NotesBesideControls);
         }
+        Ok(())
+    }
+
+    pub(crate) fn add_note(
+        &mut self,
+        at: CellPos,
+        author: Option<&str>,
+        text: &str,
+    ) -> Result<Elements, EngineError> {
+        self.takes_new_notes()?;
         if let Some(notes) = &self.notes
             && notes.has_note_at(at)
         {

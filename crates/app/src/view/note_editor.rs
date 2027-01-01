@@ -209,8 +209,15 @@ impl Workspace {
             .documents
             .active()
             .and_then(|document| document.workbook())
-            .map(|wb| (wb.cell_notes(sheet), wb.saves_notes(sheet), wb.moves_seen()));
-        let Some((notes, saves_notes, moves_seen)) = read else {
+            .map(|wb| {
+                (
+                    wb.cell_notes(sheet),
+                    wb.saves_notes(sheet),
+                    wb.takes_new_notes(sheet),
+                    wb.moves_seen(),
+                )
+            });
+        let Some((notes, saves_notes, takes_new_notes, moves_seen)) = read else {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
@@ -254,8 +261,8 @@ impl Workspace {
                     self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
                     return;
                 }
-                if !notes.is_empty() && !saves_notes {
-                    self.notify(Severity::Warning, t!("note.not_saved"), cx);
+                if let Err(error) = takes_new_notes {
+                    self.notify_edit_error(&error, cx);
                     return;
                 }
                 let cell = merge.map_or(active, |range| range.start);

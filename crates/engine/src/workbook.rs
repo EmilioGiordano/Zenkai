@@ -1977,6 +1977,13 @@ impl Workbook {
             .is_some_and(|id| self.carried.saves_notes(id))
     }
 
+    pub fn takes_new_notes(&self, sheet: SheetId) -> Result<(), EngineError> {
+        let id = self
+            .sheet_key(sheet)
+            .ok_or(EngineError::UnknownSheet(sheet))?;
+        self.carried.takes_new_notes(id)
+    }
+
     // What the opening notice lists: notes that are shown, and their drawing when nothing
     // else counts as an image, are not among what Zenkai cannot show.
     pub fn unshown_unsupported(&self, kinds: &[Unsupported]) -> Vec<Unsupported> {
