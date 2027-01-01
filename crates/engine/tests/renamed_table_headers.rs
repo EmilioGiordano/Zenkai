@@ -9,7 +9,10 @@ use std::io::Read;
 use std::path::Path;
 
 use rust_xlsxwriter::{Formula, Table, TableColumn, Workbook as Source};
-use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
+use zenkai_engine::{
+    Engine, EngineError, Language, SaveTarget, Unsupported, Workbook, YearlessDates, open_xlsx,
+    save_xlsx,
+};
 use zenkai_types::{CellPos, SheetId};
 
 const DATA: SheetId = SheetId(0);
@@ -233,8 +236,8 @@ fn a_command_taken_back_leaves_the_name_as_it_was() {
 
 // Not followed yet: the save tells that the table goes, as it did before.
 #[test]
-fn a_header_left_blank_or_with_a_formula_still_warns() {
-    for typed in ["", "=1+1", "a\nb"] {
+fn a_header_that_gives_no_name_still_warns() {
+    for typed in ["", "=1+1", "a\nb", "@Name", "a@b"] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         let mut book = opened(&path);
@@ -244,6 +247,93 @@ fn a_header_left_blank_or_with_a_formula_still_warns() {
             "{typed:?}"
         );
     }
+}
+
+// The app types through `enter_typed`, which gives a percent or a date its format first.
+#[test]
+fn what_the_app_types_over_a_header_names_the_column() {
+    let dates = YearlessDates {
+        language: Language::English,
+        this_year: 2026,
+    };
+    for typed in ["Amount", "50%", "3/15/2021", "7"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = opened(&path);
+        let depth = book.undo_depth();
+        book.enter_typed(DATA, at("B1"), typed, dates).unwrap();
+        assert_eq!(book.undo_depth(), depth + 1, "{typed}");
+        assert_reads(&book, typed, &format!("[{typed}]"));
+        assert_eq!(save(&book, &path), [], "{typed}");
+        assert_eq!(columns(&path), ["Name", typed, "Twice"]);
+        book.undo().unwrap();
+        assert_reads(&book, "Qty", "[Qty]");
+        assert_eq!(save(&book, &path), [], "{typed}");
+        assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
+    }
+}
+
+#[test]
+fn a_name_is_undone_among_edits_of_rows_columns_and_sheets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    let depth = book.undo_depth();
+    book.insert_columns(DATA, at("B1").col, 1).unwrap();
+    book.set_input(DATA, at("B1"), "New").unwrap();
+    book.insert_rows(DATA, at("A1").row, 1).unwrap();
+    book.set_input(DATA, at("C2"), "Amount").unwrap();
+    book.rename_sheet(DATA, "Sales").unwrap();
+    assert_eq!(book.undo_depth(), depth + 5);
+    for _ in 0..2 {
+        assert_eq!(book.input(OTHER, at("A1")), "=SUM(Ventas[Amount])");
+        assert_eq!(book.cell(OTHER, at("A3")).text, "9");
+        assert_eq!(save(&book, &path), []);
+        assert_eq!(columns(&path), ["Name", "New", "Amount", "Twice"]);
+        for _ in 0..5 {
+            book.undo().unwrap();
+        }
+        assert_reads(&book, "Qty", "[Qty]");
+        assert_eq!(save(&book, &path), []);
+        assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
+        for _ in 0..5 {
+            book.redo().unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_deleted_sheet_comes_back_with_the_name_typed_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_input(DATA, at("B1"), "Amount").unwrap();
+    book.delete_sheet(DATA).unwrap();
+    book.undo().unwrap();
+    assert_reads(&book, "Amount", "[Amount]");
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Name", "Amount", "Twice"]);
+    book.undo().unwrap();
+    assert_reads(&book, "Qty", "[Qty]");
+}
+
+// The name of a later column, so that a table still known by its old names would read another.
+#[test]
+fn a_workbook_that_sleeps_wakes_with_the_name_and_can_undo_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_input(DATA, at("B1"), "Twice").unwrap();
+    let dump = dir.path().join("dump.bin");
+    let kept = book.hibernate(&dump).unwrap();
+    let mut woken = Workbook::wake(&dump, &kept).unwrap();
+    assert_reads(&woken, "Twice", "[Twice]");
+    assert_eq!(save(&woken, &path), []);
+    assert_eq!(columns(&path), ["Name", "Twice", "Twice2"]);
+    woken.undo().unwrap();
+    assert_reads(&woken, "Qty", "[Qty]");
+    assert_eq!(save(&woken, &path), []);
+    assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
 }
 
 #[test]
