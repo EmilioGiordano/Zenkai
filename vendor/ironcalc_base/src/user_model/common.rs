@@ -3737,12 +3737,12 @@ impl<'a> UserModel<'a> {
 
     /// Delete an existing defined name
     pub fn delete_defined_name(&mut self, name: &str, scope: Option<u32>) -> Result<(), String> {
-        let old_value = self.model.get_defined_name_formula(name, scope)?;
-        self.model.delete_defined_name(name, scope)?;
+        let deleted = self.model.take_defined_name(name, scope)?;
         let mut diff_list = vec![Diff::DeleteDefinedName {
             name: name.to_string(),
             scope,
-            old_value,
+            old_value: deleted.formula,
+            old_attributes: deleted.attributes,
         }];
         diff_list.extend(self.release_outdated_values()?);
         self.push_diff_list(diff_list);

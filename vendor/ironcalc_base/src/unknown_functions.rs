@@ -1131,6 +1131,7 @@ mod tests {
                 name: name.to_string(),
                 formula: formula.to_string(),
                 sheet_id: None,
+                attributes: Vec::new(),
             });
         }
         let mut model = Model::from_workbook(book, "en").unwrap();
@@ -1221,6 +1222,7 @@ mod tests {
                 name: name.to_string(),
                 formula: formula.to_string(),
                 sheet_id: None,
+                attributes: Vec::new(),
             });
         }
         let mut model = Model::from_workbook(book, "en").unwrap();
@@ -1292,6 +1294,7 @@ mod tests {
                 name: name.to_string(),
                 formula: formula.to_string(),
                 sheet_id: None,
+                attributes: Vec::new(),
             });
         }
         let mut model = Model::from_workbook(book, "en").unwrap();
@@ -1533,6 +1536,7 @@ mod tests {
                 name: "Read".to_string(),
                 formula: name.to_string(),
                 sheet_id: None,
+                attributes: Vec::new(),
             });
             let mut model = Model::from_workbook(book, "en").unwrap();
             model.evaluate_opened().unwrap();
@@ -1636,6 +1640,7 @@ mod tests {
                 name: name.to_string(),
                 formula: formula.to_string(),
                 sheet_id: None,
+                attributes: Vec::new(),
             });
         }
         let mut model = Model::from_workbook(book, "en").unwrap();
@@ -1743,6 +1748,7 @@ mod tests {
             name: "Areas".to_string(),
             formula: "Sheet2!$B$1,Sheet1!$C$5:$D$6".to_string(),
             sheet_id: None,
+            attributes: Vec::new(),
         });
         let mut model = Model::from_workbook(book, "en").unwrap();
         model.evaluate_opened().unwrap();
@@ -1796,6 +1802,7 @@ mod tests {
                 name: name.to_string(),
                 formula: formula.to_string(),
                 sheet_id: None,
+                attributes: Vec::new(),
             });
         }
         let mut model = Model::from_workbook(book, "en").unwrap();

@@ -578,6 +578,7 @@ impl<'a> Model<'a> {
                 name: defined_name.name.clone(),
                 formula,
                 sheet_id: Some(new_sheet_id),
+                attributes: defined_name.attributes.clone(),
             });
         }
         self.workbook.defined_names.extend(new_defined_names);
@@ -659,6 +660,7 @@ impl<'a> Model<'a> {
                 name: defined_name.name.clone(),
                 formula,
                 sheet_id: defined_name.sheet_id,
+                attributes: defined_name.attributes.clone(),
             });
         }
         self.workbook.defined_names = defined_names;
