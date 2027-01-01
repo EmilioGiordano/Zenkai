@@ -307,6 +307,35 @@ fn clearing_a_row_or_a_column_of_a_table_names_the_headers_in_it() {
     }
 }
 
+// It is called `Column1` by then, which is free once it is cleared.
+#[test]
+fn a_header_called_as_it_would_be_named_keeps_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_input(DATA, at("B1"), "").unwrap();
+    book.clear(DATA, Range::parse_a1("B1:B2").unwrap()).unwrap();
+    assert_eq!(book.cell(DATA, at("B1")).text, "Column1");
+    assert_eq!(book.cell(DATA, at("B2")).text, "");
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Name", "Column1", "Twice"]);
+}
+
+// Clear All takes the format too and is not followed yet, over a cell or over whole lines.
+#[test]
+fn clear_all_over_a_header_still_warns() {
+    for cleared in ["B1", "B1:B1048576", "A1:XFD1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = opened(&path);
+        let range = Range::parse_a1(cleared).unwrap();
+        book.clear_all(DATA, range).unwrap();
+        assert_eq!(book.cell(DATA, at("B1")).text, "", "{cleared}");
+        let dropped = save(&book, &path);
+        assert!(dropped.contains(&Unsupported::Tables), "{cleared}");
+    }
+}
+
 #[test]
 fn a_table_cleared_whole_still_warns() {
     let dir = tempfile::tempdir().unwrap();
