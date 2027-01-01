@@ -202,6 +202,21 @@ fn cut_of_one_range_of_whole_columns_works(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_formula_that_reads_whole_columns_follows_their_cut(cx: &mut TestAppContext) {
+    let mut book = lettered();
+    book.set_input(SHEET, at("K1"), "=COUNTA(B:C)").unwrap();
+    let mut app = Harness::open(cx, book);
+    app.select_areas(&[&columns("B", "C")]);
+    app.press("ctrl-x");
+    app.select("H1:H1");
+    app.press("ctrl-v");
+    assert_eq!(app.input("K1"), "=COUNTA(H:I)");
+    app.undo();
+    assert_eq!(app.input("K1"), "=COUNTA(B:C)");
+    assert_eq!(row_of(&mut app, 1)[1..3], ["b1", "c1"]);
+}
+
+#[gpui_kit::test]
 fn paste_is_refused_when_the_target_is_several_whole_columns(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, lettered());
     app.select_areas(&[&columns("B", "B")]);

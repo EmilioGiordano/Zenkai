@@ -124,14 +124,14 @@ fn a_file_that_keeps_the_table_keeps_the_names() {
     }
 }
 
-// A header the table does not know makes the save drop it.
+// A formula in the header makes the save drop the table.
 #[test]
 fn a_save_that_drops_the_table_writes_the_cells_it_covers_now() {
     for target in TARGETS {
         let dir = tempfile::tempdir().unwrap();
         let mut book = opened(&dir.path().join("table.xlsx"));
         book.insert_rows(DATA, RowIdx::new(0).unwrap(), 1).unwrap();
-        book.set_input(DATA, at("B3"), "Renamed").unwrap();
+        book.set_input(DATA, at("B3"), "=\"Renamed\"").unwrap();
         assert_eq!(shown(&book), ["36", "50", "100"]);
         let path = dir.path().join("saved.xlsx");
         let names = ["Sheet1!$B$4:$B$6", "SUM(Sheet1!$B$4:$B$6)+Sheet1!$B$6"];
@@ -223,8 +223,8 @@ fn a_file_that_keeps_the_table_keeps_the_names_of_all_of_it() {
 
 #[test]
 fn a_save_that_drops_the_table_writes_all_its_cells_in_the_names() {
-    // A header the table does not know, and another kind of file, which writes every part.
-    let drops = [("Renamed", "xlsx"), ("Qty", "xlsm")];
+    // A formula in the header, and another kind of file, which writes every part.
+    let drops = [("=\"Renamed\"", "xlsx"), ("Qty", "xlsm")];
     for (target, (header, extension)) in TARGETS
         .into_iter()
         .flat_map(|target| drops.map(|d| (target, d)))

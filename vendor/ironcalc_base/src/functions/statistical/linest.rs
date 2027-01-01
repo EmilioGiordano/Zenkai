@@ -1,3 +1,4 @@
+use crate::array_room::reference_size;
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
 use crate::{
@@ -137,6 +138,7 @@ impl<'a> Model<'a> {
         let (x, p) = match x_arg {
             None => {
                 // Auto-generate x = 1, 2, ..., n (single column)
+                self.room_for::<f64>(n, 1, cell)?;
                 let x_auto: Vec<Vec<f64>> = (1..=n).map(|i| vec![i as f64]).collect();
                 (x_auto, 1)
             }
@@ -168,8 +170,8 @@ impl<'a> Model<'a> {
     ) -> Result<Vec<Vec<f64>>, CalcResult> {
         match self.evaluate_node_in_context(arg, cell) {
             CalcResult::Range { left, right } => {
-                let n_rows = (right.row - left.row + 1) as usize;
-                let n_cols = (right.column - left.column + 1) as usize;
+                let (n_rows, n_cols) = reference_size(left, right);
+                self.room_for::<f64>(n_rows, n_cols, cell)?;
                 let mut matrix = vec![vec![0.0_f64; n_cols]; n_rows];
                 for (r, row) in matrix.iter_mut().enumerate() {
                     for (c, val) in row.iter_mut().enumerate() {

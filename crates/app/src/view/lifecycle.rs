@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use zenkai_agent::preferences::CloseWithUnsaved;
-use zenkai_engine::{EngineError, SaveTarget, Unsupported, open_xlsx};
+use zenkai_engine::{EngineError, SaveTarget, open_xlsx};
 use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
@@ -301,14 +301,20 @@ impl Workspace {
                 .background_executor()
                 .spawn(async move {
                     chosen.settle(&shared);
-                    document::write_snapshot_unless(
+                    let outcome = document::write_snapshot_unless(
                         &shared,
                         FileJob::Autosaving,
                         &target,
                         SaveTarget::Copy,
                         &cancelled,
                         recovery::write,
-                    )
+                    )?;
+                    Ok::<_, EngineError>(match outcome {
+                        SnapshotOutcome::Written { lacks } => {
+                            Some((lacks, recovery::written_at(&target)))
+                        }
+                        SnapshotOutcome::Abandoned => None,
+                    })
                 })
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
@@ -322,15 +328,15 @@ impl Workspace {
                 }
                 let follow_up = document.settle_save(generation, JobEnd::Autosaved);
                 match result {
-                    Ok(SnapshotOutcome::Written { lacks }) => {
+                    Ok(Some((lacks, written))) => {
                         document.recovery_written(edits);
                         document.compare_recovery_zooms(&copied_zooms);
                         // A restored copy must not be saved over a file it lacks content of.
-                        if document.recovery_lacks(&lacks) {
+                        if document.recovery_lacks(&lacks, written) {
                             this.persist_session(cx);
                         }
                     }
-                    Ok(SnapshotOutcome::Abandoned) => {}
+                    Ok(None) => {}
                     Err(error) => this.notify(
                         Severity::Warning,
                         t!("notice.autosave_failed", error = error),
@@ -549,8 +555,9 @@ impl Workspace {
                                 SaveTarget::Copy,
                                 recovery::write,
                             )
+                            .map(|lacks| (lacks, recovery::written_at(&write.target)))
                         })
-                        .collect::<Vec<Result<Vec<Unsupported>, EngineError>>>();
+                        .collect::<Vec<Result<_, EngineError>>>();
                     let texts = texts
                         .into_iter()
                         .map(|write| write_recovery(&write.target, &write.text, write.format))
@@ -563,9 +570,9 @@ impl Workspace {
                     if let Some(document) = this.documents.get_mut(*id) {
                         document.end_file_job(*generation);
                         document.clear_pending_save();
-                        if let Ok(lacks) = result {
+                        if let Ok((lacks, written)) = result {
                             document.mark_recovery_adopted();
-                            document.recovery_lacks(lacks);
+                            document.recovery_lacks(lacks, *written);
                         }
                     }
                 }
@@ -980,6 +987,7 @@ mod tests {
             pdf: Default::default(),
             text_zoom: Default::default(),
             unsupported: Vec::new(),
+            copy_lacks: None,
             active: true,
             sheet: 0,
             view: ViewRecord {

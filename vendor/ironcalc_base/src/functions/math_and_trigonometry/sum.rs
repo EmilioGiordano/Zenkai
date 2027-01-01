@@ -114,8 +114,8 @@ impl<'a> Model<'a> {
                         "Ranges must be of the same shape".to_string(),
                     ));
                 }
-                let values_left = self.values_from_range(l1, r1)?;
-                let values_right = self.values_from_range(l2, r2)?;
+                let values_left = self.values_from_range(l1, r1, cell)?;
+                let values_right = self.values_from_range(l2, r2, cell)?;
                 (rows1, cols1, values_left, values_right)
             }
             (
@@ -147,7 +147,7 @@ impl<'a> Model<'a> {
                     }
                     Ok(v) => v,
                 };
-                let values_right = self.values_from_range(l2, r2)?;
+                let values_right = self.values_from_range(l2, r2, cell)?;
                 (rows2, cols2, values_left, values_right)
             }
             (
@@ -169,7 +169,7 @@ impl<'a> Model<'a> {
                         "Range and array must be of the same shape".to_string(),
                     ));
                 }
-                let values_left = self.values_from_range(l1, r1)?;
+                let values_left = self.values_from_range(l1, r1, cell)?;
                 let values_right = match self.values_from_array(right) {
                     Err(error) => {
                         return Err(CalcResult::new_error(

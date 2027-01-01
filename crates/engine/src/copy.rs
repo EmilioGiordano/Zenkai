@@ -5,7 +5,7 @@ use zenkai_types::{Range, SheetId};
 
 use crate::error::EngineError;
 use crate::text_source::unless_cancelled;
-use crate::workbook::{Copied, Engine, Workbook, col_i32, rejected, row_i32};
+use crate::workbook::{Copied, Engine, Workbook, col_i32, is_whole_lines, rejected, row_i32};
 
 impl Workbook {
     // Raising `cancel` ends the copy with `Cancelled` before its next row, so an edit that
@@ -57,6 +57,7 @@ impl Workbook {
             text,
             payload,
             styled: self.range_has_style(sheet, range),
+            lines: is_whole_lines(range).then_some(range),
         })
     }
 }

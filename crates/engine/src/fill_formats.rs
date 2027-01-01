@@ -7,7 +7,7 @@ use zenkai_types::{CellPos, Range, SheetId};
 
 use crate::auto_filter::worksheet;
 use crate::error::EngineError;
-use crate::inputs_plan::{array_split_by, splits_an_array};
+use crate::inputs_plan::array_split_by;
 use crate::workbook::{Workbook, col_i32, rejected, row_i32};
 
 #[derive(Clone, Copy)]
@@ -174,7 +174,7 @@ impl Workbook {
             .iter()
             .any(|written| array_split_by(sheet_data, written.line).is_some())
         {
-            return Err(splits_an_array());
+            return Err(EngineError::ArrayCellsKept);
         }
         Ok(())
     }

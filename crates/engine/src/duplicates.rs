@@ -64,6 +64,6 @@ pub(crate) fn engine_error(error: RemoveDuplicatesError) -> EngineError {
             height,
         } => EngineError::ArrayInRange(block(row, column, width, height)),
         RemoveDuplicatesError::TooManyCells => EngineError::DuplicateKeysTooLarge,
-        RemoveDuplicatesError::Model(message) => EngineError::Rejected(message),
+        RemoveDuplicatesError::Model(message) => EngineError::of_model(message),
     }
 }

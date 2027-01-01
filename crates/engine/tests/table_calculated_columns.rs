@@ -376,7 +376,7 @@ fn a_refused_fill_leaves_the_sheet_and_history_as_before() {
 
     let refused = book.insert_rows(SHEET, row(2), 1);
     assert!(
-        matches!(refused, Err(EngineError::Rejected(_))),
+        matches!(refused, Err(EngineError::FormulaTooBig(_))),
         "{refused:?}"
     );
     assert_eq!(book.undo_depth(), depth);
