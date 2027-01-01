@@ -298,6 +298,9 @@ fn names_own_sheet_only(link: SheetLink) -> bool {
     }
 }
 
+// The notes only shown, as they were before a move. None when the move left them alone.
+pub(crate) type ShownBefore = Option<Option<Arc<[CellNote]>>>;
+
 // What of a sheet's elements a sort or Remove Duplicates takes along, already moved.
 #[derive(Clone, Debug)]
 pub(crate) struct Followed {
@@ -1083,7 +1086,7 @@ impl Elements {
         }
     }
 
-    pub(crate) fn shift_display_notes(&mut self, op: LineOp) -> Option<Option<Arc<[CellNote]>>> {
+    pub(crate) fn shift_display_notes(&mut self, op: LineOp) -> ShownBefore {
         let shifted = shift_shown(self.display_notes.as_deref()?, op)?;
         let next = (!shifted.is_empty()).then_some(shifted);
         Some(std::mem::replace(&mut self.display_notes, next))
@@ -1192,10 +1195,7 @@ impl Elements {
     }
 
     // Returns the elements and display notes as they were, each only when it changed.
-    pub(crate) fn follow_rows(
-        &mut self,
-        followed: Followed,
-    ) -> (Option<Elements>, Option<Option<Arc<[CellNote]>>>) {
+    pub(crate) fn follow_rows(&mut self, followed: Followed) -> (Option<Elements>, ShownBefore) {
         let elements = (followed.notes.is_some() || followed.links.is_some())
             .then(|| self.snapshot_without_display());
         if let Some(notes) = followed.notes {

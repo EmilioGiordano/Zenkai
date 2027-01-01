@@ -1,11 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use zenkai_types::CellNote;
-
 use crate::file::Unsupported;
 use crate::model::HistoryStep;
-use crate::sheet_elements::Elements;
+use crate::sheet_elements::{Elements, ShownBefore};
 use crate::sheet_settings::{Indexed, SheetSettings};
 use crate::table_shift::SheetTables;
 
@@ -16,7 +14,7 @@ pub(crate) struct Taken {
     pub(crate) rows: Option<Indexed>,
     pub(crate) columns: Option<Indexed>,
     pub(crate) elements: Option<Elements>,
-    pub(crate) display_notes: Option<Option<Arc<[CellNote]>>>,
+    pub(crate) display_notes: ShownBefore,
 }
 
 impl Taken {
