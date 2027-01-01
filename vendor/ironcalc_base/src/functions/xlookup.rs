@@ -232,15 +232,9 @@ impl<'a> Model<'a> {
         let array = values.as_slice();
         if let Some(from) = from {
             let found = linear_search(lookup_value, array, search_mode, match_mode);
-            let found = match match_mode {
-                MatchMode::ExactMatch
-                | MatchMode::ExactMatchSmaller
-                | MatchMode::ExactMatchLarger => {
-                    let is_larger = match_mode == MatchMode::ExactMatchLarger;
-                    neighbour_in_whole(lookup_value, array, found, searched.whole, from, is_larger)
-                }
-                MatchMode::WildcardMatch => found,
-            };
+            let is_larger = match_mode == MatchMode::ExactMatchLarger;
+            let found =
+                neighbour_in_whole(lookup_value, array, found, searched.whole, from, is_larger);
             return Ok(found.map(|index| index as i32));
         }
         if match_mode == MatchMode::WildcardMatch {

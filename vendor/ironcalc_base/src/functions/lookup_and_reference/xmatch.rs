@@ -309,16 +309,8 @@ impl<'a> Model<'a> {
                 } else {
                     SearchFrom::Last
                 };
-                let found = match match_mode {
-                    MatchMode::Exact
-                    | MatchMode::ExactMatchSmaller
-                    | MatchMode::ExactMatchLarger => {
-                        let is_larger = match_mode == MatchMode::ExactMatchLarger;
-                        neighbour_in_whole(lookup_value, array, found, whole, from, is_larger)
-                    }
-                    MatchMode::Wildcard | MatchMode::Regex => found,
-                };
-                match found {
+                let is_larger = match_mode == MatchMode::ExactMatchLarger;
+                match neighbour_in_whole(lookup_value, array, found, whole, from, is_larger) {
                     Some(idx) => CalcResult::Number(idx as f64 + 1.0),
                     None => CalcResult::new_error(Error::NA, cell, "Not found".to_string()),
                 }
