@@ -470,7 +470,7 @@ fn a_paste_refused_after_its_first_cells_takes_them_back() {
             blanks,
         );
         assert!(
-            matches!(&pasted, Err(EngineError::Rejected(_))),
+            matches!(&pasted, Err(EngineError::ArrayCellsKept)),
             "{pasted:?}"
         );
         assert_eq!(snapshot(&book), before, "{source} {blanks:?}");
@@ -499,7 +499,7 @@ fn a_refused_paste_leaves_no_value_of_a_spill_it_took_back() {
         Blanks::Paste,
     );
     assert!(
-        matches!(&pasted, Err(EngineError::Rejected(_))),
+        matches!(&pasted, Err(EngineError::ArrayCellsKept)),
         "{pasted:?}"
     );
     assert_eq!(snapshot(&book), before);

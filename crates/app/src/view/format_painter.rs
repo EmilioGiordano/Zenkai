@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::*;
-use zenkai_engine::{Engine, EngineError};
+use zenkai_engine::{Engine, EngineError, FormulaTooBig};
 use zenkai_grid::PainterMode;
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId, WorkbookId};
@@ -346,6 +346,10 @@ impl Workspace {
     }
 }
 
+pub(super) fn edit_error_text(error: &EngineError) -> String {
+    warning_notice(error).map_or_else(|| error.to_string(), str::to_string)
+}
+
 fn warning_notice(error: &EngineError) -> Option<&'static str> {
     match error {
         EngineError::PastSheetEdge => Some(t!("notice.format_painter_past_sheet_edge")),
@@ -363,6 +367,17 @@ fn warning_notice(error: &EngineError) -> Option<&'static str> {
         EngineError::UnknownSheet(_) => Some(t!("notice.edit_sheet_gone")),
         EngineError::PartOfArray => Some(t!("notice.part_of_array")),
         EngineError::ArrayCellsKept => Some(t!("notice.array_cells_kept")),
+        EngineError::MergedCells(_) => Some(t!("notice.merged_cells")),
+        EngineError::CellsPastEnd => Some(t!("notice.insert_past_end")),
+        EngineError::InsertCopiesTooMuch => Some(t!("notice.insert_copies_too_much")),
+        EngineError::ClearKeepsTooMuch => Some(t!("notice.clear_keeps_too_much")),
+        EngineError::BadSheetName => Some(t!("notice.bad_sheet_name")),
+        EngineError::SheetNameTaken => Some(t!("notice.sheet_name_taken")),
+        EngineError::FormatCodeTooLong => Some(t!("notice.format_code_too_long")),
+        EngineError::BadFormatCode(_) => Some(t!("notice.invalid_number_format")),
+        EngineError::TooManyRuleAreas => Some(t!("condfmt.too_many_areas")),
+        EngineError::FormulaTooBig(FormulaTooBig::Long(_)) => Some(t!("notice.formula_too_long")),
+        EngineError::FormulaTooBig(FormulaTooBig::Deep(_)) => Some(t!("notice.formula_too_deep")),
         EngineError::TooManyIgnoredErrors => Some(t!("error_checking.too_many_ignored")),
         _ => None,
     }
@@ -413,9 +428,9 @@ fn resolve_pending_paint(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use zenkai_engine::EngineError;
+    use zenkai_engine::{EngineError, FormulaTooBig};
     use zenkai_i18n::t;
-    use zenkai_types::{Range, SheetId, WorkbookId};
+    use zenkai_types::{CellPos, Range, SheetId, WorkbookId};
 
     use super::{PaintOutcome, PendingPaint, Resolution, resolve_pending_paint, warning_notice};
     use crate::format_painter::{FormatPainter, Source};
@@ -623,6 +638,38 @@ mod tests {
             (EngineError::FilteredPaste, t!("filter.paste_refused")),
             (EngineError::PartOfArray, t!("notice.part_of_array")),
             (EngineError::ArrayCellsKept, t!("notice.array_cells_kept")),
+            (
+                EngineError::ClearKeepsTooMuch,
+                t!("notice.clear_keeps_too_much"),
+            ),
+            (
+                EngineError::MergedCells(Range::single(CellPos::default())),
+                t!("notice.merged_cells"),
+            ),
+            (EngineError::CellsPastEnd, t!("notice.insert_past_end")),
+            (
+                EngineError::InsertCopiesTooMuch,
+                t!("notice.insert_copies_too_much"),
+            ),
+            (EngineError::BadSheetName, t!("notice.bad_sheet_name")),
+            (EngineError::SheetNameTaken, t!("notice.sheet_name_taken")),
+            (
+                EngineError::FormatCodeTooLong,
+                t!("notice.format_code_too_long"),
+            ),
+            (
+                EngineError::BadFormatCode(String::new()),
+                t!("notice.invalid_number_format"),
+            ),
+            (EngineError::TooManyRuleAreas, t!("condfmt.too_many_areas")),
+            (
+                EngineError::FormulaTooBig(FormulaTooBig::Long(9_000)),
+                t!("notice.formula_too_long"),
+            ),
+            (
+                EngineError::FormulaTooBig(FormulaTooBig::Deep(300)),
+                t!("notice.formula_too_deep"),
+            ),
         ];
         for (error, notice) in cases {
             let shown = warning_notice(&error).unwrap();

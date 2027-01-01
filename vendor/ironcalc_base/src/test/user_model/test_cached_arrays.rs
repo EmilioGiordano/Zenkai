@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::constants::LAST_COLUMN;
 use crate::expressions::types::Area;
 use crate::types::{ArrayKind, Cell, FormulaValue, SpillValue};
 use crate::{Model, UserModel};
@@ -427,6 +428,43 @@ fn cutting_and_pasting_moves_cached_arrays_as_they_are() {
         for column in 3..8 {
             assert_eq!(model.get_formatted_cell_value(0, row, column).unwrap(), "");
         }
+    }
+    let after = cells(&model);
+
+    model.undo().unwrap();
+    assert_eq!(cells(&model), before);
+    model.redo().unwrap();
+    assert_eq!(cells(&model), after);
+}
+
+#[test]
+fn undo_gives_back_all_of_a_cached_spill_a_cut_row_landed_on() {
+    // One column wide, so the row it is anchored in holds no other cell of it.
+    let mut book = cached_arrays().get_model().workbook.clone();
+    let data = &mut book.worksheets[0].sheet_data;
+    let Some(Cell::ArrayFormula(array)) = data.get_mut(SPILL.0, SPILL.1) else {
+        panic!("the anchor of the spill is gone");
+    };
+    array.r = (1, 9);
+    for row in SPILL.0..SPILL.0 + 9 {
+        data.remove(row, SPILL.1 + 1);
+    }
+    let mut model = UserModel::from_model(Model::from_workbook(book, "en").unwrap());
+    let cse = Area {
+        sheet: 0,
+        row: CSE.0,
+        column: CSE.1,
+        width: 2,
+        height: 2,
+    };
+    model.range_clear_all(&cse).unwrap();
+    model.set_user_input(0, 15, 1, "5").unwrap();
+    let before = cells(&model);
+
+    cut_and_paste(&mut model, (15, 1, 15, LAST_COLUMN), (SPILL.0, 1)).unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 3, 1).unwrap(), "5");
+    for row in SPILL.0..SPILL.0 + 9 {
+        assert_eq!(model.get_formatted_cell_value(0, row, 3).unwrap(), "");
     }
     let after = cells(&model);
 

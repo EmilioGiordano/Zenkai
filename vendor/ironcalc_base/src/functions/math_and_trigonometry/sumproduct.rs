@@ -26,6 +26,7 @@ impl<'a> Model<'a> {
         let mut ref_rows: Option<usize> = None;
         let mut ref_cols: Option<usize> = None;
 
+        let mut held = self.live_bytes;
         for arg in args {
             let arr = match self.eval_to_array(arg, cell) {
                 Ok(a) => a,
@@ -47,6 +48,10 @@ impl<'a> Model<'a> {
                 ref_cols = Some(cols);
             }
 
+            let bytes = match self.room_for::<f64>(rows, cols, cell) {
+                Ok(bytes) => bytes,
+                Err(error) => return error,
+            };
             // Coerce to f64: non-numeric → 0.0, errors propagate.
             let mut num_arr: Vec<Vec<f64>> = Vec::with_capacity(rows);
             for row in &arr {
@@ -68,6 +73,8 @@ impl<'a> Model<'a> {
                 num_arr.push(num_row);
             }
             arrays.push(num_arr);
+            held += bytes;
+            self.live_bytes = held;
         }
 
         let rows = ref_rows.unwrap_or(0);

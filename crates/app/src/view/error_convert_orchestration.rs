@@ -203,7 +203,7 @@ impl Workspace {
             }
             Err(error) => {
                 self.abandon_scanning(cx);
-                self.notify(Severity::Error, error.to_string(), cx);
+                self.notify_edit_error(&error, cx);
                 return;
             }
         };

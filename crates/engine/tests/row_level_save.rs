@@ -511,10 +511,10 @@ fn table_base(path: &Path) {
     book.save(path).unwrap();
 }
 
-// Excel repairs a table whose header cells differ from its part, so a header edit must not
+// Excel repairs a table whose header cells differ from its part, so a formula there must not
 // take the row-level patch, which keeps the table relationship; an edit below the table does.
 #[test]
-fn a_table_header_edit_is_written_whole_and_a_cell_below_the_table_row_by_row() {
+fn a_formula_in_a_table_header_is_written_whole_and_a_cell_below_the_table_row_by_row() {
     let dir = tempfile::tempdir().unwrap();
     let document = dir.path().join("book.xlsx");
     table_base(&document);
@@ -529,14 +529,15 @@ fn a_table_header_edit_is_written_whole_and_a_cell_below_the_table_row_by_row() 
     assert!(has_part(&document, TABLE_PART));
 
     let second_base = copy_of(&document);
-    book.set_input(SheetId(0), pos(0, 0), "Renamed").unwrap();
+    book.set_input(SheetId(0), pos(0, 0), "=\"Renamed\"")
+        .unwrap();
     save(&book, &document);
     assert!(copied_rows(&second_base, &document).is_empty());
     let reopened = open_xlsx(&document).unwrap().workbook;
-    assert_eq!(reopened.input(SheetId(0), pos(0, 0)), "Renamed");
+    assert_eq!(reopened.input(SheetId(0), pos(0, 0)), "=\"Renamed\"");
     assert_eq!(reopened.input(SheetId(0), pos(149, 1)), "1000");
     // The stale table part stays in the file but nothing points at it, so Excel never
-    // checks its columns against the renamed header.
+    // checks its columns against the header, which is a formula now.
     assert!(!part(&document, ROWS_PART).contains("tableParts"));
     assert!(!has_part(&document, "xl/worksheets/_rels/sheet1.xml.rels"));
 }

@@ -114,9 +114,7 @@ pub(crate) fn subtract(areas: &[Range], cuts: &[Range]) -> Result<Vec<Range>, En
             .flat_map(|area| without(area, *cut))
             .collect();
         if left.len() > MAX_TRIMMED_AREAS {
-            return Err(rejected(format!(
-                "a rule would be split into more than {MAX_TRIMMED_AREAS} areas"
-            )));
+            return Err(EngineError::TooManyRuleAreas);
         }
     }
     Ok(left)
@@ -126,14 +124,14 @@ pub(crate) fn subtract(areas: &[Range], cuts: &[Range]) -> Result<Vec<Range>, En
 // ones hold: a cell in two areas would count twice for Duplicate Values.
 pub(crate) fn disjoint(selection: &[Range]) -> Result<Vec<Range>, EngineError> {
     if selection.len() > MAX_AREAS {
-        return Err(too_many_areas());
+        return Err(EngineError::TooManyRuleAreas);
     }
     let mut areas: Vec<Range> = Vec::new();
     for area in selection {
         let added = subtract(&[*area], &areas)?;
         areas.extend(added);
         if areas.len() > MAX_AREAS {
-            return Err(too_many_areas());
+            return Err(EngineError::TooManyRuleAreas);
         }
     }
     if areas.is_empty() {
@@ -150,16 +148,10 @@ pub(crate) fn disjoint_for_clear(selection: &[Range]) -> Result<Vec<Range>, Engi
         let added = subtract(&[*area], &areas)?;
         areas.extend(added);
         if areas.len() > MAX_AREAS {
-            return Err(too_many_areas());
+            return Err(EngineError::TooManyRuleAreas);
         }
     }
     Ok(areas)
-}
-
-fn too_many_areas() -> EngineError {
-    rejected(format!(
-        "a rule applies to at most {MAX_AREAS} areas; select fewer"
-    ))
 }
 
 #[cfg(test)]

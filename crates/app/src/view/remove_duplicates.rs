@@ -204,7 +204,7 @@ impl Workspace {
             return;
         }
         match inspected {
-            Err(error) => self.notify(Severity::Error, error.to_string(), cx),
+            Err(error) => self.notify_edit_error(&error, cx),
             Ok(Inspected::Refused(refusal)) => self.refuse_duplicates(refusal, cx),
             Ok(Inspected::Ready(prepared)) => {
                 self.open_duplicates_dialog(origin, prepared, window, cx)

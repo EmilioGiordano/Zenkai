@@ -738,6 +738,9 @@ impl<'a> Model<'a> {
                     };
                 }
 
+                if let Err(error) = self.room_for_array(max_rows, max_cols, cell) {
+                    return error;
+                }
                 let mut output = Vec::with_capacity(max_rows);
                 for r in 0..max_rows {
                     let mut row = Vec::with_capacity(max_cols);

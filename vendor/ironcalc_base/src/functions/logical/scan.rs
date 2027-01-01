@@ -63,6 +63,11 @@ impl<'a> Model<'a> {
         let num_rows = data.len();
         let num_cols = data[0].len();
 
+        if let Err(error) = self.room_for_array(num_rows, num_cols, cell) {
+            return error;
+        }
+        // The result, and not the accumulated value, which each step replaces.
+        let mut held = self.live_bytes;
         let mut accumulator = if has_initial {
             let init = self.evaluate_node_in_context(&args[0], cell);
             if init.is_error() {
@@ -79,7 +84,12 @@ impl<'a> Model<'a> {
         // slot in the output is that seed value itself (not the result of calling lambda).
         let mut start_col = 0;
         if !has_initial {
-            result[0][0] = calc_result_to_array_node(accumulator.clone());
+            let node = calc_result_to_array_node(accumulator.clone());
+            if !self.has_room_for_text(&node) {
+                return self.array_too_large(cell);
+            }
+            held = self.live_bytes;
+            result[0][0] = node;
             start_col = 1;
         }
 
@@ -92,10 +102,20 @@ impl<'a> Model<'a> {
                     vec![accumulator, current],
                     cell,
                 );
+                self.leave_only(held, &mut accumulator, cell);
+                if self.is_array_refused {
+                    return self.array_too_large(cell);
+                }
                 if accumulator.is_error() {
                     return accumulator;
                 }
-                result[i][j] = calc_result_to_array_node(accumulator.clone());
+                let node = calc_result_to_array_node(accumulator.clone());
+                let before = self.live_bytes;
+                if !self.has_room_for_text(&node) {
+                    return self.array_too_large(cell);
+                }
+                held += self.live_bytes - before;
+                result[i][j] = node;
             }
         }
 

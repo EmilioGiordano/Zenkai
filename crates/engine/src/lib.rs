@@ -105,6 +105,7 @@ mod table_columns;
 mod table_fill;
 mod table_formula;
 mod table_formula_scan;
+mod table_header_names;
 mod table_headers;
 mod table_range;
 mod table_references;
@@ -187,3 +188,4 @@ pub use xlsx_read::{
     sheet_names_of,
 };
 pub use yearless_date::YearlessDates;
+pub use zenkai_xlsx_reader::limits::FormulaTooBig;

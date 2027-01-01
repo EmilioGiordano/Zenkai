@@ -13,7 +13,7 @@ use crate::{
     cf_types::CfRule,
     cut_paste::FormulaChange,
     expressions::{parser::structured_reference::TableMoves, types::Area},
-    line_edit::{LineLosses, LostName},
+    line_edit::{ColumnRenames, LineLosses, LostName},
     name_rename::RenamedTexts,
     sheet_references::SheetLosses,
     types::{
@@ -211,6 +211,15 @@ pub(crate) enum Diff {
         old_value: Vec<Vec<Option<Cell>>>,
         old_style: Vec<Vec<Style>>,
     },
+    // The cells of an area taken away with their formats, as they were.
+    RemoveCells {
+        sheet: u32,
+        row: i32,
+        column: i32,
+        width: i32,
+        height: i32,
+        old_cells: Vec<KeptCell>,
+    },
     CellClearFormatting {
         sheet: u32,
         row: i32,
@@ -340,6 +349,10 @@ pub(crate) enum Diff {
         index: u32,
         old_value: String,
         new_value: String,
+        losses: Box<SheetLosses>,
+    },
+    RenameTableColumns {
+        renames: Box<ColumnRenames>,
         losses: Box<SheetLosses>,
     },
     MoveSheet {
@@ -800,6 +813,14 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
                 height,
                 ..
             }
+            | Diff::RemoveCells {
+                sheet,
+                row,
+                column,
+                width,
+                height,
+                ..
+            }
             | Diff::RemoveDuplicateRows {
                 sheet,
                 row,
@@ -891,6 +912,7 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
             | Diff::NewSheet { .. }
             | Diff::DuplicateSheet { .. }
             | Diff::RenameSheet { .. }
+            | Diff::RenameTableColumns { .. }
             | Diff::MoveSheet { .. }
             | Diff::SetTheme { .. }
             | Diff::CreateDefinedName { .. }

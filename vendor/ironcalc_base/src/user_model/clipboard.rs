@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     cell::CellValue,
     cf_types::{CfRule, ConditionalFormatting},
+    constants::{LAST_COLUMN, LAST_ROW},
     cut_paste::{check_formula_length, check_stored_length, map_cf_sqref_to_target},
     expressions::types::{Area, CellReferenceIndex},
     model::{CellStructure, KnownFormulas},
@@ -25,6 +26,16 @@ use crate::user_model::history::Diff;
 pub type ClipboardData = HashMap<i32, HashMap<i32, ClipboardCell>>;
 
 pub type ClipboardTuple = (i32, i32, i32, i32);
+
+fn area_of(sheet: u32, (row, column, last_row, last_column): ClipboardTuple) -> Area {
+    Area {
+        sheet,
+        row,
+        column,
+        width: last_column - column + 1,
+        height: last_row - row + 1,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PastedInput {
@@ -223,13 +234,50 @@ impl<'a> UserModel<'a> {
         conditional_formats: &[(String, CfRule)],
         is_cut: bool,
     ) -> Result<(), String> {
+        let moved = is_cut.then(|| area_of(source_sheet, source_range));
+        self.paste_moving(
+            source_sheet,
+            source_range,
+            clipboard,
+            conditional_formats,
+            moved,
+        )
+    }
+
+    /// Pastes a cut of whole rows or columns. `lines` is all of what was cut, of which the
+    /// clipboard holds only the used part, `source_range`, from the same corner. References to
+    /// any cell of `lines` follow it, and nothing stays where they land.
+    pub fn paste_cut_lines(
+        &mut self,
+        source_sheet: u32,
+        source_range: ClipboardTuple,
+        clipboard: &ClipboardData,
+        lines: ClipboardTuple,
+    ) -> Result<(), String> {
+        let moved = area_of(source_sheet, lines);
+        let [row, column, _, _] = self.get_selected_view().range;
+        if row + moved.height - 1 > LAST_ROW || column + moved.width - 1 > LAST_COLUMN {
+            return Err("Whole rows and columns only paste from the first one".to_string());
+        }
+        self.paste_moving(source_sheet, source_range, clipboard, &[], Some(moved))
+    }
+
+    // `moved` is what a cut takes away, `None` for a copy.
+    fn paste_moving(
+        &mut self,
+        source_sheet: u32,
+        source_range: ClipboardTuple,
+        clipboard: &ClipboardData,
+        conditional_formats: &[(String, CfRule)],
+        moved: Option<Area>,
+    ) -> Result<(), String> {
         let mut diff_list = Vec::new();
         let pasted = self.write_paste(
             source_sheet,
             source_range,
             clipboard,
             conditional_formats,
-            is_cut,
+            moved,
             &mut diff_list,
         );
         if let Err(error) = pasted {
@@ -248,9 +296,10 @@ impl<'a> UserModel<'a> {
         source_range: ClipboardTuple,
         clipboard: &ClipboardData,
         conditional_formats: &[(String, CfRule)],
-        is_cut: bool,
+        moved: Option<Area>,
         diff_list: &mut Vec<Diff>,
     ) -> Result<(), String> {
+        let is_cut = moved.is_some();
         let view = self.get_selected_view();
         let (source_first_row, source_first_column, source_last_row, source_last_column) =
             source_range;
@@ -258,12 +307,13 @@ impl<'a> UserModel<'a> {
         let [selected_row, selected_column, _, _] = view.range;
         let mut max_row = selected_row;
         let mut max_column = selected_column;
-        let source_area = Area {
-            sheet: source_sheet,
-            row: source_first_row,
-            column: source_first_column,
-            width: source_last_column - source_first_column + 1,
-            height: source_last_row - source_first_row + 1,
+        let source_area = area_of(source_sheet, source_range);
+        let moved_area = moved.unwrap_or_else(|| area_of(source_sheet, source_range));
+        let landing_area = Area {
+            sheet,
+            row: selected_row,
+            column: selected_column,
+            ..moved_area
         };
         let target_area = &Area {
             sheet,
@@ -273,7 +323,9 @@ impl<'a> UserModel<'a> {
             height: source_last_row - source_first_row + 1,
         };
 
-        self.check_arrays_stay_whole(is_cut.then_some(&source_area), target_area)?;
+        let cuts_lines =
+            is_cut && (moved_area.width == LAST_COLUMN || moved_area.height == LAST_ROW);
+        self.check_arrays_stay_whole(is_cut.then_some(&moved_area), &landing_area)?;
 
         // Read before anything is written: the target may overlap the source.
         let mut source_cells = HashMap::new();
@@ -331,7 +383,7 @@ impl<'a> UserModel<'a> {
                                     column: target_column,
                                     row: target_row,
                                 },
-                                &source_area,
+                                &moved_area,
                             )?),
                         };
                         formula.as_deref().map_or(Ok(()), check_formula_length)?;
@@ -397,7 +449,7 @@ impl<'a> UserModel<'a> {
                             &value.text,
                             source,
                             target,
-                            &source_area,
+                            &moved_area,
                         )?,
                         PastedInput::Typed,
                     )
@@ -457,7 +509,13 @@ impl<'a> UserModel<'a> {
                 });
             }
         }
-        self.clear_pasted_area(target_area, diff_list)?;
+        if cuts_lines {
+            self.remove_cells_of(&landing_area, diff_list)?;
+            self.remove_cells_of(&moved_area, diff_list)?;
+            self.move_line_formats(&moved_area, &landing_area, diff_list)?;
+        } else {
+            self.clear_pasted_area(target_area, diff_list)?;
+        }
         for (target_row, target_column, formula, cell, old_value) in kept {
             let new_value = self.model.place_cached_cell(
                 sheet,
@@ -536,7 +594,7 @@ impl<'a> UserModel<'a> {
                 });
             }
         }
-        if is_cut {
+        if is_cut && !cuts_lines {
             for row in source_first_row..=source_last_row {
                 for column in source_first_column..=source_last_column {
                     if (source_sheet == sheet) && seen_cells.contains(&(row, column)) {
@@ -575,17 +633,19 @@ impl<'a> UserModel<'a> {
                     });
                 }
             }
+        }
+        if is_cut {
             // Update external formulas that reference cells in the moved area.
             let moved = self
                 .model
-                .move_formulas_reading_cut(&source_area, target_area)?;
+                .move_formulas_reading_cut(&moved_area, &landing_area)?;
             for (sheet, changes) in moved {
                 diff_list.push(Diff::SetFormulas { sheet, changes });
             }
             // Update defined names whose references land inside the moved area.
             let dn_updates = self
                 .model
-                .get_defined_name_updates_for_cut(&source_area, target_area)?;
+                .get_defined_name_updates_for_cut(&moved_area, &landing_area)?;
             for (dn_name, dn_scope, old_formula, new_formula) in dn_updates {
                 check_stored_length(&new_formula)?;
                 self.model.replace_defined_name(
@@ -606,7 +666,7 @@ impl<'a> UserModel<'a> {
                     renamed: RenamedTexts::default(),
                 });
             }
-            self.cut_rules(&source_area, target_area, diff_list)?;
+            self.cut_rules(&moved_area, &landing_area, diff_list)?;
         } else {
             // Copy-paste: duplicate CF rules from the source area to the target.
             for (range, rule) in conditional_formats {

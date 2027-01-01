@@ -75,7 +75,9 @@ impl<'a> Model<'a> {
         }
 
         let mut result = None;
+        let held = self.live_bytes;
         for arg in args {
+            self.live_bytes = held;
             match self.evaluate_to_noted_cell(arg, cell) {
                 CalcResult::Boolean(value) => result = Some(fold_fn(result, value)),
                 CalcResult::Number(value) => result = Some(fold_fn(result, value != 0.0)),

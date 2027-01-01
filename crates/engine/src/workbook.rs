@@ -80,7 +80,7 @@ const COLUMN_WIDTH_FACTOR: f64 = 9.0;
 // And its row height setter takes points times this factor.
 const ROW_HEIGHT_FACTOR: f64 = 1.5625;
 // Excel's own limit for a number format code.
-const MAX_FORMAT_CODE: usize = 255;
+pub(crate) const MAX_FORMAT_CODE: usize = 255;
 
 fn whole_lines(range: Range) -> bool {
     (range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST)
@@ -91,19 +91,14 @@ fn whole_lines(range: Range) -> bool {
 // cell by cell; a huge partial range would run for minutes.
 fn check_border_range(range: Range) -> Result<(), EngineError> {
     if !whole_lines(range) && range.cell_count() > MAX_FILL_CELLS {
-        return Err(rejected(format!(
-            "borders on {} cells at once are not supported; select whole rows or columns",
-            range.cell_count()
-        )));
+        return Err(EngineError::StyleTooManyCells);
     }
     Ok(())
 }
 
 fn check_format_code(code: &str) -> Result<(), EngineError> {
     if code.chars().count() > MAX_FORMAT_CODE {
-        return Err(rejected(format!(
-            "a number format is limited to {MAX_FORMAT_CODE} characters"
-        )));
+        return Err(EngineError::FormatCodeTooLong);
     }
     Ok(())
 }
@@ -454,6 +449,12 @@ pub struct Copied {
     pub text: String,
     pub(crate) payload: serde_json::Value,
     pub(crate) styled: bool,
+    // The whole rows or columns asked for, of which the payload holds the used part.
+    pub(crate) lines: Option<Range>,
+}
+
+pub(crate) fn is_whole_lines(range: Range) -> bool {
+    range.rows() == zenkai_types::MAX_ROWS || range.cols() == zenkai_types::MAX_COLS
 }
 
 pub(crate) fn select(
@@ -480,7 +481,7 @@ pub(crate) fn select(
 pub(crate) fn check_input(text: &str) -> Result<(), EngineError> {
     // The engine, like Excel, turns "+1+2" and "-1+2" into formulas too.
     if text.starts_with(['=', '+', '-']) {
-        zenkai_xlsx_reader::limits::check_formula_text(text).map_err(EngineError::Rejected)?;
+        zenkai_xlsx_reader::limits::check_formula_text(text)?;
     }
     Ok(())
 }
@@ -583,7 +584,7 @@ fn profiled(
 }
 
 pub(crate) fn rejected(message: impl ToString) -> EngineError {
-    EngineError::Rejected(message.to_string())
+    EngineError::of_model(message.to_string())
 }
 
 // The heights IronCalc (16) and the reader (14.5, a row the file gives no height) store for
@@ -1013,7 +1014,7 @@ impl Workbook {
         }
     }
 
-    fn cell_text(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
+    pub(crate) fn cell_text(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
         let model = self.model.get_model();
         let cell = model
             .workbook
@@ -1474,21 +1475,14 @@ impl Workbook {
             return Ok(None);
         };
         if used.cell_count() > MAX_STYLED_CELLS {
-            return Err(rejected(format!(
-                "formatting {} cells at once is not supported; select whole rows or columns",
-                used.cell_count()
-            )));
+            return Err(EngineError::StyleTooManyCells);
         }
         Ok(Some(used))
     }
 
     fn formattable(&self, sheet: SheetId, range: Range) -> Result<Range, EngineError> {
-        self.style_target(sheet, range)?.ok_or_else(|| {
-            rejected(format!(
-                "formatting {} empty cells at once is not supported; select whole rows or columns",
-                range.cell_count()
-            ))
-        })
+        self.style_target(sheet, range)?
+            .ok_or(EngineError::StyleTooManyCells)
     }
 
     fn apply_borders(
@@ -1634,16 +1628,14 @@ impl Workbook {
             return Err(EngineError::SortTooManyCells);
         }
         // Excel refuses too: merged areas would stay put while their contents move.
-        if self
+        match self
             .merged(sheet)
-            .iter()
-            .any(|merge| merge.intersects(&range))
+            .into_iter()
+            .find(|merge| merge.intersects(&range))
         {
-            return Err(rejected(
-                "cells in the range are merged; unmerge them before sorting".to_string(),
-            ));
+            Some(merge) => Err(EngineError::MergedCells(merge)),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     // Pairs of 1-based `(source, target)` rows reordering `rows` (which lie in `range`) by
@@ -1677,9 +1669,7 @@ impl Workbook {
             .map_err(|_| EngineError::UnknownSheet(sheet))?
             .sheet_data;
         if holds_cached_array(sheet_data, range) {
-            return Err(rejected(
-                "the range holds an array with saved values that cannot be split".to_string(),
-            ));
+            return Err(EngineError::ArrayCellsKept);
         }
         let moves = order
             .into_iter()
@@ -2321,6 +2311,20 @@ impl Workbook {
             .map_err(rejected)
     }
 
+    // Enters `text` in the cell alone, whatever the cell is for the sheet.
+    pub(crate) fn enter_in_cell(
+        &mut self,
+        sheet: SheetId,
+        pos: CellPos,
+        text: &str,
+    ) -> Result<(), EngineError> {
+        self.log_content(sheet, Range::single(pos));
+        let written = self.write_cell(sheet, pos, text, |model, row, col| {
+            model.set_user_input(sheet.0, row, col, text)
+        });
+        self.settled(written)
+    }
+
     // `set_input` with the edit, the recalculation and the refresh of the used areas timed
     // apart, for the edit benchmark.
     pub fn set_input_profiled(
@@ -2404,6 +2408,11 @@ impl Workbook {
         }
         .map_err(rejected);
         self.carried.close_move_step();
+        if taken_back {
+            self.carried
+                .sheet_changes_taken_back(self.model.undo_depth());
+            self.sync_parser_tables(DroppedTables::Unresolved);
+        }
         self.settle_step();
         if taken_back {
             ended?;
@@ -2737,11 +2746,7 @@ impl Engine for Workbook {
     }
 
     fn set_input(&mut self, sheet: SheetId, pos: CellPos, text: &str) -> Result<(), EngineError> {
-        self.log_content(sheet, Range::single(pos));
-        let written = self.write_cell(sheet, pos, text, |model, row, col| {
-            model.set_user_input(sheet.0, row, col, text)
-        });
-        self.settled(written)
+        self.enter_input(sheet, pos, text)
     }
 
     // One engine paste, so a whole paste, import or fill is a single undo step.
@@ -2996,29 +3001,36 @@ impl Engine for Workbook {
         let conditional_formats: Vec<(String, CfRule)> =
             serde_json::from_value(field("conditional_formats")?).map_err(parse)?;
         let (first_row, first_col, last_row, last_col) = source_range;
-        let (height, width) = (
-            i64::from(last_row) - i64::from(first_row),
-            i64::from(last_col) - i64::from(first_col),
-        );
-        let target = Range::new(
-            at,
-            CellPos::new(at.row.offset(height), at.col.offset(width)),
-        );
-        self.check_paste_rows(sheet, target)?;
-        self.model
-            .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;
-        self.log_content(sheet, target);
         let corner = |row: i32, col: i32| {
             CellPos::new(
                 RowIdx::clamped(i64::from(row) - 1),
                 ColIdx::clamped(i64::from(col) - 1),
             )
         };
-        let source = Range::new(corner(first_row, first_col), corner(last_row, last_col));
+        let copied_part = Range::new(corner(first_row, first_col), corner(last_row, last_col));
+        let lines = copied.lines.filter(|_| cut);
+        let source = lines.unwrap_or(copied_part);
+        let target = Range::new(
+            at,
+            CellPos::new(
+                at.row.offset(i64::from(source.rows()) - 1),
+                at.col.offset(i64::from(source.cols()) - 1),
+            ),
+        );
+        self.check_paste_rows(sheet, target)?;
+        self.model
+            .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;
+        self.log_content(sheet, target);
         if cut {
             self.log_content(SheetId(source_sheet), source);
         }
         let write = |model: &mut UserModel<'static>| {
+            if let Some(lines) = lines {
+                let first = (row_i32(lines.start.row), col_i32(lines.start.col));
+                let last = (row_i32(lines.end.row), col_i32(lines.end.col));
+                let lines = (first.0, first.1, last.0, last.1);
+                return model.paste_cut_lines(source_sheet, source_range, &data, lines);
+            }
             model.paste_from_clipboard_with_conditional_formats(
                 source_sheet,
                 source_range,
@@ -3035,6 +3047,10 @@ impl Engine for Workbook {
         let pasted = pasted.map_err(rejected).inspect(|()| {
             if copied.styled {
                 self.model.count_copy_edit();
+            }
+            // The formats and sizes of the lines moved too.
+            if lines.is_some() {
+                self.model.count_style_edit();
             }
             // Other cells' formulas that pointed into the cut range were rewritten too,
             // and none of them is logged.
@@ -4750,7 +4766,7 @@ pub fn format_preview(
         date_system.into(),
     );
     match formatted.error {
-        Some(error) => Err(rejected(error)),
+        Some(error) => Err(EngineError::BadFormatCode(error)),
         None => Ok(formatted.text),
     }
 }
