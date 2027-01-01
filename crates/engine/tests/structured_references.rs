@@ -221,9 +221,8 @@ fn fast_reader_saves_typed_structured_references_as_typed() {
     }
 }
 
-// A save as another kind of file writes every part and drops the table, so a formula that named it is written as
-// the range it reads: Excel would drop a formula naming a table the file lacks.
-// A query table needs another part, so a save that writes every part leaves it out.
+// A query table needs another part, so a save that writes every part leaves it out. A formula that
+// named it is written as the range it reads: Excel would drop one naming a table the file lacks.
 fn a_save_without_the_table_writes_ranges(reader: XlsxReader) {
     let dir = tempfile::tempdir().unwrap();
     let query = r#"<table tableType="queryTable" "#;

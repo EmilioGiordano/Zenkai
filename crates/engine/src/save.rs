@@ -344,6 +344,7 @@ fn loses_error_values(sheets: &[SheetJob], source: Option<&SavedFile>) -> bool {
 // for recovery, so one is written even if Excel would refuse it.
 fn full_links(
     sheets: &[SheetJob],
+    tables: &WholeTables,
     book: &Workbook,
     carried: &Carried,
     target: SaveTarget,
@@ -354,6 +355,7 @@ fn full_links(
     for job in sheets {
         named.add_formulas(&job.formulas);
     }
+    tables.name_links(&mut named);
     let links = carried.links().with_missing(&named, links_of);
     if target == SaveTarget::Document {
         let checked = named.check_listed(links.len(), || {
@@ -362,6 +364,7 @@ fn full_links(
             for job in sheets {
                 job.add_links_in_cells(&mut written);
             }
+            tables.name_links(&mut written);
             written
         });
         checked.map_err(|error| carried.links().tell_too_many(error))?;
@@ -539,7 +542,14 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
         let tables = WholeTables::of(data.book, carried);
         full_sheets(data, carried, &tables).map(|sheets| (sheets, tables))
     })?;
-    let links = full_links(&sheets, data.book, carried, SaveTarget::Document, None)?;
+    let links = full_links(
+        &sheets,
+        &tables,
+        data.book,
+        carried,
+        SaveTarget::Document,
+        None,
+    )?;
     let (plan, _, _) = package_plan(
         model,
         sheets,
@@ -748,9 +758,7 @@ fn choose(
         }
         let mut fate = Fate::full(left_out, lost, &written);
         if tables.any() {
-            fate.kept.push(Unsupported::Tables);
-            fate.kept.sort();
-            fate.kept.dedup();
+            fate.also_hold(Unsupported::Tables);
         }
         let wrote_notes = sheets
             .iter()
@@ -774,7 +782,7 @@ fn choose(
     if base.is_none() && target == SaveTarget::Copy {
         let tables = WholeTables::of(data.book, carried);
         let sheets = full_sheets(data, carried, &tables)?;
-        let links = full_links(&sheets, data.book, carried, target, links_of)?;
+        let links = full_links(&sheets, &tables, data.book, carried, target, links_of)?;
         return Ok(Choice {
             fate: whole_fate(&sheets, &tables),
             chosen: Chosen::Full(sheets, links, tables),
@@ -827,7 +835,7 @@ fn choose(
         None => {
             let tables = WholeTables::of(data.book, carried);
             let sheets = full_sheets(data, carried, &tables)?;
-            let links = full_links(&sheets, data.book, carried, target, links_of)?;
+            let links = full_links(&sheets, &tables, data.book, carried, target, links_of)?;
             let contents = full_contents(data, carried, book, prints, links.len(), &tables)?;
             let fate = whole_fate(&sheets, &tables);
             (Chosen::Full(sheets, links, tables), contents, fate)

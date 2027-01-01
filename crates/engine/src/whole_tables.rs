@@ -7,6 +7,7 @@ use ironcalc::base::types::Workbook;
 use zenkai_xlsx_reader::relationships_part;
 
 use crate::error::EngineError;
+use crate::external_links::NamedLinks;
 use crate::save::rejected;
 use crate::saved::Remains;
 use crate::sheet_settings::Carried;
@@ -26,6 +27,8 @@ pub(crate) struct WholeTable {
     pub(crate) link: TableLink,
     pub(crate) xml: String,
     pub(crate) digest: u64,
+    // Its style is defined in the styles of the file before, which a whole save does not write.
+    loses_style: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -81,6 +84,7 @@ impl WholeTables {
                         };
                         WholeTable {
                             link: TableLink::to(table),
+                            loses_style: !has_built_in_style(&table.xml),
                             xml,
                             digest,
                         }
@@ -123,7 +127,14 @@ impl WholeTables {
             .collect()
     }
 
-    // Whether no sheet has a table that is left out. `linked` are the sheets the file before
+    // So that the file gets the links the formulas of the tables name.
+    pub(crate) fn name_links(&self, named: &mut NamedLinks) {
+        for formula in self.sheets.iter().flatten().flat_map(column_formulas) {
+            named.add_text(&formula);
+        }
+    }
+
+    // Whether no sheet has a table that is left out or loses its style. `linked` are the sheets the file before
     // this one links a table to, which the model may know nothing of.
     pub(crate) fn hold_all(
         &self,
@@ -133,7 +144,10 @@ impl WholeTables {
     ) -> bool {
         book.worksheets.iter().enumerate().all(|(index, sheet)| {
             match carried.sheet_tables(sheet.sheet_id) {
-                Some(SheetTables::Tracked(tables)) => tables.len() == self.on(index).len(),
+                Some(SheetTables::Tracked(tables)) => {
+                    let written = self.on(index);
+                    tables.len() == written.len() && !written.iter().any(|table| table.loses_style)
+                }
                 Some(SheetTables::Unmanaged { .. }) | None => {
                     !linked.contains(&sheet.sheet_id) && tables_on(book, sheet).is_empty()
                 }
@@ -271,7 +285,8 @@ fn identity(table: &CarriedTable) -> Option<(u32, HashSet<String>)> {
     let alone = is_main(root, "table")
         && root
             .attribute("tableType")
-            .is_none_or(|kind| kind == "worksheet");
+            .is_none_or(|kind| kind == "worksheet")
+        && !document.descendants().any(names_another_part);
     if !alone {
         return None;
     }
@@ -281,9 +296,65 @@ fn identity(table: &CarriedTable) -> Option<(u32, HashSet<String>)> {
     Some((id, names.collect()))
 }
 
+// The connection, the field of a query or the XML map that fills a table or a column.
+fn names_another_part(node: roxmltree::Node<'_, '_>) -> bool {
+    let filled = ["connectionId", "queryTableFieldId"];
+    filled.iter().any(|name| node.attribute(*name).is_some()) || is_main(node, "xmlColumnPr")
+}
+
+fn column_formulas(table: &WholeTable) -> Vec<String> {
+    let Ok(document) = roxmltree::Document::parse(&table.xml) else {
+        return Vec::new();
+    };
+    let formulas = document.descendants().filter(|node| {
+        is_main(*node, "calculatedColumnFormula") || is_main(*node, "totalsRowFormula")
+    });
+    formulas
+        .map(|formula| formula.children().filter_map(|text| text.text()).collect())
+        .collect()
+}
+
+fn has_built_in_style(xml: &str) -> bool {
+    let Ok(document) = roxmltree::Document::parse(xml) else {
+        return false;
+    };
+    let mut styles = document.descendants();
+    let style = styles.find(|node| is_main(*node, "tableStyleInfo"));
+    style
+        .and_then(|style| style.attribute("name"))
+        .is_none_or(is_built_in_style)
+}
+
+fn is_built_in_style(name: &str) -> bool {
+    [("Light", 21), ("Medium", 28), ("Dark", 11)]
+        .iter()
+        .any(|(kind, last)| {
+            name.strip_prefix("TableStyle")
+                .and_then(|name| name.strip_prefix(kind))
+                .and_then(|number| number.parse::<u32>().ok())
+                .is_some_and(|number| (1..=*last).contains(&number))
+        })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_table_part;
+    use super::{is_built_in_style, is_table_part};
+
+    #[test]
+    fn a_style_excel_lists_is_told_from_one_of_the_file() {
+        for name in ["TableStyleLight1", "TableStyleMedium28", "TableStyleDark11"] {
+            assert!(is_built_in_style(name), "{name}");
+        }
+        for name in [
+            "TableStyleLight0",
+            "TableStyleDark12",
+            "TableStyle5",
+            "Mine",
+            "",
+        ] {
+            assert!(!is_built_in_style(name), "{name}");
+        }
+    }
 
     #[test]
     fn only_a_part_among_the_tables_is_written_as_one() {

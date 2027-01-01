@@ -62,7 +62,8 @@ fn source(path: &Path) {
         data.write_string(row, 0, "x").unwrap();
         data.write_number(row, 1, value).unwrap();
     }
-    data.insert_note(0, 7, &Note::new("beside")).unwrap();
+    let note = Note::new("beside").add_author_prefix(false);
+    data.insert_note(0, 7, &note).unwrap();
     data.write_url(1, 7, "https://example.com/").unwrap();
     let sum =
         |table: &str, value: &str| Formula::new(format!("=SUM({table}[Qty])")).set_result(value);
@@ -341,16 +342,60 @@ fn a_table_a_name_reads_comes_back_into_its_own_file() {
     assert_read_by_name(&path);
 }
 
+// One table of the sheet is written and one is not, and its links are made again without it.
+#[test]
+fn a_note_stays_beside_a_table_that_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("book.xlsx");
+    source(&book);
+    edit_part(&book, SECOND, |xml| {
+        xml.replacen("<table ", r#"<table tableType="queryTable" "#, 1)
+    });
+    let mut book = opened(&book);
+    let path = dir.path().join("whole.xlsm");
+    for cell in ["J8", "J9", "J10"] {
+        let dropped = save(&book, &path);
+        assert!(!dropped.contains(&Unsupported::Comments), "{dropped:?}");
+        assert_linked(&path, &[ALL[0], ALL[2]]);
+        let notes = opened(&path).cell_notes(DATA).unwrap();
+        let notes: Vec<_> = notes.iter().map(|note| (note.at, &*note.text)).collect();
+        assert_eq!(notes, [(at("H1"), "beside")], "{cell}");
+        book.set_input(DATA, at(cell), "1").unwrap();
+        let row = RowIdx::new(20).unwrap();
+        book.insert_rows(DATA, row, 1).unwrap();
+    }
+}
+
+// A whole save does not write the styles of the file before, so the table loses the one it names.
+#[test]
+fn a_table_with_a_style_of_its_file_is_written_and_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("book.xlsx");
+    source(&book);
+    edit_part(&book, FIRST, |xml| {
+        assert!(xml.contains("TableStyleMedium9"), "{xml}");
+        xml.replace("TableStyleMedium9", "Mine")
+    });
+    let path = dir.path().join("whole.xlsm");
+    assert!(save(&opened(&book), &path).contains(&Unsupported::Tables));
+    assert_linked(&path, &ALL);
+}
+
 // A query has another part, an id is taken once, and two tables never share a cell.
 #[test]
 fn a_table_that_cannot_be_written_is_told_and_read_as_its_cells() {
     let dir = tempfile::tempdir().unwrap();
     let book = dir.path().join("book.xlsx");
     let id = |xml: &str| attributes(xml, "table", ["id"])[0][0].clone();
-    let cases: [(&str, &dyn Fn(&str) -> String, &[(usize, &str, &str)]); 3] = [
+    let cases: [(&str, &dyn Fn(&str) -> String, &[(usize, &str, &str)]); 4] = [
         (
             "query",
             &|xml| xml.replacen("<table ", r#"<table tableType="queryTable" "#, 1),
+            &[ALL[0], ALL[2]],
+        ),
+        (
+            "field of a query",
+            &|xml| xml.replacen("<tableColumn ", r#"<tableColumn queryTableFieldId="1" "#, 1),
             &[ALL[0], ALL[2]],
         ),
         (

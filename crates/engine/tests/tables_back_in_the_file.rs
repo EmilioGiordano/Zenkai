@@ -301,3 +301,79 @@ fn a_table_and_a_note_go_back_together() {
         assert_note(&path, "H1", "beside");
     }
 }
+
+// The sheet was read with a note, and the file it goes back into has no part for one.
+#[test]
+fn a_note_goes_into_the_file_after_its_tables() {
+    for added in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = opened_with(&path, with_note);
+        let note = Range::parse_a1("H1:H1").unwrap();
+        book.delete_notes(DATA, &[note]).unwrap();
+        book.clear(DATA, Range::parse_a1("A1:B4").unwrap()).unwrap();
+        save(&book, &path);
+        book.undo().unwrap();
+        save(&book, &path);
+        assert_both_tables(&path);
+        let (cell, text) = match added {
+            true => {
+                book.add_note(DATA, at("H2"), None, "new").unwrap();
+                ("H2", "new")
+            }
+            false => {
+                book.undo().unwrap();
+                ("H1", "beside")
+            }
+        };
+        for _ in 0..2 {
+            assert_eq!(save(&book, &path), [], "{added}");
+            assert_both_tables(&path);
+            assert_note(&path, cell, text);
+        }
+    }
+}
+
+// The file holds the note all along, so nothing is told of it.
+#[test]
+fn an_undone_edit_of_a_note_beside_linked_tables_is_no_loss() {
+    for cell_too in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = opened_with(&path, with_note);
+        book.clear(DATA, Range::parse_a1("A1:B4").unwrap()).unwrap();
+        save(&book, &path);
+        book.undo().unwrap();
+        assert_eq!(save(&book, &path), []);
+        book.set_note_text(DATA, at("H1"), "changed").unwrap();
+        book.undo().unwrap();
+        if cell_too {
+            book.set_input(DATA, at("J9"), "1").unwrap();
+        }
+        assert_eq!(save(&book, &path), [], "{cell_too}");
+        assert_both_tables(&path);
+        assert_note(&path, "H1", "beside");
+    }
+}
+
+// Only one of the tables goes back: the other was deleted before.
+#[test]
+fn a_note_stays_beside_the_one_table_that_goes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened_with(&path, with_note);
+    book.delete_rows(DATA, RowIdx::new(9).unwrap(), 1).unwrap();
+    save(&book, &path);
+    book.clear(DATA, Range::parse_a1("A1:B4").unwrap()).unwrap();
+    save(&book, &path);
+    for _ in 0..2 {
+        book.undo().unwrap();
+    }
+    for cell in ["J8", "J9"] {
+        save(&book, &path);
+        let data = part(&path, DATA_PART);
+        assert_eq!(data.matches("<tablePart ").count(), 1, "{data}");
+        assert_note(&path, "H1", "beside");
+        book.set_input(DATA, at(cell), "1").unwrap();
+    }
+}

@@ -1002,6 +1002,10 @@ impl Elements {
                 links_unread: false,
                 validations_lost: self.validations_lost,
             },
+            Remains::Relinked => Elements {
+                notes: whole_notes(),
+                ..self.left_in(Remains::TablesOnly)
+            },
             Remains::NotesOnly => {
                 let mut kept = self.relinked(self.linked_to(&[]));
                 kept.display_notes = None;
@@ -1037,16 +1041,11 @@ impl Elements {
                 links_unread: false,
                 validations_lost: self.validations_lost,
             },
-            Remains::TablesAlone => {
-                let linked = self.left_in(Remains::TablesOnly).linked;
-                self.left_in(Remains::Nothing).relinked(linked)
-            }
+            Remains::TablesAlone => Elements {
+                linked: self.left_in(Remains::TablesOnly).linked,
+                ..self.left_in(Remains::Nothing)
+            },
         }
-    }
-
-    // The notes of `model`, for a file that holds none of them, as in `Remains::Unlinked`.
-    pub(crate) fn take_notes_of(&mut self, model: &Elements) {
-        self.notes = model.left_in(Remains::Unlinked).notes;
     }
 
     // Restricts the <tableParts> of a pruned relationships part to the IDs still present on disk.
@@ -1064,7 +1063,12 @@ impl Elements {
         if kept.len() == existing.len() {
             return (self.clone(), false);
         }
-        (self.relinked(self.linked_to(&kept)), true)
+        let mut left = self.relinked(self.linked_to(&kept));
+        // Notes that are not linked beside the tables are written on their own.
+        if matches!(self.linked, Linked::TablesOnly { .. }) {
+            left.notes = self.notes.clone();
+        }
+        (left, true)
     }
 
     // The file's relationships for this sheet point at `links`, as the package was read.

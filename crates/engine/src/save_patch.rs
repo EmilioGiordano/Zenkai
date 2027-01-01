@@ -560,7 +560,7 @@ pub(crate) fn patch_plan(
         table_links.push(LinksAgain::of(part, links, notes)?);
         held.link_tables(index);
         if let Some(in_file) = remains.get_mut(index) {
-            *in_file = Remains::TablesOnly;
+            *in_file = Remains::Relinked;
         }
         if let Some(rel_ids) = kept_table_rels.get_mut(index) {
             *rel_ids = Some(links.iter().map(|link| link.rel_id.clone()).collect());
@@ -659,15 +659,6 @@ pub(crate) fn patch_plan(
             // With the ids that the links of its tables left free.
             let alloc = allocated_notes.get(index).cloned().flatten();
             let alloc = alloc.as_ref();
-            // The notes are in parts of their own, or go into them, also those read from others.
-            if in_file == Remains::TablesOnly
-                && (alloc.is_some() || linked_again.contains_key(&index))
-                && let Some(settings) = &mut job.settings
-                && let Some(sheet) = data.book.worksheets.get(index)
-                && let Some(in_model) = carried.written(sheet)
-            {
-                settings.elements.take_notes_of(&in_model.elements);
-            }
             let sheet_notes = job
                 .settings
                 .as_ref()
@@ -689,11 +680,6 @@ pub(crate) fn patch_plan(
                 .get(index)
                 .and_then(|sheet| carried.get(sheet.sheet_id))
                 .and_then(|settings| settings.elements.notes());
-            // Read notes name the parts they were read from, and the file has them in others.
-            let own_links = match alloc.is_some() && in_model.is_some_and(|notes| !notes.is_new()) {
-                true => job.relationships(),
-                false => relationships,
-            };
             if sheet_notes.is_none() && in_model.is_some_and(Notes::holds_written_text) {
                 dropped.insert(Unsupported::Comments);
             }
@@ -754,13 +740,7 @@ pub(crate) fn patch_plan(
             }
             dropped.extend(lost);
             if let Some(sheet) = data.book.worksheets.get(index) {
-                let written = job
-                    .settings
-                    .as_ref()
-                    .map(|settings| settings.elements.restored_kinds())
-                    .unwrap_or_default();
-                let restored = carried.unwritable_restored(sheet, in_file);
-                dropped.extend(restored.difference(&written).copied());
+                dropped.extend(carried.unwritable_restored(sheet, in_file));
             }
             if relationships == Relationships::Dropped {
                 drop_rels.push(job.part.clone());
@@ -778,6 +758,8 @@ pub(crate) fn patch_plan(
                         Some(alloc) => {
                             vec![alloc.drawing_rel_id.clone(), alloc.comments_rel_id.clone()]
                         }
+                        // Notes that go into other parts have ids of a part the file lacks.
+                        None if relationships == Relationships::TablesOnly => Vec::new(),
                         None => elements
                             .and_then(Elements::notes)
                             .map(Notes::rel_ids)
@@ -797,7 +779,7 @@ pub(crate) fn patch_plan(
             *remains
                 .get_mut(index)
                 .ok_or_else(|| rejected("a changed sheet is not in the saved file"))? =
-                in_file.rewritten(own_links);
+                in_file.rewritten(relationships);
             written_errors.push((index, job.replaced_errors));
             sheets.push(SheetPatch::Whole(Box::new(job)));
             written_whole.insert(index);
@@ -1068,6 +1050,7 @@ fn lacks_writable_tables(
         | Remains::TablesOnly
         | Remains::NotesOnly
         | Remains::NotesAndTables
+        | Remains::Relinked
         | Remains::Unlinked
         | Remains::Unmatched => false,
     };
