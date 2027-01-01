@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use zenkai_types::{CellPos, Range, RowIdx, SheetId};
 
-use crate::file::open_xlsx_with;
+use crate::file::{Unsupported, open_xlsx_with};
 use crate::save::{SaveTarget, save_xlsx};
 use crate::workbook::{Engine, Workbook};
 use crate::xlsx_read::XlsxReader;
@@ -21,13 +21,11 @@ const FIRST: SheetId = SheetId(0);
 // The text `_x000a_` is how Excel writes a line break, so it stays as it is.
 const EVERY: &str = concat!(
     r#"comment="a &lt; b &amp; &quot;c&quot;&#10;_x000a_d" customMenu="Menu" description="What" "#,
-    r#"help="Help" statusBar="Bar" hidden="1" function="1" vbProcedure="0" xlm="false" "#,
-    r#"functionGroupId="14" shortcutKey="k" publishToServer="true" workbookParameter="1""#,
+    r#"help="Help" statusBar="Bar" hidden="1" publishToServer="true" workbookParameter="1""#,
 );
 const EVERY_READ: &str = concat!(
-    " comment=a < b & \"c\"\n_x000a_d customMenu=Menu description=What function=1 ",
-    "functionGroupId=14 help=Help hidden=1 publishToServer=true shortcutKey=k statusBar=Bar ",
-    "vbProcedure=0 workbookParameter=1 xlm=false",
+    " comment=a < b & \"c\"\n_x000a_d customMenu=Menu description=What help=Help hidden=1 ",
+    "publishToServer=true statusBar=Bar workbookParameter=1",
 );
 
 fn workbook_part(path: &Path) -> String {
@@ -38,23 +36,29 @@ fn workbook_part(path: &Path) -> String {
     text
 }
 
-fn save(book: &Workbook, path: &Path, target: SaveTarget) {
-    save_xlsx(book.save_snapshot(path, target).unwrap()).unwrap();
+// What the save tells that it drops.
+fn save(book: &Workbook, path: &Path, target: SaveTarget) -> Vec<Unsupported> {
+    let snapshot = book.save_snapshot(path, target).unwrap();
+    let dropped = snapshot.dropped().to_vec();
+    save_xlsx(snapshot).unwrap();
+    dropped
 }
 
-// Changes the workbook part of the file with `change`.
-fn change_workbook_part(path: &Path, change: impl Fn(String) -> String) {
+// The file with each part as `change` gives it from its name and its text, and with `added`.
+fn rewrite(path: &Path, change: impl Fn(&str, String) -> String, added: &[(&str, &str)]) {
     let mut plain = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::FileOptions::default();
     for index in 0..plain.len() {
         let mut entry = plain.by_index(index).unwrap();
         let mut text = String::new();
         entry.read_to_string(&mut text).unwrap();
-        if entry.name() == WORKBOOK_PART {
-            text = change(text);
-        }
-        zip.start_file(entry.name(), zip::write::FileOptions::default())
-            .unwrap();
+        zip.start_file(entry.name(), options).unwrap();
+        let text = change(entry.name(), text);
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    for (name, text) in added {
+        zip.start_file(*name, options).unwrap();
         zip.write_all(text.as_bytes()).unwrap();
     }
     std::fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
@@ -65,14 +69,22 @@ fn with_before(text: &str, tag: &str, added: &str) -> String {
     text.replacen(tag, &format!("{added}{tag}"), 1)
 }
 
-// The file of `book` with `names` after its own ones.
+// Writes `book` with `names` after its own ones.
+fn write_with_names(book: &Workbook, path: &Path, names: &str) {
+    save(book, path, SaveTarget::Document);
+    let change = |part: &str, text: String| match part {
+        WORKBOOK_PART => {
+            let text = with_before(&text, "<bookViews>", COPIED);
+            with_before(&text, "</definedNames>", names)
+        }
+        _ => text,
+    };
+    rewrite(path, change, &[]);
+}
+
 fn file_of(book: &Workbook, dir: &Path, names: &str) -> PathBuf {
     let path = dir.join("book.xlsx");
-    save(book, &path, SaveTarget::Document);
-    change_workbook_part(&path, |text| {
-        let text = with_before(&text, "<bookViews>", COPIED);
-        with_before(&text, "</definedNames>", names)
-    });
+    write_with_names(book, &path, names);
     path
 }
 
@@ -330,36 +342,95 @@ fn the_names_of_a_filter_and_of_a_print_area_are_written_once() {
 #[test]
 fn an_attribute_outside_the_schema_is_left_out_and_the_others_are_kept() {
     let attributes = concat!(
-        r#"xmlns:m="urn:made-up" m:hidden="1" hidden="yes" function="2" functionGroupId="-1" "#,
-        r#"unknown="1" comment="kept" xlm=" 1 ""#,
+        r#"xmlns:m="urn:made-up" m:hidden="1" hidden="yes" publishToServer="2" "#,
+        r#"unknown="1" comment="kept" workbookParameter=" 1 ""#,
     );
     for reader in READERS {
         let dir = tempfile::tempdir().unwrap();
         let source = file_of(&two_sheets(), dir.path(), &name(attributes));
         assert_eq!(
             names_of(&open(&source, reader), dir.path()),
-            ["Rate: comment=kept xlm= 1 "]
+            ["Rate: comment=kept workbookParameter= 1 "]
         );
     }
 }
 
-// `functionGroupId` counts the groups Excel has and then these.
+const MACROS_PART: &str = "xl/vbaProject.bin";
+const OF_A_MACRO: &str =
+    r#"comment="kept" function="1" vbProcedure="1" xlm="1" functionGroupId="14" shortcutKey="k""#;
+const OF_A_MACRO_READ: &str =
+    "Rate: comment=kept function=1 functionGroupId=14 shortcutKey=k vbProcedure=1 xlm=1";
+
+fn file_with_macros(dir: &Path) -> PathBuf {
+    let path = dir.join("macros.xlsm");
+    write_with_names(&two_sheets(), &path, &name(OF_A_MACRO));
+    let change = |part: &str, text: String| match part {
+        "[Content_Types].xml" => with_before(
+            &text,
+            "</Types>",
+            r#"<Override PartName="/xl/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/>"#,
+        ),
+        "xl/_rels/workbook.xml.rels" => with_before(
+            &text,
+            "</Relationships>",
+            r#"<Relationship Id="rIdMacros" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/>"#,
+        ),
+        _ => text,
+    };
+    rewrite(&path, change, &[(MACROS_PART, "the macros")]);
+    path
+}
+
+fn has_macros(path: &Path) -> bool {
+    let archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    archive.file_names().any(|name| name == MACROS_PART)
+}
+
 #[test]
-fn a_whole_save_keeps_the_groups_of_functions_that_names_are_in() {
-    let groups = concat!(
-        r#"<functionGroups builtInGroupCount="19"><functionGroup name="Mine &amp; yours"/>"#,
-        r#"<functionGroup/></functionGroups>"#,
-    );
+fn a_save_that_copies_the_macros_keeps_what_a_name_says_of_its_macro() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = file_with_macros(dir.path());
+    let mut book = open(&source, XlsxReader::Fast);
+    book.insert_rows(FIRST, RowIdx::new(0).unwrap(), 1).unwrap();
+    assert!(save(&book, &source, SaveTarget::Document).is_empty());
+    assert!(has_macros(&source));
+    assert_eq!(written(&source), [OF_A_MACRO_READ]);
+    assert_eq!(refers_to(&source), "Sheet1!$A$2");
+
+    book.model
+        .update_defined_name("Rate", None, "Rate", None, "=Sheet1!$B$2")
+        .unwrap();
+    assert!(save(&book, &source, SaveTarget::Document).is_empty());
+    assert!(has_macros(&source));
+    assert_eq!(written(&source), [OF_A_MACRO_READ]);
+    assert_eq!(refers_to(&source), "Sheet1!$B$2");
+}
+
+// Which macro a name is means nothing once the macros are gone, and the save tells that they are.
+#[test]
+fn a_whole_save_drops_what_a_name_says_of_its_macro_with_the_macros() {
     for reader in READERS {
         let dir = tempfile::tempdir().unwrap();
-        let source = file_of(&two_sheets(), dir.path(), &name(r#"functionGroupId="20""#));
-        change_workbook_part(&source, |text| with_before(&text, "<definedNames>", groups));
-        let whole = saved_whole(&open(&source, reader), dir.path());
-        assert!(
-            workbook_part(&whole).contains(&format!("</sheets>{groups}<definedNames>")),
-            "{}",
-            workbook_part(&whole)
+        let source = file_with_macros(dir.path());
+        let book = open(&source, reader);
+        let whole = dir.path().join("whole.xlsx");
+        assert_eq!(
+            save(&book, &whole, SaveTarget::Document),
+            [Unsupported::Macros]
         );
-        assert_eq!(written(&whole), ["Rate: functionGroupId=20"]);
+        assert!(!has_macros(&whole));
+        assert_eq!(written(&whole), ["Rate: comment=kept"]);
+
+        // A save over the file writes everything once a name is another one.
+        let mut book = open(&source, reader);
+        book.model
+            .update_defined_name("Rate", None, "Tax", None, "=Sheet1!$A$1")
+            .unwrap();
+        assert_eq!(
+            save(&book, &source, SaveTarget::Document),
+            [Unsupported::Macros]
+        );
+        assert!(!has_macros(&source));
+        assert_eq!(written(&source), ["Tax: comment=kept"]);
     }
 }
