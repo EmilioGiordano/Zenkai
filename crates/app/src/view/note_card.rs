@@ -187,7 +187,10 @@ pub(super) fn measure_card(
             );
             let restore_w = f32::from(restore_line.width) + SIGNATURE_BACK_PADDING;
 
-            (signed_w.max(restore_w).min(max_text_w), SIGNATURE_ROW_HEIGHT)
+            (
+                signed_w.max(restore_w).min(max_text_w),
+                SIGNATURE_ROW_HEIGHT,
+            )
         }
     };
 

@@ -403,7 +403,12 @@ fn sort_deleted_row_and_agent_note_meanwhile_under_new_note(cx: &mut TestAppCont
     app.select("A1");
     app.press("shift-f2");
     mutate_workbook(&mut app, |wb| {
-        wb.sort(SheetId(0), Range::parse_a1("A1:A3").unwrap(), ColIdx::clamped(0), false)
+        wb.sort(
+            SheetId(0),
+            Range::parse_a1("A1:A3").unwrap(),
+            ColIdx::clamped(0),
+            false,
+        )
     });
     assert!(!editor_open(&mut app));
     assert!(app.drawn_bounds("note-dialog").is_none());
@@ -413,7 +418,12 @@ fn sort_deleted_row_and_agent_note_meanwhile_under_new_note(cx: &mut TestAppCont
     app.press("shift-f2");
     app.type_text("Draft before sort");
     mutate_workbook(&mut app, |wb| {
-        wb.sort(SheetId(0), Range::parse_a1("A1:A3").unwrap(), ColIdx::clamped(0), true)
+        wb.sort(
+            SheetId(0),
+            Range::parse_a1("A1:A3").unwrap(),
+            ColIdx::clamped(0),
+            true,
+        )
     });
     assert!(app.drawn_bounds("note-gone-copy").is_some());
     app.click_center("note-gone-copy");

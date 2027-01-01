@@ -40,9 +40,7 @@ impl SignatureMode {
 }
 
 pub(super) fn note_signature(cx: &App) -> Option<&str> {
-    crate::agent_settings::settings(cx)
-        .general
-        .note_signature()
+    crate::agent_settings::settings(cx).general.note_signature()
 }
 
 pub(super) fn render_signature_row(
@@ -261,42 +259,10 @@ impl Workspace {
             && !modifiers.modified()
             && editor.is_new_signed(cx)
             && editor.input.focus_handle(cx).contains_focused(window, cx)
+            && editor.input.read(cx).selected_range() == (0..0)
         {
-            let input = editor.input.read(cx);
-            if input.cursor() != 0 {
-                return;
-            }
-            let before = input.value();
-            if before.is_empty() {
-                self.unsign_new_note(cx);
-                cx.stop_propagation();
-                return;
-            }
-            let (document, generation, sheet, cell) =
-                (editor.document, editor.generation, editor.sheet, editor.cell);
-            // Backspace deletes a selection that starts at 0; only an empty selection at 0 leaves
-            // the text unchanged and unsigns the note.
-            cx.spawn(async move |this, cx| {
-                let update = this.update(cx, |this, cx| {
-                    let unchanged = this.note_editor.as_ref().is_some_and(|editor| {
-                        editor.document == document
-                            && editor.generation == generation
-                            && editor.sheet == sheet
-                            && editor.cell == cell
-                            && editor.dialog.is_none()
-                            && editor.is_new_signed(cx)
-                            && editor.input.read(cx).cursor() == 0
-                            && editor.input.read(cx).value() == before
-                    });
-                    if unchanged {
-                        this.unsign_new_note(cx);
-                    }
-                });
-                if let Err(error) = update {
-                    tracing::debug!(%error, "workspace closed before note backspace check");
-                }
-            })
-            .detach();
+            self.unsign_new_note(cx);
+            cx.stop_propagation();
         }
     }
 }

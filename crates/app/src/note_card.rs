@@ -107,10 +107,7 @@ pub fn relocate_note(
     }
 }
 
-pub fn relocate_new_note(
-    notes: &[CellNote],
-    place: Result<CellPos, Unfollowed>,
-) -> NoteFollow {
+pub fn relocate_new_note(notes: &[CellNote], place: Result<CellPos, Unfollowed>) -> NoteFollow {
     let Ok(at) = place else {
         return NoteFollow::Gone;
     };
@@ -888,9 +885,18 @@ mod tests {
             styled: false,
         };
         let notes = [note, thread];
-        assert_eq!(relocate_new_note(&notes, Ok(pos("B4"))), NoteFollow::At(pos("B4")));
-        assert_eq!(relocate_new_note(&notes, Err(Unfollowed::Gone)), NoteFollow::Gone);
-        assert_eq!(relocate_new_note(&notes, Err(Unfollowed::Lost)), NoteFollow::Gone);
+        assert_eq!(
+            relocate_new_note(&notes, Ok(pos("B4"))),
+            NoteFollow::At(pos("B4"))
+        );
+        assert_eq!(
+            relocate_new_note(&notes, Err(Unfollowed::Gone)),
+            NoteFollow::Gone
+        );
+        assert_eq!(
+            relocate_new_note(&notes, Err(Unfollowed::Lost)),
+            NoteFollow::Gone
+        );
         assert_eq!(
             relocate_new_note(&notes, Ok(pos("B2"))),
             NoteFollow::ChangedMeanwhile {
