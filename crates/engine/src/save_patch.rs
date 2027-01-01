@@ -49,6 +49,9 @@ use crate::unused_texts::{
 };
 
 const EXTERNAL_LINK_RELATIONSHIPS: &str = "xl/externallinks/_rels/";
+// Looking through this much XML takes a few milliseconds, against tens of microseconds to spawn
+// the thread that does it.
+const MIN_BYTES_READ_BESIDE: u64 = 256 * 1024;
 
 enum SheetPatch {
     Whole(Box<SheetJob>),
@@ -125,6 +128,9 @@ pub(crate) struct PatchPlan {
     order: Option<Vec<u32>>,
     // For a file that goes to another folder.
     pub(crate) moved_links: Option<MovedLinks>,
+    // The old part of a sheet written whole is looked through meanwhile from this many bytes on.
+    #[expect(dead_code)]
+    pub(crate) read_beside_from: u64,
 }
 
 enum StringsPatch {
@@ -869,6 +875,7 @@ pub(crate) fn patch_plan(
         plan: PatchPlan {
             // `choose` sets it.
             moved_links: None,
+            read_beside_from: MIN_BYTES_READ_BESIDE,
             base,
             sheets,
             strings: strings.patch,

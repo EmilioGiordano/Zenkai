@@ -1,0 +1,182 @@
+// Spec: a save gives the same file, byte for byte, or refuses the same, whether it reads the old
+// part of a sheet it writes whole before the new one or meanwhile.
+use std::io::Cursor;
+use std::path::Path;
+
+use proptest::prelude::*;
+use rust_xlsxwriter::{
+    Chart, ChartType, DataValidation, Formula, Note, Sparkline, Table, Workbook as Source,
+};
+use zenkai_types::{CellPos, SheetId};
+use zenkai_xlsx_reader::Written;
+
+use super::tests::edit_part;
+use super::{Plan, SaveTarget, write_plan};
+use crate::file::open_xlsx;
+use crate::save_patch::Refused;
+use crate::workbook::{Engine, Workbook};
+
+const NAMES: [&str; 3] = ["Data", "Plots", "Q&A's"];
+const NEW_NAMES: [&str; 3] = ["Sales", "R&D <'x'>", "A1"];
+const BEFORE: u64 = u64::MAX;
+const MEANWHILE: u64 = 0;
+
+#[derive(Clone, Debug)]
+struct Look {
+    rows: u32,
+    has_values: bool,
+    has_table: bool,
+    has_note: bool,
+    has_chart: bool,
+    has_list: bool,
+    has_sparkline: bool,
+    has_link: bool,
+}
+
+fn looks() -> impl Strategy<Value = Look> {
+    (1..80u32, any::<[bool; 7]>()).prop_map(|(rows, has)| Look {
+        rows,
+        has_values: has[0],
+        has_table: has[1],
+        has_note: has[2],
+        has_chart: has[3],
+        has_list: has[4],
+        has_sparkline: has[5],
+        has_link: has[6],
+    })
+}
+
+// Every sheet reads the next one, and the last reads the first.
+fn write_source(path: &Path, looks: &[Look; 3]) {
+    let mut source = Source::new();
+    for (index, look) in looks.iter().enumerate() {
+        let read = NAMES[(index + 1) % NAMES.len()];
+        let quoted = format!("'{}'", read.replace('\'', "''"));
+        let sheet = source.add_worksheet().set_name(NAMES[index]).unwrap();
+        sheet.write_number(0, 0, 4.0).unwrap();
+        let value = if look.has_values { "8" } else { "" };
+        for row in 1..look.rows {
+            let formula = Formula::new(format!("={quoted}!$A$1*2")).set_result(value);
+            sheet.write_formula(row, 0, formula).unwrap();
+        }
+        if look.has_table {
+            let table = Table::new().set_name(format!("Table{index}"));
+            sheet.add_table(2, 3, 5, 4, &table).unwrap();
+        }
+        if look.has_note {
+            sheet.insert_note(1, 6, &Note::new("a note")).unwrap();
+        }
+        if look.has_chart {
+            let mut chart = Chart::new(ChartType::Line);
+            chart.add_series().set_values((read, 0, 0, 2, 0));
+            sheet.insert_chart(8, 6, &chart).unwrap();
+        }
+        if look.has_list {
+            let cells = Formula::new(format!("={quoted}!$A$1:$A$3"));
+            let list = DataValidation::new().allow_list_formula(cells);
+            sheet.add_data_validation(2, 6, 2, 6, &list).unwrap();
+        }
+        if look.has_sparkline {
+            let line = Sparkline::new().set_range((read, 0, 0, 2, 0));
+            sheet.add_sparkline(3, 6, &line).unwrap();
+        }
+        if look.has_link {
+            let link = format!("internal:{quoted}!A1");
+            sheet.write_url(4, 6, link.as_str()).unwrap();
+        }
+    }
+    source.save(path).unwrap();
+}
+
+struct Save {
+    bytes: Vec<u8>,
+    outcome: Result<Vec<(String, Written)>, String>,
+}
+
+fn save_reading_beside(book: &Workbook, path: &Path, read_beside_from: u64) -> Save {
+    let snapshot = book.save_snapshot(path, SaveTarget::Document).unwrap();
+    let Plan::Patch(mut plan) = snapshot.plan else {
+        panic!("a renamed sheet of an open file is saved over its parts");
+    };
+    plan.read_beside_from = read_beside_from;
+    let mut out = Cursor::new(Vec::new());
+    let outcome = write_plan(Plan::Patch(plan), &mut out, &mut Refused::default())
+        .map(|(_, written)| written)
+        .map_err(|error| format!("{error:?}"));
+    Save {
+        bytes: out.into_inner(),
+        outcome,
+    }
+}
+
+fn plain(rows: u32) -> Look {
+    Look {
+        rows,
+        has_values: false,
+        has_table: false,
+        has_note: false,
+        has_chart: false,
+        has_list: false,
+        has_sparkline: false,
+        has_link: false,
+    }
+}
+
+const READER: &str = "xl/worksheets/sheet3.xml";
+
+fn names_the_reader(bytes: &[u8]) -> bool {
+    bytes
+        .windows(READER.len())
+        .any(|window| window == READER.as_bytes())
+}
+
+// The namespace is one place of the part no save can follow a renamed sheet to.
+#[test]
+fn a_sheet_that_cannot_follow_a_rename_is_refused_while_it_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    write_source(&path, &[plain(1), plain(1), plain(40)]);
+    edit_part(&path, READER, |part| {
+        part.replacen("<worksheet ", "<worksheet xmlns:z=\"Data!$A$1\" ", 1)
+    });
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.rename_sheet(SheetId(0), "Sales").unwrap();
+
+    let before = save_reading_beside(&book, &path, BEFORE);
+    let meanwhile = save_reading_beside(&book, &path, MEANWHILE);
+    let refusal = before.outcome.unwrap_err();
+    assert!(refusal.contains("SheetListNotCopied"), "{refusal}");
+    assert_eq!(meanwhile.outcome, Err(refusal));
+    assert!(!names_the_reader(&before.bytes));
+    assert!(names_the_reader(&meanwhile.bytes));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn a_save_writes_the_same_bytes_reading_the_old_sheets_before_or_meanwhile(
+        looks in [looks(), looks(), looks()],
+        renamed in prop::collection::btree_set(0..NAMES.len(), 1..=NAMES.len()),
+        edits in prop::collection::vec((0..3u32, 0..100u32, -9..9i32), 0..4),
+        read_beside_from in prop_oneof![Just(MEANWHILE), 0..8_000u64],
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        write_source(&path, &looks);
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        for &index in &renamed {
+            book.rename_sheet(SheetId(index as u32), NEW_NAMES[index]).unwrap();
+        }
+        for (sheet, row, number) in edits {
+            let cell = CellPos::parse_a1(&format!("J{}", row + 1)).unwrap();
+            book.set_input(SheetId(sheet), cell, &number.to_string()).unwrap();
+        }
+
+        let before = save_reading_beside(&book, &path, BEFORE);
+        let meanwhile = save_reading_beside(&book, &path, read_beside_from);
+        prop_assert!(before.outcome.is_ok(), "{:?}", before.outcome);
+        prop_assert_eq!(&before.outcome, &meanwhile.outcome);
+        prop_assert!(before.bytes == meanwhile.bytes, "the files are not the same");
+    }
+}
