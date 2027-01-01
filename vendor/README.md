@@ -2805,6 +2805,36 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `end_edit_group` no longer evaluates a group with no diffs and nothing pending
   (`src/user_model/common.rs`). Stands on its own. Tests:
   `src/test/user_model/test_empty_step.rs`.
+- `ArrayKind::DataTable` is the what-if data table of a file, a block of results of a formula for
+  other values of its inputs, as an array formula with the text `TABLE(row input,column input)`.
+  `DataTable` holds the attributes of its formula element, in the order of the file; its range and
+  inputs are read from the cell and its formula (`src/data_table.rs`, `src/types.rs`,
+  `src/worksheet.rs`, `src/incremental.rs`, `src/user_model/common.rs`,
+  `src/user_model/history/size.rs`). Depends on the patches that keep the values of the formulas
+  of a file. Tests: those of `src/data_table.rs`.
+- The values of a data table are kept as the file had them and never calculated, and
+  `data_tables()` counts the tables (`src/unknown_functions.rs`, `src/model.rs`,
+  `src/new_empty.rs`). Needs the patch above. Test: `a_data_table_keeps_its_values_and_is_counted`
+  in `src/test/user_model/test_data_tables.rs`.
+- In `ironcalc`, the import reads a data table it can write back exactly, with a value for each of
+  its cells, and fails on any other; the export writes it with the attributes it had
+  (`src/import/data_tables.rs`, `src/import/worksheets.rs`, `src/export/worksheets.rs`). Needs the
+  two patches above. Tests: `crates/engine/tests/data_tables.rs`.
+- Lines are not inserted or deleted between a data table and the line before it, which holds the
+  values of its input, a data table is not cut, and the rows of one of a single cell are not
+  removed as duplicates, as the array formulas of more cells (`src/line_edit.rs`,
+  `src/data_table.rs`, `src/user_model/clipboard.rs`, `src/user_model/remove_duplicates.rs`).
+  Needs the first of these patches. Tests: `an_edit_that_would_break_a_data_table_changes_nothing`
+  and `a_data_table_goes_whole_with_its_header` in `src/test/user_model/test_data_tables.rs`.
+- An edit that deletes an input cell of a data table, writes over it or moves it to another sheet
+  fails, as the table could not be written without it (`src/cut_paste.rs`, `src/line_plan.rs`,
+  `src/data_table.rs`). Needs the first of these patches. Tests:
+  `an_edit_that_would_break_a_data_table_changes_nothing` and
+  `a_data_table_and_its_inputs_move_with_their_lines` in the same file.
+- A copy or a fill of cells of a data table takes their values, as its formula is only for the
+  cell it is in (`src/data_table.rs`, `src/cell.rs`, `src/model.rs`,
+  `src/user_model/clipboard.rs`). Needs the first of these patches. Test:
+  `copies_of_its_cells_are_values` in the same file.
 
 Zenkai-only, not for upstream:
 
