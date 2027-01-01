@@ -317,6 +317,28 @@ impl Linked {
             Linked::Dropped => true,
         }
     }
+
+    // Whether it points at printer settings, which name no cell, and at nothing else but the
+    // tables the sheet lists.
+    fn is_printer_settings_beside_tables(&self) -> bool {
+        let Linked::Kept {
+            elements,
+            pointed,
+            kinds,
+            printer: PrinterLink::PrinterSettings { .. },
+        } = self
+        else {
+            return false;
+        };
+        let only_known = match pointed {
+            Pointed::OwnSheet => elements.is_empty(),
+            Pointed::OwnSheetAndTables => {
+                !elements.is_empty() && elements.iter().all(|e| e.name == TABLE_PARTS)
+            }
+            Pointed::AnySheet => false,
+        };
+        only_known && kinds.is_empty()
+    }
 }
 
 // Printer settings name no cell at all.
@@ -1446,6 +1468,12 @@ impl Elements {
             .filter(|notes| !notes.is_new() && notes.beside == BesideNotes::AtMostTables)
     }
 
+    // Whether a move on the sheet leaves right all the relationships point at, once the notes
+    // and the tables went with their cells.
+    fn linked_follows_a_move(&self) -> bool {
+        self.movable_notes().is_some() || self.linked.is_printer_settings_beside_tables()
+    }
+
     fn links(&self) -> Option<&Element> {
         self.all()
             .find(|element| element.name == HYPERLINKS && !element.xml.is_empty())
@@ -1548,9 +1576,10 @@ impl Elements {
                 .any(|e| !e.reach.survives(axis, from));
         let needs_snapshot = changed || self.notes.as_ref().is_some_and(Notes::is_new);
         let before = needs_snapshot.then(|| self.snapshot_without_display());
-        let shifts = self.movable_notes().is_some() && notes == NotesOnMove::Shift;
-        if shifts && let Some(notes) = &mut self.notes {
-            notes.shift(op);
+        if self.linked_follows_a_move() && notes == NotesOnMove::Shift {
+            if let Some(notes) = &mut self.notes {
+                notes.shift(op);
+            }
         } else {
             self.link(Linked::Dropped);
             if let Some(new_notes) = self.notes.as_mut().filter(|notes| notes.is_new()) {
@@ -1563,14 +1592,14 @@ impl Elements {
 
     // Same as `moved`, except that the tables named by `rel_ids` shifted cleanly and stay
     // linked while every other linked element on the sheet is dropped, but for notes beside
-    // the tables, which move with their cells. They keep the relationships whole while every
-    // table the sheet points at shifted.
+    // the tables, which move with their cells. They and printer settings keep the
+    // relationships whole while every table the sheet points at shifted.
     pub(crate) fn moved_keeping_tables(
         &mut self,
         op: LineOp,
         rel_ids: &[String],
     ) -> Option<Elements> {
-        if self.movable_notes().is_some() && same_ids(rel_ids, &self.table_part_rel_ids()) {
+        if self.linked_follows_a_move() && same_ids(rel_ids, &self.table_part_rel_ids()) {
             return self.moved_carrying_notes(op, NotesOnMove::Shift);
         }
         let next_linked = self.linked_to(rel_ids);
@@ -2813,6 +2842,54 @@ mod tests {
         sheet.links_read(&known(&links));
         assert_eq!(sheet.moved_elsewhere("Moved"), None);
         assert_eq!(sheet.relationships(), Relationships::Kept);
+    }
+
+    #[test]
+    fn a_move_here_leaves_printer_settings_alone_or_beside_tables() {
+        const SETUP: &str = r#"<pageSetup r:id="rId9"/>"#;
+        const TABLES: &str = r#"<tableParts count="1"><tablePart r:id="rId1"/></tableParts>"#;
+        let read = |body: &str, links: &[SheetLink], held: &[Unsupported]| {
+            let mut sheet = elements(body);
+            sheet.links_read(&known(links));
+            sheet.linked_kinds_read(&held.iter().copied().collect());
+            sheet.printer_settings_read(&BTreeSet::from(["rId9".to_string()]));
+            sheet
+        };
+        let after = |mut sheet: Elements, tables: &[&str]| {
+            sheet.moved_keeping_tables(rows_from(1), &table_ids(tables));
+            (
+                sheet.relationships(),
+                sheet.printer_settings_attribute().is_some(),
+            )
+        };
+        let kept = (Relationships::Kept, true);
+        let dropped = (Relationships::Dropped, false);
+        let printer = SheetLink::PrinterSettings;
+        let tabled = format!("{SETUP}{TABLES}");
+
+        assert_eq!(after(read(SETUP, &[printer], &[]), &[]), kept);
+        let beside = read(&tabled, &[printer, SheetLink::Table], &[]);
+        assert_eq!(after(beside.clone(), &["rId1"]), kept);
+        assert_eq!(after(beside.clone(), &[]), dropped);
+        let mut untracked = beside;
+        untracked.moved(rows_from(1));
+        assert_eq!(untracked.relationships(), Relationships::Dropped);
+
+        // A table the sheet does not list stays where it was.
+        let hidden = read(SETUP, &[printer, SheetLink::Table], &[]);
+        assert_eq!(after(hidden, &[]), dropped);
+        for (link, kind) in [
+            (SheetLink::Hyperlink, Unsupported::Hyperlinks),
+            (SheetLink::Drawing, Unsupported::Images),
+            (SheetLink::PivotTable, Unsupported::PivotTables),
+        ] {
+            let sheet = read(SETUP, &[printer, link], &[kind]);
+            assert_eq!(after(sheet, &[]), dropped, "{link:?}");
+        }
+        let mut unknown = elements(SETUP);
+        unknown.links_read(&SheetLinks::Unknown);
+        unknown.printer_settings_read(&BTreeSet::from(["rId9".to_string()]));
+        assert_eq!(after(unknown, &[]), dropped);
     }
 
     #[test]
