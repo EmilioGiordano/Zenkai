@@ -123,7 +123,7 @@ fn with_a_data_table(from: &Path, to: &Path, range: &str) {
     let mut written = zip::ZipWriter::new(File::create(to).unwrap());
     for index in 0..archive.len() {
         let mut part = archive.by_index(index).unwrap();
-        let name = part.name().to_string();
+        let name = part.name().unwrap().to_string();
         let mut body = String::new();
         part.read_to_string(&mut body).unwrap();
         if name == "xl/worksheets/sheet1.xml" {

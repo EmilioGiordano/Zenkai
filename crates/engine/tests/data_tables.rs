@@ -197,6 +197,7 @@ fn copy(book: &mut Workbook, from: &str, to: &str) -> Result<(), EngineError> {
 }
 
 type Edit = fn(&mut Workbook) -> Result<(), EngineError>;
+type Cells = [(&'static str, &'static str)];
 
 #[test]
 fn the_three_kinds_of_table_open_with_the_values_of_the_file() {
@@ -555,7 +556,7 @@ fn a_table_follows_its_inputs_when_they_are_cut() {
 
 #[test]
 fn a_whole_table_is_written_over_or_deleted_with_its_header() {
-    let edits: [(&str, Edit, &[(&str, &str)]); 3] = [
+    let edits: [(&str, Edit, &Cells); 3] = [
         (
             "one value over it",
             |book| book.fill_with(SHEET, pos("S2"), "1", range("S2:T4")),
