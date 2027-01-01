@@ -401,6 +401,32 @@ fn sort_sorts_a_numeric_first_row_with_the_rest_and_its_formats() {
     assert!(book.cell(SHEET, pos(0, 0)).style.bold);
 }
 
+// Measured in Excel 16: the second titles go with the texts, the first ones stay.
+#[test]
+fn a_sort_over_two_tables_keeps_the_titles_of_the_first_one() {
+    let mut book = Workbook::new_empty().unwrap();
+    let input = rows(&[
+        &["Name", "Total"],
+        &["c", "3"],
+        &["a", "1"],
+        &["", ""],
+        &["City", "Sum"],
+        &["z", "9"],
+        &["y", "0"],
+    ]);
+    book.set_inputs(SHEET, pos(0, 0), &input).unwrap();
+    let range = Range::new(pos(0, 0), pos(6, 1));
+    book.sort(SHEET, range, ColIdx::clamped(1), false).unwrap();
+    assert_eq!(
+        column_inputs(&book, 0, 7),
+        ["Name", "y", "a", "c", "z", "City", ""]
+    );
+    assert_eq!(
+        column_inputs(&book, 1, 7),
+        ["Total", "0", "1", "3", "9", "Sum", ""]
+    );
+}
+
 #[test]
 fn a_first_row_taken_for_a_header_stays_exactly_as_it_was() {
     let mut book = Workbook::new_empty().unwrap();
