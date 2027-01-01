@@ -6,9 +6,7 @@ use crate::auto_filter::worksheet;
 use crate::error::EngineError;
 use crate::text_convert::TargetFormat;
 use crate::text_write::TargetFormats;
-use crate::workbook::{
-    Engine, Workbook, area, check_formula_size, col_i32, rejected, row_i32, select,
-};
+use crate::workbook::{Engine, Workbook, area, check_formula_size, col_i32, rejected, row_i32};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FilledFormat {
@@ -144,14 +142,7 @@ impl Workbook {
             book.set_inputs(sheet, range.start, &first)?;
             book.share_first_cell(sheet, range, FilledFormat::OfEachCell)
         };
-        let filled = if self.model.is_edit_group_open() {
-            self.evaluated_once(write).and_then(|()| {
-                self.model
-                    .select_without_invalidation(|model| select(model, sheet, range))
-            })
-        } else {
-            self.in_fill_group(sheet, range, write)
-        };
+        let filled = self.in_fill_group(sheet, range, write);
         self.settled(filled).map(|()| true)
     }
 

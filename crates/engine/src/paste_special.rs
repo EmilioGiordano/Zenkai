@@ -206,11 +206,12 @@ pub(crate) fn paste_special(
         origins.iter().try_for_each(|at| paste_at(book, *at))
     };
     // Skip blanks pastes one IronCalc undo step per cell, so even a single tile is grouped.
-    match origins.as_slice() {
+    let areas: Vec<Range> = written.iter().collect();
+    book.naming_headers(sheet, &areas, |book| match origins.as_slice() {
         [_] if blanks == Blanks::Paste => paste_tiles(book),
         _ => book.as_one_undo_step_or_nothing(paste_tiles),
-    }?;
-    Ok(written.iter().collect())
+    })?;
+    Ok(areas)
 }
 
 // Whether `copied` is one cell with a formula that every cell of `target` can share. What a
