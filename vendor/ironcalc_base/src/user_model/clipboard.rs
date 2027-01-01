@@ -244,20 +244,21 @@ impl<'a> UserModel<'a> {
         )
     }
 
-    /// Pastes a cut of whole rows or columns. `lines` is all of what was cut, of which the
-    /// clipboard holds only the used part, `source_range`, from the same corner. References to
-    /// any cell of `lines` follow it, and nothing stays where they land.
-    pub fn paste_cut_lines(
+    /// Pastes a cut. `cut` is all of what was cut, of which the clipboard holds only the used
+    /// part, `source_range`, from the same corner. References to any cell of `cut` follow it.
+    /// Nothing stays where whole rows or columns land; where other cells do, what lies past the
+    /// used part is left for the caller to clear.
+    pub fn paste_cut_area(
         &mut self,
         source_sheet: u32,
         source_range: ClipboardTuple,
         clipboard: &ClipboardData,
-        lines: ClipboardTuple,
+        cut: ClipboardTuple,
     ) -> Result<(), String> {
-        let moved = area_of(source_sheet, lines);
+        let moved = area_of(source_sheet, cut);
         let [row, column, _, _] = self.get_selected_view().range;
         if row + moved.height - 1 > LAST_ROW || column + moved.width - 1 > LAST_COLUMN {
-            return Err("Whole rows and columns only paste from the first one".to_string());
+            return Err("What was cut does not fit in the sheet from there".to_string());
         }
         self.paste_moving(source_sheet, source_range, clipboard, &[], Some(moved))
     }

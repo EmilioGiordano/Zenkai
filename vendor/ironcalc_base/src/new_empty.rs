@@ -36,7 +36,7 @@ use crate::cf_room::{CfRoom, CfSink};
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::Recalculation;
 use crate::lambda_use::{Lambda, LambdaUse};
-use crate::line_edit::{reads_lost_cells, with_sheet_renamed, LostName};
+use crate::line_edit::{reads_lost_cells, with_sheet_renamed_among, LostName};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::name_formulas::refuse_endless_names;
@@ -44,7 +44,7 @@ use crate::name_use::NameUse;
 use crate::open_budget::ResultText;
 use crate::ordered_ranges::OrderedRanges;
 use crate::range_totals::RangeTotals;
-use crate::sheet_references::SheetLosses;
+use crate::sheet_references::{rename_sheet_at_ends, SheetLosses};
 use crate::spill_reads::SpillReads;
 use crate::tz::Tz;
 
@@ -631,6 +631,7 @@ impl<'a> Model<'a> {
 
         let formulas = self.rename_sheet_in_formulas(sheet_index, new_name);
 
+        let sheets = self.workbook.get_worksheet_names();
         // We reparse all the defined names formulas
         let mut defined_names = Vec::new();
         let mut names = Vec::new();
@@ -642,10 +643,11 @@ impl<'a> Model<'a> {
         };
         for (place, defined_name) in (0u32..).zip(&self.workbook.defined_names) {
             let mut t = self.parser.parse(&defined_name.formula, cell_reference);
+            rename_sheet_at_ends(&mut t, &old_name, new_name);
             rename_sheet_in_node(&mut t, sheet_index, new_name);
             let formula = match t {
                 Node::ParseErrorKind { .. } => {
-                    with_sheet_renamed(&defined_name.formula, &old_name, new_name)
+                    with_sheet_renamed_among(&defined_name.formula, &old_name, new_name, &sheets)
                         .unwrap_or_else(|| defined_name.formula.clone())
                 }
                 _ => to_localized_string(&t, cell_reference, self.locale, self.language),
@@ -687,27 +689,14 @@ impl<'a> Model<'a> {
     /// Sheet order is only a position in the worksheet vector; formulas key off
     /// the sheet name (and defined names off the sheet id), so cross-sheet
     /// references stay valid across a move — `reset_parsed_structures` re-resolves
-    /// every reference by name against the reordered vector.
+    /// every reference by name against the reordered vector. Only those over several
+    /// sheets read the order, and change when an end of theirs goes past the other.
     ///
     /// Fails if either index is out of range. Moving a sheet to its current
     /// position is a no-op.
     pub fn move_sheet(&mut self, sheet_index: u32, new_index: u32) -> Result<(), String> {
-        let sheet_count = self.workbook.worksheets.len() as u32;
-        if sheet_index >= sheet_count {
-            return Err("Sheet index too large".to_string());
-        }
-        if new_index >= sheet_count {
-            return Err("Target sheet index too large".to_string());
-        }
-        if sheet_index == new_index {
-            return Ok(());
-        }
-        let worksheet = self.workbook.worksheets.remove(sheet_index as usize);
-        self.workbook
-            .worksheets
-            .insert(new_index as usize, worksheet);
-        self.reset_parsed_structures();
-        Ok(())
+        self.move_sheet_and_references(sheet_index, new_index)
+            .map(|_| ())
     }
 
     /// Deletes a sheet by name. Fails if:

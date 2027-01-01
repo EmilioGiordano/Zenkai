@@ -188,7 +188,7 @@ impl Session {
     }
 }
 
-const ALL_UNSUPPORTED: [Unsupported; 32] = [
+const ALL_UNSUPPORTED: [Unsupported; 33] = [
     Unsupported::Charts,
     Unsupported::Images,
     Unsupported::PivotTables,
@@ -221,6 +221,7 @@ const ALL_UNSUPPORTED: [Unsupported; 32] = [
     Unsupported::FormControls,
     Unsupported::EmbeddedObjects,
     Unsupported::OtherSheetContent,
+    Unsupported::DialogSheets,
 ];
 
 fn unsupported_code(unsupported: Unsupported) -> &'static str {
@@ -257,6 +258,7 @@ fn unsupported_code(unsupported: Unsupported) -> &'static str {
         Unsupported::FormControls => "form-controls",
         Unsupported::EmbeddedObjects => "embedded-objects",
         Unsupported::OtherSheetContent => "other-sheet-content",
+        Unsupported::DialogSheets => "dialog-sheets",
     }
 }
 

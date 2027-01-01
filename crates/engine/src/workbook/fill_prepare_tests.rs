@@ -32,8 +32,8 @@ fn a_formula_that_cannot_be_shared_gets_its_texts_before_anything_is_written() {
     let book = book_with(&[("A1", "=A1048576"), ("B1", "=C1")]);
     let never = AtomicBool::new(false);
     let lines = vec![
-        (Some(pos("A1")), range("A2:A4")),
-        (Some(pos("B1")), range("B2:B4")),
+        (Some(range("A1")), range("A2:A4")),
+        (Some(range("B1")), range("B2:B4")),
         (None, range("C2:C3")),
     ];
     let prepared = book

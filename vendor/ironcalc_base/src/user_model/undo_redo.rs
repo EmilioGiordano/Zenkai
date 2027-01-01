@@ -208,6 +208,26 @@ impl<'a> UserModel<'a> {
                         old_cells,
                     )?;
                 }
+                Diff::RepeatFormulas {
+                    sheet,
+                    column,
+                    row,
+                    height,
+                    old_cells,
+                    ..
+                } => {
+                    needs_evaluation = true;
+                    self.restore_cells(
+                        &Area {
+                            sheet: *sheet,
+                            row: *row,
+                            column: *column,
+                            width: 1,
+                            height: *height,
+                        },
+                        old_cells,
+                    )?;
+                }
                 Diff::RemoveCells {
                     sheet, old_cells, ..
                 } => {
@@ -577,10 +597,12 @@ impl<'a> UserModel<'a> {
                 Diff::MoveSheet {
                     sheet_index,
                     new_index,
+                    losses,
                 } => {
                     // Undo a move by moving the sheet back to its original index.
                     let selected = self.get_selected_sheet();
-                    self.model.move_sheet(*new_index, *sheet_index)?;
+                    self.model
+                        .restore_moved_sheet(*sheet_index, *new_index, losses)?;
                     self.set_selected_sheet(selected_sheet_after_move(
                         selected,
                         *new_index,
@@ -995,6 +1017,28 @@ impl<'a> UserModel<'a> {
                     };
                     self.fill_formula_again((*source_row, *source_column), &area, *style)?;
                 }
+                Diff::RepeatFormulas {
+                    sheet,
+                    column,
+                    source_row,
+                    source_height,
+                    row,
+                    height,
+                    old_cells: _,
+                } => {
+                    needs_evaluation = true;
+                    let block = |row: i32, height: i32| Area {
+                        sheet: *sheet,
+                        row,
+                        column: *column,
+                        width: 1,
+                        height,
+                    };
+                    self.repeat_formulas_again(
+                        &block(*source_row, *source_height),
+                        &block(*row, *height),
+                    )?;
+                }
                 Diff::RemoveCells {
                     sheet, old_cells, ..
                 } => {
@@ -1299,6 +1343,7 @@ impl<'a> UserModel<'a> {
                 Diff::MoveSheet {
                     sheet_index,
                     new_index,
+                    losses: _,
                 } => {
                     let selected = self.get_selected_sheet();
                     self.model.move_sheet(*sheet_index, *new_index)?;

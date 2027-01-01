@@ -185,6 +185,18 @@ pub(crate) enum Diff {
         style: FilledStyle,
         old_cells: HeldCells,
     },
+    // The formulas and styles of `source_height` cells of a column from `source_row` down,
+    // repeated over `height` others of it from `row` down; redo reads them from there again, as
+    // those cells are outside the ones written and unchanged.
+    RepeatFormulas {
+        sheet: u32,
+        column: i32,
+        source_row: i32,
+        source_height: i32,
+        row: i32,
+        height: i32,
+        old_cells: HeldCells,
+    },
     SetArrayValue {
         sheet: u32,
         row: i32,
@@ -360,6 +372,7 @@ pub(crate) enum Diff {
         sheet_index: u32,
         /// Index the worksheet was moved to.
         new_index: u32,
+        losses: Box<SheetLosses>,
     },
     SetSheetColor {
         index: u32,
@@ -843,6 +856,17 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
                 cells
                     .content
                     .push(cell_area(*sheet, *row, *column, *width, *height));
+            }
+            Diff::RepeatFormulas {
+                sheet,
+                column,
+                row,
+                height,
+                ..
+            } => {
+                let area = || cell_area(*sheet, *row, *column, 1, *height);
+                cells.areas.push(area());
+                cells.content.push(area());
             }
             Diff::FillStyle {
                 sheet,

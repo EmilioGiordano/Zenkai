@@ -303,6 +303,16 @@ pub fn quote_name(name: &str) -> String {
     name.to_string()
 }
 
+/// The sheets of a reference over several, `Sheet1:Sheet3`, with quotes around both when one needs
+/// them.
+pub fn quote_sheets(first: &str, last: &str) -> String {
+    let sheets = format!("{first}:{last}");
+    if name_needs_quoting(first) || name_needs_quoting(last) {
+        return format!("'{}'", sheets.replace('\'', "''"));
+    }
+    sheets
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,6 +357,23 @@ mod tests {
         assert_eq!(quote_name("B1048576"), "'B1048576'");
         assert_eq!(quote_name("B1048577"), "B1048577");
     }
+
+    #[test]
+    fn the_sheets_of_a_reference_over_several_take_quotes_together() {
+        for (first, last, quoted) in [
+            ("Sheet1", "Sheet3", "Sheet1:Sheet3"),
+            ("Sheet1", "My Sheet", "'Sheet1:My Sheet'"),
+            ("Bob's", "Sheet3", "'Bob''s:Sheet3'"),
+            ("Q1", "Q4", "'Q1:Q4'"),
+            ("R1", "Sheet3", "'R1:Sheet3'"),
+            ("C", "Sheet3", "'C:Sheet3'"),
+            ("2027", "Sheet3", "'2027:Sheet3'"),
+            ("Jan", "Total", "Jan:Total"),
+            ("Total", "Jan", "Total:Jan"),
+        ] {
+            assert_eq!(quote_sheets(first, last), quoted);
+        }
+    }
 }
 
 /// Decodes Excel's `_xXXXX_` escape sequences for characters that are invalid in XML 1.0.
@@ -386,4 +413,114 @@ pub fn decode_xlsx_escapes(s: &str) -> String {
     }
 
     result
+}
+
+enum FormulaPlace {
+    Outside,
+    Text,
+    SheetName,
+    Brackets(u32),
+}
+
+/// The formula of a file without the escapes of its texts and of the names of columns in
+/// brackets. The names of sheets, tables and defined names keep theirs, as the file gives them.
+///
+/// As Excel does, any escape is read, but for those of a character that would end the text or the
+/// name, or change what it says, or that counts in the nesting of the formula.
+pub fn decode_formula_escapes(formula: &str) -> String {
+    if !formula.contains("_x") {
+        return formula.to_string();
+    }
+    let mut result = String::with_capacity(formula.len());
+    let mut place = FormulaPlace::Outside;
+    let mut rest = formula;
+    while let Some(c) = rest.chars().next() {
+        if c == '_' && matches!(place, FormulaPlace::Text | FormulaPlace::Brackets(_)) {
+            if let Some(decoded) = formula_escape_at(rest) {
+                result.push(decoded);
+                rest = &rest[7..];
+                continue;
+            }
+        }
+        result.push(c);
+        rest = &rest[c.len_utf8()..];
+        place = match (place, c) {
+            (FormulaPlace::Outside, '"') => FormulaPlace::Text,
+            (FormulaPlace::Outside, '\'') => FormulaPlace::SheetName,
+            (FormulaPlace::Outside, '[') => FormulaPlace::Brackets(1),
+            (FormulaPlace::Text, '"') | (FormulaPlace::SheetName, '\'') => FormulaPlace::Outside,
+            (FormulaPlace::Brackets(depth), '[') => FormulaPlace::Brackets(depth + 1),
+            (FormulaPlace::Brackets(1), ']') => FormulaPlace::Outside,
+            (FormulaPlace::Brackets(depth), ']') => FormulaPlace::Brackets(depth - 1),
+            (FormulaPlace::Brackets(depth), '\'') => {
+                // The quote escapes one of these characters in the name of a column.
+                if let Some(next) = rest.chars().next().filter(|c| "[]#'@".contains(*c)) {
+                    result.push(next);
+                    rest = &rest[next.len_utf8()..];
+                }
+                FormulaPlace::Brackets(depth)
+            }
+            (place, _) => place,
+        };
+    }
+    result
+}
+
+fn formula_escape_at(text: &str) -> Option<char> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 7 || !bytes.starts_with(b"_x") || bytes[6] != b'_' {
+        return None;
+    }
+    if !bytes[2..6].iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let code = u32::from_str_radix(&text[2..6], 16).ok()?;
+    char::from_u32(code).filter(|c| !"\"[]'#@(){}".contains(*c))
+}
+
+#[cfg(test)]
+mod formula_escape_tests {
+    use super::decode_formula_escapes;
+
+    #[test]
+    fn texts_and_columns_lose_their_escapes_and_names_keep_them() {
+        for (in_file, read) in [
+            ("\"_x005F_x0041_\"&\"z\"", "\"_x0041_\"&\"z\""),
+            ("\"a\"\"_x005f_x0041_\"", "\"a\"\"_x0041_\""),
+            ("\"_x005F_x005F_x005F_x0041_\"", "\"_x005F_x0041_\""),
+            ("\"a_x000D_b_xFFFF_\"", "\"a\rb\u{FFFF}\""),
+            ("\"_x0041_\"&_x0041_", "\"A\"&_x0041_"),
+            ("\"_x002B_\"", "\"+\""),
+            ("SUM(T[a_x005F_x000a_b])", "SUM(T[a_x000a_b])"),
+            ("T[[#This Row],[a_x000a_b]]*2", "T[[#This Row],[a\nb]]*2"),
+            ("T[a'[\"b]&\"_x005F_x0041_\"", "T[a'[\"b]&\"_x0041_\""),
+            ("T['']]&_x005F_x0041_", "T['']]&_x005F_x0041_"),
+            (
+                "_x005F_x0041_!A1+_x005F_x0042_",
+                "_x005F_x0041_!A1+_x005F_x0042_",
+            ),
+            ("'a\"_x005F_x0041_'!A1", "'a\"_x005F_x0041_'!A1"),
+            ("'it''s _x005F_x0041_'!A1", "'it''s _x005F_x0041_'!A1"),
+            (
+                "_xlfn.CONCAT(\"_x\",\"_x00\")",
+                "_xlfn.CONCAT(\"_x\",\"_x00\")",
+            ),
+        ] {
+            assert_eq!(decode_formula_escapes(in_file), read, "{in_file}");
+        }
+    }
+
+    #[test]
+    fn the_escape_of_a_character_with_a_meaning_stays() {
+        for formula in [
+            "\"_x0022_&_x0022_\"",
+            "T[_x0027_]",
+            "\"_x0028_x_x007D_\"",
+            "T[_x005D_]",
+            "\"_xD800_\"",
+            "\"_x004\u{e9}_\"",
+        ] {
+            assert_eq!(decode_formula_escapes(formula), formula);
+        }
+    }
 }

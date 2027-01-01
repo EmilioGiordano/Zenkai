@@ -352,6 +352,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   chart sheet of the file, instead of panicking (`src/export/workbook.rs`). Stands on its own.
   Test: `a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out` in
   `src/export/test/test_export.rs`.
+- A name that reads a sheet the exported workbook lacks, such as a macro sheet of the file, is
+  written with `#REF!` in its place, as a deleted sheet leaves it, instead of naming a sheet the file
+  does not list (`without_missing_sheets` in `src/export/workbook.rs`). `get_defined_name_formulas`
+  still keeps it, for a caller that writes into a file with other sheets. Needs `with_sheet_lost` and
+  `with_sheets_renamed` of `ironcalc_base`. Tests:
+  `a_name_reads_no_sheet_the_exported_workbook_lacks` in `src/export/test/test_export.rs` and
+  `a_missing_sheet_read_many_times_is_taken_out_once` in `src/export/workbook.rs`.
 - The export doubles a quote in the text of every text rule's formula (contains, does not
   contain, begins with, ends with), as it already did for equals, so a text such as
   `say "hi"` writes a formula Excel parses instead of one it repairs
@@ -484,6 +491,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `a_column_name_is_read_without_its_escapes` in `src/import/tables.rs`,
   `a_name_the_formula_escapes_as_a_file_does_is_found` in `src/line_edit/renamed_columns.rs` and
   `crates/engine/tests/escaped_table_columns.rs`.
+- The import decodes the `_xHHHH_` escapes in the texts and the column names of the formulas of
+  cells, defined names and conditional formats, which the export already wrote: a text like
+  `_x0041_` in a formula gained a `_x005F_` in each save (`src/import/worksheets.rs`,
+  `src/import/workbook.rs`, `src/import/conditional_formatting.rs`). Needs `decode_formula_escapes`
+  in `src/expressions/utils/mod.rs` of `ironcalc_base`. Tests: `formula_escape_tests` there and
+  `crates/engine/tests/formula_text_escapes.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -950,6 +963,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `fill_formula` and `fill_formula_and_style` patches above. Test:
   `a_fill_that_keeps_the_formats_matches_giving_each_cell_its_own_back` in
   `src/test/user_model/test_fill_formula_random.rs`.
+- `UserModel::repeat_formulas` fills a block of a column with the formulas and whole cell formats
+  of several cells of it, one under the other again and again, as the fill handle does from
+  several rows, as one edit and one diff that keeps nothing per cell over an empty area (new
+  `Diff::RepeatFormulas`). `can_repeat_formulas` says, changing nothing, whether it would; it is
+  refused for what `fill_formula` is in any of its sources (`src/user_model/repeat_formulas.rs`).
+  Depends on the `fill_formula`, `fill_formula_and_style` and redo patches around this one.
+  Tests: `formulas_repeated_from_a_block_match_each_cell_filled_on_its_own` and
+  `a_block_that_cannot_be_repeated_as_formulas_changes_nothing` in
+  `src/test/user_model/test_fill_formula_random.rs`.
 - Redoing a fill never fails for what an array covers or a formula gives at that moment, as
   neither is part of the step: an array in the area gives up its cells as when something is typed
   over them. In a group evaluated between its edits the redo failed there with part of the step
@@ -1332,6 +1354,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   take other bytes in lower case, as `Ⱥ` does, so a match has its place in the text
   (`src/functions/text/util.rs`, `textsplit.rs`, `common.rs`). Stands on its own. Tests:
   `src/test/text_functions/fn_textbefore.rs`, `src/test/text_functions/fn_textsplit.rs`.
+- TEXTBEFORE and TEXTAFTER with a negative instance look at the first letter of the text too, so
+  `TEXTAFTER("aXb","a",-1)` is `Xb` and not `#N/A` (`text_sensitive_reverse` in
+  `src/functions/text/util.rs`). Stands on its own. Tests: the same file and
+  `src/test/text_functions/fn_textbefore.rs`.
 - BASE returns `#NUM!`, as Excel does, for a minimum length past 255 instead of padding its
   result to whatever length a file asks for
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Tests:
@@ -1593,6 +1619,42 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   a line edit does not change (`Names` in `src/unknown_functions.rs`). Needs the patch above.
   Tests: `a_kept_value_goes_when_an_area_of_its_name_is_deleted` and
   `a_kept_value_goes_by_the_text_its_name_has_now` in `src/unknown_functions.rs`.
+- A reference over several sheets, `Sheet1:Sheet3!A1`, keeps its text when rows, columns or cells
+  move on one of the sheets, as the one with quotes already did: the parser holds its cells as those
+  of a sheet that is missing (`held_over_several_sheets` in `src/expressions/parser/mod.rs`). Needs
+  the two patches above that read a sheet first and keep the values. Tests:
+  `a_reference_over_several_sheets_stays_when_cells_of_one_of_them_move` in
+  `src/unknown_functions.rs` and `crates/engine/tests/several_sheet_references.rs`.
+- Renaming a sheet follows in the references over several sheets that start or end at it, in the
+  formulas of cells and names, with quotes around both sheets when one needs them
+  (`rename_sheet_at_ends` in `src/sheet_references.rs`, `with_sheets_renamed_among` in
+  `src/line_edit/name_text.rs`, `quote_sheets` in `src/expressions/utils/mod.rs`). Rules and data
+  validations, which cannot hold them, stay. Needs the patch above. Tests:
+  `a_renamed_sheet_is_followed_by_the_references_over_several_sheets` in
+  `src/unknown_functions.rs`,
+  `the_ends_of_a_reference_over_several_sheets_take_their_new_names` in
+  `src/line_edit/name_text.rs` and `crates/engine/tests/several_sheet_references.rs`.
+- A first sheet called as a column, as in `Jan:Dec!A1`, is read and written without quotes, as Excel
+  writes it: in A1 mode a column followed by `:`, a word and `!` is a name and no range of columns
+  (`Lexer::is_before_last_sheet` in `src/expressions/lexer/mod.rs`, `quote_sheets` in
+  `src/expressions/utils/mod.rs`). Depends on the references over several sheets above. Tests:
+  `src/expressions/lexer/test/test_links.rs`, `src/expressions/utils/mod.rs`.
+- Deleting or moving a sheet follows in the references over several sheets that start or end at it,
+  in the formulas, the names and the conditional formats: as in Excel, the next sheet inside takes
+  the place of an end that is deleted or that goes past the other one, the last one left is an
+  ordinary reference, and with none it is `#REF!` (`SheetTaken` in `src/line_edit/sheet_taken.rs`,
+  `delete_sheet_and_references` and `move_sheet_and_references` in `src/sheet_references.rs`).
+  `Diff::MoveSheet` holds what it wrote over, as `Diff::DeleteSheet` does, and undo gives it back.
+  `SheetTaken::in_formula` and `ends_over_several_sheets` are public, for what the model does not
+  hold. Depends on the rename above. Tests: `src/line_edit/sheet_taken.rs`,
+  `src/unknown_functions.rs`.
+- A cell that keeps the value of its file because its formula reads several sheets leaves it to the
+  evaluation when deleting or moving a sheet rewrites the formula, or a name it reads: no value is
+  known for what is left (`cells_with_outdated_values` in `src/unknown_functions.rs`,
+  `release_values_of_taken_sheet` in `src/user_model/common.rs`). One whose text stays keeps it, as
+  after an edit of a cell it reads. The dump with the history tells whether the workbook kept any,
+  as undo may bring one back that no formula there tells of. Depends on the patch before. Tests:
+  `src/unknown_functions.rs`.
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
   `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
@@ -1834,13 +1896,18 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
   `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
   Tests: `src/test/user_model/test_cached_arrays.rs`.
-- `UserModel::paste_cut_lines` pastes a cut of whole rows or columns: the clipboard holds their
-  used part, but the references to all of them follow, their sizes and formats move, and nothing
-  stays of the lines they land on (`Diff::RemoveCells`). A name of whole rows or columns is
+- `UserModel::paste_cut_area` pastes a cut of which the clipboard holds only the used part: the
+  references to all of it follow. The sizes and formats of whole rows or columns move too, and
+  nothing stays of the lines they land on (`Diff::RemoveCells`). A name of whole rows or columns is
   written as `$D:$D` after a cut, and `arrays_inside` reads only the cells there are
   (`src/user_model/clipboard.rs`, `src/user_model/cut_lines.rs`, `src/line_entries.rs`,
   `src/cut_paste.rs`, `src/model.rs`). Needs the cut patches above. Tests:
   `crates/engine/tests/cut_formulas.rs`.
+- `UserModel::paint_styles` gives each cell of an area one of the formats it is given, in one
+  `Diff::PaintFormat` step, and can leave the quote of a text: the blank cells of a copy land with
+  the formats of their rows and columns. `paint_format_keeping_quotes` does as `paint_format` and
+  leaves the quotes of the texts it paints (`src/user_model/paint_format.rs`). Needs the
+  `paint_format` patch. Test: `src/test/user_model/test_paint_format.rs`.
 - A paste refuses a formula that would be longer than the 8,192 characters Excel takes, before
   it writes any cell: references grow as a copy moves, and a cut to another sheet adds the name
   of the old one. A cut that makes a formula reading the moved cells, a name or a rule of a
@@ -1901,6 +1968,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/user_model/remove_duplicates.rs`, `src/user_model/history.rs`,
   `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`). Needs the
   `remove_duplicate_rows` patch. Tests: `src/test/user_model/test_reorder_rows.rs`.
+- `UserModel::cells_reordering_restyles` tells at most how many empty cells `reorder_rows` writes to
+  keep the style of the slots it moves, so a caller can hold the sheet to a limit of its own before
+  anything is written (`src/user_model/remove_duplicates.rs`). Needs the `reorder_rows` patch. Test:
+  `the_blank_cells_a_reorder_writes_are_told_before_it` in
+  `src/test/user_model/test_reorder_rows.rs`.
 - `UserModel::duplicate_rows` tells the rows `remove_duplicate_rows` would remove, so a caller
   can move or refuse what it keeps beside the cells before anything is written; the removal
   reads its rows through it (`src/user_model/remove_duplicates.rs`). Needs the

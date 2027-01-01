@@ -12,7 +12,10 @@ use rust_xlsxwriter::{
     Chart, ChartType, ConditionalFormatFormula, DataValidation, Format, Formula, Note, Shape,
     Sparkline, Table, TableColumn, Workbook as Source,
 };
-use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
+use zenkai_engine::{
+    Engine, EngineError, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with,
+    save_xlsx,
+};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, SheetVisibility};
 
 const NAMES: [&str; 3] = ["Data", "Plots", "Q&A's"];
@@ -654,7 +657,7 @@ fn a_reference_that_cannot_be_read_leaves_the_rename_to_a_whole_save() {
     for (part, from, to) in [
         ("xl/charts/chart1.xml", "Data!$B$1", "Data:Plots!$B$1"),
         ("xl/drawings/drawing1.xml", "textlink=", "unknown="),
-        ("xl/workbook.xml", "Data!$A$2:$A$4", "SUM(Data:Plots!$A$2)"),
+        ("xl/workbook.xml", "Data!$A$2:$A$4", "SUM(total:Data!$A$2)"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = source(dir.path());
@@ -678,6 +681,122 @@ fn a_reference_that_cannot_be_read_leaves_the_rename_to_a_whole_save() {
         let dropped = save(&book, &path);
         assert!(dropped.contains(&Unsupported::Charts), "{dropped:?}");
         assert_eq!(names_of(&open(&path))[0], "Sales");
+    }
+}
+
+// The model does not hold these, so a save that copies them would leave an end that Excel leaves
+// out. The other moves keep every part.
+#[test]
+fn a_part_that_reads_sheets_whose_ends_pass_leaves_the_move_to_a_whole_save() {
+    for (part, from, to) in [
+        ("xl/charts/chart1.xml", "Data!$B$1", "Data:Plots!$B$1"),
+        ("xl/worksheets/sheet2.xml", "Data!A2:A4", "Data:Plots!A2:A4"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path());
+        edit_part(&path, part, from, to);
+        let before = std::fs::read(&path).unwrap();
+        let mut book = open(&path);
+        book.move_sheet(SheetId(2), 1).unwrap();
+        let copy = dir.path().join("copy.xlsx");
+        assert_eq!(save(&book, &copy), [], "{part}");
+        assert!(parts(&copy)[part].contains(to), "{part}");
+
+        std::fs::write(&path, &before).unwrap();
+        let mut book = open(&path);
+        // A save that copies the part leaves it reading them.
+        book.set_input(PLOTS, pos("A1"), "8").unwrap();
+        assert_eq!(save(&book, &path), [], "{part}");
+        let before = std::fs::read(&path).unwrap();
+        book.move_sheet(DATA, 1).unwrap();
+        let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+        let refused = save_xlsx(snapshot);
+        assert!(
+            matches!(refused, Err(EngineError::SheetListNotCopied { .. })),
+            "{part}: {refused:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let dropped = save(&book, &path);
+        assert!(dropped.contains(&Unsupported::Charts), "{dropped:?}");
+        assert_eq!(names_of(&open(&path))[..2], ["Plots", "Data"]);
+    }
+}
+
+// The quote left open keeps the validation from being read, so every save leaves it as it was.
+#[test]
+fn a_sheet_written_whole_is_still_looked_at_when_sheets_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    edit_part(
+        &path,
+        "xl/worksheets/sheet2.xml",
+        "<formula1>Data!$A$2:$A$4",
+        "<formula1>Data:Plots!$A$2:$A$4&amp;\"",
+    );
+    let mut book = open(&path);
+    for _ in 0..2 {
+        book.move_sheet(SheetId(0), 1).unwrap();
+        let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+        let refused = save_xlsx(snapshot);
+        assert!(
+            matches!(refused, Err(EngineError::SheetListNotCopied { .. })),
+            "{refused:?}"
+        );
+        // This one writes everything.
+        save(&book, &path);
+    }
+}
+
+// Excel refuses these when typed, and a file can hold them.
+#[test]
+fn a_validation_and_a_rule_over_several_sheets_leave_out_an_end_that_is_gone() {
+    type Change = fn(&mut Workbook) -> Result<(), EngineError>;
+    let changes: [(Change, &str); 3] = [
+        (|book| book.move_sheet(DATA, 2), "'Plots:Q&A''s'"),
+        (|book| book.delete_sheet(DATA), "'Plots:Q&A''s'"),
+        (|book| book.delete_sheet(SheetId(2)), "Data:Plots"),
+    ];
+    for (change, left) in changes {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path());
+        let before = "'Data:Q&amp;A''s'!$A$2:$A$4";
+        edit_part(
+            &path,
+            "xl/worksheets/sheet2.xml",
+            "<formula1>Data!$A$2:$A$4",
+            &format!("<formula1>{before}"),
+        );
+        let rule = format!(
+            r#"<conditionalFormatting sqref="B1"><cfRule type="expression" priority="9"><formula>SUM({before})&gt;1</formula></cfRule></conditionalFormatting><dataValidations"#
+        );
+        edit_part(&path, "xl/worksheets/sheet2.xml", "<dataValidations", &rule);
+        let mut book = open(&path);
+        // Only one sheet has a validation, and a whole save numbers the parts again.
+        let sheet_of = |path: &Path| {
+            let mut held = parts(path).into_values();
+            unescaped(&held.find(|part| part.contains("<formula1>")).unwrap())
+        };
+        let assert_reads = |sheet: &str, sheets: &str| {
+            let validation = format!("<formula1>{sheets}!$A$2:$A$4</formula1>");
+            assert!(sheet.contains(&validation), "{validation}: {sheet}");
+            let rule = format!("<formula>SUM({sheets}!$A$2:$A$4)>1</formula>");
+            assert!(sheet.contains(&rule), "{rule}: {sheet}");
+        };
+        let copy = dir.path().join("copy.xlsx");
+        // What a save cannot copy the next one writes from the model.
+        let save_copy = |book: &Workbook, path: &Path| {
+            let save = || save_xlsx(book.save_snapshot(path, SaveTarget::Copy).unwrap());
+            save().or_else(|_| save()).or_else(|_| save()).unwrap();
+        };
+        change(&mut book).unwrap();
+        save_copy(&book, &copy);
+        assert_reads(&sheet_of(&copy), left);
+        book.undo().unwrap();
+        save_copy(&book, &copy);
+        assert_reads(&sheet_of(&copy), "'Data:Q&A''s'");
+        book.redo().unwrap();
+        save_copy(&book, &copy);
+        assert_reads(&sheet_of(&copy), left);
     }
 }
 
@@ -1301,7 +1420,7 @@ fn a_defined_name_the_model_does_not_follow_leaves_the_rename_to_a_whole_save() 
         &path,
         "xl/workbook.xml",
         "Data!$A$2:$A$4",
-        "Data:Plots!$A$2",
+        "SUM(total:Data!$A$2)",
     );
     let mut book = open(&path);
     book.rename_sheet(SheetId(2), "Answers").unwrap();
@@ -1822,7 +1941,7 @@ fn a_chart_sheet_whose_tab_cannot_be_changed_is_copied_as_it_is() {
     let chart_sheet = "xl/chartsheets/sheet1.xml";
     for (from, to) in [
         ("<sheetViews>", "<sheetViews><!DOCTYPE x>"),
-        ("chartsheet", "dialogsheet"),
+        ("chartsheet", "unknownsheet"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = chart_sheet_between_two(dir.path());
@@ -1838,6 +1957,274 @@ fn a_chart_sheet_whose_tab_cannot_be_changed_is_copied_as_it_is() {
         assert_eq!(written[chart_sheet], held[chart_sheet]);
         assert!(written.contains_key("xl/charts/chart1.xml"));
     }
+}
+
+// A sheet of a kind the model does not hold, as Excel writes it.
+struct ForeignSheet {
+    label: &'static str,
+    part: &'static str,
+    relationship: &'static str,
+    content_type: &'static str,
+    content: &'static str,
+}
+
+const FOREIGN_SHEETS: [ForeignSheet; 3] = [
+    ForeignSheet {
+        label: "macros",
+        part: "macrosheets/sheet1.xml",
+        relationship: "http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet",
+        content_type: "application/vnd.ms-excel.macrosheet+xml",
+        content: r#"<xm:macrosheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetData><row r="1"><c r="A1"><f>Data!A1</f><v>1</v></c></row></sheetData></xm:macrosheet>"#,
+    },
+    ForeignSheet {
+        label: "macros",
+        part: "macrosheets/intlsheet1.xml",
+        relationship: "http://schemas.microsoft.com/office/2006/relationships/xlIntlMacrosheet",
+        content_type: "application/vnd.ms-excel.intlmacrosheet+xml",
+        content: r#"<xm:macrosheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetData/></xm:macrosheet>"#,
+    },
+    ForeignSheet {
+        label: "dialog sheets",
+        part: "dialogsheets/sheet1.xml",
+        relationship: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/dialogsheet",
+        content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.dialogsheet+xml",
+        content: r#"<dialogsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/></dialogsheet>"#,
+    },
+];
+
+impl ForeignSheet {
+    fn between_two(&self, dir: &Path) -> PathBuf {
+        let path = dir.join("foreign.xlsx");
+        let mut source = Source::new();
+        for name in ["Data", "Foreign", "Other"] {
+            let sheet = source.add_worksheet().set_name(name).unwrap();
+            sheet.write_number(0, 0, 1.0).unwrap();
+        }
+        source.save(&path).unwrap();
+        edit_part(
+            &path,
+            "xl/_rels/workbook.xml.rels",
+            &format!("{RELATIONSHIPS}/worksheet\" Target=\"worksheets/sheet2.xml\""),
+            &format!("{}\" Target=\"{}\"", self.relationship, self.part),
+        );
+        edit_part(
+            &path,
+            "[Content_Types].xml",
+            "/xl/worksheets/sheet2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"",
+            &format!("/xl/{}\" ContentType=\"{}\"", self.part, self.content_type),
+        );
+        let mut held = parts(&path);
+        held.remove("xl/worksheets/sheet2.xml").unwrap();
+        held.insert(self.entry(), self.content.to_string());
+        write_parts(&path, &held);
+        path
+    }
+
+    fn entry(&self) -> String {
+        format!("xl/{}", self.part)
+    }
+
+    fn assert_copied(&self, path: &Path, names: &[&str]) {
+        let written = parts(path);
+        assert_eq!(written[&self.entry()], self.content);
+        assert_eq!(listed_sheets(&written), names, "{}", self.part);
+        assert_relationships_resolve(&written);
+    }
+}
+
+fn listed_sheets(parts: &Parts) -> Vec<String> {
+    let workbook = roxmltree::Document::parse(&parts["xl/workbook.xml"]).unwrap();
+    workbook
+        .descendants()
+        .filter(|node| node.has_tag_name((MAIN, "sheet")))
+        .map(|sheet| sheet.attribute("name").unwrap().to_string())
+        .collect()
+}
+
+fn labels(kinds: &[Unsupported]) -> Vec<&'static str> {
+    kinds.iter().map(|kind| kind.label()).collect()
+}
+
+#[test]
+fn macro_and_dialog_sheets_are_told_on_open_and_before_a_whole_save() {
+    for sheet in &FOREIGN_SHEETS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sheet.between_two(dir.path());
+        for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+            let opened = open_xlsx_with(&path, reader).unwrap();
+            assert_eq!(names_of(&opened.workbook), ["Data", "Other"], "{reader:?}");
+            assert_eq!(labels(&opened.unsupported), [sheet.label], "{reader:?}");
+        }
+
+        let whole = dir.path().join("whole.xlsm");
+        let snapshot = open(&path)
+            .save_snapshot(&whole, SaveTarget::Document)
+            .unwrap();
+        assert_eq!(labels(snapshot.dropped()), [sheet.label]);
+        save_xlsx(snapshot).unwrap();
+        assert_eq!(listed_sheets(&parts(&whole)), ["Data", "Other"]);
+        assert_eq!(open_xlsx(&whole).unwrap().unsupported, []);
+    }
+}
+
+#[test]
+fn macro_and_dialog_sheets_stay_when_sheets_are_edited_added_or_deleted() {
+    for sheet in &FOREIGN_SHEETS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sheet.between_two(dir.path());
+        let mut book = open(&path);
+        book.set_input(DATA, pos("A2"), "8").unwrap();
+        assert_eq!(save(&book, &path), []);
+        sheet.assert_copied(&path, &["Data", "Foreign", "Other"]);
+
+        let added = book.add_sheet().unwrap();
+        book.rename_sheet(added, "New").unwrap();
+        assert_eq!(save(&book, &path), []);
+        sheet.assert_copied(&path, &["Data", "Foreign", "Other", "New"]);
+
+        book.delete_sheet(SheetId(1)).unwrap();
+        assert_eq!(save(&book, &path), []);
+        sheet.assert_copied(&path, &["Data", "Foreign", "New"]);
+        assert_eq!(
+            labels(&open_xlsx(&path).unwrap().unsupported),
+            [sheet.label]
+        );
+    }
+}
+
+// The model does not know the place of such a sheet among the others.
+#[test]
+fn a_moved_sheet_beside_a_macro_or_dialog_sheet_is_left_to_a_whole_save_that_tells_it() {
+    for sheet in &FOREIGN_SHEETS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sheet.between_two(dir.path());
+        let mut book = open(&path);
+        book.move_sheet(DATA, 1).unwrap();
+        let dropped = assert_left_to_a_whole_save(&book, &path);
+        assert_eq!(labels(&dropped), [sheet.label]);
+        assert_eq!(listed_sheets(&parts(&path)), ["Other", "Data"]);
+        assert_eq!(save(&book, &path), []);
+    }
+}
+
+#[test]
+fn a_macro_or_dialog_sheet_in_front_gives_its_tab_up_to_the_sheet_chosen() {
+    for sheet in &FOREIGN_SHEETS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sheet.between_two(dir.path());
+        give_windows(&path, [(1, &[1]), (1, &[1])]);
+        let held = parts(&path);
+        let mut book = open(&path);
+        book.select_sheet(DATA);
+        book.set_input(DATA, pos("A2"), "8").unwrap();
+        assert_eq!(save(&book, &path), []);
+        assert_windows(&path, [(1, &[1]), (1, &[1])], sheet.part);
+
+        book.select_sheet(SheetId(1));
+        assert_eq!(save(&book, &path), []);
+        assert_windows(&path, [(2, &[2]), (1, &[1])], sheet.part);
+        let written = parts(&path);
+        let on = |part: &str| part.replace("tabSelected=\"0\"", "tabSelected=\"1\"");
+        assert_eq!(on(&written[&sheet.entry()]), held[&sheet.entry()]);
+        assert_relationships_resolve(&written);
+    }
+}
+
+#[test]
+fn a_macro_or_dialog_sheet_does_not_stay_grouped_when_the_sheet_in_front_goes() {
+    type Edit = fn(&mut Workbook);
+    let cases: [(Edit, u32, Windows); 2] = [
+        (
+            |book| book.hide_sheet(DATA).unwrap(),
+            1,
+            [(2, &[2]), (2, &[2])],
+        ),
+        // The second window moves to the next sheet, which is this one.
+        (
+            |book| book.delete_sheet(DATA).unwrap(),
+            0,
+            [(1, &[1]), (0, &[0])],
+        ),
+    ];
+    // The first one reads `Data`, so its deletion is left to a whole save.
+    for sheet in &FOREIGN_SHEETS[1..] {
+        for (edit, other, after) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = sheet.between_two(dir.path());
+            give_windows(&path, [(0, &[0, 1]), (0, &[0, 1])]);
+            let mut book = open(&path);
+            edit(&mut book);
+            book.select_sheet(SheetId(other));
+            assert_eq!(save(&book, &path), []);
+            assert_windows(&path, after, sheet.part);
+        }
+    }
+}
+
+#[test]
+fn a_macro_sheet_follows_a_renamed_sheet_as_its_tab_changes() {
+    let sheet = &FOREIGN_SHEETS[0];
+    let dir = tempfile::tempdir().unwrap();
+    let path = sheet.between_two(dir.path());
+    give_windows(&path, [(0, &[0, 1]), (0, &[0, 1])]);
+    let mut book = open(&path);
+    book.rename_sheet(DATA, "Sales").unwrap();
+    book.select_sheet(SheetId(1));
+    assert_eq!(save(&book, &path), []);
+    assert_windows(&path, [(2, &[2]), (0, &[0, 1])], sheet.part);
+    let written = &parts(&path)[&sheet.entry()];
+    assert!(written.contains("<f>Sales!A1</f>"), "{written}");
+}
+
+fn written_names(parts: &Parts) -> Vec<(String, String)> {
+    let workbook = roxmltree::Document::parse(&parts["xl/workbook.xml"]).unwrap();
+    workbook
+        .descendants()
+        .filter(|node| node.has_tag_name((MAIN, "definedName")))
+        .map(|node| {
+            let name = node.attribute("name").unwrap().to_string();
+            (name, node.text().unwrap().to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn a_name_that_reads_a_macro_sheet_loses_it_only_when_the_sheet_is_not_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = FOREIGN_SHEETS[0].between_two(dir.path());
+    let names = [
+        ("_xlnm.Auto_Open", "", "Foreign!$A$1"),
+        ("Both", "", "Data!$A$1+Foreign!$A$1"),
+        ("Local", r#" localSheetId="1""#, "Data!$A$1"),
+        ("MyMacro", r#" function="1" xlm="1""#, "foreign!$A$1"),
+        ("Stays", "", "Data!$A$1"),
+    ];
+    let elements: String = names
+        .iter()
+        .map(|(name, attributes, formula)| {
+            format!(r#"<definedName name="{name}"{attributes}>{formula}</definedName>"#)
+        })
+        .collect();
+    let listed = format!("</sheets><definedNames>{elements}</definedNames>");
+    edit_part(&path, "xl/workbook.xml", "</sheets>", &listed);
+    let held = written_names(&parts(&path));
+
+    let mut book = open(&path);
+    book.set_input(DATA, pos("A2"), "8").unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(written_names(&parts(&path)), held);
+
+    let whole = dir.path().join("whole.xlsm");
+    assert_eq!(labels(&save(&book, &whole)), ["macros"]);
+    let left = [
+        ("_xlnm.Auto_Open", "#REF!"),
+        ("Both", "Data!$A$1+#REF!"),
+        ("MyMacro", "#REF!"),
+        ("Stays", "Data!$A$1"),
+    ];
+    let left = left.map(|(name, formula)| (name.to_string(), formula.to_string()));
+    assert_eq!(written_names(&parts(&whole)), left);
+    open(&whole);
 }
 
 // `Charted` has a chart and a text box that read `Gone`, and `Other` a chart that does not.

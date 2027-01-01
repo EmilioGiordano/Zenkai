@@ -14,7 +14,8 @@ use gpui_kit::*;
 
 use zenkai_agent::settings::SettingsError;
 use zenkai_engine::{
-    Engine, EngineError, FillDirection, ShownCells, Unsupported, Workbook, YearlessDates, save_xlsx,
+    Engine, EngineError, FillDirection, Orientation, ShownCells, Unsupported, Workbook,
+    YearlessDates, save_xlsx,
 };
 use zenkai_grid::{
     CycleReference, Direction, EditCell, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden,
@@ -223,6 +224,8 @@ mod sheet_zoom_paths;
 mod size_dialog;
 #[cfg(test)]
 mod sort_hidden_paths;
+#[cfg(test)]
+mod sort_selection_paths;
 mod sort_warning;
 #[cfg(test)]
 mod sort_warning_paths;
@@ -3463,11 +3466,14 @@ impl Workspace {
         }
         let covered = vec![Range::new(origin, end)];
         let written = self.edit_over(sheet, window, cx, move |wb, sheet| {
-            let rows = match source {
-                Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
-                None => external,
-            };
-            clipboard::enter_values(wb, sheet, origin, rows).map(|()| covered)
+            let mut written = covered;
+            match source {
+                Some(clip) => {
+                    written.extend(clip.paste_values(wb, sheet, origin, Orientation::AsCopied)?);
+                }
+                None => clipboard::enter_values(wb, sheet, origin, external)?,
+            }
+            Ok(written)
         });
         if !written {
             return;
@@ -3873,22 +3879,24 @@ impl Workspace {
         }
     }
 
-    // With a single cell selected, Excel sorts its current region.
+    // With a single cell selected, Excel sorts its current region, leaves the cell selected and
+    // scrolls back to it when it is out of view.
     fn sort(&mut self, descending: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        // Taken before the region is selected, which moves the active cell to its corner.
         let key = self.grid.read(cx).selection().active.col;
         let Some(range) = self.single_area(cx) else {
             return;
         };
         if range.cell_count() == 1 {
-            self.select_current_region_then(
+            self.find_current_region_then(
                 window,
                 cx,
                 sort_verdict,
                 move |this, region, window, cx| {
+                    // First, as the edit keeps the rows in view to draw them while it runs.
+                    this.grid.update(cx, |grid, cx| grid.scroll_to_active(cx));
                     this.sort_range(sheet, region, key, descending, window, cx)
                 },
             );
@@ -5182,7 +5190,10 @@ impl Render for Workspace {
                 this.style(StyleChange::Borders(BorderPreset::None), window, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectCurrentRegion, window, cx| {
-                this.select_current_region_then(window, cx, any_time, |_, _, _, _| {});
+                this.find_current_region_then(window, cx, any_time, |this, region, _, cx| {
+                    this.grid
+                        .update(cx, |grid, cx| grid.select(region.start, region.end, cx));
+                });
             }))
             // The palette is a sibling of the grid, so its commands reach the workspace, not the grid.
             .on_action(cx.listener(|this, _: &ScrollToActive, _, cx| {
@@ -5891,6 +5902,7 @@ impl Render for Workspace {
             .children(self.render_toast(cx))
             .children(self.render_notice_card(window, cx))
             .children(self.render_messages(window, cx))
+            .children(self.render_dialog_cover())
             .children(self.render_csv_preview())
             .children(self.render_format_dialog(window, cx))
             .children(self.render_tab_color(window, cx))

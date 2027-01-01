@@ -13,8 +13,9 @@ use crate::nesting::NestingCheck;
 
 pub(crate) const CHUNK_BYTES: usize = 64 * 1024;
 
-const CHECKED_ELEMENTS: [&[u8]; 19] = [
+const CHECKED_ELEMENTS: &[&[u8]] = &[
     b"f",
+    b"cfvo",
     b"formula",
     b"formula1",
     b"formula2",
@@ -32,6 +33,8 @@ const CHECKED_ELEMENTS: [&[u8]; 19] = [
     b"slicerList",
     b"timelineRefs",
     b"workbookProtection",
+    // Every workbook part has it: what a save loses there can be an extension of any name.
+    b"sheets",
     PHONETIC_RUN,
 ];
 
@@ -95,7 +98,7 @@ pub(crate) struct Prefilter {
 
 impl Prefilter {
     pub(crate) fn new() -> Prefilter {
-        Prefilter::watching(&CHECKED_ELEMENTS)
+        Prefilter::watching(CHECKED_ELEMENTS)
     }
 
     fn watching(names: &'static [&'static [u8]]) -> Prefilter {

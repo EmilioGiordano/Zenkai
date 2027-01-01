@@ -3,13 +3,15 @@
 
 use std::borrow::Cow;
 
-use crate::expressions::utils::quote_name;
+use crate::expressions::utils::{quote_name, quote_sheets};
 use crate::language::{errors_of_every_language, Errors};
 
 /// A reference as the name writes it, by its place in the text.
 pub(super) struct Written {
     /// The sheet it names, without quotes.
     pub(super) sheet: Option<String>,
+    /// The last sheet of one over several, whose first is `sheet`.
+    pub(super) last_sheet: Option<String>,
     pub(super) start: usize,
     /// Where the cells start, after the sheet. Nothing is there in `Sheet1!#REF!`.
     pub(super) cells: usize,
@@ -29,8 +31,9 @@ pub(super) struct NameText {
 // What the text holds right before the place being read.
 #[derive(PartialEq)]
 enum Before {
-    Word,
-    WordAndColon,
+    // Each with the place where the word starts.
+    Word(usize),
+    WordAndColon(usize),
     Bracket,
     Other,
 }
@@ -155,6 +158,13 @@ impl NameText {
     /// names several sheets as `Sheet1:Sheet3!$A$1` does, or where a sheet name has no clear
     /// start or end.
     pub(super) fn read(text: &str) -> Option<NameText> {
+        let is_of_one = |reference: &Written| reference.last_sheet.is_none();
+        NameText::read_with_several_sheets(text)
+            .filter(|read| read.references.iter().all(is_of_one))
+    }
+
+    // As `read`, with the references over several sheets.
+    pub(super) fn read_with_several_sheets(text: &str) -> Option<NameText> {
         let mut read = NameText::default();
         let mut before = Before::Other;
         let mut at = 0;
@@ -164,7 +174,10 @@ impl NameText {
                 (at, before) = match c {
                     '"' => (at + quoted(rest, c)?, Before::Other),
                     '[' => (at + bracketed(rest)?, Before::Bracket),
-                    ':' if before == Before::Word => (at + 1, Before::WordAndColon),
+                    ':' => match before {
+                        Before::Word(start) => (at + 1, Before::WordAndColon(start)),
+                        _ => (at + 1, Before::Other),
+                    },
                     '#' => {
                         let error = error_literal(rest);
                         let after = at + error.max(1);
@@ -201,16 +214,36 @@ impl NameText {
                     false => name.to_string(),
                 };
                 let external = before == Before::Bracket || is_of_another_workbook(&sheet);
-                if !external && (before == Before::WordAndColon || sheet.contains(':')) {
-                    return None;
-                }
-                let start = at;
+                let (sheet, last_sheet, start) = match before {
+                    _ if external => (sheet, None, at),
+                    Before::WordAndColon(start) => {
+                        let has_no_clear_start =
+                            |c: char| matches!(c, '!' | ']' | '\'') || hides_an_edge(c);
+                        if is_quoted || text[..start].ends_with(has_no_clear_start) {
+                            return None;
+                        }
+                        // A first sheet called like a cell, as `Q1`, was read as one.
+                        while read
+                            .references
+                            .last()
+                            .is_some_and(|read| read.start >= start)
+                        {
+                            read.references.pop();
+                        }
+                        (text[start..at - 1].to_string(), Some(sheet), start)
+                    }
+                    _ => match sheet.split_once(':') {
+                        Some((first, last)) => (first.to_string(), Some(last.to_string()), at),
+                        None => (sheet, None, at),
+                    },
+                };
                 let first = at + name.len() + 1;
                 at = first + cells(&text[first..]);
                 before = Before::Other;
                 if !external {
                     read.references.push(Written {
                         sheet: Some(sheet),
+                        last_sheet,
                         start,
                         cells: first,
                         end: at,
@@ -225,6 +258,7 @@ impl NameText {
             if length > 0 {
                 read.references.push(Written {
                     sheet: None,
+                    last_sheet: None,
                     start: at,
                     cells: at,
                     end: at + length,
@@ -233,7 +267,7 @@ impl NameText {
             // A sheet can be called as a cell is, as in `Q1:Q4!$A$1`, but holds no `$` there.
             before = match name.contains('$') {
                 true => Before::Other,
-                false => Before::Word,
+                false => Before::Word(at),
             };
             at += length.max(name.len());
         }
@@ -324,36 +358,73 @@ pub(crate) fn may_read_a_name(formula: &str) -> bool {
     false
 }
 
-fn names_sheet(reference: &Written, sheet: &str) -> bool {
-    let named = reference.sheet.as_ref();
-    named.is_some_and(|named| named.to_uppercase() == sheet.to_uppercase())
-}
-
 /// The formula of a rule or a validation, or of a name that does not parse, once a sheet is
 /// called `new`, `None` when it stays as it is.
 pub fn with_sheet_renamed(formula: &str, old: &str, new: &str) -> Option<String> {
+    with_sheet_renamed_among(formula, old, new, &[])
+}
+
+/// As [with_sheet_renamed], also at either end of a reference over several sheets, for a formula
+/// of a workbook with `sheets`.
+pub(crate) fn with_sheet_renamed_among(
+    formula: &str,
+    old: &str,
+    new: &str,
+    sheets: &[String],
+) -> Option<String> {
     let old = old.to_uppercase();
     let new_name = |sheet: &str| (sheet.to_uppercase() == old).then_some(new);
-    match with_sheets_renamed(formula, new_name)? {
+    let is_sheet = |name: &str| is_listed(name, sheets);
+    match with_sheets_renamed_among(formula, new_name, is_sheet)? {
         Cow::Owned(renamed) => Some(renamed),
         Cow::Borrowed(_) => None,
     }
 }
 
+fn is_listed(name: &str, sheets: &[String]) -> bool {
+    let name = name.to_uppercase();
+    sheets.iter().any(|sheet| sheet.to_uppercase() == name)
+}
+
 /// The formula once every sheet `new_name` gives a name for has it, all at once, so two sheets
-/// can swap theirs. Borrowed when it stays as it is, `None` when it cannot be read for sure.
+/// can swap theirs. Borrowed when it stays as it is, `None` when it cannot be read for sure, as
+/// one that names them in a reference over several sheets.
 pub fn with_sheets_renamed<'f, 'n>(
     formula: &'f str,
     new_name: impl Fn(&str) -> Option<&'n str>,
 ) -> Option<Cow<'f, str>> {
+    with_sheets_renamed_among(formula, new_name, |_| false)
+}
+
+/// As [with_sheets_renamed], also at the ends of the references over several sheets. `is_sheet`
+/// tells them from a range as `total:Sheet2!A1`, which starts at the cell of a name.
+pub fn with_sheets_renamed_among<'f, 'n>(
+    formula: &'f str,
+    new_name: impl Fn(&str) -> Option<&'n str>,
+    is_sheet: impl Fn(&str) -> bool,
+) -> Option<Cow<'f, str>> {
     let mut renamed = String::new();
     let mut copied = 0;
-    for reference in NameText::read(formula)?.references {
-        let Some(new) = reference.sheet.as_deref().and_then(&new_name) else {
+    for reference in NameText::read_with_several_sheets(formula)?.references {
+        let Some(sheet) = reference.sheet.as_deref() else {
+            continue;
+        };
+        let new = match reference.last_sheet.as_deref() {
+            None => new_name(sheet).map(quote_name),
+            Some(last) => match (new_name(sheet), new_name(last)) {
+                (None, None) => None,
+                _ if !is_sheet(sheet) => return None,
+                (new_first, new_last) => Some(quote_sheets(
+                    new_first.unwrap_or(sheet),
+                    new_last.unwrap_or(last),
+                )),
+            },
+        };
+        let Some(new) = new else {
             continue;
         };
         renamed.push_str(&formula[copied..reference.start]);
-        renamed.push_str(&quote_name(new));
+        renamed.push_str(&new);
         renamed.push('!');
         copied = reference.cells;
     }
@@ -364,48 +435,9 @@ pub fn with_sheets_renamed<'f, 'n>(
     Some(Cow::Owned(renamed))
 }
 
-/// The formula of a name, a rule or a validation once `sheet` is deleted, `None` when it does
-/// not name it.
-pub fn with_sheet_lost(formula: &str, sheet: &str) -> Option<String> {
-    let mut left = String::new();
-    let mut copied = 0;
-    for reference in NameText::read(formula)?.references {
-        if !names_sheet(&reference, sheet) {
-            continue;
-        }
-        left.push_str(&formula[copied..reference.start]);
-        left.push_str(LOST);
-        // The sheet goes with what followed it: `Sheet1!#REF!`, `Sheet1!Total`, `Sheet1!Sales[Qty]`.
-        // A word before a `!` is the next reference instead.
-        let after = &formula[reference.end..];
-        let name = word(after).len();
-        // A short name of a table, as `Tax`, was read as cells.
-        let is_named = reference.end + name > reference.cells;
-        let columns = match is_named && after[name..].starts_with('[') {
-            true => bracketed(&after[name..])?,
-            false => 0,
-        };
-        // In `Sheet1!Sales[1]Sheet1!A1` the brackets are of the next reference, and tell that it
-        // reads another workbook.
-        let is_of_next =
-            after[name + columns..].starts_with(|c| matches!(c, '\'' | '!') || is_in_word(c));
-        copied = reference.end
-            + match after.starts_with(LOST) {
-                true => LOST.len(),
-                false if after[name..].starts_with('!') => 0,
-                false if is_of_next => name,
-                false => name + columns,
-            };
-    }
-    if copied == 0 {
-        return None;
-    }
-    left.push_str(&formula[copied..]);
-    Some(left)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::sheet_taken::with_sheet_lost;
     use super::*;
 
     #[test]
@@ -422,6 +454,50 @@ mod tests {
             Some(Cow::Borrowed("Other!A1"))
         ));
         assert_eq!(with_sheets_renamed("Data:Other!A1", swapped), None);
+    }
+
+    #[test]
+    fn the_ends_of_a_reference_over_several_sheets_take_their_new_names() {
+        let sheets = ["Main", "Costs", "Q1", "Q4", "It's"].map(str::to_string);
+        for (before, old, new, after) in [
+            (
+                "SUM(Main:Costs!$A$1)*2",
+                "main",
+                "Fresh",
+                "SUM(Fresh:Costs!$A$1)*2",
+            ),
+            (
+                "Main:Costs!$A:$B",
+                "Costs",
+                "Fresh one",
+                "'Main:Fresh one'!$A:$B",
+            ),
+            ("'Main:It''s'!A1", "It's", "Fresh", "Main:Fresh!A1"),
+            ("Q1:Q4!$A$1", "Q4", "Q5", "'Q1:Q5'!$A$1"),
+            ("$A$1+Q1:Costs!B1", "Q1", "Fresh", "$A$1+Fresh:Costs!B1"),
+            (
+                "Main!A1,Main:Costs!A1,Costs!A1",
+                "Costs",
+                "Fresh",
+                "Main!A1,Main:Fresh!A1,Fresh!A1",
+            ),
+            ("Main:Main!A1", "Main", "Fresh", "Fresh:Fresh!A1"),
+        ] {
+            let renamed = with_sheet_renamed_among(before, old, new, &sheets);
+            assert_eq!(renamed.as_deref(), Some(after), "{before}");
+        }
+        for stays in [
+            // The name `total` is the start of a range, and the next three are not read for sure.
+            "total:Costs!A1",
+            "Main!total:Costs!A1",
+            "[1]Main:Costs!A1",
+            "Main:'Costs'!A1",
+            "Main:Q4!A1",
+            "\"Main:Costs!A1\"",
+        ] {
+            let renamed = with_sheet_renamed_among(stays, "Costs", "Fresh", &sheets);
+            assert_eq!(renamed, None, "{stays}");
+        }
     }
 
     #[test]

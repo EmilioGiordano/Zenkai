@@ -5,8 +5,9 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use proptest::prelude::*;
 use zenkai_engine::{
-    Engine, HeaderRow, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx,
+    Engine, EngineError, HeaderRow, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx,
 };
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ValueKind};
 
@@ -152,13 +153,13 @@ fn open(path: &Path, reader: XlsxReader) -> Workbook {
     opened.workbook
 }
 
-fn total_part(path: &Path) -> String {
+fn part_of(path: &Path, name: &str) -> String {
     let file = std::fs::File::open(path).unwrap();
     let mut archive = zip::ZipArchive::new(file).unwrap();
     let mut xml = String::new();
-    let mut part = archive.by_name(TOTAL_PART).unwrap();
+    let mut part = archive.by_name(name).unwrap();
     part.read_to_string(&mut xml).unwrap();
-    xml
+    xml.replace("&apos;", "'")
 }
 
 // Opens the file, does `edit`, saves it with `name` in the same folder and gives the saved file.
@@ -179,9 +180,9 @@ fn saved_as(
 }
 
 fn assert_values_kept(path: &Path, reader: XlsxReader) {
-    let part = total_part(path);
+    let part = part_of(path, TOTAL_PART);
     for total in TOTALS {
-        let cell = stored(total);
+        let cell = stored(total).replace("&apos;", "'");
         assert!(part.contains(&cell), "{reader:?}: {cell} in {part}");
     }
     assert_values_shown(&open(path, reader), reader);
@@ -309,6 +310,55 @@ fn a_formula_typed_here_has_no_value_to_keep() {
             book.undo().unwrap();
         }
         assert_values_shown(&book, reader);
+    }
+}
+
+// What the cells of Total and the names hold once Sheet1 is `First` and Sheet2 is `Bob's`.
+const RENAMED_CELLS: [&str; 2] = [
+    "<f>SUM('First:Bob''s'!A1)</f><v>11</v>",
+    "<f>SUM('First:My Sheet'!A1)</f><v>111</v>",
+];
+const RENAMED_NAMES: [&str; 2] = [">'First:My Sheet'!$A$1<", ">SUM('First:Bob''s'!$A$1)*2<"];
+
+#[test]
+fn a_renamed_sheet_is_followed_in_every_way_of_saving() {
+    for reader in READERS {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("totals.xlsx");
+        write_totals(&path);
+        let mut book = open(&path, reader);
+        book.rename_sheet(SheetId(0), "First").unwrap();
+        book.rename_sheet(SheetId(1), "Bob's").unwrap();
+        assert_values_shown(&book, reader);
+
+        let whole = folder.path().join("whole.xlsx");
+        std::fs::write(&whole, book.to_xlsx().unwrap()).unwrap();
+        let copy = folder.path().join("copy.xlsx");
+        for (saved, target) in [(&copy, SaveTarget::Copy), (&path, SaveTarget::Document)] {
+            save_xlsx(book.save_snapshot(saved, target).unwrap()).unwrap();
+        }
+        for saved in [&whole, &copy, &path] {
+            let (cells, names) = (
+                part_of(saved, TOTAL_PART),
+                part_of(saved, "xl/workbook.xml"),
+            );
+            for cell in RENAMED_CELLS {
+                assert!(cells.contains(cell), "{reader:?}: {cell} in {cells}");
+            }
+            for name in RENAMED_NAMES {
+                assert!(names.contains(name), "{reader:?}: {name} in {names}");
+            }
+            assert_values_shown(&open(saved, reader), reader);
+        }
+
+        book.undo().unwrap();
+        book.undo().unwrap();
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        assert_values_kept(&path, reader);
+        let names = part_of(&path, "xl/workbook.xml");
+        for (_, formula) in NAMES {
+            assert!(names.contains(&format!(">{formula}<")), "{names}");
+        }
     }
 }
 
@@ -514,5 +564,526 @@ fn a_name_that_loses_one_of_its_areas_loses_the_values_read_through_it() {
             save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
             assert_lost(&open(&path, reader));
         }
+    }
+}
+
+#[test]
+fn cells_that_move_on_one_of_the_sheets_leave_them_as_they_are() {
+    type Edit = fn(&mut Workbook, SheetId);
+    let edits: [(&str, Edit); 5] = [
+        ("insert a row", |book, sheet| {
+            book.insert_rows(sheet, RowIdx::clamped(0), 1).unwrap();
+        }),
+        ("delete a row", |book, sheet| {
+            book.delete_rows(sheet, RowIdx::clamped(0), 1).unwrap();
+        }),
+        ("insert a column", |book, sheet| {
+            book.insert_columns(sheet, ColIdx::clamped(0), 1).unwrap();
+        }),
+        ("delete a column", |book, sheet| {
+            book.delete_columns(sheet, ColIdx::clamped(0), 1).unwrap();
+        }),
+        ("cut the cell", |book, sheet| {
+            let copied = book.copy(sheet, Range::new(at("A1"), at("A1"))).unwrap();
+            book.paste(sheet, at("C5"), &copied, true).unwrap();
+        }),
+    ];
+    for reader in READERS {
+        for (name, edit) in edits {
+            for sheet in [SheetId(0), SheetId(1), SheetId(2)] {
+                let context = format!("{reader:?}, {name} on {sheet:?}");
+                let folder = tempfile::tempdir().unwrap();
+                let path = folder.path().join("totals.xlsx");
+                write_totals(&path);
+                let mut book = open(&path, reader);
+                let assert_as_opened = |book: &Workbook| {
+                    for (cell, formula, value) in TOTALS {
+                        let input = formula_at(book, TOTAL, cell);
+                        assert_eq!(input, format!("={formula}"), "{context}");
+                        assert_eq!(book.cell(TOTAL, at(cell)).text, value, "{context} {cell}");
+                    }
+                };
+                edit(&mut book, sheet);
+                assert_as_opened(&book);
+                book.undo().unwrap();
+                assert_as_opened(&book);
+                book.redo().unwrap();
+                assert_as_opened(&book);
+                save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+                assert_values_kept(&path, reader);
+                let names = part_of(&path, "xl/workbook.xml");
+                for (_, formula) in NAMES {
+                    assert!(
+                        names.contains(&format!(">{formula}<")),
+                        "{context}: {names}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn deleting_a_sheet_between_the_ends_leaves_them_as_they_are() {
+    for reader in READERS {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("totals.xlsx");
+        write_totals(&path);
+        let mut book = open(&path, reader);
+        book.move_sheet(NOTES, 1).unwrap();
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+
+        let mut book = open(&path, reader);
+        let assert_as_opened = |book: &Workbook, total: SheetId| {
+            for (cell, formula, value) in TOTALS {
+                let input = formula_at(book, total, cell);
+                assert_eq!(input, format!("={formula}"), "{reader:?}");
+                assert_eq!(book.cell(total, at(cell)).text, value, "{reader:?} {cell}");
+            }
+        };
+        let total_after_notes = SheetId(4);
+        assert_as_opened(&book, total_after_notes);
+        book.delete_sheet(SheetId(1)).unwrap();
+        assert_as_opened(&book, TOTAL);
+        book.undo().unwrap();
+        assert_as_opened(&book, total_after_notes);
+        book.redo().unwrap();
+        assert_as_opened(&book, TOTAL);
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        assert_values_kept(&path, reader);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Left {
+    Value(&'static str),
+    // What is left of it reads other cells than the value of the file came from.
+    Error,
+}
+
+// A cell of Total once a sheet was deleted or moved: its formula and what it shows.
+type LeftCell = (&'static str, &'static str, Left);
+
+struct SheetChange {
+    told: &'static str,
+    change: fn(&mut Workbook),
+    cells: [LeftCell; 6],
+    span: &'static str,
+    twice: &'static str,
+}
+
+const ONLY_SHEET1_AND_SHEET2: [LeftCell; 6] = [
+    ("A1", "SUM(Sheet1:Sheet2!A1)", Left::Value("11")),
+    ("A2", "A1*2", Left::Value("22")),
+    ("A3", "SUM(Sheet1:Sheet2!A1)", Left::Error),
+    ("A4", "A3*2", Left::Error),
+    ("A5", "Twice", Left::Value("22")),
+    ("A6", "SUM(Span)", Left::Error),
+];
+const WITHOUT_SHEET1: [LeftCell; 6] = [
+    ("A1", "SUM(Sheet2!A1)", Left::Value("10")),
+    ("A2", "A1*2", Left::Value("20")),
+    ("A3", "SUM('Sheet2:My Sheet'!A1)", Left::Error),
+    ("A4", "A3*2", Left::Error),
+    ("A5", "Twice", Left::Value("20")),
+    ("A6", "SUM(Span)", Left::Error),
+];
+// The value of A3 reads one sheet less, and stays as after an edit of a cell it reads.
+const WITHOUT_SHEET2: [LeftCell; 6] = [
+    ("A1", "SUM(Sheet1!A1)", Left::Value("1")),
+    ("A2", "A1*2", Left::Value("2")),
+    ("A3", "SUM('Sheet1:My Sheet'!A1)", Left::Value("111")),
+    ("A4", "A3*2", Left::Value("222")),
+    ("A5", "Twice", Left::Value("2")),
+    ("A6", "SUM(Span)", Left::Value("111")),
+];
+
+const SHEET_CHANGES: [SheetChange; 6] = [
+    SheetChange {
+        told: "My Sheet deleted",
+        change: |book| book.delete_sheet(SheetId(2)).unwrap(),
+        cells: ONLY_SHEET1_AND_SHEET2,
+        span: "Sheet1:Sheet2!$A$1",
+        twice: "SUM(Sheet1:Sheet2!$A$1)*2",
+    },
+    SheetChange {
+        told: "Sheet1 deleted",
+        change: |book| book.delete_sheet(SheetId(0)).unwrap(),
+        cells: WITHOUT_SHEET1,
+        span: "'Sheet2:My Sheet'!$A$1",
+        twice: "SUM(Sheet2!$A$1)*2",
+    },
+    SheetChange {
+        told: "Sheet2 deleted",
+        change: |book| book.delete_sheet(SheetId(1)).unwrap(),
+        cells: WITHOUT_SHEET2,
+        span: "'Sheet1:My Sheet'!$A$1",
+        twice: "SUM(Sheet1!$A$1)*2",
+    },
+    SheetChange {
+        told: "My Sheet moved before Sheet1",
+        change: |book| book.move_sheet(SheetId(2), 0).unwrap(),
+        cells: ONLY_SHEET1_AND_SHEET2,
+        span: "Sheet1:Sheet2!$A$1",
+        twice: "SUM(Sheet1:Sheet2!$A$1)*2",
+    },
+    SheetChange {
+        told: "Sheet1 moved after Total",
+        change: |book| book.move_sheet(SheetId(0), 3).unwrap(),
+        cells: WITHOUT_SHEET1,
+        span: "'Sheet2:My Sheet'!$A$1",
+        twice: "SUM(Sheet2!$A$1)*2",
+    },
+    SheetChange {
+        told: "Sheet2 moved before Sheet1",
+        change: |book| book.move_sheet(SheetId(1), 0).unwrap(),
+        cells: WITHOUT_SHEET2,
+        span: "'Sheet1:My Sheet'!$A$1",
+        twice: "SUM(Sheet1!$A$1)*2",
+    },
+];
+
+type Change = fn(&mut Workbook) -> Result<(), EngineError>;
+
+fn total_in(book: &Workbook) -> SheetId {
+    let mut sheets = book.sheets().into_iter();
+    sheets.find(|sheet| sheet.name == "Total").unwrap().id
+}
+
+fn assert_left(book: &Workbook, cells: &[LeftCell], context: &str) {
+    let total = total_in(book);
+    for (cell, formula, left) in cells {
+        let input = formula_at(book, total, cell);
+        assert_eq!(input, format!("={formula}"), "{context}, {cell}");
+        let shown = book.cell(total, at(cell));
+        match left {
+            Left::Value(value) => assert_eq!(shown.text, *value, "{context}, {cell}"),
+            Left::Error => assert_eq!(shown.kind, ValueKind::Error, "{context}, {cell}"),
+        }
+    }
+    let areas = book.cell(total, at("A7")).text;
+    assert_eq!(areas, "8", "{context}, A7");
+}
+
+fn assert_as_opened(book: &Workbook, context: &str) {
+    let cells = TOTALS.map(|(cell, formula, value)| (cell, formula, Left::Value(value)));
+    assert_left(book, &cells[..6], context);
+}
+
+fn assert_names(path: &Path, names: &[(&str, &str)], context: &str) {
+    let workbook = part_of(path, "xl/workbook.xml").replace("&apos;", "'");
+    for (name, formula) in names {
+        let element = format!(r#"<definedName name="{name}">{formula}</definedName>"#);
+        assert!(
+            workbook.contains(&element),
+            "{context}: {element} in {workbook}"
+        );
+    }
+}
+
+#[test]
+fn an_end_that_is_deleted_or_moved_past_the_other_is_left_out() {
+    for reader in READERS {
+        for SheetChange {
+            told,
+            change,
+            cells,
+            span,
+            twice,
+        } in SHEET_CHANGES
+        {
+            let context = format!("{reader:?}, {told}");
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("totals.xlsx");
+            write_totals(&path);
+            let mut book = open(&path, reader);
+            change(&mut book);
+            assert_left(&book, &cells, &context);
+            book.undo().unwrap();
+            assert_as_opened(&book, &format!("{context}, undone"));
+            book.redo().unwrap();
+            assert_left(&book, &cells, &format!("{context}, redone"));
+
+            let names = [("Span", span), ("Twice", twice)];
+            let whole = folder.path().join("whole.xlsx");
+            std::fs::write(&whole, book.to_xlsx().unwrap()).unwrap();
+            let copy = folder.path().join("copy.xlsx");
+            for (saved, target) in [(&copy, SaveTarget::Copy), (&path, SaveTarget::Document)] {
+                let snapshot = book.save_snapshot(saved, target).unwrap();
+                assert!(snapshot.dropped().is_empty(), "{context}");
+                save_xlsx(snapshot).unwrap();
+            }
+            for saved in [&whole, &copy, &path] {
+                let context = format!("{context}, {}", saved.display());
+                assert_names(saved, &names, &context);
+                assert_left(&open(saved, reader), &cells, &context);
+            }
+
+            book.undo().unwrap();
+            save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+            assert_names(&path, &NAMES, &context);
+            assert_as_opened(
+                &open(&path, reader),
+                &format!("{context}, undone and saved"),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_workbook_that_hibernates_gives_back_what_an_end_that_is_gone_changed() {
+    for reader in READERS {
+        for SheetChange {
+            told,
+            change,
+            cells,
+            ..
+        } in SHEET_CHANGES
+        {
+            let context = format!("{reader:?}, {told}");
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("totals.xlsx");
+            write_totals(&path);
+            let mut book = open(&path, reader);
+            change(&mut book);
+            let dump = folder.path().join("dump");
+            let kept = book.hibernate(&dump).unwrap();
+            let mut woken = Workbook::wake(&dump, &kept).unwrap();
+            assert_left(&woken, &cells, &context);
+            woken.undo().unwrap();
+            assert_as_opened(&woken, &context);
+            woken.redo().unwrap();
+            assert_left(&woken, &cells, &context);
+        }
+    }
+}
+
+// Here a cell keeps its value through a name alone, and none does once the name changes.
+#[test]
+fn a_value_undone_after_a_workbook_hibernates_goes_again_with_the_same_change() {
+    let twice = ("A1", "Twice", "22");
+    let changes: [(&str, (&str, &str, &str), Change); 3] = [
+        ("Sheet1 deleted", twice, |book| {
+            book.delete_sheet(SheetId(0))
+        }),
+        ("Sheet1 moved", twice, |book| book.move_sheet(SheetId(0), 1)),
+        (
+            "an area deleted",
+            ("A1", "INDEX(Areas,1,1,2)", "8"),
+            |book| book.delete_columns(TOTAL, ColIdx::clamped(4), 1),
+        ),
+    ];
+    for reader in READERS {
+        for (told, total, change) in changes {
+            let context = format!("{reader:?}, {told}");
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("total.xlsx");
+            let rows = format!(r#"<row r="1">{}</row>{AREAS}"#, stored(total));
+            write_book(&path, "A1:E20", &rows, &NAMES);
+            let shown = |book: &Workbook| book.cell(total_in(book), at("A1")).text;
+            let mut book = open(&path, reader);
+            assert_eq!(shown(&book), total.2, "{context}");
+            change(&mut book).unwrap();
+            let left = shown(&book);
+            assert_ne!(left, total.2, "{context}");
+
+            let dump = folder.path().join("dump");
+            let kept = book.hibernate(&dump).unwrap();
+            let mut woken = Workbook::wake(&dump, &kept).unwrap();
+            woken.undo().unwrap();
+            assert_eq!(shown(&woken), total.2, "{context}, undone");
+            change(&mut woken).unwrap();
+            assert_eq!(shown(&woken), left, "{context}, again");
+            save_xlsx(woken.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+            assert_eq!(shown(&open(&path, reader)), left, "{context}, saved");
+        }
+    }
+}
+
+#[test]
+fn sheets_that_leave_one_after_another_are_followed_and_come_back() {
+    for reader in READERS {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("totals.xlsx");
+        write_totals(&path);
+        let mut book = open(&path, reader);
+        let formula = |book: &Workbook| book.input(total_in(book), at("A3"));
+        let mut formulas = vec![formula(&book)];
+        let changes: [(Change, &str); 4] = [
+            (
+                |book| book.move_sheet(SheetId(0), 1),
+                "=SUM('Sheet1:My Sheet'!A1)",
+            ),
+            (|book| book.delete_sheet(SheetId(2)), "=SUM(Sheet1!A1)"),
+            (|book| book.move_sheet(SheetId(0), 1), "=SUM(Sheet1!A1)"),
+            (|book| book.delete_sheet(SheetId(0)), "=SUM(#REF!)"),
+        ];
+        for (change, expected) in changes {
+            change(&mut book).unwrap();
+            assert_eq!(formula(&book), expected, "{reader:?}");
+            formulas.push(formula(&book));
+        }
+        for before in formulas.iter().rev().skip(1) {
+            book.undo().unwrap();
+            assert_eq!(formula(&book), *before, "{reader:?}");
+        }
+        assert_as_opened(&book, &format!("{reader:?}"));
+    }
+}
+
+#[test]
+fn a_sheet_that_moves_with_no_end_past_the_other_leaves_them_as_they_are() {
+    let moves: [(&str, Change); 3] = [
+        ("an empty one to the middle", |book| {
+            book.move_sheet(NOTES, 1)
+        }),
+        ("the last end away from the first", |book| {
+            book.move_sheet(SheetId(2), 4)
+        }),
+        ("one that no reference reads", |book| {
+            book.move_sheet(TOTAL, 0)
+        }),
+    ];
+    for reader in READERS {
+        for (told, change) in moves {
+            let context = format!("{reader:?}, {told}");
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("totals.xlsx");
+            write_totals(&path);
+            let mut book = open(&path, reader);
+            change(&mut book).unwrap();
+            assert_as_opened(&book, &context);
+            save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+            assert_names(&path, &NAMES, &context);
+            assert_as_opened(&open(&path, reader), &context);
+        }
+    }
+}
+
+// As Excel writes them: one pair of quotes around both names, when one of them needs it.
+#[test]
+fn the_names_of_the_ends_take_quotes_together() {
+    for reader in READERS {
+        for (name, sheets) in [
+            ("Jan", "Jan:Sheet2"),
+            ("R1", "'R1:Sheet2'"),
+            ("C", "'C:Sheet2'"),
+            ("Q1", "'Q1:Sheet2'"),
+            ("2027", "'2027:Sheet2'"),
+            ("It's", "'It''s:Sheet2'"),
+        ] {
+            let context = format!("{reader:?}, {name}");
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("totals.xlsx");
+            write_totals(&path);
+            let mut book = open(&path, reader);
+            book.rename_sheet(SheetId(0), name).unwrap();
+            save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+            let twice = format!("SUM({sheets}!$A$1)*2");
+            assert_names(&path, &[("Twice", &twice)], &context);
+            let mut reopened = open(&path, reader);
+            let input = |book: &Workbook, cell: &str| book.input(total_in(book), at(cell));
+            let formula = format!("=SUM({sheets}!A1)");
+            assert_eq!(input(&reopened, "A1"), formula, "{context}");
+            assert_values_shown(&reopened, reader);
+            // Read as a reference over several sheets, whose cells stay, as those of Excel.
+            reopened.insert_rows(TOTAL, RowIdx::clamped(0), 1).unwrap();
+            assert_eq!(input(&reopened, "A2"), formula, "{context}");
+            reopened.delete_sheet(SheetId(1)).unwrap();
+            let quoted = match sheets.starts_with('\'') {
+                true => format!("'{}'", name.replace('\'', "''")),
+                false => name.to_string(),
+            };
+            let left = format!("=SUM({quoted}!A1)");
+            assert_eq!(input(&reopened, "A2"), left, "{context}");
+            assert_eq!(reopened.cell(total_in(&reopened), at("A2")).text, "1");
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum SheetEdit {
+    Move(usize, usize),
+    Delete(usize),
+    Rename(usize, &'static str),
+    Duplicate(usize),
+    Edit(usize),
+}
+
+fn sheet_edit() -> impl Strategy<Value = SheetEdit> {
+    let sheet = 0..8usize;
+    prop_oneof![
+        4 => (sheet.clone(), sheet.clone()).prop_map(|(from, to)| SheetEdit::Move(from, to)),
+        2 => sheet.clone().prop_map(SheetEdit::Delete),
+        1 => (sheet.clone(), prop::sample::select(vec!["Jan", "R1", "Two words", "Sheet1"]))
+            .prop_map(|(sheet, name)| SheetEdit::Rename(sheet, name)),
+        1 => sheet.clone().prop_map(SheetEdit::Duplicate),
+        1 => sheet.prop_map(SheetEdit::Edit),
+    ]
+}
+
+fn apply(book: &mut Workbook, edit: &SheetEdit) -> Result<(), EngineError> {
+    let sheets = book.sheets();
+    let at_place = |place: usize| sheets[place % sheets.len()].id;
+    match *edit {
+        SheetEdit::Move(from, to) => book.move_sheet(at_place(from), at_place(to).0),
+        SheetEdit::Delete(sheet) if at_place(sheet) != total_in(book) => {
+            book.delete_sheet(at_place(sheet))
+        }
+        SheetEdit::Rename(sheet, name) if at_place(sheet) != total_in(book) => {
+            book.rename_sheet(at_place(sheet), name)
+        }
+        SheetEdit::Duplicate(sheet) => book.duplicate_sheet(at_place(sheet)),
+        SheetEdit::Edit(sheet) => book.set_input(at_place(sheet), at("Z9"), "5"),
+        SheetEdit::Delete(_) | SheetEdit::Rename(..) => Ok(()),
+    }
+}
+
+fn total_cells(book: &Workbook) -> Vec<(String, String)> {
+    let total = total_in(book);
+    let cells = TOTALS[..6].iter().map(|(cell, ..)| at(cell));
+    cells
+        .map(|cell| (book.input(total, cell), book.cell(total, cell).text))
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn any_order_of_sheets_is_undone_done_again_and_saved(
+        edits in prop::collection::vec(sheet_edit(), 1..8),
+    ) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("totals.xlsx");
+        write_totals(&path);
+        let mut book = open(&path, READERS[0]);
+        let mut shown = vec![total_cells(&book)];
+        for edit in &edits {
+            // A name that is taken is refused, and makes no step.
+            if let Err(refused) = apply(&mut book, edit) {
+                prop_assert!(matches!(edit, SheetEdit::Rename(..)), "{}", refused);
+            }
+            shown.push(total_cells(&book));
+        }
+        let last = total_cells(&book);
+        let whole = folder.path().join("whole.xlsx");
+        std::fs::write(&whole, book.to_xlsx().unwrap()).unwrap();
+        prop_assert_eq!(&total_cells(&open(&whole, READERS[0])), &last);
+        let copy = folder.path().join("copy.xlsx");
+        // A save that cannot copy the parts of the file says so, and the next one writes them all.
+        let save = || save_xlsx(book.save_snapshot(&copy, SaveTarget::Copy).unwrap());
+        save().or_else(|_| save()).unwrap();
+        prop_assert_eq!(&total_cells(&open(&copy, READERS[0])), &last);
+        // One that changed nothing made no step, and there is nothing more to undo then.
+        for _ in &edits {
+            book.undo().unwrap();
+            prop_assert!(shown.contains(&total_cells(&book)));
+        }
+        prop_assert_eq!(&total_cells(&book), &shown[0]);
+        for _ in &edits {
+            book.redo().unwrap();
+        }
+        prop_assert_eq!(&total_cells(&book), &last);
     }
 }

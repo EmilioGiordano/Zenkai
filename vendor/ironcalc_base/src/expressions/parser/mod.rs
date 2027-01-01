@@ -732,9 +732,10 @@ impl<'a> Parser<'a> {
                 return p;
             }
             let left = self.first_sheet_named(&t, &p).unwrap_or(t);
+            let right = self.held_over_several_sheets(&left, p);
             return Node::OpRangeKind {
                 left: Box::new(left),
-                right: Box::new(p),
+                right: Box::new(right),
             };
         }
         t
@@ -774,6 +775,38 @@ impl<'a> Parser<'a> {
                 id: None,
             }
         })
+    }
+
+    // The cells of `Sheet1:Sheet3!A1`, as those of a sheet that is missing, which keep their text.
+    // Deliberate: rows, columns or cells that move on one of the sheets leave it as it is.
+    fn held_over_several_sheets(&self, left: &Node, right: Node) -> Node {
+        let follows_a_sheet = matches!(
+            left,
+            Node::NamedVariableKind { name, id: None } if self.get_sheet_index_by_name(name).is_some()
+        );
+        match right {
+            Node::ReferenceKind {
+                sheet_name: Some(last),
+                absolute_row,
+                absolute_column,
+                row,
+                column,
+                structured: None,
+                ..
+            } if follows_a_sheet => Node::WrongReferenceKind {
+                sheet_name: Some(last),
+                absolute_row,
+                absolute_column,
+                row,
+                column,
+            },
+            range @ Node::RangeKind {
+                sheet_name: Some(_),
+                structured: None,
+                ..
+            } if follows_a_sheet => without_cells(range),
+            right => right,
+        }
     }
 
     fn parse_implicit(&mut self) -> Node {

@@ -6,7 +6,7 @@ use std::io;
 use std::ops::Range;
 
 use ironcalc::base::types::SheetState;
-use ironcalc::base::with_sheets_renamed;
+use ironcalc::base::with_sheets_renamed_among;
 
 use crate::base::{MAIN_NAMESPACE, WORKBOOK_PART, main_child, spliced, tag_prefix};
 use crate::external_links::{
@@ -129,11 +129,14 @@ pub(crate) fn with_sheet_names(text: &str, renamed: &[RenamedSheet]) -> io::Resu
     edited(text, edits)
 }
 
-// The model writes the defined names, so a renamed sheet may be named in them, where a save can
+// The model writes the defined names, so a renamed or a deleted sheet may be named in them, where a save can
 // read it, and nowhere else.
 pub(crate) fn check_workbook_follows(text: &str, renames: &SheetRenames) -> io::Result<()> {
-    with_sheets_renamed_in_xml(text, renames)?;
     let document = parsed(text)?;
+    let sheets = main_child(&document, "sheets").map_err(cannot_splice)?;
+    let listed = sheets.into_iter().flat_map(|sheets| sheets.children());
+    let renames = &renames.among(listed.filter_map(|sheet| sheet.attribute("name")));
+    with_sheets_renamed_in_xml(text, renames)?;
     let names = main_child(&document, "definedNames").map_err(cannot_splice)?;
     let without_names = names.map(|names| (names.range(), String::new()));
     let rest = edited(text, without_names.into_iter().collect())?;
@@ -170,10 +173,11 @@ fn sheets_read_by_names(
             .filter_map(|node| node.text())
             .collect();
         let named = RefCell::new(Vec::new());
-        let certain = with_sheets_renamed(&text, |sheet| {
+        let note = |sheet: &str| {
             named.borrow_mut().push(sheet.to_string());
             None
-        });
+        };
+        let certain = with_sheets_renamed_among(&text, note, |_| true);
         if certain.is_none() && renames.mentioned_in(&text) {
             return Err(cannot_splice(
                 "a defined name that reads a renamed sheet and cannot be read",
@@ -917,6 +921,7 @@ mod tests {
         };
         check("New!$A$1,Two!$A$1").unwrap();
         check("Two!$A$1").unwrap();
+        check("SUM(New:Two!$A$1)").unwrap();
         for stale in ["one!$A$1,Two!$A$1", "New!$A$1+One!$B$2", "One:Two!$A$1"] {
             assert!(is_cannot_splice(&check(stale).unwrap_err()), "{stale}");
         }
@@ -951,6 +956,11 @@ mod tests {
         let renames = SheetRenames::new([("One", "New")]);
         let text = named(["One", "Two"], &name("One!$A$1"));
         check_workbook_follows(&text, &renames).unwrap();
+        let several = named(["One", "Two"], &name("SUM(One:Two!$A$1)"));
+        check_workbook_follows(&several, &renames).unwrap();
+        let of_a_name = named(["One", "Two"], &name("SUM(total:One!$A$1)"));
+        let error = check_workbook_follows(&of_a_name, &renames).unwrap_err();
+        assert!(is_cannot_splice(&error), "{error}");
         let elsewhere = text.replace("</workbook>", "<x><f>One!$A$1</f></x></workbook>");
         let error = check_workbook_follows(&elsewhere, &renames).unwrap_err();
         assert!(is_cannot_splice(&error), "{error}");

@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use ironcalc::base::types::Workbook as Book;
 use zenkai_xlsx_reader::{
-    DocumentDetails, ReadError, SheetTablePart, document_details, list_sheets, workbook_differences,
+    DocumentDetails, ReadError, SheetTablePart, document_details, list_sheets,
+    reads_several_sheets, workbook_differences,
 };
 
 pub use zenkai_xlsx_reader::ListedSheet;
@@ -353,6 +354,11 @@ fn read_streaming(
     for (index, settings) in settings.iter().enumerate() {
         if settings.elements.links_unread() {
             held.element_found(index, Unsupported::Hyperlinks);
+        }
+    }
+    for (index, config) in opened.sheet_configs.iter().enumerate() {
+        if reads_several_sheets(config) {
+            held.several_sheets_found(index);
         }
     }
     let unsupported = kinds(&found);

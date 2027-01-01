@@ -4,12 +4,14 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::ops::Range;
 
 use ironcalc::base::expressions::utils::quote_name;
-use ironcalc::base::{with_sheet_lost, with_sheets_renamed};
+use ironcalc::base::{
+    ends_over_several_sheets, with_sheet_lost, with_sheets_renamed, with_sheets_renamed_among,
+};
 use quick_xml::events::{BytesDecl, BytesStart};
 
 use super::{MAX_FORMULA_BYTES, Markup, Scanner, cannot_splice, scanner, skip_space, tag_name};
@@ -110,13 +112,109 @@ enum Named {
 
 const LOST: &str = "#REF!";
 
+// Where the sheets of the file are in it and now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Moved {
+    by_name: HashMap<String, (usize, usize)>,
+    // By the name in upper case, which two sheets can share: the first has it.
+    places: HashMap<String, (usize, usize)>,
+    // The characters of the longest of those in upper case, as long as any other spelling.
+    longest: usize,
+}
+
+impl Moved {
+    fn new<'a>(in_file: impl IntoIterator<Item = (u32, &'a str)>, now: &[u32]) -> Moved {
+        let places_now: HashMap<u32, usize> = now.iter().copied().zip(0..).collect();
+        let mut by_name = HashMap::new();
+        let mut places = HashMap::new();
+        for (place, (id, name)) in in_file.into_iter().enumerate() {
+            let Some(now) = places_now.get(&id) else {
+                continue;
+            };
+            by_name.insert(name.to_string(), (place, *now));
+            places.entry(name.to_uppercase()).or_insert((place, *now));
+        }
+        let lengths = places.keys().map(|name: &String| name.chars().count());
+        Moved {
+            longest: lengths.max().unwrap_or(0),
+            by_name,
+            places,
+        }
+    }
+
+    // Whether `formula` reads several sheets whose first and last went past each other.
+    fn passed_in(&self, formula: &str) -> bool {
+        match ends_over_several_sheets(formula) {
+            Some(ends) => ends.iter().any(|(first, last)| self.passed(first, last)),
+            None => self.passed_in_unread(formula),
+        }
+    }
+
+    // As the parser finds a sheet: the one spelled so, else the first in any case.
+    fn place(&self, name: &str) -> Option<(usize, usize)> {
+        let exact = self.by_name.get(name);
+        exact
+            .or_else(|| self.places.get(&name.to_uppercase()))
+            .copied()
+    }
+
+    fn passed(&self, first: &str, last: &str) -> bool {
+        let places = self.place(first).zip(self.place(last));
+        places.is_some_and(|(first, last)| (first.0 < last.0) != (first.1 < last.1))
+    }
+
+    // In a text that cannot be read it is not known where the name before a colon starts, so each
+    // place that leaves the name of a sheet there counts.
+    fn passed_in_unread(&self, text: &str) -> bool {
+        if !text.contains(':') {
+            return false;
+        }
+        let text = text.replace("''", "'");
+        let longest_last = self.longest * char::MAX.len_utf8() + "':'".len();
+        let mut colon = None;
+        for (at, c) in text.char_indices() {
+            match (c, colon) {
+                (':', _) => colon = Some(at),
+                ('!', Some(colon)) if at - colon <= longest_last => {
+                    let last = text[colon + 1..at].trim_matches('\'');
+                    let before = text[..colon].trim_end_matches('\'');
+                    let passed = self.place(last).is_some()
+                        && before
+                            .char_indices()
+                            .rev()
+                            .take(self.longest)
+                            .any(|(start, _)| self.passed(&before[start..], last));
+                    if passed {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+// The references over several sheets to find.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum OverSeveral {
+    #[default]
+    NotAsked,
+    Any,
+    Passed(Moved),
+}
+
 // The sheets that get another name, all at once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SheetRenames {
     // By the old name in upper case, as Excel compares them.
     new_names: HashMap<String, String>,
+    // The sheets of the file, in upper case, where they are known. Without them a reference over
+    // several sheets is not told from a range that starts at a name.
+    sheets: HashSet<String>,
     links: Links,
     named: Named,
+    over_several: OverSeveral,
 }
 
 impl SheetRenames {
@@ -126,8 +224,30 @@ impl SheetRenames {
                 .into_iter()
                 .map(|(old, new)| (old.to_uppercase(), new.to_string()))
                 .collect(),
+            sheets: HashSet::new(),
             links: Links::Follow,
             named: Named::NewName,
+            over_several: OverSeveral::NotAsked,
+        }
+    }
+
+    // To find what reads several sheets whose first and last went past each other. `in_file` are
+    // the sheets of the file with their names there, and `now` the order they have.
+    pub fn moved<'a>(
+        in_file: impl IntoIterator<Item = (u32, &'a str)>,
+        now: &[u32],
+    ) -> SheetRenames {
+        SheetRenames {
+            links: Links::Stay,
+            over_several: OverSeveral::Passed(Moved::new(in_file, now)),
+            ..SheetRenames::default()
+        }
+    }
+
+    pub fn among<'a>(&self, sheets: impl IntoIterator<Item = &'a str>) -> SheetRenames {
+        SheetRenames {
+            sheets: sheets.into_iter().map(str::to_uppercase).collect(),
+            ..self.clone()
         }
     }
 
@@ -149,7 +269,7 @@ impl SheetRenames {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.new_names.is_empty()
+        self.new_names.is_empty() && self.over_several == OverSeveral::NotAsked
     }
 
     pub(crate) fn new_name(&self, sheet: &str) -> Option<&str> {
@@ -165,7 +285,19 @@ impl SheetRenames {
 
     // `None` when `formula` names none of the sheets.
     fn in_formula(&self, formula: &str) -> io::Result<Option<String>> {
-        match with_sheets_renamed(formula, |sheet| self.new_name(sheet)) {
+        let found = match &self.over_several {
+            OverSeveral::NotAsked => None,
+            OverSeveral::Any => Some(
+                formula.contains(':')
+                    && ends_over_several_sheets(formula).is_none_or(|ends| !ends.is_empty()),
+            ),
+            OverSeveral::Passed(moved) => Some(moved.passed_in(formula)),
+        };
+        if let Some(found) = found {
+            return Ok(found.then(|| formula.to_string()));
+        }
+        let is_sheet = |name: &str| self.sheets.contains(&name.to_uppercase());
+        match with_sheets_renamed_among(formula, |sheet| self.new_name(sheet), is_sheet) {
             Some(Cow::Owned(_)) if self.named == Named::Lost => self.lost_whole(formula).map(Some),
             Some(Cow::Owned(renamed)) if renamed.chars().nth(MAX_FORMULA_CHARS).is_some() => Err(
                 cannot_splice("a formula is too long with the new name of a sheet"),
@@ -758,6 +890,20 @@ impl<R: Read> Read for Renamed<'_, R> {
         self.read += count;
         Ok(count)
     }
+}
+
+// Whether a worksheet, with its rows or without them, reads several sheets at once outside of
+// them. One that cannot be read for sure counts: a save looks at it again.
+pub fn reads_several_sheets(worksheet: &str) -> bool {
+    if !may_hold_reference(worksheet.as_bytes()) {
+        return false;
+    }
+    let any = SheetRenames {
+        links: Links::Stay,
+        over_several: OverSeveral::Any,
+        ..SheetRenames::default()
+    };
+    names_renamed_sheet(worksheet.as_bytes(), &any, RowFormulas::OfTheModel).unwrap_or(true)
 }
 
 // Whether the part names a renamed sheet. True as soon as it is known, so what comes after the

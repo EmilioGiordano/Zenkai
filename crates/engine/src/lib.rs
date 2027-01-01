@@ -6,6 +6,7 @@ mod add_notes_loss_tests;
 mod add_notes_tests;
 mod alignment;
 mod auto_filter;
+mod blank_formats;
 mod blank_stretch;
 mod carried_moves;
 mod cell_entry;
@@ -43,6 +44,8 @@ mod fill;
 mod fill_formats;
 mod fill_moments;
 #[cfg(test)]
+mod filled_blocks_property;
+#[cfg(test)]
 mod filled_table_columns_tests;
 mod filter_criteria;
 mod filtered_clear;
@@ -72,6 +75,7 @@ mod number_text;
 mod old_parts;
 #[cfg(test)]
 mod paint_format_tests;
+mod paste_block;
 #[cfg(test)]
 mod paste_conditional_format_tests;
 mod paste_operation;
@@ -107,6 +111,7 @@ mod sheet_settings;
 mod sheet_zoom;
 mod shown_cells;
 mod sort_header;
+mod sort_key;
 #[cfg(test)]
 mod sort_properties;
 mod sort_range;
@@ -180,6 +185,7 @@ pub use hibernation::{Kept, MAX_DUMP_BYTES};
 pub use ironcalc::base::implemented_function_names as function_names;
 pub use model::FormatEdits;
 pub use number_text::{ENGLISH, SPANISH, Separators};
+pub use paste_block::past_part;
 pub use paste_operation::{Loss, MathPaste, MathPasted, NAMED_CELLS, Operand, Operation};
 pub use paste_special::{Blanks, Orientation, PasteContent};
 pub use preflight::run_with_engine_stack;
@@ -188,6 +194,7 @@ pub use saved::Stamp;
 pub use series::{DateUnit, SeriesIn, SeriesRefusal, SeriesRequest, SeriesType};
 pub use series_fill::{SeriesPlan, SeriesReach};
 pub use shown_cells::{FileCell, FileCells, ShownCells};
+pub use sort_range::MAX_SORT_CELLS;
 pub use stored_rows::StoredRows;
 pub use streamed_write::write_atomic_streaming;
 pub use text_convert::{

@@ -802,6 +802,15 @@ impl HeapBytes for Diff {
                 style: _,
                 old_cells,
             } => old_cells.heap_bytes(),
+            Diff::RepeatFormulas {
+                sheet: _,
+                column: _,
+                source_row: _,
+                source_height: _,
+                row: _,
+                height: _,
+                old_cells,
+            } => old_cells.heap_bytes(),
             Diff::SetArrayValue {
                 sheet: _,
                 row: _,
@@ -913,6 +922,11 @@ impl HeapBytes for Diff {
                 new_value,
                 losses,
             } => old_value.heap_bytes() + new_value.heap_bytes() + losses.heap_bytes(),
+            Diff::MoveSheet {
+                sheet_index: _,
+                new_index: _,
+                losses,
+            } => losses.heap_bytes(),
             Diff::RenameTableColumns { renames, losses } => {
                 renames.heap_bytes() + losses.heap_bytes()
             }
@@ -1118,10 +1132,6 @@ impl HeapBytes for Diff {
                 sheet: _,
                 new_value: _,
                 old_value: _,
-            }
-            | Diff::MoveSheet {
-                sheet_index: _,
-                new_index: _,
             }
             | Diff::SetSheetState {
                 index: _,

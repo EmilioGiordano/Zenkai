@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use gpui_kit::{Action, TestAppContext};
+use gpui_kit::{Action, Pixels, Point, TestAppContext, point, px};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, Range, SheetId, WorkbookId};
 
@@ -209,6 +209,97 @@ fn no_shortcut_changes_the_cells_behind_a_dialog_of_the_sheet(cx: &mut TestAppCo
         app.press("escape");
         assert!(!a_modal_is_open(&mut app), "{name}");
     }
+}
+
+// A cell far from every dialog once the window is large.
+fn beside_the_dialogs(app: &mut Harness<'_>) -> Point<Pixels> {
+    app.resize(1800.0, 1000.0);
+    let grid = app.drawn_bounds("grid").unwrap();
+    point(grid.right() - px(80.0), grid.bottom() - px(80.0))
+}
+
+fn assert_a_click_selects_a_cell(app: &mut Harness<'_>, at: Point<Pixels>) {
+    let before = behind(app).areas;
+    app.click_at(at);
+    assert_ne!(behind(app).areas, before);
+}
+
+// Issue 1198: the click gave the focus to the grid, and the text after it went to a cell.
+#[gpui_kit::test]
+fn a_click_beside_the_csv_dialog_leaves_the_keys_in_it(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = edited(cx);
+    let beside = beside_the_dialogs(&mut app);
+    let before = behind(&mut app);
+    open_csv(&mut app, directory.path());
+    let preview = app
+        .update(|workspace, cx| workspace.csv_preview_focus(cx))
+        .unwrap();
+    app.click_at(beside);
+    assert!(app.contains_focus(&preview));
+    app.type_text("7");
+    assert_eq!(behind(&mut app), before);
+    app.press("escape");
+    assert!(!previews_csv(&mut app));
+    assert_eq!(behind(&mut app), before);
+    assert_a_click_selects_a_cell(&mut app, beside);
+}
+
+#[gpui_kit::test]
+fn a_click_beside_a_dialog_leaves_the_keys_in_it(cx: &mut TestAppContext) {
+    let openers: [fn() -> Box<dyn Action>; 10] = [
+        || Box::new(actions::PasteSpecial),
+        || Box::new(actions::FormatCells),
+        || Box::new(actions::RowHeight),
+        || Box::new(actions::ColumnWidth),
+        || Box::new(actions::FillSeries),
+        || Box::new(actions::TextToColumns),
+        || Box::new(actions::CondGreaterThan),
+        || Box::new(actions::GoalSeek),
+        || Box::new(actions::RemoveDuplicates),
+        || Box::new(actions::CloseDocument),
+    ];
+    let mut app = edited(cx);
+    let beside = beside_the_dialogs(&mut app);
+    app.dispatch(actions::Copy);
+    for open in openers {
+        let name = open().name();
+        app.dispatch_boxed(open());
+        assert!(a_modal_is_open(&mut app), "{name}");
+        let before = behind(&mut app);
+        app.click_at(beside);
+        app.type_text("7");
+        assert!(a_modal_is_open(&mut app), "{name}");
+        assert_eq!(behind(&mut app), before, "{name}");
+        app.press("escape");
+        assert!(!a_modal_is_open(&mut app), "{name}");
+    }
+    assert_a_click_selects_a_cell(&mut app, beside);
+}
+
+#[gpui_kit::test]
+fn a_click_beside_a_dialog_that_it_closes_selects_no_cell(cx: &mut TestAppContext) {
+    let openers: [fn() -> Box<dyn Action>; 5] = [
+        || Box::new(actions::MoveOrCopySheet),
+        || Box::new(actions::TabColor),
+        || Box::new(actions::UnhideSheet),
+        || Box::new(actions::GenerateData),
+        || Box::new(actions::CustomizeSpace),
+    ];
+    let mut app = edited(cx);
+    let beside = beside_the_dialogs(&mut app);
+    app.dispatch(actions::NextSheet);
+    app.dispatch(actions::HideSheet);
+    let before = behind(&mut app);
+    for open in openers {
+        let name = open().name();
+        app.dispatch_boxed(open());
+        assert!(a_modal_is_open(&mut app), "{name}");
+        app.click_at(beside);
+        assert!(!a_modal_is_open(&mut app), "{name}");
+        assert_eq!(behind(&mut app), before, "{name}");
+    }
+    assert_a_click_selects_a_cell(&mut app, beside);
 }
 
 #[gpui_kit::test]
