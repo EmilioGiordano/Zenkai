@@ -747,7 +747,7 @@ impl Elements {
         self.all().map(Element::bytes).sum()
     }
 
-    // A sheet the elements may name was renamed or deleted. Returns those that change as they
+    // A sheet the elements may name was renamed, deleted or moved. Returns those that change as they
     // were. Longer names can take them past the caps, whose rest for the workbook is `left`;
     // they go then, and the next save says so.
     pub(crate) fn sheet_changed(
@@ -829,7 +829,7 @@ impl Elements {
                 let changed = Element {
                     digest: match change {
                         SheetEdit::Renamed { .. } => element.digest,
-                        SheetEdit::Deleted { .. } => digest(&xml),
+                        SheetEdit::Taken { .. } => digest(&xml),
                     },
                     xml: xml.into(),
                     ..element.clone()

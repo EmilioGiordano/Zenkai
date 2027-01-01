@@ -276,11 +276,11 @@ fn max_depth(formula: &str) -> usize {
     let mut deepest = 0usize;
     for c in formula.chars() {
         match c {
-            '(' => {
+            '(' | '{' => {
                 depth += 1;
                 deepest = deepest.max(depth);
             }
-            ')' => depth = depth.saturating_sub(1),
+            ')' | '}' => depth = depth.saturating_sub(1),
             _ => {}
         }
     }
@@ -290,6 +290,23 @@ fn max_depth(formula: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn braces_nest_as_parentheses_do() {
+        let nested = |open: &str, close: &str, pairs: usize| {
+            format!("{}1{}", open.repeat(pairs), close.repeat(pairs))
+        };
+        for (open, close, pairs) in [
+            ("(", ")", MAX_FORMULA_DEPTH),
+            ("{", "}", MAX_FORMULA_DEPTH),
+            ("({", "})", MAX_FORMULA_DEPTH / 2),
+        ] {
+            assert!(check_formula_text(&nested(open, close, pairs)).is_ok());
+            assert!(check_formula_text(&nested(open, close, pairs + 1)).is_err());
+        }
+        let side_by_side = format!("SUM({})", vec!["{1,2;3,4}"; 800].join(","));
+        assert!(check_formula_text(&side_by_side).is_ok());
+    }
 
     #[test]
     fn small_parts_pass_on_the_other_budgets_alone() {

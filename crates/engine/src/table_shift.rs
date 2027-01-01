@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::types::{Workbook, Worksheet};
-use ironcalc::base::{ColumnRenames, LostColumns};
+use ironcalc::base::{ColumnRenames, LostColumns, SheetTaken};
 use zenkai_types::{Language, LineOp, Range};
 use zenkai_xlsx_reader::{SheetRenames, SheetTablePart, with_sheets_renamed_in_xml};
 
 use crate::kept_beside::Weight;
 use crate::table_cells::TablesAsCells;
 use crate::table_columns::{
-    columns_after, edit_columns, formulas_without, formulas_without_sheet, inserted_inside,
+    columns_after, edit_columns, formulas_with_sheet_taken, formulas_without, inserted_inside,
 };
 use crate::table_header_names::with_columns_renamed;
 use crate::table_headers::header_matches_at;
@@ -96,15 +96,22 @@ impl SheetTables {
         )
     }
 
-    // Takes the deleted `sheet` and its tables, which are in `lost`, out of the formulas of the
-    // tables. Returns the tables as they were when one changes.
-    pub(crate) fn lose_sheet(&mut self, sheet: &str, lost: &LostColumns) -> Option<SheetTables> {
-        // A name no sheet can have, to find what still reads the deleted one.
-        let removed = SheetRenames::new([(sheet, "?")]);
+    // Gives the formulas of the tables what is left of them once `sheet` is deleted, with its
+    // tables, which are in `lost`, or moved. Returns the tables as they were when one changes.
+    pub(crate) fn follow_sheet(
+        &mut self,
+        sheet: &SheetTaken<'_>,
+        lost: &LostColumns,
+    ) -> Option<SheetTables> {
+        // A name no sheet can have, to find what still reads a deleted one or cannot be read.
+        let removed = SheetRenames::new([(sheet.sheet_name(), "?")]).among(sheet.sheet_names());
         self.replace(|table| {
-            let left = formulas_without_sheet(&table.xml, sheet, lost);
+            let left = formulas_with_sheet_taken(&table.xml, sheet, lost);
             let text = left.as_deref().unwrap_or(&table.xml);
-            let behind = !matches!(with_sheets_renamed_in_xml(text, &removed), Ok(None));
+            let behind = match with_sheets_renamed_in_xml(text, &removed) {
+                Ok(still_read) => sheet.is_deletion() && still_read.is_some(),
+                Err(_) => true,
+            };
             if left.is_none() && !behind {
                 return None;
             }

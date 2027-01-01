@@ -12,7 +12,7 @@ use crate::layout::{PartNames, StringScan, names_in_order, part_names_of};
 use crate::limits;
 use crate::links::MAX_RELATIONSHIPS_BYTES;
 use crate::moved_links::MovedLinks;
-use crate::package::{ChartSheet, read_entry, read_package};
+use crate::package::{OtherSheet, read_entry, read_package};
 use crate::shared_strings::{
     GuardRead, SHARED_STRINGS_PART, StringChanges, TakenItems, copy_changed,
 };
@@ -22,7 +22,7 @@ use crate::sheet_list::{
 };
 use crate::splice::{
     ReachingAnchor, Renamed, RowFormulas, RowSpan, SheetRenames, ViewEdit, cannot_splice,
-    check_views, copy_chart_sheet_with_views, copy_with_views, is_cannot_splice,
+    check_views, copy_other_sheet_with_views, copy_with_views, is_cannot_splice,
     names_renamed_sheet, splice_rows, tab_by_window,
 };
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
@@ -54,8 +54,9 @@ pub struct BasePackage {
 // MAX_TOTAL_BYTES.
 const MAX_SCANNED_BYTES: u64 = 2 * limits::MAX_TOTAL_BYTES;
 
-// A chart sheet holds little more than its views and page setup; its chart is another part.
-const MAX_CHART_SHEET_BYTES: u64 = 4 * 1024 * 1024;
+// A chart or dialog sheet holds little more than its views and page setup, and a macro sheet the
+// few formulas written by hand. The tab of a longer one is not changed.
+const MAX_OTHER_SHEET_BYTES: u64 = 4 * 1024 * 1024;
 
 // Past `left` the part is not copied, and the save writes the whole file from the model.
 struct Capped<'l, R> {
@@ -75,7 +76,7 @@ impl<R: Read> Read for Capped<'_, R> {
 
 pub struct BaseFacts {
     pub worksheets: Vec<String>,
-    pub chart_sheets: Vec<ChartSheet>,
+    pub other_sheets: Vec<OtherSheet>,
     // Chart sheets included, which are no worksheets.
     pub listed_sheets: usize,
     pub styles: StyleCounts,
@@ -479,15 +480,26 @@ fn holds_no_references(part: &str) -> bool {
             .any(|extension| part.ends_with(extension))
 }
 
+// Of the parts that are no worksheets. What a pivot table keeps of its source names one sheet and
+// can be long, and pictures hold no text.
+pub fn may_read_several_sheets(part: &str) -> bool {
+    let lower = part.trim_start_matches('/').to_ascii_lowercase();
+    !holds_no_references(part)
+        && !["xl/pivotcache/", "xl/pivottables/", "xl/media/"]
+            .iter()
+            .any(|folder| lower.starts_with(folder))
+}
+
 // Hands `write` the worksheet `part` naming the sheets as `renames` says.
 fn with_renames<T>(
     mut part: impl Read,
     renames: &SheetRenames,
+    rows: RowFormulas,
     write: impl FnOnce(&mut dyn Read) -> io::Result<T>,
 ) -> io::Result<T> {
     match renames.is_empty() {
         true => write(&mut part),
-        false => write(&mut Renamed::new(part, renames, RowFormulas::OfTheModel)),
+        false => write(&mut Renamed::new(part, renames, rows)),
     }
 }
 
@@ -529,7 +541,7 @@ impl BasePackage {
         named
     }
 
-    pub(crate) fn names_any_sheet_of(
+    pub fn names_any_sheet_of(
         &mut self,
         renames: &SheetRenames,
         part: &str,
@@ -970,13 +982,16 @@ impl BasePackage {
     ) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
-        with_renames(GuardRead(&mut guard), &self.renames, |part| {
-            copy_with_views(part, views, out)
-        })
+        with_renames(
+            GuardRead(&mut guard),
+            &self.renames,
+            RowFormulas::OfTheModel,
+            |part| copy_with_views(part, views, out),
+        )
     }
 
-    // The chart sheet `part` as it is, with only its views changed.
-    pub fn copy_chart_sheet_with_views<W: Write>(
+    // `part`, a sheet the model does not hold, as it is, with only its views changed.
+    pub fn copy_other_sheet_with_views<W: Write>(
         &mut self,
         part: &str,
         views: &ViewEdit,
@@ -984,18 +999,18 @@ impl BasePackage {
     ) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream(entry, &self.meter, part);
-        let mut left = MAX_CHART_SHEET_BYTES;
+        let mut left = MAX_OTHER_SHEET_BYTES;
         let part = Capped {
             inner: GuardRead(&mut guard),
             left: &mut left,
         };
-        with_renames(part, &self.renames, |part| {
-            copy_chart_sheet_with_views(part, views, out)
+        with_renames(part, &self.renames, RowFormulas::OfThePart, |part| {
+            copy_other_sheet_with_views(part, views, out)
         })
     }
 
-    // The windows a worksheet or a chart sheet has a view for, by their places, and whether its tab
-    // is selected there.
+    // The windows a sheet of any kind has a view for, by their places, and whether its tab is
+    // selected there.
     pub fn tab_by_window(&mut self, part: &str) -> io::Result<BTreeMap<usize, bool>> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
@@ -1006,9 +1021,12 @@ impl BasePackage {
     pub fn check_views(&mut self, part: &str, views: &ViewEdit) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
-        with_renames(GuardRead(&mut guard), &self.renames, |part| {
-            check_views(part, views)
-        })
+        with_renames(
+            GuardRead(&mut guard),
+            &self.renames,
+            RowFormulas::OfTheModel,
+            |part| check_views(part, views),
+        )
     }
 
     // The worksheet `part` with its views changed, when that is given, and the rows of `spans` replaced
@@ -1025,9 +1043,12 @@ impl BasePackage {
     ) -> io::Result<()> {
         let entry = self.archive.by_name(part).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream_worksheet(entry, &self.meter, part);
-        let spliced = with_renames(GuardRead(&mut guard), &self.renames, |part| {
-            splice_rows(part, out, dimension, views, spans, write_span)
-        });
+        let spliced = with_renames(
+            GuardRead(&mut guard),
+            &self.renames,
+            RowFormulas::OfTheModel,
+            |part| splice_rows(part, out, dimension, views, spans, write_span),
+        );
         // The checksum is compared at the end of the part, so what a damaged one holds is no
         // reason to refuse the copy until the rest was read.
         if spliced.as_ref().is_err_and(is_cannot_splice) {
@@ -1048,7 +1069,7 @@ impl BasePackage {
                 .into_iter()
                 .map(|part| part.path)
                 .collect(),
-            chart_sheets: package.chart_sheets,
+            other_sheets: package.other_sheets,
             styles: style_counts(&mut self.archive, &styles_name, &self.meter, &self.budgets)?,
         })
     }
@@ -1687,10 +1708,10 @@ mod tests {
     }
 
     #[test]
-    fn a_part_counts_once_as_a_chart_sheet_and_never_when_it_is_a_worksheet() {
+    fn a_part_counts_once_as_another_sheet_and_never_when_it_is_a_worksheet() {
         let dir = tempfile::tempdir().unwrap();
         let kinds = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-        let sheets: String = (1..=4)
+        let sheets: String = (1..=5)
             .map(|id| format!(r#"<sheet name="S{id}" sheetId="{id}" r:id="rId{id}"/>"#))
             .collect();
         let workbook = format!(
@@ -1700,7 +1721,8 @@ mod tests {
             ("chartsheet", "worksheets/sheet1.xml"),
             ("worksheet", "worksheets/sheet1.xml"),
             ("chartsheet", "chartsheets/sheet1.xml"),
-            ("chartsheet", "chartsheets/sheet1.xml"),
+            ("dialogsheet", "chartsheets/sheet1.xml"),
+            ("xlMacrosheet", "macrosheets/sheet1.xml"),
         ];
         let relationships: String = targets
             .iter()
@@ -1721,15 +1743,17 @@ mod tests {
                 (STYLES_PART, styles.as_bytes()),
                 ("xl/worksheets/sheet1.xml", b"<worksheet/>"),
                 ("xl/chartsheets/sheet1.xml", b"<chartsheet/>"),
+                ("xl/macrosheets/sheet1.xml", b"<macrosheet/>"),
             ],
         );
         let facts = base.facts().unwrap();
         assert_eq!(facts.worksheets, ["xl/worksheets/sheet1.xml"]);
-        let found = facts.chart_sheets.iter();
+        let found = facts.other_sheets.iter();
         let found: Vec<_> = found
             .map(|sheet| (sheet.sheet_id, sheet.part.as_str()))
             .collect();
-        assert_eq!(found, [(3, "xl/chartsheets/sheet1.xml")]);
+        let (chart, macros) = ("xl/chartsheets/sheet1.xml", "xl/macrosheets/sheet1.xml");
+        assert_eq!(found, [(3, chart), (5, macros)]);
     }
 
     #[test]
@@ -1741,12 +1765,12 @@ mod tests {
                 r#"<chartsheet xmlns="{MAIN}"><sheetViews><sheetView workbookViewId="0"/></sheetViews>{filler}</chartsheet>"#
             )
         };
-        let room = MAX_CHART_SHEET_BYTES as usize - sheet(0).len();
+        let room = MAX_OTHER_SHEET_BYTES as usize - sheet(0).len();
         let part = "xl/chartsheets/sheet1.xml";
         for (filler, fits) in [(room, true), (room + 1, false)] {
             let mut base = package(dir.path(), &[(part, sheet(filler).as_bytes())]);
             let copied =
-                base.copy_chart_sheet_with_views(part, &ViewEdit::default(), &mut io::sink());
+                base.copy_other_sheet_with_views(part, &ViewEdit::default(), &mut io::sink());
             assert_eq!(copied.is_ok(), fits);
             assert!(copied.is_ok() || is_cannot_splice(&copied.unwrap_err()));
         }

@@ -27,6 +27,7 @@ use crate::{
     },
     line_edit::{Axis, ColumnRenames, EditedLines, LineEdit, LineLosses, RowInsert},
     model::{FmtSettings, Model},
+    sheet_references::SheetLosses,
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
         FontScheme, FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Table,
@@ -430,7 +431,7 @@ impl<'a> UserModel<'a> {
     /// sections are each part of the workbook (shared strings, names, styles, the
     /// settings and so on, then the number of worksheets and every worksheet on its own),
     /// the undo history with the number of steps dropped before it and whether it may
-    /// give back values of circular references, and the redo history.
+    /// give back values of circular references or of the file, and the redo history.
     /// Each comes as an 8-byte little-endian length
     /// followed by its bytes.
     pub fn write_with_history(
@@ -471,11 +472,12 @@ impl<'a> UserModel<'a> {
         for worksheet in worksheets {
             put(bitcode::encode(worksheet))?;
         }
-        // The history can hold values of circles that no cell does.
+        // The history can hold values of circles and of the file that no cell does.
         let dropped = self.history.dropped() as u64;
         put(bitcode::encode(&(
             dropped,
             self.model.history_keeps_circles,
+            self.model.keeps_file_values,
         )))?;
         put(bitcode::encode(&self.history.undo_stack))?;
         put(bitcode::encode(&self.history.redo_stack))
@@ -520,7 +522,8 @@ impl<'a> UserModel<'a> {
         for _ in 0..count {
             worksheets.push(read_section(reader, limit)?);
         }
-        let (dropped, keeps_circles): (u64, bool) = read_section(reader, limit)?;
+        let (dropped, keeps_circles, keeps_file_values): (u64, bool, bool) =
+            read_section(reader, limit)?;
         // The depth of the steps is counted from it, so it has to leave room for them.
         let dropped = u32::try_from(dropped)
             .map_err(|_| "Error parsing workbook: too many steps dropped".to_string())?;
@@ -559,6 +562,8 @@ impl<'a> UserModel<'a> {
         let mut model = Model::from_workbook_restored(workbook, language_id)?;
         model.keeps_circles = keeps_circles;
         model.history_keeps_circles = keeps_circles;
+        // Undo may bring back a value of the file that no formula here keeps now.
+        model.keeps_file_values |= keeps_file_values;
         Ok(UserModel {
             model,
             history: History::restored(undo_stack, redo_stack, dropped as usize),
@@ -1251,6 +1256,7 @@ impl<'a> UserModel<'a> {
         let (deleted, losses) = self.or_keep(&diff_list, |book| {
             book.model.delete_sheet_and_references(sheet)
         })?;
+        let released = self.release_values_of_taken_sheet(&losses)?;
         diff_list.extend(restored);
         diff_list.push(Diff::DeleteSheet {
             sheet,
@@ -1258,8 +1264,7 @@ impl<'a> UserModel<'a> {
             names,
             losses: Box::new(losses),
         });
-        self.release_values_of_lost_names(&mut diff_list)?;
-        self.push_diff_list(diff_list);
+        self.push_with_released(diff_list, released);
         Ok(())
     }
 
@@ -1307,7 +1312,8 @@ impl<'a> UserModel<'a> {
     /// The reorder is undoable/redoable, and the new order is preserved when the
     /// workbook is saved. Cross-sheet formula references stay valid across the
     /// move (sheet order is a position, not an identity — references key off the
-    /// sheet name/id). The selection follows the same sheet across the move.
+    /// sheet name/id), but for those over several sheets, which leave out an end that
+    /// goes past the other. The selection follows the same sheet across the move.
     ///
     /// Moving a sheet to its current position is a no-op (no history entry). Fails
     /// if either index is out of range.
@@ -1327,16 +1333,27 @@ impl<'a> UserModel<'a> {
         }
         let selected = self.get_selected_sheet();
         let mut diff_list = self.release_circles_sheets_reach(None);
-        self.or_keep(&diff_list, |book| {
-            book.model.move_sheet(sheet_index, new_index)
+        let losses = self.or_keep(&diff_list, |book| {
+            book.model.move_sheet_and_references(sheet_index, new_index)
         })?;
         self.set_selected_sheet(selected_sheet_after_move(selected, sheet_index, new_index))?;
+        let released = self.release_values_of_taken_sheet(&losses)?;
         diff_list.push(Diff::MoveSheet {
             sheet_index,
             new_index,
+            losses: Box::new(losses),
         });
-        self.push_diff_list(diff_list);
+        self.push_with_released(diff_list, released);
         Ok(())
+    }
+
+    fn push_with_released(&mut self, mut diff_list: DiffList, released: Vec<Diff>) {
+        let needs_evaluation = !released.is_empty();
+        diff_list.extend(released);
+        self.push_diff_list(diff_list);
+        if needs_evaluation {
+            self.evaluate_if_not_paused();
+        }
     }
 
     /// Hides sheet by index
@@ -3668,7 +3685,12 @@ impl<'a> UserModel<'a> {
     // The steps that leave to the evaluation the values a file stored for formulas that call a
     // function that is not known, where a changed name no longer leads to one.
     fn release_outdated_values(&mut self) -> Result<Vec<Diff>, String> {
-        let outdated = self.model.cells_with_outdated_values();
+        self.release_values_changed_by(&SheetLosses::default())
+    }
+
+    // As `release_outdated_values`, with the values of formulas over several sheets that lost one.
+    fn release_values_changed_by(&mut self, losses: &SheetLosses) -> Result<Vec<Diff>, String> {
+        let outdated = self.model.cells_with_outdated_values(losses);
         let mut steps = Vec::with_capacity(outdated.len());
         for (sheet, row, column) in outdated {
             let worksheet = self.model.workbook.worksheet_mut(sheet)?;
@@ -3696,7 +3718,6 @@ impl<'a> UserModel<'a> {
     fn release_values_of_lost_names(&mut self, diff_list: &mut DiffList) -> Result<(), String> {
         let took_from_names = diff_list.iter().any(|diff| match diff {
             Diff::RestoreLineLosses { losses, .. } => !losses.names.is_empty(),
-            Diff::DeleteSheet { losses, .. } => !losses.names.is_empty(),
             _ => false,
         });
         if took_from_names && self.model.keeps_file_values {
@@ -3705,14 +3726,23 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    // The steps for the values of the file that a sheet deleted or moved leaves outdated. They name
+    // the cells by where they are then, so they go last.
+    fn release_values_of_taken_sheet(&mut self, losses: &SheetLosses) -> Result<Vec<Diff>, String> {
+        if losses.is_empty() || !self.model.keeps_file_values {
+            return Ok(Vec::new());
+        }
+        self.release_values_changed_by(losses)
+    }
+
     /// Delete an existing defined name
     pub fn delete_defined_name(&mut self, name: &str, scope: Option<u32>) -> Result<(), String> {
-        let old_value = self.model.get_defined_name_formula(name, scope)?;
-        self.model.delete_defined_name(name, scope)?;
+        let deleted = self.model.take_defined_name(name, scope)?;
         let mut diff_list = vec![Diff::DeleteDefinedName {
             name: name.to_string(),
             scope,
-            old_value,
+            old_value: deleted.formula,
+            old_attributes: deleted.attributes,
         }];
         diff_list.extend(self.release_outdated_values()?);
         self.push_diff_list(diff_list);
