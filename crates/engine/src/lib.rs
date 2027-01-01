@@ -74,6 +74,7 @@ mod number_text;
 mod old_parts;
 #[cfg(test)]
 mod paint_format_tests;
+mod paste_block;
 #[cfg(test)]
 mod paste_conditional_format_tests;
 mod paste_operation;

@@ -7,10 +7,12 @@ use serde_json::{Map, Value};
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
 use crate::error::EngineError;
+use crate::paste_block::{corners, past_part};
 use crate::range_set::RangeSet;
 use crate::shared_copies::FilledFormat;
 use crate::workbook::{
-    Copied, Engine, MAX_FILL_CELLS, Workbook, col_i32, rejected, row_i32, select, tiled_extent,
+    Copied, Engine, MAX_FILL_CELLS, Workbook, col_i32, is_whole_lines, rejected, row_i32, select,
+    tiled_extent,
 };
 
 // A sheet index no workbook has: IronCalc then finds no conditional formats to duplicate,
@@ -46,6 +48,10 @@ struct SourceCell {
 
 // The copied block in the engine's own clipboard coordinates: 1-based rows and columns.
 struct Source {
+    // What was asked for, but for whole lines, which end where their cells do. It can be larger
+    // than `held`, the part that has `cells`; the rest is blank.
+    block: Range,
+    held: Range,
     range: (i32, i32, i32, i32),
     cells: Vec<SourceCell>,
 }
@@ -53,10 +59,12 @@ struct Source {
 impl Source {
     fn read(copied: &Copied) -> Result<Source, EngineError> {
         let payload = &copied.payload;
-        let range: (i32, i32, i32, i32) = payload
-            .get("range")
-            .ok_or_else(|| rejected("clipboard payload lacks range"))
-            .and_then(|range| serde_json::from_value(range.clone()).map_err(rejected))?;
+        let held = copied.held()?;
+        let block = if is_whole_lines(copied.range) {
+            held
+        } else {
+            copied.range
+        };
         let data = payload
             .get("data")
             .and_then(Value::as_object)
@@ -78,7 +86,12 @@ impl Source {
                 });
             }
         }
-        Ok(Source { range, cells })
+        Ok(Source {
+            block,
+            held,
+            range: corners(block),
+            cells,
+        })
     }
 }
 
@@ -185,7 +198,7 @@ pub(crate) fn paste_special(
     };
     let mut paste_at = |book: &mut Workbook, at: CellPos| {
         if whole {
-            book.paste(sheet, at, copied, false)
+            book.paste_block(sheet, at, copied, source.block, false)
         } else {
             tile.paste(book, sheet, at)
         }
@@ -208,7 +221,7 @@ pub(crate) fn paste_special(
     // Skip blanks pastes one IronCalc undo step per cell, so even a single tile is grouped.
     let areas: Vec<Range> = written.iter().collect();
     book.naming_headers(sheet, &areas, |book| match origins.as_slice() {
-        [_] if blanks == Blanks::Paste => paste_tiles(book),
+        [_] if blanks == Blanks::Paste && !transposed => paste_tiles(book),
         _ => book.as_one_undo_step_or_nothing(paste_tiles),
     })?;
     Ok(areas)
@@ -448,6 +461,20 @@ impl Tile<'_> {
             book.model
                 .paste_from_clipboard(NO_SHEET, new_range, &data, false)
                 .map_err(rejected)?;
+        }
+        if self.content == PasteContent::All && !self.skip_blanks {
+            let held = self.source.held;
+            let (rows, cols) = if self.transposed {
+                (u32::from(held.cols()), held.rows())
+            } else {
+                (held.rows(), u32::from(held.cols()))
+            };
+            let used_end = book.used_end(sheet);
+            for blank in past_part(target, rows, cols) {
+                if let Some(blank) = blank.clip_to(used_end) {
+                    book.clear_formats_of_cells(sheet, blank)?;
+                }
+            }
         }
         if self.content == PasteContent::All && self.styled {
             book.model.count_copy_edit();
