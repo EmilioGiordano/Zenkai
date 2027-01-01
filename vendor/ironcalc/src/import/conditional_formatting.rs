@@ -873,12 +873,23 @@ pub(super) fn load_conditional_formatting(
                         Some(op) => op,
                         None => continue,
                     };
-                    let value = cf_rule.attribute("text").unwrap_or("").to_string();
-                    CfRule::Text {
-                        operator,
-                        value,
-                        dxf_id: dxf_id(),
-                        stop_if_true,
+                    let formula = cf_rule
+                        .children()
+                        .find(|n| n.has_tag_name("formula"))
+                        .and_then(|n| n.text());
+                    match (cf_rule.attribute("text"), formula) {
+                        // An empty text would match every cell, and the formula says the rule.
+                        (None, Some(formula)) => CfRule::Formula {
+                            formula: format!("={formula}"),
+                            dxf_id: dxf_id(),
+                            stop_if_true,
+                        },
+                        (text, _) => CfRule::Text {
+                            operator,
+                            value: text.unwrap_or_default().to_string(),
+                            dxf_id: dxf_id(),
+                            stop_if_true,
+                        },
                     }
                 }
                 "uniqueValues" => CfRule::UniqueValues {
