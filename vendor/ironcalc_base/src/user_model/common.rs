@@ -597,6 +597,11 @@ impl<'a> UserModel<'a> {
         self.model.unparsed_formulas()
     }
 
+    /// See [Model::data_tables()].
+    pub fn data_tables(&self) -> usize {
+        self.model.data_tables()
+    }
+
     /// See [Model::conditional_formatting_rules_left_out()].
     pub fn conditional_formatting_rules_left_out(&self) -> usize {
         self.model.conditional_formatting_rules_left_out()
@@ -1715,17 +1720,26 @@ impl<'a> UserModel<'a> {
         sheet: u32,
         cells: Vec<(i32, i32, Option<String>, Cell)>,
     ) -> Result<(), String> {
+        // All of them before the first is written, as one that is refused leaves nothing behind.
+        let cells = cells
+            .into_iter()
+            .map(|(row, column, formula, cell)| {
+                self.model
+                    .cell_with_formula(sheet, row, column, formula.as_deref(), cell)
+                    .map(|cell| (row, column, cell))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let mut diff_list = Vec::with_capacity(cells.len());
-        for (row, column, formula, cell) in cells {
+        for (row, column, cell) in cells {
             let old_value = self
                 .model
                 .workbook
                 .worksheet(sheet)?
                 .cell(row, column)
                 .cloned();
-            let new_value =
-                self.model
-                    .place_cached_cell(sheet, row, column, formula.as_deref(), cell)?;
+            let new_value = self
+                .model
+                .place_cached_cell(sheet, row, column, None, cell)?;
             diff_list.push(Diff::SetCell {
                 sheet,
                 row,
@@ -3641,7 +3655,9 @@ impl<'a> UserModel<'a> {
             }
             Cell::ArrayFormula(array) => Ok(match array.kind {
                 ArrayKind::Dynamic => CellArrayStructure::DynamicAnchor(array.r.0, array.r.1),
-                ArrayKind::Cse => CellArrayStructure::ArrayAnchor(array.r.0, array.r.1),
+                ArrayKind::Cse | ArrayKind::DataTable(_) => {
+                    CellArrayStructure::ArrayAnchor(array.r.0, array.r.1)
+                }
             }),
         }
     }

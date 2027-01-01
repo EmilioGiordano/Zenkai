@@ -881,7 +881,9 @@ impl Worksheet {
         };
         match cell {
             Cell::ArrayFormula(array) => Ok(match array.kind {
-                ArrayKind::Cse => CellStructure::ArrayFormula { range: array.r },
+                ArrayKind::Cse | ArrayKind::DataTable(_) => {
+                    CellStructure::ArrayFormula { range: array.r }
+                }
                 ArrayKind::Dynamic => CellStructure::DynamicFormula { range: array.r },
             }),
             Cell::SpillCell(spill) => {
@@ -892,7 +894,7 @@ impl Worksheet {
                 };
                 match anchor_cell {
                     Cell::ArrayFormula(array) => Ok(match array.kind {
-                        ArrayKind::Cse => CellStructure::SpillArray {
+                        ArrayKind::Cse | ArrayKind::DataTable(_) => CellStructure::SpillArray {
                             anchor: (a.0, a.1),
                             range: array.r,
                         },

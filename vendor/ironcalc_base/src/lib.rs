@@ -34,6 +34,7 @@ pub mod cell;
 pub mod cell_store;
 pub mod cf_types;
 pub mod colors;
+pub mod data_table;
 pub mod expressions;
 pub mod formatter;
 pub mod language;

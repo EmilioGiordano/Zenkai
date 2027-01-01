@@ -3,12 +3,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ironcalc::base::cell_store::CellStore;
+use ironcalc::base::data_table::DataTable;
 use ironcalc::base::expressions::utils::{
     column_to_number, is_valid_column_number, is_valid_row, parse_reference_a1,
 };
 use ironcalc::base::open_budget::{ArrayCells, cell_text_bytes};
 use ironcalc::base::types::{Cell, Row};
-use ironcalc::import::RichErrors;
+use ironcalc::import::{RichErrors, has_whole_data_table, keeps_data_table_value};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use zenkai_types::MAX_ROW_POINTS;
@@ -201,6 +202,11 @@ fn style_index(attribute: Option<&str>) -> i32 {
         .unwrap_or(0)
 }
 
+// Of a data table that a save would not write back as it is.
+fn unread_data_table() -> ReadError {
+    unreadable("data table formulas")
+}
+
 fn unsupported(what: &str) -> ReadError {
     ReadError::Unsupported(what.to_string())
 }
@@ -227,12 +233,17 @@ pub(crate) fn scan_rows_into(
         shapes: ShapeReader::new(names),
         array_cells: HashMap::new(),
         array_cells_claimed: ArrayCells::default(),
+        data_tables: HashMap::new(),
         spill_end: 0,
         row_buffer: Vec::new(),
         cells,
     };
     scanner.rows()?;
-    Ok(scanner.spill_end > scanner.cells.last_row)
+    let spills = scanner.spill_end > scanner.cells.last_row;
+    if !spills && !scanner.has_whole_data_tables() {
+        return Err(unread_data_table());
+    }
+    Ok(spills)
 }
 
 #[cfg(test)]
@@ -255,6 +266,8 @@ struct Scanner<'a, 's> {
     shapes: ShapeReader<'s>,
     array_cells: HashMap<(i32, i32), (i32, i32)>,
     array_cells_claimed: ArrayCells,
+    // The size of each data table of this piece, by its first cell.
+    data_tables: HashMap<(i32, i32), (i32, i32)>,
     // The last row an array formula of this piece reaches.
     spill_end: i32,
     row_buffer: Vec<(i32, Cell)>,
@@ -267,6 +280,7 @@ struct CellXml<'a> {
     inline: Option<InlineText>,
     formulas: usize,
     formula: Option<FormulaXml<'a>>,
+    has_data_table: bool,
 }
 
 struct InlineText {
@@ -280,12 +294,15 @@ struct FormulaXml<'a> {
     si: Option<String>,
     calculate_always: bool,
     text: Option<Cow<'a, str>>,
+    // Only those of a data table.
+    all_attributes: Vec<(String, String)>,
 }
 
 enum CellArray {
     None,
     Dynamic(i32, i32),
     Cse(i32, i32),
+    DataTable(DataTable, (i32, i32)),
 }
 
 impl<'a> Scanner<'a, '_> {
@@ -413,10 +430,14 @@ impl<'a> Scanner<'a, '_> {
                 inline: None,
                 formulas: 0,
                 formula: None,
+                has_data_table: false,
             }
         } else {
             self.cell_content()?
         };
+        if content.formulas > 1 && content.has_data_table {
+            return Err(unread_data_table());
+        }
         let value = if content.values == 1 {
             Some(content.value.unwrap_or(Cow::Borrowed("")))
         } else {
@@ -440,6 +461,7 @@ impl<'a> Scanner<'a, '_> {
             if kind == "normal" && formula.calculate_always && formula.text.is_none() {
                 kind = "hint-volatile";
             }
+            let has_text = formula.text.is_some();
             let text = formula.text.unwrap_or(Cow::Borrowed(""));
             match kind {
                 "shared" => {
@@ -456,7 +478,26 @@ impl<'a> Scanner<'a, '_> {
                         None => FormulaEvent::SharedChild { si },
                     });
                 }
-                "dataTable" => return Err(unreadable("data table formulas")),
+                "dataTable" => {
+                    let attributes = formula.all_attributes.iter();
+                    let attributes =
+                        attributes.map(|(name, value)| (name.as_str(), value.as_str()));
+                    let keeps_value =
+                        keeps_data_table_value(cell_type, value.as_deref(), vm.as_deref());
+                    let read = DataTable::read(attributes, r_index, column_index)
+                        .filter(|_| keeps_value && cm.is_none() && !has_text)
+                        .ok_or_else(unread_data_table)?;
+                    let first = (r_index, column_index);
+                    let overlaps = self.claim_array_cells(first, read.size, stored_row)?;
+                    if overlaps {
+                        return Err(unread_data_table());
+                    }
+                    self.data_tables.insert(first, read.size);
+                    array = CellArray::DataTable(read.table, read.size);
+                    formula_event = Some(FormulaEvent::Convert {
+                        job: self.job(Cow::Owned(read.formula), &cell_ref, true)?,
+                    });
+                }
                 "array" => {
                     let range = formula
                         .reference
@@ -469,27 +510,8 @@ impl<'a> Scanner<'a, '_> {
                     if row2 < row1 || column2 < column1 {
                         return Err(unreadable("an array formula range runs backwards"));
                     }
-                    let area = (i64::from(row2) - i64::from(row1) + 1)
-                        .saturating_mul(i64::from(column2) - i64::from(column1) + 1);
-                    if area > limits::MAX_FORMULA_AREA as i64 {
-                        return Err(unsupported("an array formula larger than the limit"));
-                    }
-                    if !self.array_cells_claimed.claim(area as u64) {
-                        return Err(ReadError::Unsafe(format!(
-                            "the array formulas of sheet {} claim more than {} cells",
-                            self.sheet_name,
-                            limits::MAX_ARRAY_CELLS_PER_SHEET
-                        )));
-                    }
-                    for r in row1..=row2 {
-                        for c in column1..=column2 {
-                            if r != row1 || c != column1 {
-                                self.array_cells.insert((r, c), (r_index, column_index));
-                            }
-                        }
-                    }
                     let (width, height) = (column2 - column1 + 1, row2 - row1 + 1);
-                    self.spill_end = self.spill_end.max(stored_row.saturating_add(height - 1));
+                    self.claim_array_cells((row1, column1), (width, height), stored_row)?;
                     array = if cm.as_deref() == Some("1") {
                         CellArray::Dynamic(width, height)
                     } else {
@@ -513,6 +535,12 @@ impl<'a> Scanner<'a, '_> {
         } else {
             self.array_cells.get(&(r_index, column_index)).copied()
         };
+        if anchor.is_some_and(|first| self.data_tables.contains_key(&first))
+            && (content.formulas > 0
+                || !keeps_data_table_value(cell_type, value.as_deref(), vm.as_deref()))
+        {
+            return Err(unread_data_table());
+        }
         let place = Slot {
             row: stored_row,
             column: column_index,
@@ -548,6 +576,44 @@ impl<'a> Scanner<'a, '_> {
         self.cells.result_text_bytes += cell_text_bytes(&cell);
         cells.push((column_index, cell));
         Ok(())
+    }
+
+    // Marks the cells an array formula of `size` fills from `first` as part of it. Returns
+    // whether another one filled any of them.
+    fn claim_array_cells(
+        &mut self,
+        first: (i32, i32),
+        size: (i32, i32),
+        stored_row: i32,
+    ) -> Result<bool, ReadError> {
+        let (width, height) = size;
+        let area = i64::from(width).saturating_mul(i64::from(height));
+        if area > limits::MAX_FORMULA_AREA as i64 {
+            return Err(unsupported("an array formula larger than the limit"));
+        }
+        if !self.array_cells_claimed.claim(area as u64) {
+            return Err(ReadError::Unsafe(format!(
+                "the array formulas of sheet {} claim more than {} cells",
+                self.sheet_name,
+                limits::MAX_ARRAY_CELLS_PER_SHEET
+            )));
+        }
+        let mut overlaps = self.array_cells.contains_key(&first);
+        for row in first.0..first.0 + height {
+            for column in first.1..first.1 + width {
+                if (row, column) != first {
+                    overlaps |= self.array_cells.insert((row, column), first).is_some();
+                }
+            }
+        }
+        self.spill_end = self.spill_end.max(stored_row.saturating_add(height - 1));
+        Ok(overlaps)
+    }
+
+    fn has_whole_data_tables(&self) -> bool {
+        self.data_tables.iter().all(|(&(row, column), &size)| {
+            has_whole_data_table(&self.cells.data, row, column, size)
+        })
     }
 
     fn job(&mut self, text: Cow<'_, str>, cell_ref: &str, array: bool) -> Result<usize, ReadError> {

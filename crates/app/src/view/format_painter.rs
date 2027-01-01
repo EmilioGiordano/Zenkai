@@ -372,6 +372,7 @@ fn warning_notice(error: &EngineError) -> Option<&'static str> {
         EngineError::UnknownSheet(_) => Some(t!("notice.edit_sheet_gone")),
         EngineError::PartOfArray => Some(t!("notice.part_of_array")),
         EngineError::ArrayCellsKept => Some(t!("notice.array_cells_kept")),
+        EngineError::DataTableFunction => Some(t!("notice.data_table_function")),
         EngineError::MergedCells(_) => Some(t!("notice.merged_cells")),
         EngineError::CellsPastEnd => Some(t!("notice.insert_past_end")),
         EngineError::InsertCopiesTooMuch => Some(t!("notice.insert_copies_too_much")),
@@ -648,6 +649,10 @@ mod tests {
             (EngineError::FilteredPaste, t!("filter.paste_refused")),
             (EngineError::PartOfArray, t!("notice.part_of_array")),
             (EngineError::ArrayCellsKept, t!("notice.array_cells_kept")),
+            (
+                EngineError::DataTableFunction,
+                t!("notice.data_table_function"),
+            ),
             (
                 EngineError::ClearKeepsTooMuch,
                 t!("notice.clear_keeps_too_much"),

@@ -66,6 +66,8 @@ pub enum EngineError {
     PartOfArray,
     #[error("part of an array cannot be changed")]
     ArrayCellsKept,
+    #[error("TABLE only belongs to what-if data tables and cannot be entered in a formula")]
+    DataTableFunction,
     #[error("the insert would push cells in use off the end of the sheet")]
     CellsPastEnd,
     #[error("the lines to insert would copy too many formatted cells; insert fewer at once")]
@@ -139,8 +141,9 @@ impl EngineError {
     // IronCalc tells its refusals in words. Those a user can meet have a variant, which the app
     // shows in its language; `tests/refusals_of_the_model.rs` meets each one.
     pub(crate) fn of_model(message: String) -> EngineError {
-        const OF_AN_ARRAY: [&str; 4] = [
+        const OF_AN_ARRAY: [&str; 5] = [
             "is part of an array formula",
+            "a data table without its input cells",
             "contains array formulas",
             "holds part of an array",
             "would break an array formula",

@@ -184,7 +184,7 @@ fn array_node_to_spill_value(node: ArrayNode) -> SpillValue {
     }
 }
 
-fn formula_value_to_spill_value(v: &FormulaValue) -> SpillValue {
+pub(crate) fn formula_value_to_spill_value(v: &FormulaValue) -> SpillValue {
     match v {
         FormulaValue::Unevaluated => SpillValue::Error(Error::ERROR),
         FormulaValue::Boolean(b) => SpillValue::Boolean(*b),
@@ -315,6 +315,8 @@ pub struct Model<'a> {
     pub(crate) unknown_functions: Vec<String>,
     /// How many cells kept their cached value on open because their formula did not parse.
     pub(crate) unparsed_formulas: usize,
+    /// How many what-if data tables the workbook had when it was opened.
+    pub(crate) data_tables: usize,
     /// Whether any formula, when the model was made, was one whose cells may keep the value of
     /// the file. It stays set, as undoing brings such cells back.
     pub(crate) keeps_file_values: bool,
@@ -2059,6 +2061,7 @@ impl<'a> Model<'a> {
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
             unparsed_formulas: 0,
+            data_tables: 0,
             keeps_file_values: false,
             table_moves: None,
         };
@@ -2081,6 +2084,12 @@ impl<'a> Model<'a> {
     /// did not parse or reads several sheets or areas at once, itself or through a name.
     pub fn unparsed_formulas(&self) -> usize {
         self.unparsed_formulas
+    }
+
+    /// How many what-if data tables the workbook had when it was opened. They keep the values of
+    /// the file.
+    pub fn data_tables(&self) -> usize {
+        self.data_tables
     }
 
     /// Parses a reference like "Sheet1!B4" into {0, 2, 4}
@@ -2230,7 +2239,15 @@ impl<'a> Model<'a> {
         target_column: i32,
     ) -> Result<String, String> {
         let cell = self.workbook.worksheet(sheet)?.cell(row, column);
-        let result = match cell {
+        // The formula of a data table is only for the cell it is in.
+        let keeps_formula = (row, column) == (target_row, target_column)
+            && cell.is_some_and(|cell| cell.get_formula().is_some());
+        let of_data_table = if keeps_formula {
+            None
+        } else {
+            self.data_table_value(sheet, row, column)?
+        };
+        let result = match of_data_table.as_ref().or(cell) {
             Some(cell) => match cell.get_formula() {
                 None => {
                     let text = cell.get_localized_text(
@@ -2243,8 +2260,12 @@ impl<'a> Model<'a> {
                     let target_is_text = self
                         .get_cell_style_index(sheet, target_row, target_column)
                         .is_ok_and(|style| self.workbook.styles.style_is_text_format(style));
+                    let is_text = match &of_data_table {
+                        Some(cell) => cell.is_entered_or_spilled_text(),
+                        None => matches!(cell, Cell::SharedString { .. }),
+                    };
                     let quoted = !target_is_text
-                        && matches!(cell, Cell::SharedString { .. })
+                        && is_text
                         && (self.workbook.styles.style_is_quote_prefix(cell.get_style())
                             || self.text_would_retype(&text));
                     if quoted {
@@ -3605,43 +3626,38 @@ impl<'a> Model<'a> {
                     to_localized_string(formula, &cell_ref, self.locale, self.language)
                 ))
             }
-            None => {
-                let style_index = cell.get_style();
-                let style = self.workbook.styles.get_style(style_index)?;
-                if style.quote_prefix && !matches!(cell, Cell::EmptyCell { .. }) {
-                    Ok(format!(
-                        "'{}",
-                        cell.get_localized_text(
-                            &self.workbook.shared_strings,
-                            self.locale,
-                            self.language,
-                        )
-                    ))
-                } else if style.quote_prefix {
-                    Ok(String::new())
-                } else {
-                    // If it is a date formatted cell we try to format it as date, if it fails we return the raw value
-                    if is_likely_date_number_format(&style.num_fmt) {
-                        let value = cell.value(&self.workbook.shared_strings, self.language);
-                        if let CellValue::Number(n) = value {
-                            let formatted = format_number_with_date_system(
-                                n,
-                                &style.num_fmt,
-                                self.locale,
-                                self.workbook.settings.date_system,
-                            );
-                            if formatted.error.is_none() {
-                                return Ok(formatted.text);
-                            }
-                        }
-                    }
-                    Ok(cell.get_localized_text(
-                        &self.workbook.shared_strings,
+            None => self.localized_value_content(cell),
+        }
+    }
+
+    // As `get_localized_cell_content`, for a cell that has no formula.
+    pub(crate) fn localized_value_content(&self, cell: &Cell) -> Result<String, String> {
+        let style_index = cell.get_style();
+        let style = self.workbook.styles.get_style(style_index)?;
+        if style.quote_prefix && !matches!(cell, Cell::EmptyCell { .. }) {
+            Ok(format!(
+                "'{}",
+                cell.get_localized_text(&self.workbook.shared_strings, self.locale, self.language)
+            ))
+        } else if style.quote_prefix {
+            Ok(String::new())
+        } else {
+            // If it is a date formatted cell we try to format it as date, if it fails we return the raw value
+            if is_likely_date_number_format(&style.num_fmt) {
+                let value = cell.value(&self.workbook.shared_strings, self.language);
+                if let CellValue::Number(n) = value {
+                    let formatted = format_number_with_date_system(
+                        n,
+                        &style.num_fmt,
                         self.locale,
-                        self.language,
-                    ))
+                        self.workbook.settings.date_system,
+                    );
+                    if formatted.error.is_none() {
+                        return Ok(formatted.text);
+                    }
                 }
             }
+            Ok(cell.get_localized_text(&self.workbook.shared_strings, self.locale, self.language))
         }
     }
 
