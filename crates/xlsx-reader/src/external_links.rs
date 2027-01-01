@@ -94,7 +94,7 @@ impl<R: Read + Seek> Package<R> {
         })
     }
 
-    fn text(&mut self, part: &str) -> Result<String, ReadError> {
+    pub(crate) fn text(&mut self, part: &str) -> Result<String, ReadError> {
         let name = self.entries.entry_name(&mut self.archive, part)?;
         let entry = self.archive.by_name(&name).map_err(unreadable)?;
         let bytes = read_entry(entry, &self.meter, &self.budgets)?;

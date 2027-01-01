@@ -91,8 +91,10 @@ impl OnTheRows {
 }
 
 impl OverTheCells {
-    pub(super) fn write(self, source: &mut Source, range: Range) {
-        let (first, last) = (range.start, range.end);
+    // `asked` is `range` down to where the sort is asked for. The name is not over it: it is read
+    // by a formula, which takes seconds over whole columns.
+    pub(super) fn write(self, source: &mut Source, range: Range, asked: Range) {
+        let (first, last) = (range.start, asked.end);
         let (first_row, last_row) = (first.row.get(), last.row.get());
         let (first_column, last_column) = (first.col.get(), last.col.get());
         match self {
@@ -127,7 +129,7 @@ impl OverTheCells {
                     column(first_column),
                     first_row + 1,
                     column(last_column),
-                    last_row + 1
+                    range.end.row.get() + 1
                 );
                 source.define_name("Sorted", &refers_to).unwrap();
             }

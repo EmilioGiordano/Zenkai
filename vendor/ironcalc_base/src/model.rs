@@ -4449,30 +4449,39 @@ impl<'a> Model<'a> {
         // working when the user switches language/locale.
         let context = self.defined_name_context();
         let internal_formula = self.user_name_to_internal(formula, &context)?;
-        self.put_defined_name(name, sheet_id, internal_formula);
+        self.put_defined_name(name, sheet_id, internal_formula, Vec::new());
         Ok(())
     }
 
-    /// Gives back a name that was there, with the formula it held as it was stored.
+    /// Gives back a name that was there, with the formula it held as it was stored and its
+    /// attributes.
     pub(crate) fn restore_defined_name(
         &mut self,
         name: &str,
         scope: Option<u32>,
         formula: &str,
+        attributes: &[(String, String)],
     ) -> Result<(), String> {
         let sheet_id = match scope {
             Some(index) => Some(self.workbook.worksheet(index)?.sheet_id),
             None => None,
         };
-        self.put_defined_name(name, sheet_id, formula.to_string());
+        self.put_defined_name(name, sheet_id, formula.to_string(), attributes.to_vec());
         Ok(())
     }
 
-    fn put_defined_name(&mut self, name: &str, sheet_id: Option<u32>, formula: String) {
+    fn put_defined_name(
+        &mut self,
+        name: &str,
+        sheet_id: Option<u32>,
+        formula: String,
+        attributes: Vec<(String, String)>,
+    ) {
         self.workbook.defined_names.push(DefinedName {
             name: name.to_string(),
             formula,
             sheet_id,
+            attributes,
         });
         self.reset_parsed_structures();
     }
@@ -4562,6 +4571,15 @@ impl<'a> Model<'a> {
 
     /// Delete defined name of name and scope
     pub fn delete_defined_name(&mut self, name: &str, scope: Option<u32>) -> Result<(), String> {
+        self.take_defined_name(name, scope).map(|_| ())
+    }
+
+    /// As [Model::delete_defined_name], and returns what it deleted.
+    pub(crate) fn take_defined_name(
+        &mut self,
+        name: &str,
+        scope: Option<u32>,
+    ) -> Result<DefinedName, String> {
         let name_upper = name.to_uppercase();
         let defined_names = &self.workbook.defined_names;
         let sheet_id = match scope {
@@ -4575,9 +4593,9 @@ impl<'a> Model<'a> {
             }
         }
         if let Some(i) = index {
-            self.workbook.defined_names.remove(i);
+            let taken = self.workbook.defined_names.remove(i);
             self.reset_parsed_structures();
-            Ok(())
+            Ok(taken)
         } else {
             Err("Defined name not found".to_string())
         }

@@ -129,7 +129,7 @@ pub(crate) fn with_sheet_names(text: &str, renamed: &[RenamedSheet]) -> io::Resu
     edited(text, edits)
 }
 
-// The model writes the defined names, so a renamed sheet may be named in them, where a save can
+// The model writes the defined names, so a renamed or a deleted sheet may be named in them, where a save can
 // read it, and nowhere else.
 pub(crate) fn check_workbook_follows(text: &str, renames: &SheetRenames) -> io::Result<()> {
     let document = parsed(text)?;

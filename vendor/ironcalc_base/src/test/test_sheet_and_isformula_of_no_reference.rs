@@ -39,7 +39,9 @@ fn isformula_and_sheet_of_what_is_no_reference() {
         ("dead", "#REF!"),
         ("dead_area", "Sheet1!#REF!"),
     ] {
-        model.restore_defined_name(name, None, formula).unwrap();
+        model
+            .restore_defined_name(name, None, formula, &[])
+            .unwrap();
     }
     for (argument, is_formula, sheet) in MEASURED {
         model._set("Sheet2!B1", &format!("=ISFORMULA({argument})"));

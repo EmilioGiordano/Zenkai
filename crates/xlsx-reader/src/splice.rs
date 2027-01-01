@@ -16,11 +16,14 @@ mod sheet_names;
 mod views;
 
 pub(crate) use sheet_names::{Renamed, attributes, escaped, is_utf8_after, names_renamed_sheet};
-pub use sheet_names::{RowFormulas, SheetRenames, with_sheets_renamed_in_xml};
+pub use sheet_names::{
+    RowFormulas, SheetRenames, reads_several_sheets, with_sheets_renamed_in_xml,
+};
 pub use views::{TabMark, ViewEdit, ViewZoom};
-pub(crate) use views::{check_views, copy_chart_sheet_with_views, copy_with_views, tab_by_window};
+pub(crate) use views::{check_views, copy_other_sheet_with_views, copy_with_views, tab_by_window};
 
 const MAIN_NAMESPACE: &[u8] = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const MACRO_NAMESPACE: &[u8] = b"http://schemas.microsoft.com/office/excel/2006/main";
 // A tag is held whole to read its name and attributes. Excel's longest are a few
 // kilobytes (a <selection> listing many ranges); past this the part is not copied.
 const MAX_TAG_BYTES: usize = 1024 * 1024;
@@ -670,6 +673,10 @@ enum SheetData {
 // The prefix, colon included, of the root of a sheet that names its elements with one, when the
 // root binds it (or the lack of one) to the main namespace.
 fn root_prefix(root: &[u8], element: &[u8]) -> Option<Vec<u8>> {
+    prefix_bound_to(MAIN_NAMESPACE, root, element)
+}
+
+fn prefix_bound_to(namespace: &[u8], root: &[u8], element: &[u8]) -> Option<Vec<u8>> {
     let prefix = tag_name(root).strip_suffix(element)?;
     let declaration = match prefix.strip_suffix(b":") {
         Some(name) => [&b"xmlns:"[..], name].concat(),
@@ -677,7 +684,20 @@ fn root_prefix(root: &[u8], element: &[u8]) -> Option<Vec<u8>> {
         None => return None,
     };
     let (start, end) = attribute_span(root, &declaration)?;
-    (&root[start..end] == MAIN_NAMESPACE).then(|| prefix.to_vec())
+    (&root[start..end] == namespace).then(|| prefix.to_vec())
+}
+
+// The prefix of the elements of a sheet the model does not hold, by its root. The root of a macro
+// sheet is not in the namespace of its elements, which Excel writes without a prefix.
+fn other_sheet_prefix(root: &[u8]) -> Option<Vec<u8>> {
+    let of_main = [&b"chartsheet"[..], b"dialogsheet"]
+        .iter()
+        .find_map(|element| root_prefix(root, element));
+    of_main.or_else(|| {
+        prefix_bound_to(MACRO_NAMESPACE, root, b"macrosheet")?;
+        let (start, end) = attribute_span(root, b"xmlns")?;
+        (&root[start..end] == MAIN_NAMESPACE).then(Vec::new)
+    })
 }
 
 // Copies everything before <sheetData>, whose tag is left in `scan`, with the dimension and
