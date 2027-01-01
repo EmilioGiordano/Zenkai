@@ -6,7 +6,7 @@ use crate::{text_limit::text_length, types::CompatibilityVersion};
 // and this one counts as one of them does.
 const HALF: &str = "\u{FFFD}";
 
-// Follows each character that takes two units in a text for SEARCH. No file can hold it in a text.
+// Follows each character that takes two units in a text for SEARCH. No real text holds it.
 const SECOND_UNIT: char = '\u{FFFF}';
 
 pub(super) fn counted_length(text: &str, version: CompatibilityVersion) -> usize {
