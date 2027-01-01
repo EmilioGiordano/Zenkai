@@ -12,7 +12,7 @@ use rust_xlsxwriter::{ConditionalFormatFormula, Format, Formula, Workbook as Sou
 use zenkai_engine::{
     Engine, EngineError, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
 };
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
 
 const SHEET: SheetId = SheetId(0);
 // Formulas start inside the first square and a cut can land anywhere in the second.
@@ -496,4 +496,280 @@ fn a_conditional_format_cut_to_another_sheet_is_saved_in_both() {
     let moved = part(&path, "xl/worksheets/sheet2.xml");
     assert!(moved.contains("sqref=\"C2:C3\""), "{moved}");
     assert!(moved.contains("C2&gt;$A$2"), "{moved}");
+}
+
+fn columns(first: &str, last: &str) -> Range {
+    Range::new(at(&format!("{first}1")), at(&format!("{last}1048576")))
+}
+
+fn row(number: u32) -> Range {
+    Range::new(at(&format!("A{number}")), at(&format!("XFD{number}")))
+}
+
+fn book_of(cells: &[(&str, &str)]) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    for (cell, input) in cells {
+        book.set_input(SHEET, at(cell), input).unwrap();
+    }
+    book
+}
+
+fn assert_inputs(book: &Workbook, sheet: SheetId, expected: &[(&str, &str)]) {
+    for (cell, input) in expected {
+        assert_eq!(book.input(sheet, at(cell)), *input, "{cell}");
+    }
+}
+
+// As in Excel (#721): the column moves whole, so what reads all of it, or a cell under its last
+// one, follows it, and nothing stays in the column it lands on.
+#[test]
+fn a_column_cut_whole_takes_the_references_to_all_of_it() {
+    let before = [
+        ("A1", "1"),
+        ("A2", "2"),
+        ("A5", "=ROWS(A:A)"),
+        ("D9", "9"),
+        ("F1", "=SUM(A1:A3)"),
+        ("F2", "=ROWS(A:A)"),
+        ("F3", "=A100"),
+        ("F4", "=ROWS(B:B)"),
+    ];
+    let after = [
+        ("A1", ""),
+        ("A5", ""),
+        ("D1", "1"),
+        ("D2", "2"),
+        ("D5", "=ROWS(D:D)"),
+        ("D9", ""),
+        ("F1", "=SUM(D1:D3)"),
+        ("F2", "=ROWS(D:D)"),
+        ("F3", "=D100"),
+        ("F4", "=ROWS(B:B)"),
+    ];
+    let mut book = book_of(&before);
+    paste_cut(&mut book, columns("A", "A"), SHEET, at("D1"));
+    assert_inputs(&book, SHEET, &after);
+    assert_eq!(book.cell(SHEET, at("F1")).text, "3");
+    book.undo().unwrap();
+    assert_inputs(&book, SHEET, &before);
+    book.redo().unwrap();
+    assert_inputs(&book, SHEET, &after);
+}
+
+#[test]
+fn a_row_cut_whole_takes_the_references_to_all_of_it() {
+    let mut book = book_of(&[("A1", "1"), ("B1", "2"), ("G8", "9"), ("F5", "=SUM(1:1)")]);
+    paste_cut(&mut book, row(1), SHEET, at("A8"));
+    let after = [("A8", "1"), ("G8", ""), ("F5", "=SUM(8:8)")];
+    assert_inputs(&book, SHEET, &after);
+    assert_eq!(book.cell(SHEET, at("F5")).text, "3");
+}
+
+#[test]
+fn a_column_cut_whole_to_another_sheet_leaves_nothing_of_the_one_there() {
+    let mut book = book_of(&[("A1", "1"), ("A2", "2"), ("F1", "=SUM(A:A)")]);
+    let other = book.add_sheet().unwrap();
+    for (cell, input) in [("D1", "7"), ("D9", "9"), ("E9", "8")] {
+        book.set_input(other, at(cell), input).unwrap();
+    }
+    let kept = Range::new(at("D9"), at("E9"));
+    book.apply_style(other, kept, StyleChange::Bold(true))
+        .unwrap();
+    let bold = |book: &Workbook, cell: &str| book.cell(other, at(cell)).style.bold;
+
+    paste_cut(&mut book, columns("A", "A"), other, at("D1"));
+    let after = [("D1", "1"), ("D2", "2"), ("D9", ""), ("E9", "8")];
+    assert_inputs(&book, other, &after);
+    assert_inputs(&book, SHEET, &[("A1", ""), ("F1", "=SUM(Sheet2!D:D)")]);
+    assert_eq!(book.cell(SHEET, at("F1")).text, "3");
+    assert!(!bold(&book, "D9") && bold(&book, "E9"));
+
+    book.undo().unwrap();
+    assert_inputs(&book, other, &[("D1", "7"), ("D2", ""), ("D9", "9")]);
+    assert_inputs(&book, SHEET, &[("A1", "1"), ("F1", "=SUM(A:A)")]);
+    assert!(bold(&book, "D9"));
+    book.redo().unwrap();
+    assert_inputs(&book, other, &after);
+}
+
+#[test]
+fn columns_cut_whole_to_the_left_leave_nothing_of_the_ones_there() {
+    let mut book = book_of(&[("B1", "2"), ("D1", "4"), ("E1", "5"), ("F1", "6")]);
+    paste_cut(&mut book, columns("F", "Z"), SHEET, at("A1"));
+    let after = [("A1", "6"), ("B1", ""), ("D1", ""), ("E1", ""), ("F1", "")];
+    assert_inputs(&book, SHEET, &after);
+    book.undo().unwrap();
+    assert_inputs(&book, SHEET, &[("A1", ""), ("B1", "2"), ("F1", "6")]);
+}
+
+#[test]
+fn a_column_cut_whole_lands_only_from_the_first_row() {
+    let mut book = book_of(&[("A1", "1"), ("F1", "=SUM(A:A)")]);
+    let copied = book.copy(SHEET, columns("A", "A")).unwrap();
+    assert!(book.paste(SHEET, at("D2"), &copied, true).is_err());
+    assert_inputs(
+        &book,
+        SHEET,
+        &[("A1", "1"), ("D2", ""), ("F1", "=SUM(A:A)")],
+    );
+}
+
+#[test]
+fn a_name_of_a_whole_column_follows_its_cut_into_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("name.xlsx");
+    let mut source = Source::new();
+    source.add_worksheet().write_number(0, 0, 1.0).unwrap();
+    source.define_name("All", "=Sheet1!$A:$A").unwrap();
+    source.save(&path).unwrap();
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    paste_cut(&mut book, columns("A", "A"), SHEET, at("D1"));
+    save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+    let workbook = part(&path, "xl/workbook.xml");
+    assert!(workbook.contains(">Sheet1!$D:$D<"), "{workbook}");
+}
+
+#[test]
+fn a_name_of_a_whole_row_follows_its_cut_and_still_reads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("name.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    sheet.write_number(0, 0, 1.0).unwrap();
+    sheet
+        .write_formula(4, 0, Formula::new("=SUM(All)"))
+        .unwrap();
+    source.define_name("All", "=Sheet1!$1:$1").unwrap();
+    source.save(&path).unwrap();
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    paste_cut(&mut book, row(1), SHEET, at("A8"));
+    book.set_input(SHEET, at("B8"), "2").unwrap();
+    assert_eq!(book.cell(SHEET, at("A5")).text, "3");
+    save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+    let workbook = part(&path, "xl/workbook.xml");
+    assert!(workbook.contains(">Sheet1!$8:$8<"), "{workbook}");
+}
+
+// Whether a cell the column has no entry for shows as bold, and the width of the column.
+fn look(book: &Workbook, sheet: SheetId, column: &str) -> (bool, Option<f32>) {
+    let bold = book.cell(sheet, at(&format!("{column}20"))).style.bold;
+    let col = at(&format!("{column}1")).col;
+    let sizes = book.sizes(sheet);
+    let width = sizes
+        .columns
+        .iter()
+        .find(|span| (span.first..=span.last).contains(&col))
+        .map(|span| span.width);
+    (bold, width)
+}
+
+#[test]
+fn the_width_and_the_format_of_a_column_go_with_its_cut() {
+    for same_sheet in [true, false] {
+        let mut book = book_of(&[("A1", "1")]);
+        let target = if same_sheet {
+            SHEET
+        } else {
+            book.add_sheet().unwrap()
+        };
+        book.set_column_width(SHEET, at("A1").col, 150.0).unwrap();
+        book.apply_style(SHEET, columns("A", "A"), StyleChange::Bold(true))
+            .unwrap();
+        book.set_column_width(target, at("D1").col, 40.0).unwrap();
+        paste_cut(&mut book, columns("A", "A"), target, at("D1"));
+        assert_eq!(look(&book, target, "D"), (true, Some(150.0)));
+        assert_eq!(look(&book, SHEET, "A"), (false, None));
+        book.undo().unwrap();
+        assert_eq!(look(&book, target, "D"), (false, Some(40.0)));
+        assert_eq!(look(&book, SHEET, "A"), (true, Some(150.0)));
+        book.redo().unwrap();
+        assert_eq!(look(&book, target, "D"), (true, Some(150.0)));
+        assert_eq!(look(&book, SHEET, "A"), (false, None));
+    }
+}
+
+#[test]
+fn the_height_and_the_format_of_a_row_go_with_its_cut() {
+    let mut book = book_of(&[("A1", "1")]);
+    book.set_row_height(SHEET, at("A1").row, 50.0).unwrap();
+    book.apply_style(SHEET, row(1), StyleChange::Bold(true))
+        .unwrap();
+    paste_cut(&mut book, row(1), SHEET, at("A8"));
+    let bold = |book: &Workbook, cell: &str| book.cell(SHEET, at(cell)).style.bold;
+    let heights = |book: &Workbook| {
+        let rows = book.sizes(SHEET).rows.into_iter();
+        rows.map(|(row, height)| (row.get() + 1, height))
+            .collect::<Vec<_>>()
+    };
+    assert!(bold(&book, "H8") && !bold(&book, "H1"));
+    assert_eq!(heights(&book), [(8, 50.0)]);
+    book.undo().unwrap();
+    assert!(!bold(&book, "H8") && bold(&book, "H1"));
+    assert_eq!(heights(&book), [(1, 50.0)]);
+}
+
+#[test]
+fn columns_cut_whole_onto_themselves_and_the_next_one_move_together() {
+    let before = [
+        ("A1", "1"),
+        ("B1", "=A1+1"),
+        ("C1", "3"),
+        ("D1", "4"),
+        ("H1", "=SUM(A:C)"),
+    ];
+    let mut book = book_of(&before);
+    paste_cut(&mut book, columns("A", "C"), SHEET, at("B1"));
+    let after = [
+        ("A1", ""),
+        ("B1", "1"),
+        ("C1", "=B1+1"),
+        ("D1", "3"),
+        ("H1", "=SUM(B:D)"),
+    ];
+    assert_inputs(&book, SHEET, &after);
+    assert_eq!(book.cell(SHEET, at("H1")).text, "6");
+    book.undo().unwrap();
+    assert_inputs(&book, SHEET, &before);
+    book.redo().unwrap();
+    assert_inputs(&book, SHEET, &after);
+}
+
+// The array is wholly in the column that is replaced, and reaches past what lands on it. The rule
+// stays, as Excel keeps it under cut cells that bring none (#721).
+#[test]
+fn an_array_of_the_column_a_cut_lands_on_is_gone_and_a_rule_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("array.xlsx");
+    let mut source = Source::new();
+    let first = source.add_worksheet();
+    first.write_number(0, 0, 1.0).unwrap();
+    first.write_number(1, 0, 2.0).unwrap();
+    let second = source.add_worksheet();
+    second
+        .write_array_formula(1, 3, 4, 3, "{=ROW(A2:A5)}")
+        .unwrap();
+    let rule = ConditionalFormatFormula::new()
+        .set_rule("=D2>9")
+        .set_format(Format::new().set_bold());
+    second.add_conditional_format(1, 3, 8, 3, &rule).unwrap();
+    source.save(&path).unwrap();
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let other = SheetId(1);
+    let array = book.input(other, at("D2"));
+    assert!(!array.is_empty());
+    paste_cut(&mut book, columns("A", "A"), other, at("D1"));
+    let after = [("D1", "1"), ("D2", "2"), ("D3", ""), ("D5", "")];
+    assert_inputs(&book, other, &after);
+    let copy = dir.path().join("copy.xlsx");
+    save_xlsx(book.save_snapshot(&copy, SaveTarget::Copy).unwrap()).unwrap();
+    let saved = part(&copy, "xl/worksheets/sheet2.xml");
+    assert!(saved.contains("sqref=\"D2:D9\""), "{saved}");
+
+    book.undo().unwrap();
+    assert_eq!(book.input(other, at("D2")), array);
+    assert_eq!(book.cell(other, at("D5")).text, "5");
+    assert_eq!(book.input(SHEET, at("A2")), "2");
 }

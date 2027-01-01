@@ -211,6 +211,15 @@ pub(crate) enum Diff {
         old_value: Vec<Vec<Option<Cell>>>,
         old_style: Vec<Vec<Style>>,
     },
+    // The cells of an area taken away with their formats, as they were.
+    RemoveCells {
+        sheet: u32,
+        row: i32,
+        column: i32,
+        width: i32,
+        height: i32,
+        old_cells: Vec<KeptCell>,
+    },
     CellClearFormatting {
         sheet: u32,
         row: i32,
@@ -793,6 +802,14 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
                 ..
             }
             | Diff::RangeClearAll {
+                sheet,
+                row,
+                column,
+                width,
+                height,
+                ..
+            }
+            | Diff::RemoveCells {
                 sheet,
                 row,
                 column,

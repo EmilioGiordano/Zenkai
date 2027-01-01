@@ -448,6 +448,12 @@ pub struct Copied {
     pub text: String,
     pub(crate) payload: serde_json::Value,
     pub(crate) styled: bool,
+    // The whole rows or columns asked for, of which the payload holds the used part.
+    pub(crate) lines: Option<Range>,
+}
+
+pub(crate) fn is_whole_lines(range: Range) -> bool {
+    range.rows() == zenkai_types::MAX_ROWS || range.cols() == zenkai_types::MAX_COLS
 }
 
 pub(crate) fn select(
@@ -2979,29 +2985,36 @@ impl Engine for Workbook {
         let conditional_formats: Vec<(String, CfRule)> =
             serde_json::from_value(field("conditional_formats")?).map_err(parse)?;
         let (first_row, first_col, last_row, last_col) = source_range;
-        let (height, width) = (
-            i64::from(last_row) - i64::from(first_row),
-            i64::from(last_col) - i64::from(first_col),
-        );
-        let target = Range::new(
-            at,
-            CellPos::new(at.row.offset(height), at.col.offset(width)),
-        );
-        self.check_paste_rows(sheet, target)?;
-        self.model
-            .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;
-        self.log_content(sheet, target);
         let corner = |row: i32, col: i32| {
             CellPos::new(
                 RowIdx::clamped(i64::from(row) - 1),
                 ColIdx::clamped(i64::from(col) - 1),
             )
         };
-        let source = Range::new(corner(first_row, first_col), corner(last_row, last_col));
+        let copied_part = Range::new(corner(first_row, first_col), corner(last_row, last_col));
+        let lines = copied.lines.filter(|_| cut);
+        let source = lines.unwrap_or(copied_part);
+        let target = Range::new(
+            at,
+            CellPos::new(
+                at.row.offset(i64::from(source.rows()) - 1),
+                at.col.offset(i64::from(source.cols()) - 1),
+            ),
+        );
+        self.check_paste_rows(sheet, target)?;
+        self.model
+            .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;
+        self.log_content(sheet, target);
         if cut {
             self.log_content(SheetId(source_sheet), source);
         }
         let write = |model: &mut UserModel<'static>| {
+            if let Some(lines) = lines {
+                let first = (row_i32(lines.start.row), col_i32(lines.start.col));
+                let last = (row_i32(lines.end.row), col_i32(lines.end.col));
+                let lines = (first.0, first.1, last.0, last.1);
+                return model.paste_cut_lines(source_sheet, source_range, &data, lines);
+            }
             model.paste_from_clipboard_with_conditional_formats(
                 source_sheet,
                 source_range,
@@ -3018,6 +3031,10 @@ impl Engine for Workbook {
         let pasted = pasted.map_err(rejected).inspect(|()| {
             if copied.styled {
                 self.model.count_copy_edit();
+            }
+            // The formats and sizes of the lines moved too.
+            if lines.is_some() {
+                self.model.count_style_edit();
             }
             // Other cells' formulas that pointed into the cut range were rewritten too,
             // and none of them is logged.
