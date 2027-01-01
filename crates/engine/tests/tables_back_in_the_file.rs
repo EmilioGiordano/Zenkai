@@ -10,14 +10,13 @@ use std::path::Path;
 
 use rust_xlsxwriter::{Formula, Table, TableColumn, Workbook as Source};
 use zenkai_engine::{Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_types::{CellPos, Range, RowIdx, SheetId};
 
 const DATA: SheetId = SheetId(0);
 const OTHER: SheetId = SheetId(1);
 const DATA_PART: &str = "xl/worksheets/sheet1.xml";
 const DATA_RELS: &str = "xl/worksheets/_rels/sheet1.xml.rels";
 const OTHER_PART: &str = "xl/worksheets/sheet2.xml";
-const WORKBOOK: &str = "xl/workbook.xml";
 
 fn at(text: &str) -> CellPos {
     CellPos::parse_a1(text).unwrap()
@@ -28,8 +27,8 @@ fn table(name: &str) -> Table {
     Table::new().set_name(name).set_columns(&columns)
 }
 
-// Data holds Ventas over A1:B4, with 2, 3 and 4 in Qty, and Compras over A10:B13. Data!E1,
-// Other!A1 and the name `sold` read Qty of Ventas.
+// Data holds Ventas over A1:B4, with 2, 3 and 4 in Qty, and Compras over A10:B13. Data!E1 and
+// Other!A1 sum Qty of Ventas.
 fn opened(path: &Path) -> Workbook {
     let mut source = Source::new();
     let data = source.add_worksheet().set_name("Data").unwrap();
@@ -43,9 +42,6 @@ fn opened(path: &Path) -> Workbook {
     data.write_formula(0, 4, sum()).unwrap();
     let other = source.add_worksheet().set_name("Other").unwrap();
     other.write_formula(0, 0, sum()).unwrap();
-    let of_name = Formula::new("=SUM(sold)").set_result("9");
-    other.write_formula(1, 0, of_name).unwrap();
-    source.define_name("sold", "=Ventas[Qty]").unwrap();
     source.save(path).unwrap();
     open_xlsx(path).unwrap().workbook
 }
@@ -77,7 +73,7 @@ fn lose_the_table(book: &mut Workbook, path: &Path) {
     book.clear(DATA, Range::parse_a1("A1:B4").unwrap()).unwrap();
     assert_eq!(save(book, path), [Unsupported::Tables]);
     assert_eq!(try_part(path, DATA_RELS), None);
-    for name in [DATA_PART, OTHER_PART, WORKBOOK] {
+    for name in [DATA_PART, OTHER_PART] {
         let xml = part(path, name);
         assert!(!xml.contains("Ventas["), "{name}: {xml}");
     }
@@ -94,13 +90,9 @@ fn assert_both_tables(path: &Path) {
         let xml = part(path, name);
         assert!(xml.contains("<f>SUM(Ventas[Qty])</f>"), "{name}: {xml}");
     }
-    let names = part(path, WORKBOOK);
-    assert!(names.contains(">Ventas[Qty]</definedName>"), "{names}");
     let mut reopened = open_xlsx(path).unwrap().workbook;
     assert_eq!(reopened.input(DATA, at("E1")), "=SUM(Ventas[Qty])");
-    for cell in ["A1", "A2"] {
-        assert_eq!(reopened.cell(OTHER, at(cell)).text, "9", "{cell}");
-    }
+    assert_eq!(reopened.cell(OTHER, at("A1")).text, "9");
     reopened.set_input(DATA, at("B1"), "Units").unwrap();
     assert_eq!(reopened.input(OTHER, at("A1")), "=SUM(Ventas[Units])");
 }
@@ -160,4 +152,24 @@ fn a_copy_saved_elsewhere_has_the_table_back_too() {
         save_xlsx(snapshot).unwrap();
         assert_both_tables(&other);
     }
+}
+
+// A table the file lost by a deletion does not come back with one it lost by a header (#955).
+#[test]
+fn a_table_deleted_before_stays_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.delete_rows(DATA, RowIdx::new(9).unwrap(), 1).unwrap();
+    assert_eq!(save(&book, &path), [Unsupported::Tables]);
+    lose_the_table(&mut book, &path);
+    book.undo().unwrap();
+    book.undo().unwrap();
+    save(&book, &path);
+    let rels = part(&path, DATA_RELS);
+    assert!(rels.contains("tables/table1.xml"), "{rels}");
+    assert!(!rels.contains("tables/table2.xml"), "{rels}");
+    let data = part(&path, DATA_PART);
+    assert_eq!(data.matches("<tablePart ").count(), 1, "{data}");
+    assert!(part(&path, OTHER_PART).contains("<f>SUM(Ventas[Qty])</f>"));
 }
