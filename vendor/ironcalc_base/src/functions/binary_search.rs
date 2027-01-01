@@ -10,28 +10,29 @@ use super::util::compare_lookup_values;
 // Assumes values are in ascending order, returns matching index or the largest value smaller than target.
 // Returns None if target is smaller than the smaller value.
 pub(crate) fn binary_search_or_smaller<T: Ord>(target: &T, array: &[T]) -> Option<i32> {
-    // We apply binary search leftmost for value in the range
-    let n = array.len();
     let mut l = 0;
-    let mut r = n;
+    let mut r = array.len();
+    // Deliberate: Excel keeps an equal value it has seen when a blank to its left, larger than
+    // anything else, sends the search further left.
+    let mut equal = None;
     while l < r {
         let m = (l + r) / 2;
-        if &array[m] < target {
-            l = m + 1;
-        } else {
-            r = m;
+        match array[m].cmp(target) {
+            Ordering::Less => {
+                l = m + 1;
+            }
+            Ordering::Greater => {
+                r = m;
+            }
+            Ordering::Equal => {
+                equal = Some(m as i32);
+                r = m;
+            }
         }
     }
-    if l == n {
-        return Some((l - 1) as i32);
-    }
-    // Now l points to the leftmost element
-    if &array[l] == target {
-        return Some(l as i32);
-    }
     // If target is less than the minimum return None
-    if l == 0 {
-        return None;
+    if equal.is_some() || l == 0 {
+        return equal;
     }
     Some((l - 1) as i32)
 }
