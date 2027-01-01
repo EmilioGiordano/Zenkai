@@ -73,6 +73,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Editing
 
+- Notes on cells can be deleted from the cell menu, the command palette or Clear all, with undo, redo and saving back to the file; Excel 365 threaded comments are kept.
+  ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
 - While a large copy of several areas runs, the sheet keeps its frozen panes, sizes, hidden rows, merged cells and filter, and cells scrolled into view show at once. Before, they could vanish until the copy ended, and stay wrong after it. An edit made meanwhile ends the copy instead of waiting for it, and a filtered selection with too many separate areas to copy is refused without first listing them all.
   ([#347](https://github.com/EmilioGiordano/Zenkai/issues/347))
 - Text entered or a command given while a sheet is being moved or deleted no longer goes to another sheet, and neither does a change of an agent approved after its sheet moved.
