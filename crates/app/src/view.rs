@@ -495,6 +495,7 @@ pub struct Workspace {
     note_card: note_card::NoteCardState,
     note_deletes: Vec<note_delete::DeleteNotesJob>,
     note_editor: Option<note_editor::NoteEditor>,
+    held_command: Option<dialog_gate::HeldCommand>,
     rotation_job: Option<rotation::RotationJob>,
     chart: Option<ChartPanel>,
     palette: Option<Entity<CommandState>>,
@@ -815,6 +816,7 @@ impl Workspace {
             note_card: note_card::NoteCardState::default(),
             note_deletes: Vec::new(),
             note_editor: None,
+            held_command: None,
             rotation_job: None,
             chart: None,
             palette: None,
@@ -4940,6 +4942,7 @@ impl Render for Workspace {
         }
         self.focus_pending_paste_alert(window, cx);
         self.focus_pending_note_dialog(window, cx);
+        self.give_held_command(window, cx);
         self.release_review_focus(window, cx);
         self.close_overlay_under_dialog(window, cx);
         self.dismiss_note_hover_if_blocked(cx);
