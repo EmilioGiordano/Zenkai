@@ -216,26 +216,25 @@ fn copied_past_the_used_area<'a>(cx: &'a mut TestAppContext, copy: impl Action) 
     app
 }
 
-fn assert_only_the_first_is_settled(app: &mut Harness<'_>) {
-    assert_eq!(inputs(app, ["A1", "A2", "A3"]), ["x", "x", "x"]);
-    assert_eq!(marked(app), ["A2", "A3"]);
-    reject_all(app);
-    assert_eq!(inputs(app, ["A1", "A2", "A3"]), ["x", "2", "3"]);
+// Measured in Excel: the blank cells of a copy and of a cut clear what they land on.
+fn assert_all_are_settled(app: &mut Harness<'_>) {
+    assert_eq!(inputs(app, ["A1", "A2", "A3"]), ["x", "", ""]);
+    assert!(marked(app).is_empty());
 }
 
 #[gpui_kit::test]
-fn a_paste_settles_nothing_past_the_used_area_of_the_copy(cx: &mut TestAppContext) {
+fn a_paste_settles_what_the_blank_cells_of_the_copy_clear(cx: &mut TestAppContext) {
     let mut app = copied_past_the_used_area(cx, Copy);
     app.dispatch(Paste);
-    assert_only_the_first_is_settled(&mut app);
+    assert_all_are_settled(&mut app);
 }
 
 #[gpui_kit::test]
-fn a_cut_settles_nothing_past_the_used_area_of_its_source(cx: &mut TestAppContext) {
+fn a_cut_settles_what_its_blank_cells_clear(cx: &mut TestAppContext) {
     let mut app = copied_past_the_used_area(cx, Cut);
     app.dispatch(PasteSpecial);
     app.dispatch(ApplyPasteSpecial);
-    assert_only_the_first_is_settled(&mut app);
+    assert_all_are_settled(&mut app);
 }
 
 fn an_agent_write_in_a4<'a>(cx: &'a mut TestAppContext, written: &str) -> Harness<'a> {
