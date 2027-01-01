@@ -6,7 +6,7 @@ use zenkai_types::{CellPos, RowIdx};
 use super::DATA;
 use super::package::{Files, beside_cells, carried, expected_carried};
 use super::reference::{landings, sorted_cells};
-use super::sheets::case;
+use super::sheets::{Width, case};
 use super::state::{SheetState, without_results};
 use crate::workbook::Engine;
 
@@ -99,25 +99,28 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 4, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 2, ..ProptestConfig::default() })]
 
     #[test]
-    fn a_sort_over_many_rows_and_its_undo_leave_the_cells_expected(case in case()) {
-        let case = case.over_many_rows();
-        let dir = tempfile::tempdir().unwrap();
-        let mut book = case.open(dir.path());
-        let before = SheetState::of(&book, DATA);
-        let depth = book.undo_depth();
-        case.sort(&mut book).unwrap();
-        let sorted = without_results(SheetState::of(&book, DATA).cells);
-        let expected = without_results(sorted_cells(&case, &before));
-        for (at, cell) in &expected {
-            prop_assert_eq!(Some(cell), sorted.get(at), "{:?}", at);
-        }
-        prop_assert_eq!(sorted.len(), expected.len());
-        if book.undo_depth() > depth {
-            book.undo().unwrap();
-            prop_assert_eq!(before.difference(&SheetState::of(&book, DATA)), None);
+    fn a_sort_over_many_rows_its_undo_and_its_redo_leave_the_sheet_expected(case in case()) {
+        for width in [Width::AsGiven, Width::WholeRows] {
+            let case = case.clone().over_many_rows(width);
+            let dir = tempfile::tempdir().unwrap();
+            let mut book = case.open(dir.path());
+            let before = SheetState::of(&book, DATA);
+            let depth = book.undo_depth();
+            case.sort(&mut book).unwrap();
+            let after = SheetState::of(&book, DATA);
+            let expected = before.with_cells(sorted_cells(&case, &before)).without_what_follows();
+            prop_assert_eq!(expected.difference(&after.clone().without_what_follows()), None);
+            let changed = before.difference(&after).is_some();
+            prop_assert_eq!(book.undo_depth() - depth, usize::from(changed));
+            if changed {
+                book.undo().unwrap();
+                prop_assert_eq!(before.difference(&SheetState::of(&book, DATA)), None);
+                book.redo().unwrap();
+                prop_assert_eq!(after.difference(&SheetState::of(&book, DATA)), None);
+            }
         }
     }
 }

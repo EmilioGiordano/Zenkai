@@ -3,7 +3,7 @@
 use zenkai_types::Range;
 
 use super::beside::OnTheRows;
-use super::{COLUMNS, Case, Command, Content, Header, Place};
+use super::{COLUMNS, Case, Command, Content, Header, Place, Width};
 use crate::sort_properties::pos;
 
 const MANY_ROWS: usize = 2_500;
@@ -24,7 +24,11 @@ impl Case {
 
     // The same rows over and over, for more than two blocks of the cell store. Few formulas, as
     // each is typed apart.
-    pub(in crate::sort_properties) fn over_many_rows(mut self) -> Case {
+    pub(in crate::sort_properties) fn over_many_rows(mut self, width: Width) -> Case {
+        if let Width::WholeRows = width {
+            (self.first, self.last) = (0, COLUMNS - 1);
+            self.on_the_rows.clear();
+        }
         let rows = std::mem::take(&mut self.rows);
         self.rows = rows.iter().cloned().cycle().take(MANY_ROWS).collect();
         for row in &mut self.rows[rows.len()..] {

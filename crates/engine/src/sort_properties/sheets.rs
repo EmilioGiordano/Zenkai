@@ -73,6 +73,12 @@ pub(super) enum Header {
     Nothing,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Width {
+    AsGiven,
+    WholeRows,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Case {
     place: Place,
