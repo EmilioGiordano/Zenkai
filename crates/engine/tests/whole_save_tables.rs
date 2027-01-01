@@ -209,6 +209,10 @@ fn assert_read_by_name(path: &Path) {
     }
     let names = part(path, "xl/workbook.xml");
     assert!(names.contains(">First[Qty]</definedName>"), "{names}");
+    // Its links share the part of those of the tables.
+    let notes = book.cell_notes(DATA).unwrap();
+    let notes: Vec<_> = notes.iter().map(|note| note.at).collect();
+    assert_eq!(notes, [at("H1")]);
 }
 
 // Another kind of file than the one opened, so the save writes every part.
@@ -221,7 +225,7 @@ fn a_whole_save_writes_the_tables_and_the_saves_after_it_keep_them() {
     let path = dir.path().join("whole.xlsm");
     let dropped = save(&book, &path);
     assert!(!dropped.contains(&Unsupported::Tables), "{dropped:?}");
-    assert!(dropped.contains(&Unsupported::Comments), "{dropped:?}");
+    assert!(!dropped.contains(&Unsupported::Comments), "{dropped:?}");
     assert_linked(&path, &ALL);
     assert_read_by_name(&path);
 

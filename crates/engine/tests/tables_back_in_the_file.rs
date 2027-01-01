@@ -5,10 +5,11 @@
     reason = "a failed unwrap in a test is a failed test"
 )]
 
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::Path;
 
-use rust_xlsxwriter::{Formula, Table, TableColumn, Workbook as Source};
+use rust_xlsxwriter::{Formula, Note, Table, TableColumn, Workbook as Source, Worksheet};
 use zenkai_engine::{Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, Range, RowIdx, SheetId};
 
@@ -30,6 +31,10 @@ fn table(name: &str) -> Table {
 // Data holds Ventas over A1:B4, with 2, 3 and 4 in Qty, and Compras over A10:B13. Data!E1 and
 // Other!A1 sum Qty of Ventas.
 fn opened(path: &Path) -> Workbook {
+    opened_with(path, |_| {})
+}
+
+fn opened_with(path: &Path, edit: impl Fn(&mut Worksheet)) -> Workbook {
     let mut source = Source::new();
     let data = source.add_worksheet().set_name("Data").unwrap();
     data.add_table(0, 0, 3, 1, &table("Ventas")).unwrap();
@@ -40,6 +45,7 @@ fn opened(path: &Path) -> Workbook {
     }
     let sum = || Formula::new("=SUM(Ventas[Qty])").set_result("9");
     data.write_formula(0, 4, sum()).unwrap();
+    edit(data);
     let other = source.add_worksheet().set_name("Other").unwrap();
     other.write_formula(0, 0, sum()).unwrap();
     source.save(path).unwrap();
@@ -195,4 +201,103 @@ fn a_save_tells_of_the_table_a_name_reads_before_it_loses_it() {
     assert_eq!(try_part(&path, "xl/tables/table1.xml"), None);
     let names = part(&path, "xl/workbook.xml");
     assert!(names.contains(">Data!$B$2:$B$4</definedName>"), "{names}");
+}
+
+// The one note of Data, whose links share the part of those of the tables.
+fn assert_note(path: &Path, cell: &str, text: &str) {
+    let rels = part(path, DATA_RELS);
+    let rels = roxmltree::Document::parse(&rels).unwrap();
+    let links: Vec<(&str, &str)> = rels
+        .root_element()
+        .children()
+        .map(|link| {
+            let kind = link.attribute("Type").unwrap().rsplit('/').next().unwrap();
+            (link.attribute("Id").unwrap(), kind)
+        })
+        .collect();
+    let ids: BTreeSet<&str> = links.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids.len(), links.len(), "{links:?}");
+    let of_kind = |wanted: &str| {
+        let found: Vec<&str> = links
+            .iter()
+            .filter(|(_, kind)| *kind == wanted)
+            .map(|(id, _)| *id)
+            .collect();
+        found
+    };
+    assert_eq!(of_kind("comments").len(), 1, "{links:?}");
+    let drawing = of_kind("vmlDrawing");
+    assert_eq!(drawing.len(), 1, "{links:?}");
+    let data = part(path, DATA_PART);
+    let expected = format!(r#"<legacyDrawing r:id="{}"/>"#, drawing[0]);
+    assert_eq!(data.matches("<legacyDrawing ").count(), 1, "{data}");
+    assert!(data.contains(&expected), "{expected}: {data}");
+    let notes = open_xlsx(path).unwrap().workbook.cell_notes(DATA).unwrap();
+    let notes: Vec<_> = notes.iter().map(|note| (note.at, &*note.text)).collect();
+    assert_eq!(notes, [(at(cell), text)]);
+}
+
+fn with_note(sheet: &mut Worksheet) {
+    let note = Note::new("beside").add_author_prefix(false);
+    sheet.insert_note(0, 7, &note).unwrap();
+}
+
+#[test]
+fn a_table_goes_back_beside_a_note_of_the_sheet() {
+    for read in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = match read {
+            true => opened_with(&path, with_note),
+            false => {
+                let mut book = opened(&path);
+                book.add_note(DATA, at("H1"), None, "beside").unwrap();
+                book
+            }
+        };
+        for _ in 0..2 {
+            book.clear(DATA, Range::parse_a1("A1:B4").unwrap()).unwrap();
+            assert_eq!(save(&book, &path), [Unsupported::Tables], "{read}");
+            assert!(!part(&path, DATA_PART).contains("<tablePart "), "{read}");
+            assert_note(&path, "H1", "beside");
+            book.undo().unwrap();
+            assert_eq!(save(&book, &path), [], "{read}");
+            assert_both_tables(&path);
+            assert_note(&path, "H1", "beside");
+        }
+
+        // The saves after it find the note where this one left it.
+        book.insert_rows(DATA, RowIdx::new(0).unwrap(), 1).unwrap();
+        assert_eq!(save(&book, &path), [], "{read}");
+        assert_note(&path, "H2", "beside");
+        book.set_note_text(DATA, at("H2"), "changed").unwrap();
+        assert_eq!(save(&book, &path), [], "{read}");
+        assert_note(&path, "H2", "changed");
+        for _ in 0..2 {
+            book.undo().unwrap();
+        }
+        assert_eq!(save(&book, &path), [], "{read}");
+        assert_both_tables(&path);
+        assert_note(&path, "H1", "beside");
+    }
+}
+
+// The file has neither when the undo brings both back.
+#[test]
+fn a_table_and_a_note_go_back_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened_with(&path, with_note);
+    let note = Range::parse_a1("H1:H1").unwrap();
+    book.delete_notes(DATA, &[note]).unwrap();
+    book.clear(DATA, Range::parse_a1("A1:B4").unwrap()).unwrap();
+    assert!(save(&book, &path).contains(&Unsupported::Tables));
+    for _ in 0..2 {
+        book.undo().unwrap();
+    }
+    for _ in 0..2 {
+        assert_eq!(save(&book, &path), []);
+        assert_both_tables(&path);
+        assert_note(&path, "H1", "beside");
+    }
 }
