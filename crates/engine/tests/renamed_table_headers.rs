@@ -14,7 +14,7 @@ use zenkai_engine::{
     Engine, EngineError, GoalSeek, SaveTarget, Unsupported, Workbook, YearlessDates, open_xlsx,
     save_xlsx,
 };
-use zenkai_types::{CellPos, Language, SheetId};
+use zenkai_types::{CellPos, Language, Range, SheetId};
 
 const DATA: SheetId = SheetId(0);
 const OTHER: SheetId = SheetId(1);
@@ -238,7 +238,7 @@ fn a_command_taken_back_leaves_the_name_as_it_was() {
 // Not followed yet: the save tells that the table goes, as it did before.
 #[test]
 fn a_header_that_gives_no_name_still_warns() {
-    for typed in ["", "=1+1", "a\nb", "@Name", "a@b"] {
+    for typed in ["=1+1", "a\nb", "@Name", "a@b"] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         let mut book = opened(&path);
@@ -248,6 +248,73 @@ fn a_header_that_gives_no_name_still_warns() {
             "{typed:?}"
         );
     }
+}
+
+// Excel names it `Column1`, in its language.
+#[test]
+fn a_header_left_blank_gets_a_name_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    for (language, name) in [
+        (Language::English, "Column1"),
+        (Language::Spanish, "Columna1"),
+    ] {
+        for deleted in [true, false] {
+            let mut book = opened(&path);
+            book.set_display_language(language);
+            let depth = book.undo_depth();
+            if deleted {
+                book.clear(DATA, Range::single(at("B1"))).unwrap();
+            } else {
+                book.set_input(DATA, at("B1"), "").unwrap();
+            }
+            assert_eq!(book.undo_depth(), depth + 1);
+            assert_reads(&book, name, &format!("[{name}]"));
+            assert_eq!(save(&book, &path), []);
+            assert_eq!(columns(&path), ["Name", name, "Twice"]);
+            let reopened = open_xlsx(&path).unwrap().workbook;
+            assert_reads(&reopened, name, &format!("[{name}]"));
+            book.undo().unwrap();
+            assert_reads(&book, "Qty", "[Qty]");
+            assert_eq!(save(&book, &path), []);
+            assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
+        }
+    }
+}
+
+#[test]
+fn clearing_a_row_or_a_column_of_a_table_names_the_headers_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    for (cleared, names) in [
+        ("A1:E1", ["Column1", "Column2", "Column3"]),
+        ("B1:B9", ["Name", "Column1", "Twice"]),
+        ("B2:B4", ["Name", "Qty", "Twice"]),
+    ] {
+        let mut book = opened(&path);
+        let depth = book.undo_depth();
+        book.clear(DATA, Range::parse_a1(cleared).unwrap()).unwrap();
+        assert_eq!(book.undo_depth(), depth + 1, "{cleared}");
+        let headers = ["A1", "B1", "C1"].map(|cell| book.cell(DATA, at(cell)).text);
+        assert_eq!(headers, names, "{cleared}");
+        assert_eq!(save(&book, &path), [], "{cleared}");
+        assert_eq!(columns(&path), names, "{cleared}");
+        book.undo().unwrap();
+        assert_reads(&book, "Qty", "[Qty]");
+        book.redo().unwrap();
+        assert_eq!(save(&book, &path), [], "{cleared}");
+        assert_eq!(columns(&path), names, "{cleared}");
+    }
+}
+
+#[test]
+fn a_table_cleared_whole_still_warns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.clear(DATA, Range::parse_a1("A1:C4").unwrap()).unwrap();
+    assert_eq!(book.cell(DATA, at("B1")).text, "");
+    assert!(save(&book, &path).contains(&Unsupported::Tables));
 }
 
 // The app types through `enter_typed`, which gives a percent or a date its format first.
