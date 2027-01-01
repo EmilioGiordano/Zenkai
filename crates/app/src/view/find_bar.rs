@@ -95,6 +95,7 @@ impl Workspace {
 
     // Ctrl+H adds the Replace row; it stays until the bar closes, as Ctrl+F does not take it away.
     fn show_find_bar(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_note_hover(cx);
         let Some(document) = self.documents.active() else {
             return;
         };

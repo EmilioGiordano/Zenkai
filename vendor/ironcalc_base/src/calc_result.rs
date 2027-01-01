@@ -77,10 +77,12 @@ impl Ord for CalcResult {
             }
             (CalcResult::EmptyCell, CalcResult::String(_value2)) => Ordering::Greater,
             (CalcResult::EmptyArg, CalcResult::String(_value2)) => Ordering::Greater,
-            (CalcResult::String(_value1), CalcResult::EmptyCell) => Ordering::Less,
             (CalcResult::EmptyCell, CalcResult::Number(_value2)) => Ordering::Greater,
             (CalcResult::EmptyArg, CalcResult::Number(_value2)) => Ordering::Greater,
-            (CalcResult::Number(_value1), CalcResult::EmptyCell) => Ordering::Less,
+            (
+                CalcResult::Number(_) | CalcResult::String(_) | CalcResult::Boolean(_),
+                CalcResult::EmptyCell | CalcResult::EmptyArg,
+            ) => Ordering::Less,
             (CalcResult::EmptyCell, CalcResult::EmptyCell) => Ordering::Equal,
             (CalcResult::EmptyCell, CalcResult::EmptyArg) => Ordering::Equal,
             (CalcResult::EmptyArg, CalcResult::EmptyCell) => Ordering::Equal,

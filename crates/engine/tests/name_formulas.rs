@@ -457,7 +457,8 @@ fn volatile_functions_in_a_name_are_calculated_at_every_edit() {
     assert_eq!(after[1..], ["TRUE", "TRUE"]);
 }
 
-// What the formula reads cannot be told, so it stays as it was before names held formulas.
+// What the formula reads cannot be told, so it stays as it was before names held formulas. A
+// name of several areas is one Excel reads, so the value of the file stays.
 #[test]
 fn a_formula_that_cannot_be_read_gives_name_and_is_saved_as_it_was() {
     let dir = tempfile::tempdir().unwrap();
@@ -471,10 +472,11 @@ fn a_formula_that_cannot_be_read_gives_name_and_is_saved_as_it_was() {
     let formulas = ["=areas", "=broken", "=no_sheet", "=unknown"];
     let mut book = opened(&names, &formulas, &path);
     let definitions = saved_names(&path);
-    assert_eq!(shown(&book, 4), ["#NAME?"; 4]);
+    let expected = ["999", "#NAME?", "#NAME?", "#NAME?"];
+    assert_eq!(shown(&book, 4), expected);
     book.set_input(DATA, pos("A1"), "2").unwrap();
     let saved = reopened(&book, &path, SaveTarget::Document);
-    assert_eq!(shown(&saved, 4), ["#NAME?"; 4]);
+    assert_eq!(shown(&saved, 4), expected);
     assert_eq!(saved_names(&path), definitions);
 }
 

@@ -148,6 +148,8 @@ pub struct Document {
     // Its warnings about `unsupported` and `read_only` were shown, so they are no news when it
     // comes back from rest.
     pub announced: bool,
+    // The user knows that some of its conditional formatting is not shown.
+    pub rules_left_out_told: bool,
     // Set for every document whose path is a delimited text file: Save writes that file as a
     // CSV, never the workbook as xlsx.
     pub csv: Option<CsvBinding>,
@@ -173,6 +175,9 @@ pub struct Document {
     recovery_stale_since: Option<Instant>,
     // Whether a recovery copy of this session exists on disk for the session file to point at.
     recovery_on_disk: bool,
+    // The file that copy was made against, once a save replaced the file and left the copy. Next
+    // to the new file's stamp, its older cells would go over the file without a question.
+    file_before_save: Option<FileSeen>,
     // Set by an edit; the running autosave drops its write and leaves the old copy in place.
     autosave_cancel: Arc<AtomicBool>,
     // The edit count a hibernation failed at, so the same work is not dumped again and again.
@@ -331,6 +336,7 @@ impl Document {
             copy_lacks: None,
             read_only: false,
             announced: false,
+            rules_left_out_told: false,
             csv,
             origin: FileOrigin::Local,
             pending: Vec::new(),
@@ -348,6 +354,7 @@ impl Document {
             autosave_attempted: Instant::now(),
             recovery_stale_since: None,
             recovery_on_disk: false,
+            file_before_save: None,
             autosave_cancel: Arc::new(AtomicBool::new(false)),
             hibernation_failed_at: None,
             file_guard: None,
@@ -663,6 +670,20 @@ impl Document {
         self.autosaved_at = edits;
         self.recovery_misses_zoom = false;
         self.recovery_on_disk = edits.is_some();
+        self.file_before_save = None;
+    }
+
+    // Before the guard of a file just saved is taken, by a save that leaves the copy in place. A
+    // copy that holds all that was written goes with the new file.
+    pub fn keep_recovery_copy_through_save(&mut self, edits_written: u64) {
+        if self.recovery_on_disk && self.autosaved_at != Some(edits_written) {
+            let replaced = self.file_guard.unwrap_or_else(FileSeen::unknown);
+            self.file_before_save.get_or_insert(replaced);
+        }
+    }
+
+    pub fn file_before_save(&self) -> Option<FileSeen> {
+        self.file_before_save
     }
 
     // A save writes everything the copy held, so the copy is obsolete; edits made during the
@@ -701,6 +722,7 @@ impl Document {
 
     pub fn mark_recovery_adopted(&mut self) {
         self.recovery_on_disk = true;
+        self.file_before_save = None;
     }
 
     pub fn is_pristine(&self) -> bool {
@@ -1473,6 +1495,19 @@ pub fn write_document_copy(
             write(snapshot).map(|()| copy)
         },
     )
+}
+
+// What a save of another kind of file at `target` would drop, and what the workbook has `unseen`
+// of its own file.
+pub fn losses_of_copy(
+    shared: &RwLock<Workbook>,
+    target: &Path,
+    unseen: Vec<Unsupported>,
+) -> Result<Vec<Unsupported>, EngineError> {
+    let snapshot = read_shared(shared).save_snapshot(target, SaveTarget::Document)?;
+    let mut lost = unseen;
+    add_kinds(&mut lost, snapshot.dropped());
+    Ok(lost)
 }
 
 // What every edit that writes something changes: it leaves an undo step or logs a change.
@@ -2305,6 +2340,59 @@ mod tests {
         let every = Duration::from_secs(60);
         let due = crate::autosave::due(Some(Duration::ZERO), every, Some(stale), every);
         assert_ne!(due, crate::autosave::Due::Overdue);
+    }
+
+    fn saved_beside_its_copy(mut document: Document) -> Document {
+        let seen = |seconds| FileSeen {
+            stamp: None,
+            at: std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
+        };
+        document.guard_file(seen(1));
+        for saved_at in [2, 3] {
+            document.keep_recovery_copy_through_save(document.edit_count());
+            document.guard_file(seen(saved_at));
+        }
+        document
+    }
+
+    fn recorded_file(document: &Document) -> u64 {
+        let seen = document.to_link().rested.unwrap().file;
+        seen.at
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    #[test]
+    fn a_copy_older_than_a_save_is_recorded_with_the_file_it_was_made_against() {
+        let mut edited = autosaved_document();
+        edited.queue(noop());
+        let mut document = saved_beside_its_copy(edited);
+        assert_eq!(recorded_file(&document), 1);
+
+        document.recovery_written(document.edit_count());
+        assert_eq!(recorded_file(&document), 3);
+    }
+
+    #[test]
+    fn a_copy_written_by_a_close_is_recorded_with_the_file_of_now() {
+        let mut edited = autosaved_document();
+        edited.queue(noop());
+        let mut document = saved_beside_its_copy(edited);
+        document.mark_recovery_adopted();
+        assert_eq!(recorded_file(&document), 3);
+    }
+
+    #[test]
+    fn a_copy_that_holds_what_was_saved_or_none_is_recorded_with_the_new_file() {
+        assert_eq!(
+            recorded_file(&saved_beside_its_copy(autosaved_document())),
+            3
+        );
+        let mut without_copy = document();
+        without_copy.path = Some(PathBuf::from("book.csv"));
+        without_copy.queue(noop());
+        assert_eq!(recorded_file(&saved_beside_its_copy(without_copy)), 3);
     }
 
     #[test]

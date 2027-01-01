@@ -28,7 +28,7 @@ pub fn decoded_xlsx_chars(s: &str) -> impl Iterator<Item = char> + '_ {
     })
 }
 
-pub(crate) fn decode_xlsx_escapes(s: &str) -> Cow<'_, str> {
+pub fn decode_xlsx_escapes(s: &str) -> Cow<'_, str> {
     if !s.contains("_x") {
         return Cow::Borrowed(s);
     }

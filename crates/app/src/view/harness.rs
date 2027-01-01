@@ -519,10 +519,20 @@ impl<'a> Harness<'a> {
             .expect("the test window is open")
     }
 
+    // The title and the text of the question the app waits for.
+    pub(super) fn question(&self) -> Option<(String, String)> {
+        self.cx.pending_prompt()
+    }
+
     pub(super) fn answer_prompt(&mut self, button: &str) {
         self.settle();
         self.cx.simulate_prompt_answer(button);
         self.settle();
+    }
+
+    pub(super) fn prompt_detail(&mut self) -> Option<String> {
+        self.settle();
+        self.cx.pending_prompt().map(|(_, detail)| detail)
     }
 
     pub(super) fn opened_url(&self) -> Option<String> {
