@@ -221,6 +221,8 @@ mod sheet_layout_paths;
 #[cfg(test)]
 mod sheet_zoom_paths;
 mod size_dialog;
+#[cfg(test)]
+mod sort_hidden_paths;
 mod sort_warning;
 #[cfg(test)]
 mod sort_warning_paths;
