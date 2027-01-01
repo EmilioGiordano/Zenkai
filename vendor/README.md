@@ -823,6 +823,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `CellStore::append` moves the rows of another store into the first, so a caller that
   reads a sheet in pieces can build each piece in its own store and join them
   (`src/cell_store.rs`). Stands on its own. Test in the module.
+- `CellStore::row_cells_between` gives the cells of one row between two columns, from either end,
+  without reading the others (`src/cell_store.rs`). Needs the `CellStore` patch. Test:
+  `the_cells_between_two_columns_of_a_row_are_read_from_either_end` in the module.
 - `Model::delete_columns` removes the `CellStore` rows it leaves without cells, so the used
   range matches the cells; rows that were already empty and row height, style and hidden
   state (kept in `Worksheet::rows`) stay. Needs the `CellStore` patch. IronCalc's own

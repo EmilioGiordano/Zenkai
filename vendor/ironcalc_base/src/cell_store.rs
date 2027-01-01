@@ -547,6 +547,25 @@ impl CellStore {
             .flat_map(|cells| cells.columns.iter().copied().zip(cells.cells.iter()))
     }
 
+    /// The cells of one row from column `first` to `last`, by column and from either end. It
+    /// reads none of the others.
+    pub fn row_cells_between(
+        &self,
+        row: i32,
+        first: i32,
+        last: i32,
+    ) -> impl DoubleEndedIterator<Item = (i32, &Cell)> + '_ {
+        self.row(row).into_iter().flat_map(move |cells| {
+            let start = cells.columns.partition_point(|column| *column < first);
+            let end = cells.columns.partition_point(|column| *column <= last);
+            let between = start..end.max(start);
+            cells.columns[between.clone()]
+                .iter()
+                .copied()
+                .zip(&cells.cells[between])
+        })
+    }
+
     pub fn row_cells_sorted(&self, row: i32) -> Vec<(i32, &Cell)> {
         self.row_cells(row).collect()
     }
@@ -654,6 +673,30 @@ mod tests {
     use super::*;
     use crate::expressions::types::Area;
     use crate::UserModel;
+
+    #[test]
+    fn the_cells_between_two_columns_of_a_row_are_read_from_either_end() {
+        let cell = |s| Cell::EmptyCell { s };
+        let mut store = CellStore::new();
+        for (row, columns) in [(2, vec![1, 4, 5, 9]), (3, vec![5])] {
+            store.insert_row(
+                row,
+                columns.into_iter().map(|column| (column, cell(column))),
+            );
+        }
+        for first in 0..11 {
+            for last in 0..11 {
+                let between: Vec<_> = store.row_cells_between(2, first, last).collect();
+                let in_range = |(column, _): &(i32, &Cell)| (first..=last).contains(column);
+                let expected: Vec<_> = store.row_cells(2).filter(in_range).collect();
+                assert_eq!(between, expected, "{first}..={last}");
+                let mut backward: Vec<_> = store.row_cells_between(2, first, last).rev().collect();
+                backward.reverse();
+                assert_eq!(backward, expected, "{first}..={last}");
+            }
+        }
+        assert_eq!(store.row_cells_between(4, 1, 9).next(), None);
+    }
 
     #[test]
     fn a_cell_written_with_room_grows_its_row_by_that_room_once() {
