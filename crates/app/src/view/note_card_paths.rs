@@ -547,3 +547,17 @@ fn delete_note_on_unreadable_notes_shows_notice_and_leaves_document_unmodified(
     assert!(!is_dirty(&mut app));
     assert_eq!(app.with_workbook(|wb, _| wb.undo_depth()), 0);
 }
+
+#[gpui_kit::test]
+fn a_new_note_on_unreadable_notes_is_refused_before_anything_is_typed(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, unreadable_notes_workbook());
+
+    app.select("A1");
+    app.press("shift-f2");
+    assert!(app.update(|ws, _| ws.note_editor.is_none()));
+    assert_eq!(
+        app.notice_texts().first().map(String::as_str),
+        Some(t!("note.unreadable"))
+    );
+    assert!(!is_dirty(&mut app));
+}
