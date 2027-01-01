@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use bitcode::{Decode, Encode};
 
 use crate::{
+    cf_runs::threshold_formulas,
     cf_types::CfRule,
     constants::{LAST_COLUMN, LAST_ROW},
     data_table::INPUT_LOST,
@@ -46,13 +47,9 @@ pub(crate) fn check_stored_length(formula: &str) -> Result<(), String> {
 pub(crate) fn check_rule_length(rule: &CfRule) -> Result<(), String> {
     match rule {
         CfRule::Formula { formula, .. } => check_stored_length(formula),
-        CfRule::CellIs {
-            formula, formula2, ..
-        } => {
-            check_stored_length(formula)?;
-            formula2.as_deref().map_or(Ok(()), check_stored_length)
-        }
-        _ => Ok(()),
+        _ => threshold_formulas(rule)
+            .into_iter()
+            .try_for_each(check_stored_length),
     }
 }
 

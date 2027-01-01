@@ -261,15 +261,8 @@ fn formula_body(formula: &str) -> Option<&str> {
     (!body.is_empty()).then_some(body)
 }
 
-fn formula_of(cfvo: &Cfvo) -> Option<&str> {
-    match cfvo {
-        Cfvo::Formula(formula) => Some(formula.as_str()),
-        _ => None,
-    }
-}
-
 // The formulas a rule evaluates once, apart from the one of a formula rule.
-fn threshold_formulas(rule: &CfRule) -> Vec<&str> {
+pub(crate) fn threshold_formulas(rule: &CfRule) -> Vec<&str> {
     match rule {
         CfRule::CellIs {
             formula, formula2, ..
@@ -278,16 +271,18 @@ fn threshold_formulas(rule: &CfRule) -> Vec<&str> {
             .collect(),
         CfRule::ColorScale { thresholds } => thresholds
             .iter()
-            .filter_map(|threshold| formula_of(&threshold.cfvo))
+            .filter_map(|threshold| threshold.cfvo.formula())
             .collect(),
-        CfRule::DataBar { min, max, .. } => min.iter().chain(max).filter_map(formula_of).collect(),
+        CfRule::DataBar { min, max, .. } => {
+            min.iter().chain(max).filter_map(Cfvo::formula).collect()
+        }
         CfRule::IconSet { thresholds, .. } => thresholds
             .iter()
-            .filter_map(|threshold| formula_of(&threshold.cfvo))
+            .filter_map(|threshold| threshold.cfvo.formula())
             .collect(),
         CfRule::IconRating { thresholds, .. } => thresholds
             .iter()
-            .filter_map(|(cfvo, _)| formula_of(cfvo))
+            .filter_map(|(cfvo, _)| cfvo.formula())
             .collect(),
         _ => Vec::new(),
     }

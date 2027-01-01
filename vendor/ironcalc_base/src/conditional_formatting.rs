@@ -8,9 +8,9 @@ use crate::{
     cell::CellValue,
     cf_runs::cell_with_value,
     cf_types::{
-        CfCellResult, CfDataBar, CfIcon, CfRating, CfRule, CfRuleInput, Cfvo, ColorScaleThreshold,
-        ConditionalFormatting, ConditionalFormattingView, ExtendedStyle, Icon, IconThreshold,
-        PeriodType, TextOperator, ValueOperator,
+        CfCellResult, CfDataBar, CfIcon, CfRating, CfRule, CfRuleInput, Cfvo, CfvoFormulaType,
+        ColorScaleThreshold, ConditionalFormatting, ConditionalFormattingView, ExtendedStyle, Icon,
+        IconThreshold, PeriodType, TextOperator, ValueOperator,
     },
     expressions::{
         parser::{stringify::to_english_string, Node},
@@ -99,6 +99,30 @@ fn parse_hex_color(s: &str) -> (u8, u8, u8) {
     } else {
         (0, 0, 0)
     }
+}
+
+fn least(values: &[f64]) -> f64 {
+    values.iter().copied().fold(f64::INFINITY, f64::min)
+}
+
+fn greatest(values: &[f64]) -> f64 {
+    values.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+}
+
+fn at_percent(percent: f64, values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let (min, max) = (least(values), greatest(values));
+    Some(min + (max - min) * percent / 100.0)
+}
+
+fn at_percentile(percentile: f64, values: &[f64]) -> Option<f64> {
+    let last = values.len().checked_sub(1)?;
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let index = ((percentile / 100.0) * last as f64).floor() as usize;
+    sorted.get(index.min(last)).copied()
 }
 
 /// Returns the 0-indexed icon position for `v` given the ordered thresholds.
@@ -431,32 +455,25 @@ impl<'a> Model<'a> {
         values
     }
 
-    /// Resolves a Cfvo threshold to a concrete f64 value.
-    fn resolve_cfvo(&mut self, cfvo: &Cfvo, values: &[f64], sheet: u32) -> f64 {
-        match cfvo {
-            Cfvo::Min => values.iter().cloned().fold(f64::INFINITY, f64::min),
-            Cfvo::Max => values.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
-            Cfvo::Number(n) => *n,
-            Cfvo::Percent(p) => {
-                if values.is_empty() {
-                    return 0.0;
+    /// The number a threshold stands for among `values`. A rule with one that has none paints
+    /// nothing, as in Excel.
+    fn resolve_cfvo(&mut self, cfvo: &Cfvo, values: &[f64], sheet: u32) -> Option<f64> {
+        let number = match cfvo {
+            Cfvo::Min => least(values),
+            Cfvo::Max => greatest(values),
+            Cfvo::Number(number) => *number,
+            Cfvo::Percent(percent) => at_percent(*percent, values)?,
+            Cfvo::Percentile(percentile) => at_percentile(*percentile, values)?,
+            Cfvo::Formula(of, formula) => {
+                let result = self.evaluate_formula(formula, sheet)?;
+                match of {
+                    CfvoFormulaType::Formula | CfvoFormulaType::Number => result,
+                    CfvoFormulaType::Percent => at_percent(result, values)?,
+                    CfvoFormulaType::Percentile => at_percentile(result, values)?,
                 }
-                let min = values.iter().cloned().fold(f64::INFINITY, f64::min);
-                let max = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-                let p = *p;
-                min + (max - min) * p / 100.0
             }
-            Cfvo::Percentile(p) => {
-                if values.is_empty() {
-                    return 0.0;
-                }
-                let mut sorted = values.to_vec();
-                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                let idx = ((p / 100.0) * (sorted.len() - 1) as f64).floor() as usize;
-                sorted[idx.min(sorted.len() - 1)]
-            }
-            Cfvo::Formula(f) => self.evaluate_formula(f, sheet).unwrap_or(0.0),
-        }
+        };
+        number.is_finite().then_some(number)
     }
 
     fn apply_cf_color_scale(
@@ -478,7 +495,10 @@ impl<'a> Model<'a> {
             .collect();
         let mut stops: Vec<f64> = Vec::with_capacity(thresholds.len());
         for t in thresholds {
-            stops.push(self.resolve_cfvo(&t.cfvo, &values, sheet));
+            let Some(stop) = self.resolve_cfvo(&t.cfvo, &values, sheet) else {
+                return;
+            };
+            stops.push(stop);
         }
         // Excel sorts only the threshold values, keeping colors at their original
         // positional indices. A formula cfvo that resolves out-of-order (e.g. $G$13=0
@@ -524,11 +544,14 @@ impl<'a> Model<'a> {
         }
         let min_val = match min {
             Some(cfvo) => self.resolve_cfvo(cfvo, &values, sheet),
-            None => values.iter().cloned().fold(0.0_f64, f64::min),
+            None => Some(values.iter().cloned().fold(0.0_f64, f64::min)),
         };
         let max_val = match max {
             Some(cfvo) => self.resolve_cfvo(cfvo, &values, sheet),
-            None => values.iter().cloned().fold(0.0_f64, f64::max),
+            None => Some(values.iter().cloned().fold(0.0_f64, f64::max)),
+        };
+        let (Some(min_val), Some(max_val)) = (min_val, max_val) else {
+            return;
         };
         let span = max_val - min_val;
         if span.abs() < f64::EPSILON {
@@ -574,10 +597,13 @@ impl<'a> Model<'a> {
             return;
         }
         let values = self.collect_numeric_values(sheet, ranges);
-        let stops: Vec<(f64, bool)> = thresholds
+        let stops: Option<Vec<(f64, bool)>> = thresholds
             .iter()
-            .map(|t| (self.resolve_cfvo(&t.cfvo, &values, sheet), t.is_strict))
+            .map(|t| Some((self.resolve_cfvo(&t.cfvo, &values, sheet)?, t.is_strict)))
             .collect();
+        let Some(stops) = stops else {
+            return;
+        };
         let n = thresholds.len();
 
         for &(r1, c1, r2, c2) in ranges {
@@ -626,10 +652,13 @@ impl<'a> Model<'a> {
 
         let values = self.collect_numeric_values(sheet, ranges);
         // Pre-resolve all Cfvo entries before iterating cells.
-        let resolved: Vec<(f64, bool)> = thresholds
+        let resolved: Option<Vec<(f64, bool)>> = thresholds
             .iter()
-            .map(|(cfvo, is_strict)| (self.resolve_cfvo(cfvo, &values, sheet), *is_strict))
+            .map(|(cfvo, is_strict)| Some((self.resolve_cfvo(cfvo, &values, sheet)?, *is_strict)))
             .collect();
+        let Some(resolved) = resolved else {
+            return;
+        };
 
         for &(r1, c1, r2, c2) in ranges {
             for row in r1..=r2 {
@@ -1573,7 +1602,7 @@ impl<'a> Model<'a> {
     }
 
     fn cfvo_to_internal(&mut self, cfvo: &mut Cfvo, ctx: &CellReferenceRC) -> Result<(), String> {
-        if let Cfvo::Formula(f) = cfvo {
+        if let Some(f) = cfvo.formula_mut() {
             *f = self.user_formula_to_internal(f, ctx)?;
         }
         Ok(())
@@ -1623,7 +1652,7 @@ impl<'a> Model<'a> {
     }
 
     fn cfvo_to_display(&self, cfvo: &mut Cfvo, ctx: &CellReferenceRC) {
-        if let Cfvo::Formula(f) = cfvo {
+        if let Some(f) = cfvo.formula_mut() {
             *f = self.internal_formula_to_display(f, ctx);
         }
     }

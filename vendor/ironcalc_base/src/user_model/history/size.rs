@@ -609,7 +609,7 @@ impl HeapBytes for DataBarLook {
 impl HeapBytes for Cfvo {
     fn heap_bytes(&self) -> usize {
         match self {
-            Cfvo::Formula(formula) => formula.heap_bytes(),
+            Cfvo::Formula(_, formula) => formula.heap_bytes(),
             Cfvo::Min | Cfvo::Max | Cfvo::Number(_) | Cfvo::Percent(_) | Cfvo::Percentile(_) => 0,
         }
     }

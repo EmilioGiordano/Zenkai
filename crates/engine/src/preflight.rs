@@ -97,8 +97,10 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
         ) {
             check_formula(&node)?;
         }
-        if name == "cfvo" && node.attribute("type") == Some("formula") {
-            let formula = node.attribute("val").unwrap_or_default();
+        // Whatever its type, what is no number is read as a formula.
+        if name == "cfvo"
+            && let Some(formula) = node.attribute("val")
+        {
             zenkai_xlsx_reader::limits::check_formula(formula, None, false).map_err(reject)?;
         }
         let dropped_rule = name == "cfRule" && extended_rules::is_dropped(node, &data_bar_ids);

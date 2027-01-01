@@ -442,12 +442,6 @@ fn displace_rule_formula(
 
 /// The formulas of a rule, written in English.
 pub(crate) fn rule_formulas(rule: &mut CfRule) -> Vec<&mut String> {
-    fn of(cfvo: &mut Cfvo) -> Option<&mut String> {
-        match cfvo {
-            Cfvo::Formula(formula) => Some(formula),
-            _ => None,
-        }
-    }
     match rule {
         CfRule::Formula { formula, .. } => vec![formula],
         CfRule::CellIs {
@@ -455,16 +449,20 @@ pub(crate) fn rule_formulas(rule: &mut CfRule) -> Vec<&mut String> {
         } => std::iter::once(formula).chain(formula2).collect(),
         CfRule::ColorScale { thresholds } => thresholds
             .iter_mut()
-            .filter_map(|threshold| of(&mut threshold.cfvo))
+            .filter_map(|threshold| threshold.cfvo.formula_mut())
             .collect(),
-        CfRule::DataBar { min, max, .. } => min.iter_mut().chain(max).filter_map(of).collect(),
+        CfRule::DataBar { min, max, .. } => min
+            .iter_mut()
+            .chain(max)
+            .filter_map(Cfvo::formula_mut)
+            .collect(),
         CfRule::IconSet { thresholds, .. } => thresholds
             .iter_mut()
-            .filter_map(|threshold| of(&mut threshold.cfvo))
+            .filter_map(|threshold| threshold.cfvo.formula_mut())
             .collect(),
         CfRule::IconRating { thresholds, .. } => thresholds
             .iter_mut()
-            .filter_map(|(cfvo, _)| of(cfvo))
+            .filter_map(|(cfvo, _)| cfvo.formula_mut())
             .collect(),
         _ => Vec::new(),
     }

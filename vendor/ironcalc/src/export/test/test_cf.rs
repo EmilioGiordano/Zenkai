@@ -7,8 +7,8 @@ use std::io::{Cursor, Read};
 
 use ironcalc_base::{
     cf_types::{
-        icon_set_icons, CfRule, CfRuleInput, Cfvo, ColorScaleThreshold, Icon, IconThreshold,
-        PeriodType, TextOperator, ValueOperator,
+        icon_set_icons, CfRule, CfRuleInput, Cfvo, CfvoFormulaType, ColorScaleThreshold, Icon,
+        IconThreshold, PeriodType, TextOperator, ValueOperator,
     },
     types::{Color, Dxf, DxfFont, Fill},
     Model,
@@ -1202,7 +1202,7 @@ fn rule_formulas_are_saved_with_the_prefixes_excel_expects() {
 
 #[test]
 fn threshold_formulas_are_saved_with_the_prefixes_excel_expects() {
-    let formula = |text: &str| Cfvo::Formula(text.to_string());
+    let formula = |text: &str| Cfvo::Formula(CfvoFormulaType::Formula, text.to_string());
     let scale = CfRuleInput::ColorScale {
         thresholds: vec![
             ColorScaleThreshold {
@@ -1237,6 +1237,73 @@ fn threshold_formulas_are_saved_with_the_prefixes_excel_expects() {
         "<xm:f>_xlfn.GAUSS(2)</xm:f>",
     ] {
         assert!(sheet.contains(written), "{written} is not in {sheet}");
+    }
+}
+
+#[test]
+fn a_threshold_read_from_a_cell_keeps_its_type_in_the_file() {
+    for (kind, name) in [
+        (CfvoFormulaType::Formula, "formula"),
+        (CfvoFormulaType::Number, "num"),
+        (CfvoFormulaType::Percent, "percent"),
+        (CfvoFormulaType::Percentile, "percentile"),
+    ] {
+        let cell = Cfvo::Formula(kind, "$C$1".to_string());
+        let text = Cfvo::Formula(kind, "1,5".to_string());
+        let scale = CfRule::ColorScale {
+            thresholds: [&cell, &text]
+                .map(|cfvo| ColorScaleThreshold {
+                    cfvo: cfvo.clone(),
+                    color: Color::Rgb("#FF0000".to_string()),
+                })
+                .into(),
+        };
+        let mut model = new_empty_model();
+        for rule in [
+            CfRuleInput::ColorScale {
+                thresholds: vec![ColorScaleThreshold {
+                    cfvo: Cfvo::Max,
+                    color: Color::Rgb("#FF0000".to_string()),
+                }],
+            },
+            CfRuleInput::DataBar {
+                min: Some(cell.clone()),
+                max: Some(Cfvo::Max),
+                positive_color: Color::Rgb("#0000FF".to_string()),
+                negative_color: Color::Rgb("#FF0000".to_string()),
+                is_gradient: true,
+                show_value: true,
+            },
+        ] {
+            model.add_conditional_formatting(0, "A1:A3", rule).unwrap();
+        }
+        // Stored as a file brings it: adding a rule refuses a text that is no formula.
+        model.workbook.worksheets[0].conditional_formatting[0].cf_rule = scale.clone();
+        model.evaluate();
+
+        let (saved, sheet) = saved_sheet(&model);
+        let read = reopened(&saved);
+        let rules = &read.workbook.worksheets[0].conditional_formatting;
+        assert!(rules.iter().any(|entry| entry.cf_rule == scale), "{sheet}");
+        assert!(
+            rules.iter().any(|entry| matches!(
+                &entry.cf_rule,
+                CfRule::DataBar { min: Some(min), .. } if *min == cell
+            )),
+            "{sheet}"
+        );
+        let (_, saved_again) = saved_sheet(&read);
+        for written in [
+            format!(r#"<cfvo type="{name}" val="$C$1"/>"#),
+            format!(r#"<cfvo type="{name}" val="1,5"/>"#),
+            format!(r#"<x14:cfvo type="{name}"><xm:f>$C$1</xm:f></x14:cfvo>"#),
+        ] {
+            assert!(sheet.contains(&written), "{written} is not in {sheet}");
+            assert!(
+                saved_again.contains(&written),
+                "{written} is not in {saved_again}"
+            );
+        }
     }
 }
 

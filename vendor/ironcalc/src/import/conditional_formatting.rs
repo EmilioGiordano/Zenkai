@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use ironcalc_base::cf_types::{
-    icon_set_icons, CfRule, Cfvo, ColorScaleThreshold, ConditionalFormatting, DataBarAxisPosition,
-    DataBarDirection, DataBarLook, Icon, IconThreshold, PeriodType, TextOperator, ValueOperator,
+    icon_set_icons, CfRule, Cfvo, CfvoFormulaType, ColorScaleThreshold, ConditionalFormatting,
+    DataBarAxisPosition, DataBarDirection, DataBarLook, Icon, IconThreshold, PeriodType,
+    TextOperator, ValueOperator,
 };
 use roxmltree::Node;
 
@@ -55,10 +56,7 @@ impl RuleRoom {
 }
 
 fn rule_text_bytes(rule: &CfRule) -> usize {
-    let cfvo = |cfvo: &Cfvo| match cfvo {
-        Cfvo::Formula(formula) => formula.len(),
-        Cfvo::Min | Cfvo::Max | Cfvo::Number(_) | Cfvo::Percent(_) | Cfvo::Percentile(_) => 0,
-    };
+    let cfvo = |cfvo: &Cfvo| cfvo.formula().map_or(0, str::len);
     let color = |color: &Color| match color {
         Color::Rgb(rgb) => rgb.len(),
         Color::Theme(..) | Color::None => 0,
@@ -116,44 +114,61 @@ pub(super) struct LoadedRules {
     pub(super) cut: bool,
 }
 
+// What is no number may be a formula, and is kept as the file has it with the type it came with.
+fn number_or_formula(value: &str, number: fn(f64) -> Cfvo, formula_type: CfvoFormulaType) -> Cfvo {
+    match value.trim().parse::<f64>() {
+        Ok(parsed) if parsed.is_finite() => number(parsed),
+        _ => Cfvo::Formula(formula_type, decode_formula_escapes(value)),
+    }
+}
+
+fn threshold(name: &str, value: &str) -> Option<Cfvo> {
+    match name {
+        "min" => Some(Cfvo::Min),
+        "max" => Some(Cfvo::Max),
+        "num" => Some(number_or_formula(
+            value,
+            Cfvo::Number,
+            CfvoFormulaType::Number,
+        )),
+        "percent" => Some(number_or_formula(
+            value,
+            Cfvo::Percent,
+            CfvoFormulaType::Percent,
+        )),
+        "percentile" => Some(number_or_formula(
+            value,
+            Cfvo::Percentile,
+            CfvoFormulaType::Percentile,
+        )),
+        "formula" => Some(Cfvo::Formula(
+            CfvoFormulaType::Formula,
+            decode_formula_escapes(value),
+        )),
+        _ => None,
+    }
+}
+
 fn parse_cfvo(node: Node) -> Result<Cfvo, XlsxError> {
-    let val = node.attribute("val").unwrap_or("0");
+    let value = node.attribute("val").unwrap_or("0");
     match node.attribute("type").unwrap_or("num") {
-        "min" => Ok(Cfvo::Min),
-        "max" => Ok(Cfvo::Max),
-        "num" => Ok(Cfvo::Number(val.parse::<f64>().unwrap_or(0.0))),
-        "percent" => Ok(Cfvo::Percent(val.parse::<f64>().unwrap_or(0.0))),
-        "percentile" => Ok(Cfvo::Percentile(val.parse::<f64>().unwrap_or(0.0))),
-        "formula" => Ok(Cfvo::Formula(decode_formula_escapes(val))),
         // autoMin/autoMax are Excel 2010+ extensions; treat as Min/Max
         "autoMin" => Ok(Cfvo::Min),
         "autoMax" => Ok(Cfvo::Max),
-        other => Err(XlsxError::Xml(format!("Unknown cfvo type: {other}"))),
+        name => threshold(name, value)
+            .ok_or_else(|| XlsxError::Xml(format!("Unknown cfvo type: {name}"))),
     }
 }
 
 /// Parses an x14-namespace cfvo node where autoMin/autoMax map to `None`
 /// (automatic axis) and the value lives in a child `<xm:f>` element.
 fn parse_cfvo_x14(node: Node) -> Option<Cfvo> {
-    let cfvo_type = node.attribute("type").unwrap_or("num");
-    // autoMin / autoMax → None signals "use automatic axis"
-    if cfvo_type == "autoMin" || cfvo_type == "autoMax" {
-        return None;
-    }
-    let val = node
+    let value = node
         .children()
         .find(|n| n.has_tag_name("f"))
         .and_then(|n| n.text())
         .unwrap_or("0");
-    match cfvo_type {
-        "min" => Some(Cfvo::Min),
-        "max" => Some(Cfvo::Max),
-        "num" => Some(Cfvo::Number(val.parse::<f64>().unwrap_or(0.0))),
-        "percent" => Some(Cfvo::Percent(val.parse::<f64>().unwrap_or(0.0))),
-        "percentile" => Some(Cfvo::Percentile(val.parse::<f64>().unwrap_or(0.0))),
-        "formula" => Some(Cfvo::Formula(decode_formula_escapes(val))),
-        _ => None,
-    }
+    threshold(node.attribute("type").unwrap_or("num"), value)
 }
 
 /// Extended data bar properties from the x14:dataBar section.
@@ -862,12 +877,24 @@ pub(super) fn load_conditional_formatting(
                         Some(op) => op,
                         None => continue,
                     };
-                    let value = cf_rule.attribute("text").unwrap_or("").to_string();
-                    CfRule::Text {
-                        operator,
-                        value,
-                        dxf_id: dxf_id(),
-                        stop_if_true,
+                    let formula = cf_rule
+                        .children()
+                        .find(|n| n.has_tag_name("formula"))
+                        .and_then(|n| n.text())
+                        .map(decode_formula_escapes);
+                    match (cf_rule.attribute("text"), formula) {
+                        // An empty text would match every cell, and the formula says the rule.
+                        (None, Some(formula)) => CfRule::Formula {
+                            formula: format!("={formula}"),
+                            dxf_id: dxf_id(),
+                            stop_if_true,
+                        },
+                        (text, _) => CfRule::Text {
+                            operator,
+                            value: text.unwrap_or_default().to_string(),
+                            dxf_id: dxf_id(),
+                            stop_if_true,
+                        },
                     }
                 }
                 "uniqueValues" => CfRule::UniqueValues {
@@ -1234,6 +1261,35 @@ mod tests {
             .unwrap();
         // Excel priority=1 should be highest in IronCalc.
         assert!(above.priority > dup.priority);
+    }
+
+    #[test]
+    fn a_text_rule_that_lacks_its_text_is_read_from_its_formula() {
+        let doc = parse_ws(
+            r#"<worksheet><conditionalFormatting sqref="A1">
+            <cfRule type="containsText" priority="3" operator="containsText"><formula>NOT(ISERROR(SEARCH("a",A1)))</formula></cfRule>
+            <cfRule type="beginsWith" priority="2" operator="beginsWith" text="b"><formula>LEFT(A1,1)="b"</formula></cfRule>
+            <cfRule type="endsWith" priority="1" operator="endsWith"/>
+        </conditionalFormatting></worksheet>"#,
+        );
+        let mut rules = load_conditional_formatting(
+            doc.root_element(),
+            &dummy_theme(),
+            &mut RuleFormats::new(&mut Vec::new(), Default::default()),
+            &mut RuleRoom::workbook(),
+        )
+        .unwrap()
+        .rules;
+        rules.sort_by_key(|entry| entry.priority);
+        let read: Vec<&str> = rules
+            .iter()
+            .map(|entry| match &entry.cf_rule {
+                CfRule::Formula { formula, .. } => formula.as_str(),
+                CfRule::Text { value, .. } => value.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(read, [r#"=NOT(ISERROR(SEARCH("a",A1)))"#, "b", ""]);
     }
 
     #[test]

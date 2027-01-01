@@ -638,12 +638,19 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// Evaluates a formula string on a sheet, returning the numeric result.
+    /// Evaluates the formula of a threshold on a sheet, returning the number it stands for.
     /// Assumes the workbook has already been evaluated (cell values are up-to-date).
-    /// Returns `None` if the formula is invalid or does not produce a number.
+    /// Returns `None` if the formula is invalid or gives no number.
     pub(crate) fn evaluate_formula(&mut self, formula: &str, sheet: u32) -> Option<f64> {
-        match self.evaluate_formula_value(formula, sheet)? {
+        let value = match self.evaluate_formula_value(formula, sheet)? {
+            // What OFFSET and INDIRECT give for one cell.
+            CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+            value => value,
+        };
+        match value {
             CalcResult::Number(n) => Some(n),
+            // Excel takes an empty cell as 0, and a text, a logical or an error as no number.
+            CalcResult::EmptyCell | CalcResult::EmptyArg => Some(0.0),
             _ => None,
         }
     }

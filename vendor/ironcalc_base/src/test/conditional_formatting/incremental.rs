@@ -2,8 +2,8 @@ use crate::cf_runs::{
     forced, CHECKS_PER_CELL, CHECKS_PER_FORMULA_CELL, CHECKS_PER_RANKED_CELL, MAX_FORMATS_CHECKS,
 };
 use crate::cf_types::{
-    CfRuleInput, Cfvo, ColorScaleThreshold, Icon, IconThreshold, PeriodType, TextOperator,
-    ValueOperator,
+    CfRuleInput, Cfvo, CfvoFormulaType, ColorScaleThreshold, Icon, IconThreshold, PeriodType,
+    TextOperator, ValueOperator,
 };
 use crate::test::util::{edits_of, new_empty_model};
 use crate::types::{Color, Dxf, Fill};
@@ -91,7 +91,7 @@ pub(super) fn rules() -> Vec<(u32, &'static str, CfRuleInput)> {
             CfRuleInput::ColorScale {
                 thresholds: vec![
                     ColorScaleThreshold {
-                        cfvo: Cfvo::Formula("=$K$3".to_string()),
+                        cfvo: Cfvo::Formula(CfvoFormulaType::Formula, "=$K$3".to_string()),
                         color: Color::Rgb("#FF0000".to_string()),
                     },
                     ColorScaleThreshold {
@@ -99,6 +99,20 @@ pub(super) fn rules() -> Vec<(u32, &'static str, CfRuleInput)> {
                         color: Color::Rgb("#00FF00".to_string()),
                     },
                 ],
+            },
+        ),
+        (
+            0,
+            "J1:J20",
+            CfRuleInput::IconSet {
+                thresholds: [
+                    (CfvoFormulaType::Number, "=$K$4"),
+                    (CfvoFormulaType::Percent, "=Sheet2!$K$5"),
+                    (CfvoFormulaType::Percentile, "=$K$6"),
+                ]
+                .map(|(kind, formula)| threshold(Cfvo::Formula(kind, formula.to_string())))
+                .into(),
+                show_value: true,
             },
         ),
         (
