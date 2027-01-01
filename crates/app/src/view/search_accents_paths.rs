@@ -51,6 +51,18 @@ fn the_palette_finds_a_name_with_and_without_its_accents(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn the_palette_finds_a_command_by_a_keyword_typed_with_accents(cx: &mut TestAppContext) {
+    let mut app = open_with_recent(cx, &[]);
+    app.dispatch(actions::TogglePalette);
+    app.type_text("dark mode");
+    let plain = in_palette(&mut app, CommandState::matched_count);
+    assert_ne!(plain, 0);
+    app.press("escape");
+    app.type_text("dárk mode");
+    assert_eq!(in_palette(&mut app, CommandState::matched_count), plain);
+}
+
+#[gpui_kit::test]
 fn the_file_search_finds_names_and_folders_with_and_without_accents(cx: &mut TestAppContext) {
     let recent = [
         "Año/informe.xlsx",

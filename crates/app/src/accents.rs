@@ -2,58 +2,77 @@ use std::ops::RangeInclusive;
 
 use gpui_kit::component::command::CommandState;
 use gpui_kit::*;
-use icu_normalizer::DecomposingNormalizerBorrowed;
+use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 
 // What is left of an accent once its letter is written apart from it.
 const COMBINING_ACCENTS: RangeInclusive<char> = '\u{300}'..='\u{36f}';
 
+// Unicode takes these for letters of their own, and people leave their strokes out as accents.
+fn without_stroke(letter: char) -> char {
+    match letter {
+        'đ' => 'd',
+        'ı' => 'i',
+        'ł' => 'l',
+        'ø' => 'o',
+        _ => letter,
+    }
+}
+
 fn without_accents(text: &str) -> String {
-    DecomposingNormalizerBorrowed::new_nfd()
+    let plain: String = DecomposingNormalizerBorrowed::new_nfd()
         .normalize(&text.to_lowercase())
         .chars()
         .filter(|letter| !COMBINING_ACCENTS.contains(letter))
-        .collect()
+        .map(without_stroke)
+        .collect();
+    // The marks that stay make another letter, as が from か, so they join theirs again.
+    ComposingNormalizerBorrowed::new_nfc()
+        .normalize(&plain)
+        .into_owned()
 }
 
-struct Accented {
+// What is typed to find a command, a setting, a file or a chat, whatever the case and the accents of
+// both. Searches in the cells do not come here: they match as in Excel.
+pub struct Query {
     typed: SharedString,
     plain: String,
 }
 
-/// What is typed in the search of a list, which finds its items with and without accents.
-pub struct Query(Option<Accented>);
-
 impl Query {
-    pub fn of(list: &Entity<CommandState>, cx: &App) -> Query {
-        Query::new(&list.read(cx).query(cx))
-    }
-
-    fn new(typed: &str) -> Query {
-        let typed = typed.trim();
-        Query((!typed.is_ascii()).then(|| Accented {
+    pub fn new(typed: &str) -> Query {
+        Query {
             typed: typed.to_string().into(),
             plain: without_accents(typed),
-        }))
+        }
     }
 
-    // The list only finds an item that holds what was typed, letter by letter. So an item gets its
-    // texts without accents, and what was typed too when that is found once both lose theirs.
+    pub fn of(list: &Entity<CommandState>, cx: &App) -> Query {
+        Query::new(list.read(cx).query(cx).trim())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.plain.is_empty()
+    }
+
+    pub fn is_in(&self, text: &str) -> bool {
+        without_accents(text).contains(&self.plain)
+    }
+
+    pub fn starts(&self, text: &str) -> bool {
+        without_accents(text).starts_with(&self.plain)
+    }
+
+    // A `CommandState` only finds an item that holds what was typed, letter by letter. So an item
+    // gets its texts without accents, and what was typed too when one of them holds it.
     pub fn keywords<'a>(&self, texts: impl IntoIterator<Item = &'a str>) -> Vec<SharedString> {
         let mut keywords = Vec::new();
         for text in texts {
-            if text.is_ascii() && self.0.is_none() {
-                continue;
+            if !text.is_ascii() {
+                keywords.push(without_accents(text).into());
             }
-            let plain = without_accents(text);
-            if let Some(Accented {
-                typed,
-                plain: wanted,
-            }) = &self.0
-                && plain.contains(wanted)
-            {
-                keywords.push(typed.clone());
+            if !self.typed.is_ascii() && self.is_in(text) {
+                keywords.push(self.typed.clone());
             }
-            keywords.push(plain.into());
         }
         keywords
     }
@@ -93,15 +112,15 @@ pub fn reveal_highlight(
 mod tests {
     use super::{Query, without_accents};
 
-    // As the list does.
+    // Both ways to search: the one of the app, and a list that gets the keywords.
+    #[track_caller]
     fn finds(text: &str, typed: &str) -> bool {
-        let wanted = typed.trim().to_lowercase();
+        let query = Query::new(typed);
+        let wanted = typed.to_lowercase();
         let holds = |text: &str| text.to_lowercase().contains(&wanted);
-        holds(text)
-            || Query::new(typed)
-                .keywords([text])
-                .iter()
-                .any(|text| holds(text))
+        let listed = holds(text) || query.keywords([text]).iter().any(|text| holds(text));
+        assert_eq!(listed, query.is_in(text), "{typed}");
+        listed
     }
 
     #[test]
@@ -115,6 +134,11 @@ mod tests {
             ("İstanbul", "istanbul"),
             ("Ελλάδα", "ελλαδα"),
             ("cafe\u{301}", "cafe"),
+            ("Łódź", "lodz"),
+            ("Đà Nẵng", "da nang"),
+            ("Øresund", "oresund"),
+            ("ガ", "ガ"),
+            ("각", "각"),
         ] {
             assert_eq!(without_accents(text), plain);
         }
@@ -127,7 +151,6 @@ mod tests {
             "configuracion de pagina",
             "configuracion de página",
             "CONFIGURACIÓN DE PAGINA",
-            " página ",
             "pa\u{301}gina",
         ] {
             assert!(finds("Configuración de página", typed), "{typed}");
@@ -143,6 +166,19 @@ mod tests {
         assert!(finds("informacion.xlsx", "información"));
         assert!(finds("informacio\u{301}n.xlsx", "información"));
         assert!(!finds("informe.xlsx", "información"));
+    }
+
+    #[test]
+    fn a_letter_with_another_mark_is_not_found_by_its_first_part() {
+        assert!(!finds("が", "か"));
+        assert!(!finds("각", "가"));
+    }
+
+    #[test]
+    fn a_text_starts_with_a_query_whatever_the_accents_of_both() {
+        assert!(Query::new("ano").starts("Año 2026"));
+        assert!(Query::new("Año").starts("ano 2026"));
+        assert!(!Query::new("2026").starts("Año 2026"));
     }
 
     #[test]
