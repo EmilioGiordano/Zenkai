@@ -216,6 +216,7 @@ fn deleting_a_column_of_a_carried_table_keeps_references_to_the_others() {
         name: "Items".to_string(),
         formula: "Sales[Item]".to_string(),
         sheet_id: None,
+        attributes: Vec::new(),
     });
     let tables = model.workbook.tables.clone();
     let mut user = UserModel::from_model(model);
