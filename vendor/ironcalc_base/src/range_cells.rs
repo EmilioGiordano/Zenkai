@@ -223,6 +223,97 @@ mod tests {
         );
     }
 
+    // What a walk over A1:F12 gives that is not empty, when `edit` runs once it has given `at`.
+    fn walked_with_edit(walk: RangeWalk, at: (i32, i32), edit: fn(&mut Model)) -> Vec<(i32, i32)> {
+        let mut model = new_empty_model();
+        for cell in ["A1", "B1", "C1", "B3"] {
+            model._set(cell, "x");
+        }
+        let mut cells = RangeCells::new(
+            &model,
+            reference(0, 1, 1),
+            reference(0, 12, 6),
+            reference(0, 1, 9),
+        )
+        .map_err(|_| ())
+        .expect("sheet 0 exists");
+        let mut given = Vec::new();
+        while let Some(cell) = cells.next(&model, walk) {
+            if matches!(model.evaluate_cell(cell), CalcResult::EmptyCell) {
+                continue;
+            }
+            given.push((cell.row, cell.column));
+            if given.last() == Some(&at) {
+                edit(&mut model);
+            }
+        }
+        given
+    }
+
+    #[test]
+    fn a_walk_over_occupied_cells_sees_what_changes_under_way() {
+        type Case = (
+            &'static str,
+            (i32, i32),
+            fn(&mut Model),
+            &'static [(i32, i32)],
+        );
+        let cases: [Case; 7] = [
+            (
+                "a cell of the run is cleared",
+                (1, 1),
+                |model| {
+                    model.workbook.worksheets[0].sheet_data.remove(1, 2);
+                },
+                &[(1, 1), (1, 3), (3, 2)],
+            ),
+            (
+                "the cell after the run is written",
+                (1, 1),
+                |model| model._set("D1", "x"),
+                &[(1, 1), (1, 2), (1, 3), (1, 4), (3, 2)],
+            ),
+            (
+                "a cell past a gap after the run is written",
+                (1, 3),
+                |model| model._set("E1", "x"),
+                &[(1, 1), (1, 2), (1, 3), (1, 5), (3, 2)],
+            ),
+            (
+                "a later row is written",
+                (1, 2),
+                |model| model._set("E2", "x"),
+                &[(1, 1), (1, 2), (1, 3), (2, 5), (3, 2)],
+            ),
+            (
+                "the sheet grows before its last row is reached",
+                (1, 1),
+                |model| model._set("D9", "x"),
+                &[(1, 1), (1, 2), (1, 3), (3, 2), (9, 4)],
+            ),
+            (
+                "the sheet grows from its last row",
+                (3, 2),
+                |model| model._set("F12", "x"),
+                &[(1, 1), (1, 2), (1, 3), (3, 2), (12, 6)],
+            ),
+            (
+                "the last row is emptied",
+                (1, 1),
+                |model| {
+                    model.workbook.worksheets[0].sheet_data.remove(3, 2);
+                },
+                &[(1, 1), (1, 2), (1, 3)],
+            ),
+        ];
+        for (name, at, edit, expected) in cases {
+            let every = walked_with_edit(RangeWalk::Every, at, edit);
+            assert_eq!(every, expected, "{name}, every cell");
+            let occupied = walked_with_edit(RangeWalk::Occupied, at, edit);
+            assert_eq!(occupied, expected, "{name}, occupied cells");
+        }
+    }
+
     #[test]
     fn the_used_end_leaves_out_what_is_past_the_last_cell() {
         let mut model = new_empty_model();
