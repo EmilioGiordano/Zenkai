@@ -13,8 +13,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files and saving
 
-- Typing another text over the header of a table names its column, as in Excel, and the saved file keeps the table with its filter and style. Before, the save dropped the table.
-  ([#1075](https://github.com/EmilioGiordano/Zenkai/issues/1075))
+- A sheet with printer settings from Excel saves in place after an edit and keeps them. Before, Zenkai offered only Save As.
+  ([#1221](https://github.com/EmilioGiordano/Zenkai/issues/1221))
+- Color scales with limits read from cells are painted as in Excel, and saving keeps the references of color scales, data bars and icon sets. Before, a save wrote those limits as 0.
+  ([#1212](https://github.com/EmilioGiordano/Zenkai/issues/1212))
+- A workbook with a what-if data table opens for editing. The table keeps its last saved values until Excel calculates it again, and is saved as it was.
+  ([#766](https://github.com/EmilioGiordano/Zenkai/issues/766))
+- Saving a file made in Excel keeps the values of the formulas that read several sheets at once. After an edit in Zenkai, Excel calculates again, when it opens the file, the formulas that Zenkai cannot calculate.
+  ([#1158](https://github.com/EmilioGiordano/Zenkai/issues/1158)), ([#1161](https://github.com/EmilioGiordano/Zenkai/issues/1161))
+- Saving a workbook as another kind of file keeps its tables instead of turning them into plain cells, and the settings that Zenkai does not use itself. Hidden names stay hidden and names keep their comments, also after the names change.
+  ([#1186](https://github.com/EmilioGiordano/Zenkai/issues/1186)), ([#1172](https://github.com/EmilioGiordano/Zenkai/issues/1172)), ([#1169](https://github.com/EmilioGiordano/Zenkai/issues/1169))
+- A CSV or TSV with more than one sheet stays unsaved after a save, so closing asks before the other sheets are lost, and they come back after a crash.
+  ([#1187](https://github.com/EmilioGiordano/Zenkai/issues/1187))
+- Saving a CSV tells that notes and comments are lost, and counts pasted conditional formatting as formatting.
+  ([#1189](https://github.com/EmilioGiordano/Zenkai/issues/1189))
+- The question before saving an `.xlsm` lists only what the save would really drop, the same as the notice after it.
+  ([#1194](https://github.com/EmilioGiordano/Zenkai/issues/1194))
+- Workbooks with Excel 4 macro sheets or dialog sheets say so when they open, and before a save that cannot keep those sheets. Those sheets no longer stay selected together with the one on screen.
+  ([#1184](https://github.com/EmilioGiordano/Zenkai/issues/1184))
+- A formula with a text such as `_x0041_` keeps it as it was typed after each save and open.
+  ([#1174](https://github.com/EmilioGiordano/Zenkai/issues/1174))
+- The formulas of color scales, data bars and icon sets have the same limits of length and nesting as the others, and brackets inside a quoted text no longer count as nesting.
+  ([#1210](https://github.com/EmilioGiordano/Zenkai/pull/1210)), ([#1214](https://github.com/EmilioGiordano/Zenkai/pull/1214))
+- The first save after renaming a long sheet is faster.
+  ([#1152](https://github.com/EmilioGiordano/Zenkai/pull/1152))
 - After a restart with unsaved work, saving over the file asks only about what the recovered copy really lacks. Before, it said that charts, images and links would be lost although they were kept.
   ([#1122](https://github.com/EmilioGiordano/Zenkai/issues/1122))
 - An `.xlsx` without a styles part, as some programs write it, opens for editing instead of read-only.
@@ -92,6 +114,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Editing
 
+- The comments of Excel 365 can be read: hover over the cell or press `Shift+F2` to see the comment and its replies, with the name of each person.
+  ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
+- The blank cells of a copy clear the cells they are pasted over, as in Excel, also those past the data of the sheet and those of whole rows and columns.
+  ([#1211](https://github.com/EmilioGiordano/Zenkai/issues/1211))
+- `Ctrl+R`, a sideways drag of the fill handle, and dragging several rows of formulas down store each formula once, so over many rows they take less memory and a smaller undo step.
+  ([#1155](https://github.com/EmilioGiordano/Zenkai/pull/1155))
+- A click beside an open window, such as the CSV import, Format Cells, Row Height or Column Width, no longer reaches the sheet behind it.
+  ([#1198](https://github.com/EmilioGiordano/Zenkai/issues/1198))
 - New notes on cells, with `Shift+F2`, `New note` in the cell menu or the command palette. Settings has a name and a switch to sign them; a signed note can still be left without the name, and the notes that exist never change.
   ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
 - Notes on cells can be deleted from the cell menu, the command palette or Clear all, with undo, redo and saving back to the file; Excel 365 threaded comments are kept.
@@ -143,6 +173,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas
 
+- LEN, MID, FIND, SEARCH, REPLACE and LENB give another result for texts with an emoji: it counts as 2, as in Excel, unless the file says Version 2, where only LENB counts 2. Zenkai 0.1.5 always counted 1.
+  ([#764](https://github.com/EmilioGiordano/Zenkai/issues/764))
+- Renaming, deleting or moving a sheet updates the formulas that read several sheets at once, such as `=SUM(Sheet1:Sheet3!A1)`, as Excel does.
+  ([#1158](https://github.com/EmilioGiordano/Zenkai/issues/1158))
+- XMATCH and XLOOKUP give Excel's answer with blanks between the data, whole columns or rows, repeated values and an empty argument, and MATCH, VLOOKUP, HLOOKUP and LOOKUP do with values out of order.
+  ([#1093](https://github.com/EmilioGiordano/Zenkai/issues/1093))
+- VALUE reads times, dates with a time and spaces before them, and NUMBERVALUE reads dates and times. REPT, TEXTBEFORE and TEXTAFTER no longer refuse texts with accents that are within the limit, and a negative instance finds a delimiter at the start of the text.
+  ([#764](https://github.com/EmilioGiordano/Zenkai/issues/764))
+- A formula that a sort, a paste or a fill takes to where it reads past the last row gives `#REF!` instead of `#NAME?`.
+  ([#1133](https://github.com/EmilioGiordano/Zenkai/issues/1133))
+- PROB pairs its ranges by row when they hold blanks or texts, as Excel does.
+  ([#1064](https://github.com/EmilioGiordano/Zenkai/issues/1064))
+- Formulas as long as Excel allows, with thousands of operations, can be opened, edited, copied and saved.
+  ([#1213](https://github.com/EmilioGiordano/Zenkai/pull/1213))
+- Formulas that spill, such as XLOOKUP returning several columns, no longer make the other lookups, SUMIF and COUNTIF read their whole table again. An edit under such results went from 50 s to 0.07 s in our test.
+  ([#1145](https://github.com/EmilioGiordano/Zenkai/pull/1145))
+- Many RANK, MEDIAN, LARGE, SMALL, PERCENTILE, QUARTILE or PERCENTRANK formulas over the same range read and order it once instead of once per formula.
+  ([#1148](https://github.com/EmilioGiordano/Zenkai/pull/1148))
 - A formula that builds or holds more than 1 GB of arrays at the same time now gives `#VALUE!` instead of using up the memory of the computer. The limit is the same on every computer, about 40 whole columns of numbers.
   ([#233](https://github.com/EmilioGiordano/Zenkai/issues/233)), ([#810](https://github.com/EmilioGiordano/Zenkai/issues/810))
 - Array formulas over whole columns are faster and use less memory: `SUMPRODUCT` takes a third less time, and `LARGE` over almost empty columns is instant.
@@ -204,13 +252,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Sorting and filtering
 
+- Sort A to Z and Z to A ask before sorting one selected column or row with more data around it: expand the selection, so each row stays whole, or continue with the current selection.
+  ([#424](https://github.com/EmilioGiordano/Zenkai/issues/424))
+- Whole columns can be sorted: a sort takes the rows down to the last one with contents, up to 1,000,000 used cells.
+  ([#482](https://github.com/EmilioGiordano/Zenkai/issues/482))
+- A sort leaves the rows hidden by hand and the rows of height 0 in place, guesses the titles as Excel does, and is refused when hidden rows hold an array formula of several cells.
+  ([#1142](https://github.com/EmilioGiordano/Zenkai/issues/1142))
+- A sort from one cell leaves that cell selected and the sheet where it was, so a second sort goes by the same column.
+  ([#1201](https://github.com/EmilioGiordano/Zenkai/issues/1201))
+- A sort keeps the part of a range that is left on the sheet, and the address of references that name a sheet, as Excel does.
+  ([#1140](https://github.com/EmilioGiordano/Zenkai/issues/1140))
 - Sorting and Remove Duplicates keep notes, threaded comments and links beside their records, and say so when a sheet's notes or links cannot be moved.
   ([#1100](https://github.com/EmilioGiordano/Zenkai/issues/1100))
 - In Spanish, the list of a filter shows and searches dates with the month names the cells show, such as `ene` instead of `Jan`.
   ([#637](https://github.com/EmilioGiordano/Zenkai/issues/637))
 
+### Excel tables
+
+- Writing over the header of a table names its column as Excel does, and the saved file keeps the table: typing, clearing it (`Column1`), paste, also skipping blanks, cut, fill, generated data, Clear All, Replace, Text to Columns, a line break, an at sign or a formula. The formulas that read the column follow the new name. Before, the save dropped the table.
+  ([#1075](https://github.com/EmilioGiordano/Zenkai/issues/1075)), ([#1173](https://github.com/EmilioGiordano/Zenkai/issues/1173))
+- A file whose table has a line break in a header keeps the table when it is saved, and the formulas that read that column are calculated again.
+  ([#1163](https://github.com/EmilioGiordano/Zenkai/issues/1163))
+- A table that a save left out because a header did not name its column goes back into the file once the header is right again.
+  ([#1164](https://github.com/EmilioGiordano/Zenkai/issues/1164))
+
 ### Formatting
 
+- Sheets with very many conditional formatting rules over the same cells draw much faster.
+  ([#1153](https://github.com/EmilioGiordano/Zenkai/pull/1153))
+- Conditional formatting that would take too much memory no longer exhausts it: the rules of lowest priority are not shown, a notice says so, and all rules are still saved.
+  ([#1156](https://github.com/EmilioGiordano/Zenkai/pull/1156))
+- Scrolling sheets with whole rows set to Center Across Selection is faster.
+  ([#1154](https://github.com/EmilioGiordano/Zenkai/pull/1154))
 - A border that a conditional format takes away is no longer drawn on screen.
   ([#1082](https://github.com/EmilioGiordano/Zenkai/issues/1082))
 - Vertical text with line breaks shows each line in a column of its own, as Excel does.
