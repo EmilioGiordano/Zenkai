@@ -567,6 +567,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formula (`src/line_edit/renamed_columns.rs`, `src/line_edit/lost_columns.rs`) (#1075). Needs
   the structured references patch above. Tests: `src/line_edit/renamed_columns.rs` and
   `crates/engine/tests/renamed_table_headers.rs`.
+- In the formulas kept as text, `Sales[@x]` also names the column called `@x`, as Excel writes it in
+  a file, when a column is renamed or deleted (`src/line_edit/renamed_columns.rs`,
+  `src/line_edit/lost_columns.rs`). Needs the patch above. Test:
+  `a_name_with_an_at_sign_is_told_from_the_row_of_the_formula`.
 - Table names, column names and the special items of a structured reference match ignoring
   case, as in Excel, and the reference keeps the table's and column's own case
   (`src/expressions/parser/mod.rs`, `src/expressions/lexer/structured_references.rs`)
@@ -806,11 +810,23 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
   match patch above. Tests in
   `src/test/lookup_and_reference/test_sorted_lookups.rs`.
+- MATCH, VLOOKUP, HLOOKUP and LOOKUP with sorted values look first at the lower of the two cells in
+  the middle, as Excel does, which gives its answer when the values are out of order
+  (`SearchedVector::find_sorted` in `src/functions/binary_search.rs`, #1093). Needs the patch above.
+  Tests: `src/test/lookup_and_reference/test_sorted_lookups.rs`.
 - The binary searches of XLOOKUP and XMATCH for an equal or the next smaller item in values that
   ascend keep an equal value they have seen, as Excel does; upstream went on to its left and lost
   it when a blank, larger than anything else, was there (`binary_search_or_smaller` in
   `src/functions/binary_search.rs`, #1093). Stands on its own. Tests:
   `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- The binary searches of XLOOKUP and XMATCH for the next larger item in values that ascend halve the
+  values as the one for the next smaller does, so both find the same of several equal values, as
+  Excel does (`binary_search_ascending` in `src/functions/binary_search.rs`, #1093). Upstream walked
+  back from the first one it met and stopped at the second cell. Needs the patch above. Tests:
+  `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- A number, a text or a boolean is smaller than an empty argument, as it is than a blank cell; upstream
+  took each as larger than the other (`Ord for CalcResult` in `src/calc_result.rs`, #1093). Stands on
+  its own. Tests: `src/test/lookup_and_reference/test_binary_lookups.rs`.
 - XLOOKUP refuses wildcards in a binary search always, as XMATCH does; upstream refused them only
   when it found something (`Model::xlookup_position` in `src/functions/xlookup.rs`, #1093). Stands
   on its own. Tests: `src/test/lookup_and_reference/test_binary_lookups.rs`.
@@ -1392,6 +1408,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   at their size (`Model::evaluate_range`, `src/arithmetic.rs`, `src/functions/macros.rs`), as
   one that grows reserves four elements for a single one. Stands on its own. Tests:
   `src/test/test_array_room.rs`.
+- PROB pairs its two ranges by position and leaves out a pair with a blank or a text on either side,
+  as Excel does; upstream dropped the blanks of each range on its own, so a value could take the
+  probability of another row (`PlacedNumbers` in `src/functions/statistical/prob.rs`, #1064). Ranges
+  with another number of cells are `#N/A`. Needs the patch above, whose sparse reading it uses
+  (`visit_numbers` in `src/functions/statistical/chisq.rs`). Tests:
+  `src/test/test_numbers_of_ranges.rs`.
 - The 1 GiB is for the arrays that a formula holds at once, and not for each one: `live_bytes` in
   `src/model.rs` counts them, the arrays of LET variables, waiting operands and the result being
   built included. `Model::evaluate_node_in_context` leaves only the value of a node counted once

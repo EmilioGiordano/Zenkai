@@ -60,3 +60,20 @@ pub fn assert_counts_match(styles: &str) {
         assert_eq!(declared, items, "{}", list.tag_name().name());
     }
 }
+
+// Nothing in the header of a table names its column then, so the save leaves the table out.
+pub fn lose_header(
+    book: &mut zenkai_engine::Workbook,
+    sheet: zenkai_types::SheetId,
+    header: zenkai_types::CellPos,
+) {
+    use zenkai_engine::Engine;
+
+    let beside = zenkai_types::CellPos::parse_a1("XFD9000").unwrap();
+    book.set_input(sheet, beside, "=1/0").unwrap();
+    let copied = book
+        .copy(sheet, zenkai_types::Range::new(beside, beside))
+        .unwrap();
+    book.undo().unwrap();
+    book.paste(sheet, header, &copied, false).unwrap();
+}

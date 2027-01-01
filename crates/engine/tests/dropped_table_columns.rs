@@ -13,6 +13,8 @@ use rust_xlsxwriter::{Formula, Table, TableColumn, TableFunction, Workbook as So
 use zenkai_engine::{Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, RowIdx, SheetId};
 
+mod support;
+
 const DRAWN: SheetId = SheetId(0);
 const FIRST_PART: &str = "xl/tables/table1.xml";
 const STAY_PART: &str = "xl/tables/table3.xml";
@@ -172,7 +174,7 @@ fn the_tables_a_save_leaves_out_are_written_as_their_cells_in_another_sheet() {
     let path = dir.path().join("book.xlsx");
     let mut book = opened(&path, "SUM(Second[Q2])");
     let header = CellPos::parse_a1("B10").unwrap();
-    book.set_input(DRAWN, header, "=\"Other\"").unwrap();
+    support::lose_header(&mut book, DRAWN, header);
     assert_eq!(save(&book, &path), [Unsupported::Tables]);
     assert_formulas(&path, STAY_PART, "SUM(Drawn!$B$11:$B$13)");
 }
