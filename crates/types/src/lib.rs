@@ -14,6 +14,7 @@ pub use go_to::{DefinedName, GoToTarget, parse_go_to};
 pub use sheet_zoom::SheetZoom;
 
 use std::fmt;
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -372,8 +373,8 @@ pub enum NoteKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CellNote {
     pub at: CellPos,
-    pub author: Option<String>,
-    pub text: String,
+    pub author: Option<Arc<str>>,
+    pub text: Arc<str>,
     pub kind: NoteKind,
 }
 

@@ -24,7 +24,10 @@ use crate::kept_beside::Weight;
 use crate::preflight::element_kind;
 use crate::row_moves::{Landing, RowMoves};
 use crate::saved::Remains;
-use crate::sheet_notes::{Notes, empty_notes, ref_value, spliced};
+use crate::sheet_notes::{
+    Notes, empty_notes, ref_value, reorder_shown, shift_shown, spliced, still_held_shown,
+    weigh_shown,
+};
 
 pub(crate) const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 pub(crate) const RELATIONSHIPS: &str =
@@ -299,6 +302,7 @@ fn names_own_sheet_only(link: SheetLink) -> bool {
 #[derive(Clone, Debug)]
 pub(crate) struct Followed {
     notes: Option<Notes>,
+    display_notes: Option<Arc<[CellNote]>>,
     links: Option<Element>,
 }
 
@@ -332,6 +336,9 @@ pub struct Elements {
     // inserted or deleted row too while they are `movable_notes`. Only while `linked` is
     // `Kept` or `WithNotes`.
     notes: Option<Notes>,
+    // Notes kept for display alone when saves write whole: never written, hashed, reported
+    // as lost, or cleared when relationships drop.
+    display_notes: Option<Arc<[CellNote]>>,
     // The sheet was read with notes that are not held above. Only the file has them, and a save
     // that writes the whole sheet leaves them there while `linked` is `Kept`.
     notes_unread: bool,
@@ -349,6 +356,7 @@ impl Hash for Elements {
             linked,
             standalone,
             notes,
+            display_notes: _,
             notes_unread: _,
             links_unread: _,
             validations_lost,
@@ -475,6 +483,7 @@ impl Elements {
             }),
             standalone,
             notes: None,
+            display_notes: None,
             notes_unread: false,
             links_unread: false,
             validations_lost: false,
@@ -512,6 +521,9 @@ impl Elements {
         if let Some(notes) = &self.notes {
             notes.still_held(weight);
         }
+        if let Some(shown) = &self.display_notes {
+            still_held_shown(shown, weight);
+        }
     }
 
     pub(crate) fn weigh(&self, weight: &mut Weight) {
@@ -522,6 +534,9 @@ impl Elements {
         weight.list(&self.standalone);
         if let Some(notes) = &self.notes {
             notes.weigh(weight);
+        }
+        if let Some(shown) = &self.display_notes {
+            weigh_shown(shown, weight);
         }
     }
 
@@ -894,10 +909,35 @@ impl Elements {
         self.linked = linked;
     }
 
+    fn snapshot_without_display(&self) -> Elements {
+        let mut snapshot = self.clone();
+        snapshot.display_notes = None;
+        snapshot
+    }
+
+    pub(crate) fn clear_display_notes(&mut self) {
+        self.display_notes = None;
+    }
+
+    pub(crate) fn take_display_notes(&mut self) -> Option<Arc<[CellNote]>> {
+        self.display_notes.take()
+    }
+
+    pub(crate) fn set_display_notes(&mut self, notes: Option<Arc<[CellNote]>>) {
+        self.display_notes = notes;
+    }
+
+    pub(crate) fn replace_display_notes(
+        &mut self,
+        notes: Option<Arc<[CellNote]>>,
+    ) -> Option<Arc<[CellNote]>> {
+        std::mem::replace(&mut self.display_notes, notes)
+    }
+
     // What a save may write into a file that holds `remains` of the sheet.
     pub(crate) fn left_in(&self, remains: Remains) -> Elements {
         match remains {
-            Remains::All => self.clone(),
+            Remains::All => self.snapshot_without_display(),
             Remains::TablesOnly => Elements {
                 linked: match &self.linked {
                     Linked::TablesOnly { table_parts } => Linked::TablesOnly {
@@ -914,16 +954,26 @@ impl Elements {
                 },
                 standalone: self.standalone.clone(),
                 notes: None,
+                display_notes: None,
                 notes_unread: false,
                 links_unread: false,
                 validations_lost: self.validations_lost,
             },
-            Remains::NotesOnly => self.relinked(self.linked_to(&[])),
-            Remains::NotesAndTables => self.relinked(self.linked_to(&self.table_part_rel_ids())),
+            Remains::NotesOnly => {
+                let mut kept = self.relinked(self.linked_to(&[]));
+                kept.display_notes = None;
+                kept
+            }
+            Remains::NotesAndTables => {
+                let mut kept = self.relinked(self.linked_to(&self.table_part_rel_ids()));
+                kept.display_notes = None;
+                kept
+            }
             Remains::Unlinked => Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
                 notes: None,
+                display_notes: None,
                 notes_unread: false,
                 links_unread: false,
                 validations_lost: self.validations_lost,
@@ -938,6 +988,7 @@ impl Elements {
                     .cloned()
                     .collect(),
                 notes: None,
+                display_notes: None,
                 notes_unread: false,
                 links_unread: false,
                 validations_lost: self.validations_lost,
@@ -1011,7 +1062,10 @@ impl Elements {
     // For workbooks whose saves write whole: shows readable notes without refusing sorts.
     pub(crate) fn notes_read_if_understood(&mut self, notes: &SheetNotes) {
         if let SheetNotes::Read(parts) = notes {
-            self.notes = self.shown_notes(parts);
+            self.display_notes = self
+                .shown_notes(parts)
+                .map(|notes| notes.shown())
+                .filter(|shown| !shown.is_empty());
         }
     }
 
@@ -1020,10 +1074,19 @@ impl Elements {
     }
 
     pub(crate) fn cell_notes(&self) -> Arc<[CellNote]> {
-        match &self.notes {
-            Some(notes) => notes.shown(),
-            None => empty_notes(),
+        if let Some(notes) = &self.notes {
+            notes.shown()
+        } else if let Some(shown) = &self.display_notes {
+            Arc::clone(shown)
+        } else {
+            empty_notes()
         }
+    }
+
+    pub(crate) fn shift_display_notes(&mut self, op: LineOp) -> Option<Option<Arc<[CellNote]>>> {
+        let shifted = shift_shown(self.display_notes.as_deref()?, op)?;
+        let next = (!shifted.is_empty()).then_some(shifted);
+        Some(std::mem::replace(&mut self.display_notes, next))
     }
 
     // None unless the sheet's legacyDrawing shows them and its tableParts lists the tables
@@ -1084,7 +1147,11 @@ impl Elements {
 
     // Whether the sheet has anything on its cells that goes with them.
     pub(crate) fn may_follow_rows(&self) -> bool {
-        self.notes.is_some() || self.notes_unread || self.links_unread || self.links().is_some()
+        self.notes.is_some()
+            || self.display_notes.is_some()
+            || self.notes_unread
+            || self.links_unread
+            || self.links().is_some()
     }
 
     // What follows `moves`; None when nothing here is on a row that moves. Refused while
@@ -1109,18 +1176,28 @@ impl Elements {
                 .notes
                 .as_ref()
                 .and_then(|notes| notes.with_rows_moved(moves)),
+            display_notes: self
+                .display_notes
+                .as_deref()
+                .and_then(|shown| reorder_shown(shown, moves)),
             links: match self.links() {
                 Some(links) => links_moved(links, moves)?,
                 None => None,
             },
         };
-        let moved = followed.notes.is_some() || followed.links.is_some();
+        let moved = followed.notes.is_some()
+            || followed.display_notes.is_some()
+            || followed.links.is_some();
         Ok(moved.then_some(followed))
     }
 
-    // Returns the elements as they were.
-    pub(crate) fn follow_rows(&mut self, followed: Followed) -> Elements {
-        let before = self.clone();
+    // Returns the elements and display notes as they were, each only when it changed.
+    pub(crate) fn follow_rows(
+        &mut self,
+        followed: Followed,
+    ) -> (Option<Elements>, Option<Option<Arc<[CellNote]>>>) {
+        let elements = (followed.notes.is_some() || followed.links.is_some())
+            .then(|| self.snapshot_without_display());
         if let Some(notes) = followed.notes {
             self.notes = Some(notes);
         }
@@ -1129,7 +1206,11 @@ impl Elements {
         {
             *own = links;
         }
-        before
+        let display_notes = followed.display_notes.map(|shown| {
+            let next = (!shown.is_empty()).then_some(shown);
+            std::mem::replace(&mut self.display_notes, next)
+        });
+        (elements, display_notes)
     }
 
     // Rows or columns were inserted or deleted on this sheet. The parts the relationships
@@ -1158,7 +1239,7 @@ impl Elements {
                 .standalone
                 .iter()
                 .any(|e| !e.reach.survives(axis, from));
-        let before = changed.then(|| self.clone());
+        let before = changed.then(|| self.snapshot_without_display());
         let shifts = self.movable_notes().is_some() && notes == NotesOnMove::Shift;
         if shifts && let Some(notes) = &mut self.notes {
             notes.shift(op);
@@ -1197,7 +1278,7 @@ impl Elements {
                 .standalone
                 .iter()
                 .any(|e| !e.reach.survives(axis, from));
-        let before = changed.then(|| self.clone());
+        let before = changed.then(|| self.snapshot_without_display());
         self.link(next_linked);
         if let Some(notes) = &mut self.notes {
             notes.shift(op);
@@ -1213,7 +1294,7 @@ impl Elements {
         let linked_stays = self.linked.survives_move_on(moved);
         let lost = self.standalone_lost_to_move_on(moved);
         let changed = !linked_stays || !lost.is_empty();
-        let before = changed.then(|| self.clone());
+        let before = changed.then(|| self.snapshot_without_display());
         if !linked_stays {
             self.link(Linked::Dropped);
         }
@@ -1245,7 +1326,7 @@ impl Elements {
         let next_linked = (!linked_stays).then(|| self.linked_to(rel_ids));
         let lost = self.standalone_lost_to_move_on(moved);
         let changed = next_linked.is_some() || !lost.is_empty();
-        let before = changed.then(|| self.clone());
+        let before = changed.then(|| self.snapshot_without_display());
         if let Some(next_linked) = next_linked {
             self.link(next_linked);
         }
@@ -2817,7 +2898,7 @@ mod tests {
             .following_rows(moves, CopiedAround::default())
             .unwrap()
             .unwrap();
-        sheet.follow_rows(followed)
+        sheet.follow_rows(followed).0.unwrap()
     }
 
     // Rows 1 and 3 change places in columns A and B.
@@ -3050,5 +3131,36 @@ mod tests {
         sheet.moved_elsewhere("Moved");
         assert_eq!(sheet.relationships(), Relationships::Dropped);
         assert_eq!(sheet.notes(), None);
+    }
+
+    #[test]
+    fn display_notes_survive_dropped_relationships_and_never_affect_hash_or_restored_kinds() {
+        let plain = elements(r#"<drawing r:id="rId2"/><legacyDrawing r:id="rId1"/>"#);
+        let mut with_display = plain.clone();
+        with_display.notes_read_if_understood(&note_parts("rId1", &[]));
+        assert!(with_display.notes().is_none());
+        assert_eq!(with_display.cell_notes().len(), 1);
+        assert_eq!(hashed(&with_display), hashed(&plain));
+        assert_eq!(with_display.kinds(), plain.kinds());
+        assert_eq!(with_display.restored_kinds(), plain.restored_kinds());
+        assert!(
+            !with_display
+                .restored_kinds()
+                .contains(&Unsupported::Comments)
+        );
+        assert_eq!(with_display.left_in(Remains::All), plain);
+        assert_eq!(
+            with_display.left_in(Remains::Nothing),
+            plain.left_in(Remains::Nothing)
+        );
+
+        let before = with_display.moved_elsewhere("Sheet2").unwrap();
+        assert_eq!(before, plain);
+        assert_eq!(with_display.relationships(), Relationships::Dropped);
+        assert_eq!(with_display.cell_notes().len(), 1);
+
+        let prev = with_display.shift_display_notes(rows_from(1)).unwrap();
+        assert_eq!(prev.as_deref().unwrap().len(), 1);
+        assert_eq!(with_display.cell_notes()[0].at.to_string(), "A3");
     }
 }

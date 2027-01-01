@@ -26,10 +26,34 @@ const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const THREADED: &str = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
 // Excel's limit for the text of one note.
 const MAX_NOTE_CHARS: usize = 32_767;
+const MAX_AUTHOR_CHARS: usize = 255;
 
 pub(crate) fn empty_notes() -> Arc<[CellNote]> {
     static EMPTY: OnceLock<Arc<[CellNote]>> = OnceLock::new();
     Arc::clone(EMPTY.get_or_init(Arc::default))
+}
+
+fn empty_text() -> Arc<str> {
+    static EMPTY: OnceLock<Arc<str>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from("")))
+}
+
+fn shown_texts(shown: &[CellNote]) -> impl Iterator<Item = &Arc<str>> {
+    shown
+        .iter()
+        .flat_map(|note| std::iter::once(&note.text).chain(&note.author))
+}
+
+pub(crate) fn still_held_shown(shown: &Arc<[CellNote]>, weight: &mut Weight) {
+    weight.still_held_shared(shown);
+    weight.still_held(shown_texts(shown));
+}
+
+pub(crate) fn weigh_shown(shown: &Arc<[CellNote]>, weight: &mut Weight) {
+    weight.shared(shown, |weight| {
+        weight.allocation(shown.len() * size_of::<CellNote>());
+        weight.texts(shown_texts(shown));
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -90,7 +114,7 @@ impl Notes {
 
     // Beside its texts.
     pub(crate) fn still_held(&self, weight: &mut Weight) {
-        weight.still_held_shared(&self.shown);
+        still_held_shown(&self.shown, weight);
     }
 
     // Beside its texts.
@@ -98,15 +122,7 @@ impl Notes {
         weight.list(&self.notes);
         weight.list(&self.rel_ids);
         self.rel_ids.iter().for_each(|id| weight.string(id));
-        weight.shared(&self.shown, |weight| {
-            weight.allocation(self.shown.len() * size_of::<CellNote>());
-            for note in &*self.shown {
-                weight.string(&note.text);
-                if let Some(author) = &note.author {
-                    weight.string(author);
-                }
-            }
-        });
+        weigh_shown(&self.shown, weight);
     }
 
     pub(crate) fn shown(&self) -> Arc<[CellNote]> {
@@ -166,7 +182,7 @@ impl Notes {
                     CellNote {
                         at,
                         author: None,
-                        text: String::new(),
+                        text: empty_text(),
                         kind: NoteKind::Threaded,
                     }
                 } else {
@@ -310,6 +326,24 @@ impl Notes {
     }
 }
 
+pub(crate) fn shift_shown(shown: &[CellNote], op: LineOp) -> Option<Arc<[CellNote]>> {
+    moved_shown_if_changed(shown, |at| moved(at, op))
+}
+
+pub(crate) fn reorder_shown(shown: &[CellNote], moves: &RowMoves) -> Option<Arc<[CellNote]>> {
+    moved_shown_if_changed(shown, |at| moves.cell(at))
+}
+
+fn moved_shown_if_changed(
+    shown: &[CellNote],
+    move_cell: impl Fn(CellPos) -> Option<CellPos>,
+) -> Option<Arc<[CellNote]>> {
+    if shown.iter().all(|note| move_cell(note.at) == Some(note.at)) {
+        return None;
+    }
+    Some(moved_shown(shown, move_cell))
+}
+
 fn moved_shown(
     shown: &[CellNote],
     move_cell: impl Fn(CellPos) -> Option<CellPos>,
@@ -387,7 +421,27 @@ fn push_element_text(out: &mut BoundedText, node: Node) {
     }
 }
 
-fn authors_of(document: &Document) -> Vec<String> {
+struct Author {
+    raw: String,
+    shown: Arc<str>,
+}
+
+fn clean_author(raw: &str) -> Arc<str> {
+    let shown: String = raw
+        .chars()
+        .take(MAX_AUTHOR_CHARS)
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    Arc::from(shown)
+}
+
+fn authors_of(document: &Document) -> Vec<Author> {
     let Some(list) = document
         .root_element()
         .children()
@@ -400,14 +454,16 @@ fn authors_of(document: &Document) -> Vec<String> {
         .map(|node| {
             let mut out = BoundedText::new();
             push_element_text(&mut out, node);
-            out.finish()
+            let raw = out.finish();
+            let shown = clean_author(&raw);
+            Author { raw, shown }
         })
         .collect()
 }
 
-fn author_of<'a>(comment: Node, authors: &'a [String]) -> Option<&'a str> {
+fn author_of<'a>(comment: Node, authors: &'a [Author]) -> Option<&'a Author> {
     let index: usize = comment.attribute("authorId")?.parse().ok()?;
-    authors.get(index).map(String::as_str)
+    authors.get(index)
 }
 
 fn note_text(comment: Node) -> String {
@@ -433,17 +489,17 @@ fn note_text(comment: Node) -> String {
     out.finish()
 }
 
-fn split_author(text: String, author: Option<&str>) -> (Option<String>, String) {
-    let Some(author) = author.filter(|author| !author.is_empty()) else {
-        return (None, text);
+fn split_author(text: String, author: Option<&Author>) -> (Option<Arc<str>>, Arc<str>) {
+    let Some(author) = author.filter(|author| !author.raw.is_empty()) else {
+        return (None, Arc::from(text));
     };
     let Some(rest) = text
-        .strip_prefix(author)
+        .strip_prefix(author.raw.as_str())
         .and_then(|rest| rest.strip_prefix(":\n"))
     else {
-        return (None, text);
+        return (None, Arc::from(text));
     };
-    (Some(author.to_string()), rest.to_string())
+    (Some(Arc::clone(&author.shown)), Arc::from(rest))
 }
 
 fn moved(at: CellPos, op: LineOp) -> Option<CellPos> {
@@ -552,7 +608,7 @@ mod tests {
 
     use crate::kept_beside::Weight;
 
-    use super::{MAX_NOTE_CHARS, Notes, moved_line};
+    use super::{MAX_AUTHOR_CHARS, MAX_NOTE_CHARS, Notes, moved_line};
 
     const COMMENTS: &str = concat!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
@@ -947,8 +1003,8 @@ mod tests {
     fn note(a1: &str, author: Option<&str>, text: &str, kind: NoteKind) -> CellNote {
         CellNote {
             at: at(a1),
-            author: author.map(str::to_string),
-            text: text.to_string(),
+            author: author.map(Arc::from),
+            text: Arc::from(text),
             kind,
         }
     }
@@ -1068,9 +1124,9 @@ mod tests {
         let shown = notes.shown();
         assert_eq!(shown.len(), 2);
         assert_eq!(shown[0].text.chars().count(), MAX_NOTE_CHARS);
-        assert_eq!(shown[0].text, "a".repeat(MAX_NOTE_CHARS));
+        assert_eq!(shown[0].text.as_ref(), "a".repeat(MAX_NOTE_CHARS));
         assert_eq!(shown[1].text.chars().count(), MAX_NOTE_CHARS);
-        assert_eq!(shown[1].text, "ñ".repeat(MAX_NOTE_CHARS));
+        assert_eq!(shown[1].text.as_ref(), "ñ".repeat(MAX_NOTE_CHARS));
         assert_eq!(parts_written(&notes)[0].1, comments);
     }
 
@@ -1127,6 +1183,38 @@ mod tests {
     }
 
     #[test]
+    fn author_control_characters_become_spaces_and_length_is_capped() {
+        let long_author = "ñ".repeat(MAX_AUTHOR_CHARS + 40);
+        let comments = comments_doc(
+            Some(&format!(
+                "<author>Alice&#10;Smith&#9;_x0001_\u{2028}Jr\u{2029}II</author><author>{long_author}</author>"
+            )),
+            &format!(
+                concat!(
+                    r#"<comment ref="A1" authorId="0"><text><t>Alice&#10;Smith&#9;"#,
+                    "_x0001_\u{2028}Jr\u{2029}II:&#10;body</t></text></comment>",
+                    r#"<comment ref="A2" authorId="1"><text><t>{long_author}:&#10;long body</t></text></comment>"#,
+                ),
+                long_author = long_author
+            ),
+        );
+        let notes = read(&parts(&comments, &vml_for(&["A1", "A2"]), None)).unwrap();
+        let shown = notes.shown();
+        assert_eq!(
+            &*shown,
+            [
+                note("A1", Some("Alice Smith   Jr II"), "body", NoteKind::Note),
+                note(
+                    "A2",
+                    Some(&"ñ".repeat(MAX_AUTHOR_CHARS)),
+                    "long body",
+                    NoteKind::Note
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn weigh_counts_shown_notes_once_not_shared_with_the_workbook() {
         let long = "x".repeat(4_000);
         let comments = comments_doc(
@@ -1143,10 +1231,25 @@ mod tests {
         before.weigh(&mut shared);
 
         after.shift(op(LineAxis::Row, LineChange::Insert, 0, 1));
-        let mut unshared = Weight::default();
-        after.still_held(&mut unshared);
-        before.weigh(&mut unshared);
+        assert!(Arc::ptr_eq(&before.shown()[0].text, &after.shown()[0].text));
+        assert!(Arc::ptr_eq(
+            before.shown()[0].author.as_ref().unwrap(),
+            after.shown()[0].author.as_ref().unwrap()
+        ));
+        let mut moved = Weight::default();
+        after.still_held(&mut moved);
+        before.weigh(&mut moved);
+        assert!(moved.bytes() < shared.bytes() + long.len());
 
-        assert!(unshared.bytes() >= shared.bytes() + long.len());
+        let second_snapshot = after.clone();
+        after.shift(op(LineAxis::Row, LineChange::Delete, 2, 1));
+        assert!(after.shown().is_empty());
+        let mut deleted = Weight::default();
+        after.still_held(&mut deleted);
+        before.weigh(&mut deleted);
+        assert!(deleted.bytes() >= shared.bytes() + long.len());
+        let once = deleted.bytes();
+        second_snapshot.weigh(&mut deleted);
+        assert!(deleted.bytes() < once + long.len());
     }
 }

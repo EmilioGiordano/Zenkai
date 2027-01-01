@@ -33,6 +33,7 @@ use crate::sheet_elements::{
     CopiedAround, ElementBudget, Elements, Followed, MAX_WORKBOOK_ELEMENT_BYTES, Place, XML,
     holder_after_rules,
 };
+use crate::sheet_notes::weigh_shown;
 use crate::sheet_zoom::zoom_of;
 use crate::table_cells::{TablesAsCells, defined_tables};
 use crate::table_columns::lost_columns;
@@ -303,10 +304,11 @@ impl SheetSettings {
     }
 
     pub fn is_empty(&self) -> bool {
-        let written = SheetSettings {
+        let mut written = SheetSettings {
             tab_color_read: String::new(),
             ..self.clone()
         };
+        written.elements.clear_display_notes();
         written == SheetSettings::default()
     }
 
@@ -933,6 +935,7 @@ impl Carried {
                 } else {
                     settings.elements.moved(op)
                 };
+                gone.display_notes = settings.elements.shift_display_notes(op);
             }
             if !gone.is_empty() {
                 taken.push((*id, gone));
@@ -1148,8 +1151,10 @@ impl Carried {
         let Some(settings) = self.sheets.get_mut(&sheet_id) else {
             return;
         };
+        let (elements, display_notes) = settings.elements.follow_rows(followed);
         let before = Taken {
-            elements: Some(settings.elements.follow_rows(followed)),
+            elements,
+            display_notes,
             ..Taken::default()
         };
         self.taken.push(MoveTaken {
@@ -1348,6 +1353,9 @@ impl Carried {
             }
             if let Some(elements) = &taken.elements {
                 elements.weigh(weight);
+            }
+            if let Some(Some(shown)) = &taken.display_notes {
+                weigh_shown(shown, weight);
             }
         }
         weight.list(tables);
