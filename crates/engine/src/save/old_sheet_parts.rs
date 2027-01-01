@@ -11,9 +11,9 @@ use zenkai_types::{CellPos, SheetId};
 use zenkai_xlsx_reader::Written;
 
 use super::tests::edit_part;
-use super::{Plan, SaveTarget, write_plan};
+use super::{Plan, SaveTarget, save_xlsx, write_plan};
 use crate::file::open_xlsx;
-use crate::save_patch::Refused;
+use crate::save_patch::{PatchPlan, Refused};
 use crate::workbook::{Engine, Workbook};
 
 const NAMES: [&str; 3] = ["Data", "Plots", "Q&A's"];
@@ -131,14 +131,18 @@ fn names_the_reader(bytes: &[u8]) -> bool {
 }
 
 // The namespace is one place of the part no save can follow a renamed sheet to.
+fn write_source_that_cannot_follow_a_rename(path: &Path) {
+    write_source(path, &[plain(1), plain(1), plain(40)]);
+    edit_part(path, READER, |part| {
+        part.replacen("<worksheet ", "<worksheet xmlns:z=\"Data!$A$1\" ", 1)
+    });
+}
+
 #[test]
 fn a_sheet_that_cannot_follow_a_rename_is_refused_while_it_is_written() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
-    write_source(&path, &[plain(1), plain(1), plain(40)]);
-    edit_part(&path, READER, |part| {
-        part.replacen("<worksheet ", "<worksheet xmlns:z=\"Data!$A$1\" ", 1)
-    });
+    write_source_that_cannot_follow_a_rename(&path);
     let mut book = open_xlsx(&path).unwrap().workbook;
     book.rename_sheet(SheetId(0), "Sales").unwrap();
 
@@ -149,6 +153,53 @@ fn a_sheet_that_cannot_follow_a_rename_is_refused_while_it_is_written() {
     assert_eq!(meanwhile.outcome, Err(refusal));
     assert!(!names_the_reader(&before.bytes));
     assert!(names_the_reader(&meanwhile.bytes));
+}
+
+// Saves over the file the book was opened from, and gives the error once it is seen that the file
+// is as it was and alone in its folder.
+fn refused_save_over(path: &Path, book: &Workbook, spoil: impl FnOnce(&mut PatchPlan)) -> String {
+    let before = std::fs::read(path).unwrap();
+    let mut snapshot = book.save_snapshot(path, SaveTarget::Document).unwrap();
+    let Plan::Patch(plan) = &mut snapshot.plan else {
+        panic!("a renamed sheet of an open file is saved over its parts");
+    };
+    plan.read_beside_from = MEANWHILE;
+    spoil(plan);
+    let error = save_xlsx(snapshot).unwrap_err();
+    assert!(std::fs::read(path).unwrap() == before, "the file changed");
+    let folder = std::fs::read_dir(path.parent().unwrap()).unwrap();
+    let files: Vec<_> = folder.map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(files, [path]);
+    format!("{error:?}")
+}
+
+#[test]
+fn a_save_refused_while_it_writes_a_sheet_leaves_the_file_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    write_source_that_cannot_follow_a_rename(&path);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.rename_sheet(SheetId(0), "Sales").unwrap();
+    let error = refused_save_over(&path, &book, |_| {});
+    assert!(error.contains("SheetListNotCopied"), "{error}");
+}
+
+#[test]
+fn a_save_that_stops_within_a_sheet_leaves_the_file_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    write_source(&path, &[plain(1), plain(1), plain(40)]);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.rename_sheet(SheetId(0), "Sales").unwrap();
+    let late = CellPos::parse_a1("J39").unwrap();
+    book.set_input(SheetId(2), late, "=1+1").unwrap();
+    let error = refused_save_over(&path, &book, PatchPlan::lose_formulas_after_the_first);
+    assert!(error.contains("missing formula"), "{error}");
+
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    save_xlsx(snapshot).unwrap();
+    let saved = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(saved.cell(SheetId(2), late).text, "2");
 }
 
 proptest! {

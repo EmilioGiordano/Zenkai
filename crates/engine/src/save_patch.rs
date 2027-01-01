@@ -1753,6 +1753,18 @@ pub(crate) fn write_patch<W: Write + Seek>(
 }
 
 #[cfg(test)]
+impl PatchPlan {
+    // Writing a whole sheet stops at the first cell that holds another formula.
+    pub(crate) fn lose_formulas_after_the_first(&mut self) {
+        for sheet in &mut self.sheets {
+            if let SheetPatch::Whole(job) = sheet {
+                job.formulas.truncate(1);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::collections::{BTreeSet, HashMap};
     use std::sync::Arc;
