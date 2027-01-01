@@ -114,6 +114,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Editing
 
+- The comments of Excel 365 can be read: hover over the cell or press `Shift+F2` to see the comment and its replies, with the name of each person.
+  ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
+- The blank cells of a copy clear the cells they are pasted over, as in Excel, also those past the data of the sheet and those of whole rows and columns.
+  ([#1211](https://github.com/EmilioGiordano/Zenkai/issues/1211))
+- `Ctrl+R`, a sideways drag of the fill handle, and dragging several rows of formulas down store each formula once, so over many rows they take less memory and a smaller undo step.
+  ([#1155](https://github.com/EmilioGiordano/Zenkai/pull/1155))
+- A click beside an open window, such as the CSV import, Format Cells, Row Height or Column Width, no longer reaches the sheet behind it.
+  ([#1198](https://github.com/EmilioGiordano/Zenkai/issues/1198))
 - New notes on cells, with `Shift+F2`, `New note` in the cell menu or the command palette. Settings has a name and a switch to sign them; a signed note can still be left without the name, and the notes that exist never change.
   ([#1115](https://github.com/EmilioGiordano/Zenkai/issues/1115))
 - Notes on cells can be deleted from the cell menu, the command palette or Clear all, with undo, redo and saving back to the file; Excel 365 threaded comments are kept.
