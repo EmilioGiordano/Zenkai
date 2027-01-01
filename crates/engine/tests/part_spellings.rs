@@ -43,6 +43,10 @@ fn pos(a1: &str) -> CellPos {
 // A table on the first sheet, summed from the second, and a note beside it: both reached
 // only through the first sheet's relationships.
 fn plain(dir: &Path) -> PathBuf {
+    table_file(dir, true)
+}
+
+fn table_file(dir: &Path, with_note: bool) -> PathBuf {
     let path = dir.join("plain.xlsx");
     let mut book = Source::new();
     let data = book.add_worksheet().set_name("Data").unwrap();
@@ -56,7 +60,9 @@ fn plain(dir: &Path) -> PathBuf {
     ];
     let table = Table::new().set_name("Sales").set_columns(&columns);
     data.add_table(0, 0, 2, 1, &table).unwrap();
-    data.insert_note(0, 3, &Note::new("a note")).unwrap();
+    if with_note {
+        data.insert_note(0, 3, &Note::new("a note")).unwrap();
+    }
     let sum = book.add_worksheet().set_name("Sum").unwrap();
     sum.write_formula(0, 0, Formula::new("=SUM(Sales[Value])").set_result("3"))
         .unwrap();
@@ -162,24 +168,35 @@ fn a_sheet_spelled_another_way_is_saved_where_the_package_keeps_it() {
     }
 }
 
-// A formula in a header writes the sheet whole without its relationships; the relationships part
-// must leave too, under whatever spelling the package keeps it.
+// A formula in a header writes the sheet whole without its table; what pointed at the table must
+// leave too, under whatever spelling the package keeps it. Only a note needs the part again.
 #[test]
-fn a_sheet_written_whole_leaves_no_relationships_part_behind() {
-    let dir = tempfile::tempdir().unwrap();
-    let plain = plain(dir.path());
-    for index in 0..SPELLINGS.len() {
-        let spelled = spelled(&plain, index);
-        let mut book = open_xlsx(&spelled).unwrap().workbook;
-        book.set_input(DATA, pos("A1"), "=\"Renamed\"").unwrap();
-        let target = dir.path().join(format!("renamed{index}.xlsx"));
-        save_xlsx(book.save_snapshot(&target, SaveTarget::Document).unwrap()).unwrap();
-        let left: Vec<String> = names(&target)
-            .into_iter()
-            .filter(|name| name.to_ascii_lowercase().ends_with("_rels/sheet1.xml.rels"))
-            .collect();
-        assert!(left.is_empty(), "{index}: {left:?}");
-        let reopened = open_xlsx(&target).unwrap().workbook;
-        assert_eq!(reopened.cell(DATA, pos("A1")).text, "Renamed", "{index}");
+fn a_sheet_written_whole_leaves_no_relationship_to_its_table_behind() {
+    for with_note in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = table_file(dir.path(), with_note);
+        for index in 0..SPELLINGS.len() {
+            let case = format!("{index}, note {with_note}");
+            let spelled = spelled(&plain, index);
+            let mut book = open_xlsx(&spelled).unwrap().workbook;
+            book.set_input(DATA, pos("A1"), "=\"Renamed\"").unwrap();
+            let target = dir.path().join(format!("renamed{index}.xlsx"));
+            save_xlsx(book.save_snapshot(&target, SaveTarget::Document).unwrap()).unwrap();
+            let left: Vec<String> = entries(&std::fs::read(&target).unwrap())
+                .into_iter()
+                .filter(|(name, _)| name.to_ascii_lowercase().ends_with("_rels/sheet1.xml.rels"))
+                .map(|(_, content)| String::from_utf8(content).unwrap())
+                .collect();
+            assert_eq!(left.len(), usize::from(with_note), "{case}: {left:?}");
+            assert!(
+                left.iter()
+                    .all(|links| !links.contains("relationships/table")),
+                "{case}: {left:?}"
+            );
+            let reopened = open_xlsx(&target).unwrap().workbook;
+            assert_eq!(reopened.cell(DATA, pos("A1")).text, "Renamed", "{case}");
+            let notes = reopened.cell_notes(DATA).unwrap();
+            assert_eq!(notes.len(), usize::from(with_note), "{case}");
+        }
     }
 }
