@@ -5,8 +5,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
+use std::sync::Arc;
 
 use crate::ReadError;
+use crate::base::WORKBOOK_PART;
 use crate::layout::names_in_order;
 use crate::links::{
     MAX_RELATIONSHIPS_BYTES, SheetLink, SheetLinks, normalized_part_name, relationships_part,
@@ -21,6 +23,8 @@ pub const MAX_NOTE_PART_BYTES: usize = 8 * 1024 * 1024;
 // not and relationships included, so a file of many failing parts cannot inflate more; what
 // the notes of all sheets keep in memory while the workbook is open stays bounded too.
 pub const MAX_WORKBOOK_NOTE_BYTES: usize = 4 * MAX_NOTE_PART_BYTES;
+const THREADED_COMMENTS: &str =
+    "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotePart {
@@ -53,6 +57,9 @@ pub struct NoteParts {
     pub drawing: VmlDrawing,
     pub other_drawing: Option<VmlDrawing>,
     pub threaded: Option<NotePart>,
+    // The names of who wrote the threaded comments, by person id in lowercase; empty when the
+    // workbook's persons part cannot tell them.
+    pub persons: Arc<HashMap<String, String>>,
     // The ids of the relationships to the parts above, which a save keeps when it leaves out
     // those of a table.
     pub note_ids: Vec<String>,
@@ -277,11 +284,52 @@ impl<R: Read + Seek> Reader<'_, R> {
             drawing,
             other_drawing,
             threaded,
+            persons: Arc::default(),
             note_ids: targets.note_ids,
             table_ids: targets.table_ids,
             beside: targets.beside,
         }))
     }
+
+    // Read after every sheet's notes, so it never takes the budget they need.
+    fn persons(&mut self) -> Result<HashMap<String, String>, ReadError> {
+        let Some(found) = self.relationships(WORKBOOK_PART)? else {
+            return Ok(HashMap::new());
+        };
+        let mut parts = found
+            .into_iter()
+            .filter(|relationship| relationship.kind == "person")
+            .map(|relationship| relationship.part);
+        let (Some(Some(name)), None) = (parts.next(), parts.next()) else {
+            return Ok(HashMap::new());
+        };
+        let Some(text) = self.text(&name, MAX_NOTE_PART_BYTES)? else {
+            return Ok(HashMap::new());
+        };
+        Ok(persons_in(&text))
+    }
+}
+
+fn persons_in(text: &str) -> HashMap<String, String> {
+    let mut persons = HashMap::new();
+    let Ok(document) = roxmltree::Document::parse(text) else {
+        return persons;
+    };
+    let root = document.root_element();
+    if !root.has_tag_name((THREADED_COMMENTS, "personList")) {
+        return persons;
+    }
+    for person in root
+        .children()
+        .filter(|node| node.has_tag_name((THREADED_COMMENTS, "person")))
+    {
+        if let (Some(id), Some(name)) = (person.attribute("id"), person.attribute("displayName")) {
+            persons
+                .entry(id.to_ascii_lowercase())
+                .or_insert_with(|| name.to_string());
+        }
+    }
+    persons
 }
 
 // Whether nothing a sheet points at, through its own parts or theirs, is wrong once its rows
@@ -376,6 +424,18 @@ pub(crate) fn sheet_notes<R: Read + Seek>(
             }
             None => SheetNotes::Unread,
         });
+    }
+    let threaded =
+        |notes: &SheetNotes| matches!(notes, SheetNotes::Read(parts) if parts.threaded.is_some());
+    if all.iter().any(threaded) {
+        let persons = Arc::new(reader.persons()?);
+        for notes in &mut all {
+            if let SheetNotes::Read(parts) = notes
+                && parts.threaded.is_some()
+            {
+                parts.persons = Arc::clone(&persons);
+            }
+        }
     }
     Ok(all)
 }
@@ -780,5 +840,176 @@ mod tests {
         let read = notes_of_sheets(&entries, 1, &budgets);
         assert!(read[0].is_some());
         budgets.check_usage(Usage::default()).unwrap();
+    }
+
+    const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
+    const PERSONS: &str = "xl/persons/person.xml";
+
+    fn threaded_sheet_rels() -> String {
+        rels(&format!(
+            "{}{}",
+            noted(),
+            relationship(
+                3,
+                "threadedComment",
+                "../threadedComments/threadedComment1.xml"
+            )
+        ))
+    }
+
+    fn person_rel(target: &str) -> String {
+        rels(&format!(
+            r#"<Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2017/10/relationships/person" Target="{target}"/>"#
+        ))
+    }
+
+    fn person_xml(body: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><personList xmlns="{THREADED_COMMENTS}">{body}</personList>"#
+        )
+    }
+
+    #[test]
+    fn persons_are_read_for_threaded_sheets_with_lowercase_ids_and_shared() {
+        let body = person_xml(concat!(
+            r#"<person displayName="Ann" id="{AA-BB}" userId="u1" providerId="None"/>"#,
+            r#"<person displayName="Bob" id="{cc-dd}" userId="u2" providerId="None"/>"#,
+        ));
+        let mut stored = entries(threaded_sheet_rels());
+        stored.push((WORKBOOK_RELS, person_rel("persons/person.xml")));
+        stored.push((PERSONS, body.clone()));
+        let parts = notes_of(&stored, &NOTES).unwrap();
+        assert_eq!(
+            parts.persons.get("{aa-bb}").map(String::as_str),
+            Some("Ann")
+        );
+        assert_eq!(
+            parts.persons.get("{cc-dd}").map(String::as_str),
+            Some("Bob")
+        );
+
+        // Plain sheets never read the persons part.
+        let mut plain = entries(rels(&noted()));
+        plain.push((WORKBOOK_RELS, person_rel("persons/person.xml")));
+        plain.push((PERSONS, body.clone()));
+        let plain_parts = notes_of(&plain, &NOTES).unwrap();
+        assert!(plain_parts.persons.is_empty());
+
+        // Two threaded sheets share one read of the persons part.
+        let mut two = sheets_with_notes(2);
+        for n in 1..=2 {
+            let rels_name = format!("xl/worksheets/_rels/sheet{n}.xml.rels");
+            let slot = two.iter_mut().find(|(name, _)| *name == rels_name).unwrap();
+            let extra = relationship(
+                3,
+                "threadedComment",
+                &format!("../threadedComments/threadedComment{n}.xml"),
+            );
+            slot.1 = slot
+                .1
+                .replace("</Relationships>", &format!("{extra}</Relationships>"));
+            two.push((
+                format!("xl/threadedComments/threadedComment{n}.xml"),
+                "<ThreadedComments/>".to_string(),
+            ));
+        }
+        two.push((WORKBOOK_RELS.to_string(), person_rel("persons/person.xml")));
+        two.push((PERSONS.to_string(), body));
+        let read = notes_of_sheets(&two, 2, &Budgets::production());
+        let first = read[0].as_ref().unwrap();
+        let second = read[1].as_ref().unwrap();
+        assert!(Arc::ptr_eq(&first.persons, &second.persons));
+        assert_eq!(
+            first.persons.get("{aa-bb}").map(String::as_str),
+            Some("Ann")
+        );
+    }
+
+    #[test]
+    fn missing_malformed_or_oversized_persons_keep_the_notes_readable() {
+        // Missing workbook rels.
+        let parts = notes_of(&entries(threaded_sheet_rels()), &NOTES).unwrap();
+        assert!(parts.persons.is_empty());
+
+        // Missing persons part.
+        let mut missing = entries(threaded_sheet_rels());
+        missing.push((WORKBOOK_RELS, person_rel("persons/person.xml")));
+        let parts = notes_of(&missing, &NOTES).unwrap();
+        assert!(parts.persons.is_empty());
+
+        // Malformed XML, wrong root, deep nesting.
+        for bad in [
+            "<personList".to_string(),
+            "<wrongRoot/>".to_string(),
+            format!(
+                "{}{}",
+                "<a>".repeat(crate::nesting::MAX_XML_DEPTH + 1),
+                "</a>".repeat(crate::nesting::MAX_XML_DEPTH + 1)
+            ),
+        ] {
+            let mut stored = entries(threaded_sheet_rels());
+            stored.push((WORKBOOK_RELS, person_rel("persons/person.xml")));
+            stored.push((PERSONS, bad.clone()));
+            let parts = notes_of(&stored, &NOTES).unwrap();
+            assert!(parts.persons.is_empty(), "{bad}");
+        }
+
+        // Over MAX_NOTE_PART_BYTES leaves notes read with unknown persons; at cap reads.
+        let mut over = entries(threaded_sheet_rels());
+        over.push((WORKBOOK_RELS, person_rel("persons/person.xml")));
+        over.push((
+            PERSONS,
+            person_xml(&format!(
+                r#"<person displayName="Ann" id="{{AA}}"/>{}"#,
+                " ".repeat(MAX_NOTE_PART_BYTES)
+            )),
+        ));
+        let parts = notes_of(&over, &NOTES).unwrap();
+        assert!(parts.persons.is_empty());
+
+        let head = person_xml(r#"<person displayName="Ann" id="{AA}"/>"#);
+        let padding = MAX_NOTE_PART_BYTES - head.len();
+        let at_cap_xml = head.replace(
+            "</personList>",
+            &format!("{}</personList>", " ".repeat(padding)),
+        );
+        assert_eq!(at_cap_xml.len(), MAX_NOTE_PART_BYTES);
+        let mut at_cap = entries(threaded_sheet_rels());
+        at_cap.push((WORKBOOK_RELS, person_rel("persons/person.xml")));
+        at_cap.push((PERSONS, at_cap_xml));
+        let parts = notes_of(&at_cap, &NOTES).unwrap();
+        assert_eq!(parts.persons.get("{aa}").map(String::as_str), Some("Ann"));
+    }
+
+    #[test]
+    fn persons_part_matches_different_path_spellings_and_case() {
+        let body = person_xml(r#"<person displayName="Ann" id="{AA}"/>"#);
+        for (rels_path, target, entry_path) in [
+            (
+                "XL/_RELS/Workbook.xml.rels",
+                "/xl/Persons/Person.XML",
+                "XL/PERSONS/person.xml",
+            ),
+            (
+                WORKBOOK_RELS,
+                r"persons\.\person.xml",
+                "xl/persons/PERSON.XML",
+            ),
+            (
+                WORKBOOK_RELS,
+                "../xl/persons/person.xml",
+                "/xl/persons/person.xml",
+            ),
+        ] {
+            let mut stored = entries(threaded_sheet_rels());
+            stored.push((rels_path, person_rel(target)));
+            stored.push((entry_path, body.clone()));
+            let parts = notes_of(&stored, &NOTES).unwrap();
+            assert_eq!(
+                parts.persons.get("{aa}").map(String::as_str),
+                Some("Ann"),
+                "{rels_path} -> {target} ({entry_path})"
+            );
+        }
     }
 }
