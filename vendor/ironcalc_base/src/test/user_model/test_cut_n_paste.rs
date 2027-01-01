@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use crate::cell::CellValue;
-use crate::cf_types::CfRuleInput;
+use crate::cf_types::{CfRuleInput, Cfvo, CfvoFormulaType, ColorScaleThreshold};
 use crate::types::{Cell, Color, Dxf};
 
 use crate::expressions::types::Area;
@@ -1123,4 +1123,32 @@ fn a_cut_that_lengthens_a_conditional_format_past_the_formula_limit_is_refused()
         .contains("more than the 8192"));
     assert!(rule_of(&model) == before);
     assert_only_a9_is_set(&model);
+}
+
+#[test]
+fn a_cut_that_lengthens_a_threshold_past_the_formula_limit_is_refused() {
+    let frame = "=LEN(\"\")+$A$9".len();
+    let formula = format!("=LEN(\"{}\")+$A$9", "x".repeat(8_192 - frame));
+    for kind in [CfvoFormulaType::Number, CfvoFormulaType::Formula] {
+        let mut model = new_empty_user_model();
+        let thresholds = [Cfvo::Formula(kind, formula.clone()), Cfvo::Max]
+            .map(|cfvo| ColorScaleThreshold {
+                cfvo,
+                color: Color::Rgb("#FF0000".to_string()),
+            })
+            .into();
+        let rule = CfRuleInput::ColorScale { thresholds };
+        model.add_conditional_formatting(0, "C1:C3", rule).unwrap();
+        let rule_of = |model: &UserModel| {
+            model.get_conditional_formatting_list(0).unwrap()[0]
+                .cf_rule
+                .clone()
+        };
+        let before = rule_of(&model);
+        assert!(cut_a9_to_a10(&mut model)
+            .unwrap_err()
+            .contains("more than the 8192"));
+        assert!(rule_of(&model) == before);
+        assert_only_a9_is_set(&model);
+    }
 }
