@@ -104,12 +104,8 @@ fn starter(cell: &RunCell) -> bool {
     cell.align == HAlign::CenterContinuous && cell.filled && cell.shows && !cell.wrap
 }
 
-// Every run of the window's rows that reaches into view, with its full extent. `filled` is
-// the cheap probe and is always asked first; `cell` is asked only when the answer needs
-// the alignment. `blanks` tells the last column, from a cell towards another column of its
-// row, up to which every cell is empty and has the alignment. It is asked once for each run and
-// once for what reaches the pane from before the screen, up to `MAX_RUN_COLS` columns away, so
-// cells are read one by one only on screen.
+// Every run that reaches into view, with its full extent. `filled` is the cheap probe, asked
+// before `cell`; `blanks` tells up to which column the empty cells with the alignment go.
 pub fn window_runs(
     window: &RunsWindow,
     filled: &impl Fn(CellPos) -> bool,

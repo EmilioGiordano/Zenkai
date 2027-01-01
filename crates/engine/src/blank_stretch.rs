@@ -1,15 +1,11 @@
-// How far blank cells of one alignment go along a row, for the runs of Center Across Selection
-// that start or end off screen.
-
 use ironcalc::base::types::Cell;
 use zenkai_types::{CellPos, ColIdx, HAlign, SheetId};
 
 use crate::workbook::{Workbook, col_i32, contents_of, row_i32};
 
 impl Workbook {
-    // The last column, from the one of `from` towards `to` on either side of it, up to which
-    // every cell of the row is blank and has the alignment `align`, as `contents` and `h_align`
-    // tell; `None` when the cell at `from` does not. The row is found once, not for each cell.
+    // The last column, going from `from` to `to` on either side, before a cell that is filled or
+    // has another alignment, as `contents` and `h_align` tell. `None` when `from` is that cell.
     pub fn last_blank_aligned(
         &self,
         sheet: SheetId,
