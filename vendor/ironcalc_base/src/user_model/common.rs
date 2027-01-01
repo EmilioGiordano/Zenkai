@@ -1684,17 +1684,26 @@ impl<'a> UserModel<'a> {
         sheet: u32,
         cells: Vec<(i32, i32, Option<String>, Cell)>,
     ) -> Result<(), String> {
+        // All of them before the first is written, as one that is refused leaves nothing behind.
+        let cells = cells
+            .into_iter()
+            .map(|(row, column, formula, cell)| {
+                self.model
+                    .cell_with_formula(sheet, row, column, formula.as_deref(), cell)
+                    .map(|cell| (row, column, cell))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let mut diff_list = Vec::with_capacity(cells.len());
-        for (row, column, formula, cell) in cells {
+        for (row, column, cell) in cells {
             let old_value = self
                 .model
                 .workbook
                 .worksheet(sheet)?
                 .cell(row, column)
                 .cloned();
-            let new_value =
-                self.model
-                    .place_cached_cell(sheet, row, column, formula.as_deref(), cell)?;
+            let new_value = self
+                .model
+                .place_cached_cell(sheet, row, column, None, cell)?;
             diff_list.push(Diff::SetCell {
                 sheet,
                 row,

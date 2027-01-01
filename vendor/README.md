@@ -2831,6 +2831,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/data_table.rs`). Needs the first of these patches. Tests:
   `an_edit_that_would_break_a_data_table_changes_nothing` and
   `a_data_table_and_its_inputs_move_with_their_lines` in the same file.
+- `UserModel::set_kept_cells` puts back no data table whose formula lacks an input, and writes
+  nothing when one of its cells is refused (`src/actions.rs`, `src/user_model/common.rs`). Needs the
+  patch above and the one that adds it. Test:
+  `a_kept_data_table_is_not_put_back_without_its_inputs` in the same file.
 - A copy or a fill of cells of a data table takes their values, as its formula is only for the
   cell it is in, and `Model::get_copied_cell_content` gives the content of one
   (`src/data_table.rs`, `src/cell.rs`, `src/model.rs`, `src/user_model/clipboard.rs`). Needs the
