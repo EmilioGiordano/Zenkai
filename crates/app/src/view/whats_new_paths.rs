@@ -1,6 +1,6 @@
 use gpui_kit::{BorrowAppContext, Bounds, Pixels, TestAppContext, px};
 use zenkai_agent::preferences::InterfaceScale;
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::Workbook;
 
 use super::harness::Harness;
 use crate::interface_scale;
