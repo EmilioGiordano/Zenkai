@@ -799,6 +799,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
   match patch above. Tests in
   `src/test/lookup_and_reference/test_sorted_lookups.rs`.
+- MATCH, VLOOKUP, HLOOKUP and LOOKUP with sorted values look first at the lower of the two cells in
+  the middle, as Excel does, which gives its answer when the values are out of order
+  (`SearchedVector::find_sorted` in `src/functions/binary_search.rs`, #1093). Needs the patch above.
+  Tests: `src/test/lookup_and_reference/test_sorted_lookups.rs`.
 - The binary searches of XLOOKUP and XMATCH for an equal or the next smaller item in values that
   ascend keep an equal value they have seen, as Excel does; upstream went on to its left and lost
   it when a blank, larger than anything else, was there (`binary_search_or_smaller` in

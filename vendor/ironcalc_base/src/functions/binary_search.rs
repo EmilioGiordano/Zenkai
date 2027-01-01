@@ -246,7 +246,8 @@ impl SearchedVector {
         let mut l = 0;
         let mut r = self.values.len();
         while l < r {
-            let m = (l + r) / 2;
+            // The lower of the two in the middle, as Excel takes: it shows when they are out of order.
+            let m = (l + r - 1) / 2;
             let next = same_type.partition_point(|&position| position < m);
             let Some(&probed) = same_type.get(next).filter(|&&position| position < r) else {
                 r = m;
