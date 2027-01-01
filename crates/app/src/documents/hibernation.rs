@@ -115,7 +115,9 @@ fn unsaved_work_leaves_memory_as_a_link_and_comes_back_with_its_history() {
 fn a_workbook_that_wakes_remembers_whether_it_told_its_open_warnings() {
     for announced in [false, true] {
         let (mut documents, id, dir) = with_unsaved_work();
-        documents.get_mut(id).unwrap().announced = announced;
+        let document = documents.get_mut(id).unwrap();
+        document.announced = announced;
+        document.rules_left_out_told = !announced;
         let (dumped, dump) = dump_of(&mut documents, id, &dir).unwrap();
         let woken = Workbook::wake(&dump, &dumped.kept).unwrap();
         assert!(documents.finish_hibernation(id, dumped));
@@ -129,7 +131,9 @@ fn a_workbook_that_wakes_remembers_whether_it_told_its_open_warnings() {
             provenance: Provenance::Dump,
             csv: None,
         });
-        assert_eq!(documents.get(id).unwrap().announced, announced);
+        let document = documents.get(id).unwrap();
+        assert_eq!(document.announced, announced);
+        assert_eq!(document.rules_left_out_told, !announced);
     }
 }
 

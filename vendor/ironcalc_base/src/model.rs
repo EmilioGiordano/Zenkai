@@ -42,6 +42,7 @@ use crate::{
 
 use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::array_room::MAX_ARRAY_BYTES;
+use crate::cf_room::{CfRoom, CfSink};
 use crate::cf_runs::CfSheet;
 use crate::circles::OpenedValues;
 use crate::criteria_ranges::CriteriaRanges;
@@ -56,7 +57,7 @@ use crate::open_budget::{OpenAllowance, ResultText};
 use crate::ordered_ranges::OrderedRanges;
 use crate::range_totals::RangeTotals;
 use crate::spill_reads::SpillReads;
-use crate::{cf_types::CfCellResult, tz::Tz};
+use crate::tz::Tz;
 
 #[cfg(any(test, feature = "mock_time"))]
 pub use crate::mock_time::get_milliseconds_since_epoch;
@@ -271,8 +272,10 @@ pub struct Model<'a> {
     /// order. Rebuilt by evaluate_conditional_formatting(), and updated for the cells an
     /// incremental recalculation changed.
     pub(crate) cf_runs: Vec<CfSheet>,
-    /// Results of the rule being evaluated: (row, column, result, stops the rules below).
-    pub(crate) cf_sink: Vec<(i32, i32, CfCellResult, bool)>,
+    /// What the rule being evaluated gives.
+    pub(crate) cf_sink: CfSink,
+    /// The memory for what the rules give.
+    pub(crate) cf_room: CfRoom,
     /// Which formulas refer to which cells, for incremental recalculation.
     pub(crate) dependencies: Option<Box<Dependencies>>,
     /// How many times a formula was reached again while it was being evaluated.
@@ -2033,7 +2036,8 @@ impl<'a> Model<'a> {
             name_use: NameUse::default(),
             name_order: Vec::new(),
             cf_runs: Vec::new(),
-            cf_sink: Vec::new(),
+            cf_sink: CfSink::default(),
+            cf_room: CfRoom::within(budget_bytes),
             dependencies: None,
             circular_hits: 0,
             circular_cells: HashSet::new(),
@@ -3823,6 +3827,8 @@ impl<'a> Model<'a> {
         // Dropped rather than cleared: on a large sheet it holds an entry per formula.
         self.cells = CellHashMap::default();
         self.settled = true;
+        // Every cell was read to find the formulas, whose results may be longer now.
+        self.cf_room.count_again();
         self.evaluate_conditional_formatting();
     }
 

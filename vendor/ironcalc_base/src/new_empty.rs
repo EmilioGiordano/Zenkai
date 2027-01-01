@@ -32,6 +32,7 @@ use crate::{
 };
 
 use crate::array_room::MAX_ARRAY_BYTES;
+use crate::cf_room::{CfRoom, CfSink};
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::Recalculation;
 use crate::lambda_use::{Lambda, LambdaUse};
@@ -846,7 +847,8 @@ impl<'a> Model<'a> {
             name_use: NameUse::default(),
             name_order: Vec::new(),
             cf_runs: Vec::new(),
-            cf_sink: Vec::new(),
+            cf_sink: CfSink::default(),
+            cf_room: CfRoom::default(),
             dependencies: None,
             circular_hits: 0,
             circular_cells: HashSet::new(),

@@ -434,6 +434,7 @@ pub fn link_of(
                 hibernation: None,
                 zooms: Vec::new(),
                 announced: false,
+                rules_left_out_told: false,
             })
         }),
     }

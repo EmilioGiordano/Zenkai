@@ -167,6 +167,12 @@ impl Workbook {
         Ok(RuleAdded::Added)
     }
 
+    // Lowers the memory for what the rules give to the cells, which a workbook starts with. A
+    // hibernated workbook wakes with the limit it started with.
+    pub fn limit_rule_results(&mut self, bytes: u64) {
+        self.model.limit_conditional_formatting(bytes);
+    }
+
     pub fn preview_highlight_rule(
         &mut self,
         sheet: SheetId,
