@@ -104,6 +104,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `test_every_line_style_of_a_border_survives_a_round_trip` in `tests/test.rs`. No Border takes away the
   line of the next cell whatever its style (`src/user_model/border.rs`). Test:
   `crates/engine/tests/border_styles.rs`.
+- `get_extended_cell_style` takes the sides of the cells around with their rules applied
+  (`src/user_model/common.rs` of `ironcalc_base`). Test:
+  `crates/engine/src/conditional_format/tests.rs`.
 - A data bar keeps the lengths, border, direction, axis and colours of its extension, and is
   written with them (`src/import/conditional_formatting.rs`,
   `src/export/conditional_formatting.rs`). Needs `DataBarLook` in `ironcalc_base`
