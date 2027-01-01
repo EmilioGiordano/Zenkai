@@ -1,11 +1,12 @@
 use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, ColIdx, MAX_COLS, Range, SheetId};
+use zenkai_types::{ColIdx, Range, SheetId};
 
 use super::remove_duplicates::Origin;
 use super::{Severity, Workspace, sort_verdict};
 use crate::document::Document;
+use crate::region::used_region_of;
 
 const EXPAND: usize = 0;
 const CONTINUE: usize = 1;
@@ -35,41 +36,24 @@ fn chosen(answer: Option<usize>, selected: Range, expanded: Range) -> Option<Ran
     }
 }
 
-// The last of `columns` before the first blank one.
-fn reach(
-    columns: impl Iterator<Item = u16>,
-    filled: impl Fn(ColIdx) -> Result<bool, EngineError>,
-) -> Result<Option<ColIdx>, EngineError> {
-    let mut reached = None;
-    for col in columns.map(|col| ColIdx::clamped(i64::from(col))) {
-        if !filled(col)? {
-            break;
-        }
-        reached = Some(col);
-    }
-    Ok(reached)
-}
-
-// `range` with the columns beside it, up to one that is blank in all its rows. `None` when
-// there is nothing right beside it.
-fn with_columns_beside(
+// Excel asks only for the cells of one column or one row, and expanding takes the whole block
+// of data around them. `None` when nothing else is in that block.
+fn block_around(
     workbook: &Workbook,
     sheet: SheetId,
     range: Range,
 ) -> Result<Option<Range>, EngineError> {
-    let (start, end) = (range.start, range.end);
-    let filled = |col| {
-        let cells = Range::new(CellPos::new(start.row, col), CellPos::new(end.row, col));
-        workbook.any_contents_within(sheet, cells)
+    if range.rows() > 1 && range.cols() > 1 {
+        return Ok(None);
+    }
+    let used_end = workbook.used_end(sheet);
+    let Some(used) = range.clip_to(used_end) else {
+        return Ok(None);
     };
-    let left = reach((0..start.col.get()).rev(), filled)?;
-    let right = reach(end.col.get() + 1..MAX_COLS, filled)?;
-    Ok((left.is_some() || right.is_some()).then(|| {
-        Range::new(
-            CellPos::new(start.row, left.unwrap_or(start.col)),
-            CellPos::new(end.row, right.unwrap_or(end.col)),
-        )
-    }))
+    let contents = workbook.contents(sheet)?;
+    let block = used_region_of(used, used_end, |pos| contents(pos).is_filled())
+        .ok_or_else(|| EngineError::Rejected(t!("region.too_scattered").to_string()))?;
+    Ok((block != used).then_some(block))
 }
 
 impl Workspace {
@@ -85,10 +69,6 @@ impl Workspace {
             key,
             descending,
         } = sort;
-        if range.rows() < 2 {
-            self.sort_range(sheet, range, key, descending, window, cx);
-            return;
-        }
         if self
             .documents
             .sheet_on_screen()
@@ -101,7 +81,7 @@ impl Workspace {
             window,
             cx,
             sort_verdict,
-            move |workbook, sheet| with_columns_beside(workbook, sheet, range),
+            move |workbook, sheet| block_around(workbook, sheet, range),
             move |this, expanded, window, cx| match expanded {
                 Some(expanded) => this.ask_before_sort(sort, expanded, window, cx),
                 None => this.sort_range(sheet, range, key, descending, window, cx),
@@ -117,7 +97,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.edit_on(sort.sheet, window, cx, move |workbook, sheet| {
-            if with_columns_beside(workbook, sheet, sort.range)?.is_some() {
+            if block_around(workbook, sheet, sort.range)?.is_some() {
                 let refused = t!("sort.warning.still_calculating");
                 return Err(EngineError::Rejected(refused.to_string()));
             }
@@ -188,7 +168,7 @@ mod tests {
     use zenkai_i18n::t;
     use zenkai_types::{CellPos, Range, SheetId};
 
-    use super::{CONTINUE, EXPAND, answers, chosen, with_columns_beside};
+    use super::{CONTINUE, EXPAND, answers, block_around, chosen};
 
     const SHEET: SheetId = SheetId(0);
 
@@ -225,17 +205,19 @@ mod tests {
     }
 
     #[test]
-    fn the_columns_beside_are_found_up_to_a_blank_one_and_the_edges_of_the_sheet() {
+    fn only_one_column_or_one_row_finds_the_block_around_it() {
         let mut book = Workbook::new_empty().unwrap();
-        for cell in ["A900000", "B7", "E2", "XFD3"] {
+        for cell in ["A1", "B1", "C1", "A2", "B2", "B3", "C4", "E2", "B9"] {
             book.set_input(SHEET, at(cell), "x").unwrap();
         }
-        let beside = |cells| with_columns_beside(&book, SHEET, range(cells)).unwrap();
-        assert_eq!(beside("C1:C1048576"), Some(range("A1:C1048576")));
-        assert_eq!(beside("C1:C100"), Some(range("B1:C100")));
-        assert_eq!(beside("C8:C100"), None);
-        assert_eq!(beside("D1:D3"), Some(range("D1:E3")));
-        assert_eq!(beside("XFC1:XFC9"), Some(range("XFC1:XFD9")));
-        assert_eq!(beside("A1:XFD9"), None);
+        let around = |cells| block_around(&book, SHEET, range(cells)).unwrap();
+        for cells in ["B2:B3", "A2:B2", "A3:A4"] {
+            assert_eq!(around(cells), Some(range("A1:C4")), "{cells}");
+        }
+        // The rows selected past a blank one are sorted too.
+        assert_eq!(around("B1:B1048576"), Some(range("A1:C9")));
+        for cells in ["A1:B2", "B2:C4", "A1:C1048576", "B9:B12", "A7:E7", "G1:G5"] {
+            assert_eq!(around(cells), None, "{cells}");
+        }
     }
 }
