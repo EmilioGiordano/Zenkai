@@ -195,6 +195,9 @@ impl Workspace {
                     window.set_window_title(&self.documents.shown_title());
                 }
                 if sheets > 1 {
+                    if let Some(departure) = self.departure.as_mut() {
+                        departure.saved_in_part(id, edits_at_start);
+                    }
                     let text = t!("notice.saved_active_sheet_only", path = path.display());
                     self.notify(Severity::Warning, text, cx);
                 } else {
