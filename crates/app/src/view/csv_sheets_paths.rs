@@ -13,9 +13,9 @@ use crate::actions;
 use crate::close_prompt::CloseGoal;
 use crate::recovery;
 
-const CSV: &str = "a,b\n1,2\n";
+pub(super) const CSV: &str = "a,b\n1,2\n";
 
-fn open_text<'a>(cx: &'a mut TestAppContext, path: &Path, text: &str) -> Harness<'a> {
+pub(super) fn open_text<'a>(cx: &'a mut TestAppContext, path: &Path, text: &str) -> Harness<'a> {
     std::fs::write(path, text).unwrap();
     let path = path.to_path_buf();
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
@@ -26,7 +26,7 @@ fn open_text<'a>(cx: &'a mut TestAppContext, path: &Path, text: &str) -> Harness
 }
 
 // Leaves the sheet of the file on screen.
-fn type_in_a_new_sheet(app: &mut Harness<'_>, text: &str) {
+pub(super) fn type_in_a_new_sheet(app: &mut Harness<'_>, text: &str) {
     app.dispatch(actions::NewSheet);
     assert_eq!(app.input("A1"), "");
     app.select("A1");
@@ -35,7 +35,7 @@ fn type_in_a_new_sheet(app: &mut Harness<'_>, text: &str) {
     assert_eq!(app.input("A1"), "a");
 }
 
-fn save_keeping_the_csv(app: &mut Harness<'_>) {
+pub(super) fn save_keeping_the_csv(app: &mut Harness<'_>) {
     app.dispatch(actions::Save);
     app.answer_prompt(t!("button.keep_csv"));
 }
@@ -45,13 +45,13 @@ fn asks_to_close(app: &mut Harness<'_>) -> bool {
     app.update(|workspace, _| workspace.close_dialog.is_some())
 }
 
-fn no_workbook_is_open(app: &mut Harness<'_>) -> bool {
+pub(super) fn no_workbook_is_open(app: &mut Harness<'_>) -> bool {
     app.update(|workspace, _| workspace.documents.active().is_none())
 }
 
-fn autosave(app: &mut Harness<'_>, directory: &Path) -> PathBuf {
+pub(super) fn autosave(app: &mut Harness<'_>, directory: &Path) -> PathBuf {
     let recovery_directory = directory.join("recovery");
-    std::fs::create_dir(&recovery_directory).unwrap();
+    std::fs::create_dir_all(&recovery_directory).unwrap();
     let copy = app.update_in(|workspace, window, cx| {
         let id = workspace.documents.active_id().unwrap();
         let copy = recovery::document_file(&recovery_directory, id);
