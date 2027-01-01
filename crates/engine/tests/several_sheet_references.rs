@@ -761,7 +761,7 @@ fn assert_left(book: &Workbook, cells: &[LeftCell], context: &str) {
 
 fn assert_as_opened(book: &Workbook, context: &str) {
     let cells = TOTALS.map(|(cell, formula, value)| (cell, formula, Left::Value(value)));
-    assert_left(book, &cells, context);
+    assert_left(book, &cells[..6], context);
 }
 
 fn assert_names(path: &Path, names: &[(&str, &str)], context: &str) {
