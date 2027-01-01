@@ -162,6 +162,25 @@ fn a_binary_search_of_a_whole_column_looks_at_the_blanks_after_its_data() {
     );
 }
 
+#[test]
+fn a_binary_search_takes_no_wildcards() {
+    let mut model = ten_numbers();
+    for range in ["A1:A10", "E1:E10", "A:A", "E:E"] {
+        for value in ["0", "5", "11"] {
+            for search in ["2", "-2"] {
+                let range = format!("Sheet1!{range}");
+                let xmatch = format!("=XMATCH({value},{range},2,{search})");
+                let xlookup = format!("=XLOOKUP({value},{range},{range},\"none\",2,{search})");
+                model._set("Sheet3!A1", &xmatch);
+                model._set("Sheet3!A2", &xlookup);
+                model.evaluate();
+                assert_eq!(model._get_text("Sheet3!A1"), "#VALUE!", "{xmatch}");
+                assert_eq!(model._get_text("Sheet3!A2"), "#VALUE!", "{xlookup}");
+            }
+        }
+    }
+}
+
 // A value in the last column makes the searches read all of the row.
 #[test]
 fn a_whole_row_cut_at_the_used_area_answers_as_when_all_of_it_is_read() {

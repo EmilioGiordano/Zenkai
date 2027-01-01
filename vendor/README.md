@@ -804,6 +804,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   it when a blank, larger than anything else, was there (`binary_search_or_smaller` in
   `src/functions/binary_search.rs`, #1093). Stands on its own. Tests:
   `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- XLOOKUP refuses wildcards in a binary search always, as XMATCH does; upstream refused them only
+  when it found something (`Model::xlookup_position` in `src/functions/xlookup.rs`, #1093). Stands
+  on its own. Tests: `src/test/lookup_and_reference/test_binary_lookups.rs`.
 - VLOOKUP, HLOOKUP and MATCH with an exact match look for 0 when the value searched is blank or
   omitted, as Excel does (`blank_as_zero` in `src/functions/lookup_and_reference/mod.rs`, #632).
   Upstream gave `#N/A`. Tests in `src/test/test_lookup_indexes.rs`.

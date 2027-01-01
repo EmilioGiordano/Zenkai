@@ -241,6 +241,13 @@ impl<'a> Model<'a> {
             };
             return Ok(found.map(|index| index as i32));
         }
+        if match_mode == MatchMode::WildcardMatch {
+            return Err(CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                "Cannot use wildcard in binary search".to_string(),
+            ));
+        }
         let found = match (search_mode, match_mode) {
             (SearchMode::BinarySearchAscending, MatchMode::ExactMatchLarger) => {
                 binary_search_or_greater(lookup_value, array)
@@ -254,11 +261,6 @@ impl<'a> Model<'a> {
             _ => binary_search_or_smaller(lookup_value, array),
         };
         match (found, match_mode) {
-            (Some(_), MatchMode::WildcardMatch) => Err(CalcResult::new_error(
-                Error::VALUE,
-                cell,
-                "Cannot use wildcard in binary search".to_string(),
-            )),
             (Some(index), MatchMode::ExactMatch) => {
                 let is_equal = exact_matcher(lookup_value)(&array[index as usize]);
                 Ok(is_equal.then_some(index))
