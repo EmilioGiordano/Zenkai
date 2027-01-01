@@ -305,6 +305,20 @@ fn a_header_deleted_or_typed_over_names_its_column(cx: &mut TestAppContext) {
     assert_eq!(written(&mut app), ["Quantity", "Tax", "Rate", "Price"]);
 }
 
+#[gpui_kit::test]
+fn a_header_filled_over_the_next_one_names_its_column(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sales_with_a_span(cx, &dir.path().join("sales.xlsx"), |_| {});
+    app.select("C1:D1");
+    app.press("ctrl-r");
+    assert_eq!(app.input("D1"), "Rate2");
+    assert_eq!(app.input("F1"), SPAN.replace("Price", "Rate2"));
+    assert_eq!(shown(&mut app, "F1"), "8");
+    app.undo();
+    assert_eq!(app.input("F1"), SPAN);
+    assert_eq!(app.input("D1"), "Price");
+}
+
 // Column C is deleted first and the array over A10:B10 then refuses the delete of column A.
 #[gpui_kit::test]
 fn a_refused_run_takes_back_the_table_columns_deleted_before_it(cx: &mut TestAppContext) {
