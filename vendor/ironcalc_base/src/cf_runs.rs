@@ -796,6 +796,34 @@ impl Model<'_> {
         shown
     }
 
+    // What every rule of the sheet gives to the cell, each with the place of the rule and whether
+    // it stops the others: what shows leaves most of it out.
+    #[cfg(test)]
+    pub(crate) fn every_cf_result(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+    ) -> Vec<(usize, &CfCellResult, bool)> {
+        let sheet = sheet as usize;
+        let sheet_data = &self.workbook.worksheets[sheet].sheet_data;
+        let blank = cell_with_value(sheet_data, row, column).is_none();
+        let runs = self
+            .cf_runs
+            .get(sheet)
+            .map_or(&[][..], |sheet| sheet.runs.as_slice());
+        let mut every = Vec::new();
+        for (at, run) in runs.iter().enumerate() {
+            let results = match run.results.get(&(row, column)) {
+                Some(results) => results,
+                None if blank && run.formats_blanks() && run.holds(row, column) => &run.blanks,
+                None => continue,
+            };
+            every.extend(results.iter().map(|(result, stops)| (at, result, *stops)));
+        }
+        every
+    }
+
     fn parse_cf_formula(
         &mut self,
         sheet: u32,
@@ -924,8 +952,8 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        cell_with_value, inside, CellSet, CfRun, CfSheet, Changed, Rect, Refresh,
-        MAX_CHECKED_RANGES, MAX_LISTED_READERS, MAX_PARTIAL_CELLS,
+        CellSet, CfRun, CfSheet, Changed, Rect, Refresh, MAX_CHECKED_RANGES, MAX_LISTED_READERS,
+        MAX_PARTIAL_CELLS,
     };
     use crate::cf_index::checks;
     use crate::cf_types::{
@@ -1547,26 +1575,12 @@ mod tests {
 
     // How a cell looks, found by looking at every rule of the sheet and applying all they give.
     fn walked(model: &Model, row: i32, column: i32) -> String {
-        let sheet_data = &model.workbook.worksheets[0].sheet_data;
-        let blank = cell_with_value(sheet_data, row, column).is_none();
         let mut merged = Vec::new();
-        for run in &model.cf_runs[0].runs {
-            let results = match run.results.get(&(row, column)) {
-                Some(results) => results,
-                None if blank
-                    && run.formats_blanks()
-                    && run.ranges.iter().any(|&rect| inside(rect, row, column)) =>
-                {
-                    &run.blanks
-                }
-                None => continue,
-            };
-            for (result, stop_if_true) in results {
-                if *stop_if_true {
-                    merged.clear();
-                }
-                merged.push(result);
+        for (_, result, stop_if_true) in model.every_cf_result(0, row, column) {
+            if stop_if_true {
+                merged.clear();
             }
+            merged.push(result);
         }
         let base = model.get_style_for_cell(0, row, column).unwrap();
         let style = model.extended_style(base, &merged);
