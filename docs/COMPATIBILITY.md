@@ -40,19 +40,19 @@ Content of a kind Zenkai does not detect is never warned about and may be droppe
 
 | File | Full save | App save, cell edit | App save, row insert | Dropped without warning |
 | --- | --- | --- | --- | --- |
-| chart.xlsx | charts, drawings, writer version (not content), workbook flags (not content) | - | drawings | - |
-| conditional-format.xlsx | writer version (not content), workbook flags (not content) | - | - | - |
-| data-validation.xlsx | writer version (not content), workbook flags (not content) | - | data validation | - |
+| chart.xlsx | charts, drawings, writer version (not content) | - | drawings | - |
+| conditional-format.xlsx | writer version (not content) | - | - | - |
+| data-validation.xlsx | writer version (not content) | - | data validation | - |
 | date.xls | - | - | - | - |
-| functions-with-cached-values.xlsx | writer version (not content), workbook flags (not content) | writer version (not content), workbook flags (not content) | writer version (not content), workbook flags (not content) | - |
-| hyperlink-and-defined-name.xlsx | writer version (not content), hyperlinks, workbook flags (not content) | - | hyperlinks | - |
-| image.xlsx | drawings, images, writer version (not content), workbook flags (not content) | - | drawings | - |
+| functions-with-cached-values.xlsx | writer version (not content) | writer version (not content) | writer version (not content) | - |
+| hyperlink-and-defined-name.xlsx | writer version (not content), hyperlinks | - | hyperlinks | - |
+| image.xlsx | drawings, images, writer version (not content) | - | drawings | - |
 | issues.ods | - | - | - | - |
 | issues.xls | - | - | - | - |
-| layout-print-protection.xlsx | writer version (not content), sheet protection, workbook flags (not content) | - | - | - |
-| merges-freeze-sizes.xlsx | writer version (not content), workbook flags (not content) | - | - | - |
-| notes.xlsx | drawings, comments, writer version (not content), workbook flags (not content) | - | - | - |
-| page-layout-outline.xlsx | writer version (not content), workbook flags (not content) | - | page breaks, row and column grouping | - |
-| sheet-edges.xlsx | writer version (not content), workbook flags (not content) | - | edit rejected: the insert would push cells in use off the end of the sheet | - |
-| table.xlsx | tables, writer version (not content), workbook flags (not content) | - | - | - |
-| unicode.xlsx | writer version (not content), workbook flags (not content) | - | - | - |
+| layout-print-protection.xlsx | writer version (not content), sheet protection | - | - | - |
+| merges-freeze-sizes.xlsx | writer version (not content) | - | - | - |
+| notes.xlsx | drawings, comments, writer version (not content) | - | - | - |
+| page-layout-outline.xlsx | writer version (not content) | - | page breaks, row and column grouping | - |
+| sheet-edges.xlsx | writer version (not content) | - | edit rejected: the insert would push cells in use off the end of the sheet | - |
+| table.xlsx | tables, writer version (not content) | - | - | - |
+| unicode.xlsx | writer version (not content) | - | - | - |
