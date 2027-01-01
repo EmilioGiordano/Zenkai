@@ -223,16 +223,16 @@ fn fast_reader_saves_typed_structured_references_as_typed() {
 
 // A save as another kind of file writes every part and drops the table, so a formula that named it is written as
 // the range it reads: Excel would drop a formula naming a table the file lacks.
+// A query table needs another part, so a save that writes every part leaves it out.
 fn a_save_without_the_table_writes_ranges(reader: XlsxReader) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("table.xlsx");
-    table_book(&path, "Tbl1");
-    let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
-    book.set_input(SHEET, at("F1"), "=SUM(Tbl1[[#Data],[Qty]])")
+    let query = r#"<table tableType="queryTable" "#;
+    let mut book = book_with_table_part(dir.path(), reader, "<table ", query);
+    book.set_input(SHEET, at("F1"), "=SUM(Sales[[#Data],[Qty]])")
         .unwrap();
-    book.set_input(SHEET, at("G3"), "=Tbl1[[#This Row],[Qty]]*2")
+    book.set_input(SHEET, at("G3"), "=Sales[[#This Row],[Qty]]*2")
         .unwrap();
-    assert_eq!(book.input(SHEET, at("D1")), "=SUM(Tbl1[Qty])");
+    assert_eq!(book.input(SHEET, at("D1")), "=SUM(Sales[Qty])");
 
     let saved = dir.path().join("saved.xlsm");
     save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
