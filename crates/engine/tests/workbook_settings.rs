@@ -72,14 +72,9 @@ fn workbook_part(path: &Path) -> String {
     text
 }
 
-// A workbook of three sheets whose workbook part has each of `changes`.
-fn file_with(dir: &Path, changes: &[(&str, &str)]) -> PathBuf {
-    let path = dir.join("book.xlsx");
-    let mut book = Workbook::new_empty().unwrap();
-    book.add_sheet().unwrap();
-    book.add_sheet().unwrap();
-    save(&book, &path);
-    let mut plain = zip::ZipArchive::new(Cursor::new(std::fs::read(&path).unwrap())).unwrap();
+// The file with each part as `change` gives it from its name and its text, and with `added`.
+fn rewrite(path: &Path, change: impl Fn(&str, String) -> String, added: &[(&str, String)]) {
+    let mut plain = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..plain.len() {
         let mut entry = plain.by_index(index).unwrap();
@@ -88,18 +83,37 @@ fn file_with(dir: &Path, changes: &[(&str, &str)]) -> PathBuf {
         }
         let mut text = String::new();
         entry.read_to_string(&mut text).unwrap();
-        if entry.name() == WORKBOOK_PART {
+        zip.start_file(entry.name(), zip::write::FileOptions::default())
+            .unwrap();
+        let text = change(entry.name(), text);
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    for (name, text) in added {
+        zip.start_file(*name, zip::write::FileOptions::default())
+            .unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    std::fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
+}
+
+// A workbook of three sheets whose workbook part has each of `changes`.
+fn file_with(dir: &Path, changes: &[(&str, &str)]) -> PathBuf {
+    let path = dir.join("book.xlsx");
+    let mut book = Workbook::new_empty().unwrap();
+    book.add_sheet().unwrap();
+    book.add_sheet().unwrap();
+    save(&book, &path);
+    let change = |name: &str, mut text: String| {
+        if name == WORKBOOK_PART {
             text = text.replacen("<bookViews>", &format!("{COPIED}<bookViews>"), 1);
             for (from, to) in changes {
                 assert!(text.contains(from), "{from} {text}");
                 text = text.replacen(from, to, 1);
             }
         }
-        zip.start_file(entry.name(), zip::write::FileOptions::default())
-            .unwrap();
-        zip.write_all(text.as_bytes()).unwrap();
-    }
-    std::fs::write(&path, zip.finish().unwrap().into_inner()).unwrap();
+        text
+    };
+    rewrite(&path, change, &[]);
     path
 }
 
@@ -154,14 +168,18 @@ fn expanded(namespace: Option<&str>, name: &str) -> String {
     }
 }
 
-// Every element of the workbook part but its sheets and its names, with its attributes sorted.
+// Every element of the workbook part but its sheets, its names and its links to other workbooks,
+// with its attributes sorted.
 fn settings(path: &Path) -> Vec<String> {
     let part = workbook_part(path);
     let document = roxmltree::Document::parse(&part).unwrap();
     document
         .root_element()
         .children()
-        .filter(|node| !["sheets", "definedNames"].contains(&node.tag_name().name()))
+        .filter(|node| {
+            let listed = ["sheets", "externalReferences", "definedNames"];
+            !listed.contains(&node.tag_name().name())
+        })
         .flat_map(|node| node.descendants())
         .filter(roxmltree::Node::is_element)
         .map(|node| {
@@ -249,6 +267,95 @@ fn assert_kept(path: &Path) {
         .map(|setting| setting.replace("activeTab=1", "activeTab=0"))
         .collect();
     assert_eq!(settings, KEPT);
+}
+
+const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+
+fn add_link_to_another_workbook(path: &Path) {
+    let change = |name: &str, text: String| {
+        let (before, added) = match name {
+            "[Content_Types].xml" => (
+                "</Types>",
+                r#"<Override PartName="/xl/externalLinks/externalLink1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/>"#.to_string(),
+            ),
+            "xl/_rels/workbook.xml.rels" => (
+                "</Relationships>",
+                format!(
+                    r#"<Relationship Id="rIdOther" Type="{RELATIONSHIPS}/externalLink" Target="externalLinks/externalLink1.xml"/>"#
+                ),
+            ),
+            WORKBOOK_PART => (
+                "<definedNames>",
+                r#"<externalReferences><externalReference r:id="rIdOther"/></externalReferences>"#
+                    .to_string(),
+            ),
+            _ => return text,
+        };
+        assert!(text.contains(before), "{name}: {text}");
+        text.replacen(before, &format!("{added}{before}"), 1)
+            .replacen(
+                "</definedNames>",
+                r#"<definedName name="Prices">[1]List!$A$1</definedName></definedNames>"#,
+                1,
+            )
+    };
+    let link = format!(
+        r#"<externalLink xmlns="{MAIN}"><externalBook xmlns:r="{RELATIONSHIPS}" r:id="rId1"><sheetNames><sheetName val="List"/></sheetNames></externalBook></externalLink>"#
+    );
+    let relationships = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{RELATIONSHIPS}/externalLinkPath" Target="other.xlsx" TargetMode="External"/></Relationships>"#
+    );
+    rewrite(
+        path,
+        change,
+        &[
+            ("xl/externalLinks/externalLink1.xml", link),
+            (
+                "xl/externalLinks/_rels/externalLink1.xml.rels",
+                relationships,
+            ),
+        ],
+    );
+}
+
+// The links are put in the same part after the settings.
+#[test]
+fn the_settings_and_the_links_to_other_workbooks_stay_together() {
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let source = file_with_settings(dir.path());
+        add_link_to_another_workbook(&source);
+        let whole = saved_whole(&open(&source, reader), dir.path());
+        assert_eq!(settings(&whole), KEPT, "{reader:?}");
+        let part = workbook_part(&whole);
+        let document = roxmltree::Document::parse(&part).unwrap();
+        let order: Vec<&str> = document
+            .root_element()
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .map(|node| node.tag_name().name())
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "fileSharing",
+                "workbookPr",
+                "bookViews",
+                "sheets",
+                "externalReferences",
+                "definedNames",
+                "calcPr",
+                "fileRecoveryPr",
+                "extLst",
+            ]
+        );
+        for reader in READERS {
+            let reopened = open_xlsx_with(&whole, reader).unwrap();
+            assert_eq!(reopened.fallback, None);
+            assert_eq!(reopened.unsupported, [Unsupported::ExternalLinks]);
+        }
+    }
 }
 
 // The saves between two whole ones copy the part of the first. Undo may bring another sheet to
