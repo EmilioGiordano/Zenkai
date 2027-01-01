@@ -725,6 +725,10 @@ fn static_analysis_op_nodes(left: &Node, right: &Node) -> StaticResult {
 //  * Range(a, b) if we know it will be a a x b range.
 //  * Unknown if we cannot guaranty either
 pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
+    with_room(|| run_static_analysis_here(node))
+}
+
+fn run_static_analysis_here(node: &Node) -> StaticResult {
     match node {
         Node::BooleanKind(_)
         | Node::NumberKind(_)

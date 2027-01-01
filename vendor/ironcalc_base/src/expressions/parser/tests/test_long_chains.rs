@@ -62,6 +62,27 @@ fn a_formula_of_any_length_is_read_on_a_small_stack() {
 }
 
 #[test]
+fn a_plus_before_a_function_of_a_long_chain_is_parsed_on_a_small_stack() {
+    let cell = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 1,
+        column: 1,
+    };
+    for chain in chains().iter().filter(|chain| !chain.contains('(')) {
+        let formula = format!("+ABS({chain})");
+        on_a_stack_of(1 << 20, || {
+            let mut parser = new_parser(vec!["Sheet1".to_string()], vec![], HashMap::new());
+            let node = parser.parse(&formula, &cell);
+            assert!(
+                !matches!(node, Node::ParseErrorKind { .. }),
+                "{}",
+                &formula[..12]
+            );
+        });
+    }
+}
+
+#[test]
 fn a_power_of_a_power_reads_back_as_written() {
     let cell = CellReferenceRC {
         sheet: "Sheet1".to_string(),

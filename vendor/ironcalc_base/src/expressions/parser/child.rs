@@ -64,7 +64,7 @@ impl PartialEq for Child {
 
 impl Drop for Child {
     fn drop(&mut self) {
-        if is_short() {
+        if is_short() && !matches!(*self.0, Node::EmptyArgKind) {
             take_apart(self.take_node());
         }
     }

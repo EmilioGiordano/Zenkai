@@ -17,6 +17,7 @@ use crate::{
     },
     model::Model,
     reference_operand::ReadArgument,
+    stack_room::tell_stack_size,
 };
 
 /// What the LAMBDAs running at once in a formula may take, each one more than its parameters: 8,190
@@ -380,6 +381,7 @@ impl<'a> Model<'a> {
                     .name("lambda".to_string())
                     .stack_size(bytes)
                     .spawn_scoped(scope, move || {
+                        tell_stack_size(bytes);
                         let start = stack_position();
                         model.lambda_use.stack = Some(Stack { start, bytes });
                         run(model)
