@@ -301,7 +301,7 @@ fn noted_workbook_with_thread() -> Workbook {
     let options = SimpleFileOptions::default();
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).unwrap();
-        let name = entry.name().to_string();
+        let name = entry.name().unwrap().into_owned();
         if name.eq_ignore_ascii_case("xl/worksheets/_rels/sheet1.xml.rels") {
             continue;
         }
