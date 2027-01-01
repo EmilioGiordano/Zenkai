@@ -134,7 +134,16 @@ pub fn enter_values(
                 .collect()
         })
         .collect();
-    workbook.set_inputs(sheet, origin, &inputs)
+    let rows = i64::try_from(inputs.len()).unwrap_or(i64::MAX);
+    let cols = inputs.iter().map(Vec::len).max().unwrap_or_default();
+    let cols = i64::try_from(cols).unwrap_or(i64::MAX);
+    if rows == 0 || cols == 0 {
+        return Ok(());
+    }
+    let end = CellPos::new(origin.row.offset(rows - 1), origin.col.offset(cols - 1));
+    workbook.naming_headers(sheet, &[Range::new(origin, end)], |workbook| {
+        workbook.set_inputs(sheet, origin, &inputs)
+    })
 }
 
 // The copied cells as an operation reads them: what each one computes to, never its formula.
@@ -326,6 +335,37 @@ mod tests {
         let text = text_of(&book, &shape);
         assert_eq!(text, "a\n\"\"\nb");
         assert_eq!(parse_tsv(&text), vec![vec!["a"], vec![""], vec!["b"]]);
+    }
+
+    #[test]
+    fn values_pasted_over_table_headers_name_their_columns_in_one_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.xlsx");
+        let mut source = rust_xlsxwriter::Workbook::new();
+        let columns =
+            ["Name", "Qty"].map(|header| rust_xlsxwriter::TableColumn::new().set_header(header));
+        let table = rust_xlsxwriter::Table::new()
+            .set_name("Sales")
+            .set_columns(&columns);
+        let sheet = source.add_worksheet();
+        sheet.add_table(0, 0, 2, 1, &table).unwrap();
+        sheet.write_number(1, 1, 7.0).unwrap();
+        source.save(&path).unwrap();
+        let mut book = zenkai_engine::open_xlsx(&path).unwrap().workbook;
+        let (sheet, sum) = (SheetId(0), CellPos::parse_a1("D1").unwrap());
+        book.set_input(sheet, sum, "=SUM(Sales[Qty])").unwrap();
+        let depth = book.undo_depth();
+
+        let rows = vec![
+            vec![text("Units"), text("Sold")],
+            vec![text("a"), typed("7")],
+        ];
+        enter_values(&mut book, sheet, CellPos::default(), rows).unwrap();
+        assert_eq!(book.undo_depth(), depth + 1);
+        assert_eq!(book.input(sheet, sum), "=SUM(Sales[Sold])");
+        assert_eq!(book.cell(sheet, sum).text, "7");
+        book.undo().unwrap();
+        assert_eq!(book.input(sheet, sum), "=SUM(Sales[Qty])");
     }
 
     #[test]
