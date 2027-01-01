@@ -1548,7 +1548,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - A formula of any length is written, copied, compared, dropped and read for its references on
   the stack of any thread: each node holds the ones inside of it in a `Child`, and the
   functions that call themselves for each level go on in a thread with a large stack when theirs
-  runs short (`src/stack_room.rs`, `src/expressions/parser/child.rs`,
+  runs short. `tell_stack_size` is for a thread that has a large one already, and
+  `with_large_stack` moves the work over many formulas once (`src/stack_room.rs`, `src/expressions/parser/child.rs`,
   `src/expressions/parser/mod.rs`, `src/expressions/parser/lambda.rs`,
   `src/expressions/parser/stringify.rs`, `src/expressions/parser/static_analysis.rs`,
   `src/dependency_index.rs`, `src/functions/one_value.rs`). `2^3^2` is written back without the

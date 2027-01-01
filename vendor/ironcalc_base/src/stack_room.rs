@@ -50,6 +50,27 @@ pub(crate) fn is_short() -> bool {
         .unwrap_or(false)
 }
 
+/// Called first on a thread that was started with a stack of `bytes`, which lets it use them.
+/// Every thread is taken for one with a small stack until then.
+pub fn tell_stack_size(bytes: usize) {
+    STACK.set(Stack {
+        top: address_on_the_stack(),
+        limit: bytes
+            .saturating_sub(LARGE_STACK_RESERVE)
+            .max(USED_BEFORE_MOVING),
+    });
+}
+
+/// Runs `job` on a thread with a large stack, this one if it is. For work over many formulas,
+/// which would start a thread for each of the long ones otherwise.
+pub fn with_large_stack<T: Send>(job: impl FnOnce() -> T + Send) -> T {
+    if STACK.get().limit > USED_BEFORE_MOVING {
+        job()
+    } else {
+        on_a_large_stack(job)
+    }
+}
+
 /// Runs `job` here, or on another thread with a large stack when this one is short of it.
 #[inline]
 pub(crate) fn with_room<T: Send>(job: impl FnOnce() -> T + Send) -> T {
@@ -69,10 +90,7 @@ fn on_a_large_stack<T: Send>(job: impl FnOnce() -> T + Send) -> T {
             .name("formula-levels".to_string())
             .stack_size(LARGE_STACK)
             .spawn_scoped(scope, || {
-                STACK.set(Stack {
-                    top: address_on_the_stack(),
-                    limit: LARGE_STACK - LARGE_STACK_RESERVE,
-                });
+                tell_stack_size(LARGE_STACK);
                 run();
             })
             .map(|thread| thread.join())
@@ -117,6 +135,50 @@ mod tests {
     fn a_few_levels_stay_on_their_thread() {
         let here = thread::current().id();
         assert_eq!(with_room(|| thread::current().id()), here);
+    }
+
+    // The threads the levels of some formulas run on, other than the one that asks.
+    fn threads_used(formulas: usize) -> usize {
+        fn deepest(left: usize) -> thread::ThreadId {
+            with_room(|| {
+                if left == 0 {
+                    thread::current().id()
+                } else {
+                    black_box(deepest(left - 1))
+                }
+            })
+        }
+        let here = thread::current().id();
+        let used: std::collections::HashSet<_> = (0..formulas)
+            .map(|_| deepest(LEVELS))
+            .filter(|used| *used != here)
+            .collect();
+        used.len()
+    }
+
+    #[test]
+    fn work_over_many_formulas_moves_once() {
+        assert_eq!(threads_used(3), 3);
+        let (moved, used) = with_large_stack(|| (thread::current().id(), threads_used(3)));
+        assert_ne!(moved, thread::current().id());
+        assert_eq!(used, 0);
+        with_large_stack(|| {
+            let here = thread::current().id();
+            assert_eq!(with_large_stack(|| thread::current().id()), here);
+        });
+    }
+
+    #[test]
+    fn a_thread_that_told_its_stack_keeps_the_work() {
+        thread::scope(|scope| {
+            let used = thread::Builder::new()
+                .stack_size(LARGE_STACK)
+                .spawn_scoped(scope, || {
+                    tell_stack_size(LARGE_STACK);
+                    threads_used(3)
+                });
+            assert_eq!(used.unwrap().join().unwrap(), 0);
+        });
     }
 
     #[test]

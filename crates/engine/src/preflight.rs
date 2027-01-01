@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use ironcalc::base::tell_stack_size;
 use zenkai_xlsx_reader::{loses_workbook_settings, start_tag_names};
 
 use crate::data_validations::text_of;
@@ -313,7 +314,10 @@ pub fn run_with_engine_stack<T: Send>(
         let handle = std::thread::Builder::new()
             .name("zenkai-engine".to_string())
             .stack_size(ENGINE_STACK_BYTES)
-            .spawn_scoped(scope, job)
+            .spawn_scoped(scope, || {
+                tell_stack_size(ENGINE_STACK_BYTES);
+                job()
+            })
             .map_err(|e| {
                 EngineError::Rejected(format!("could not start the engine thread: {e}"))
             })?;

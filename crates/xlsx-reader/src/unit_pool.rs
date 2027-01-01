@@ -1,6 +1,8 @@
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{Builder, Scope, ScopedJoinHandle};
 
+use ironcalc::base::tell_stack_size;
+
 use crate::ReadError;
 use crate::formulas::WORKER_STACK_BYTES;
 use crate::shapes::SheetNames;
@@ -87,6 +89,7 @@ impl<'scope> UnitPool<'scope> {
                 .name(format!("xlsx-rows-{number}"))
                 .stack_size(WORKER_STACK_BYTES)
                 .spawn_scoped(scope, move || {
+                    tell_stack_size(WORKER_STACK_BYTES);
                     parent.in_scope(|| work(env, &unit_receiver, &scan_sender));
                 });
             match spawned {

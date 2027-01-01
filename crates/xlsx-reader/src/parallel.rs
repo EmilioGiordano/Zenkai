@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{Builder, Scope, ScopedJoinHandle};
 
+use ironcalc::base::tell_stack_size;
+
 use crate::ReadError;
 use crate::formulas::WORKER_STACK_BYTES;
 use crate::limits::{CellBudget, MAX_WHOLE_PART_BYTES};
@@ -133,7 +135,10 @@ impl<'scope> SheetStreams<'scope> {
             let spawned = Builder::new()
                 .name(format!("xlsx-sheet-{number}"))
                 .stack_size(WORKER_STACK_BYTES)
-                .spawn_scoped(scope, move || run(job, &sender, &parent));
+                .spawn_scoped(scope, move || {
+                    tell_stack_size(WORKER_STACK_BYTES);
+                    run(job, &sender, &parent);
+                });
             match spawned {
                 Ok(handle) => handles.push(handle),
                 Err(error) => {
