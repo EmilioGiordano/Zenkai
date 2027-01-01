@@ -340,13 +340,10 @@ fn full_links(
     Ok(links)
 }
 
-fn load_of(sheets: &[SheetJob]) -> LoadCalculation {
-    load_calculation(sheets.iter().map(|job| job.circular_errors))
-}
-
 // With what the file will hold of the model's strings.
 fn package_plan(
     model: &Model<'_>,
+    load: LoadCalculation,
     sheets: Vec<SheetJob>,
     links: Vec<ExternalLink>,
     details: &DocumentDetails,
@@ -366,7 +363,7 @@ fn package_plan(
             "names of sheets that are not in the workbook are not saved"
         );
     }
-    let load = load_of(&sheets);
+    let load = load_calculation(load, sheets.iter().map(|job| job.circular_errors));
     let mut parts = get_package_parts(model, load).map_err(|e| rejected(format!("{e:?}")))?;
     details.put_into(&mut parts).map_err(rejected)?;
     let texts = &model.workbook.shared_strings;
@@ -439,12 +436,17 @@ fn with_links(
         .collect())
 }
 
-pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan, EngineError> {
+pub(crate) fn full_plan(
+    model: &Model<'_>,
+    load: LoadCalculation,
+    carried: &Carried,
+) -> Result<FullPlan, EngineError> {
     let data = ModelData::of(model);
     let sheets = run_with_engine_stack(|| full_sheets(data, carried))?;
     let links = full_links(&sheets, data.book, carried, SaveTarget::Document, None)?;
     let (plan, _) = package_plan(
         model,
+        load,
         sheets,
         links,
         carried.details(),
@@ -456,13 +458,14 @@ pub(crate) fn full_plan(model: &Model<'_>, carried: &Carried) -> Result<FullPlan
 
 fn full_contents(
     data: ModelData<'_>,
+    load: LoadCalculation,
     carried: &Carried,
     book: BookPrint,
     sheets: Vec<SheetPrint>,
     links: usize,
 ) -> Result<Contents, EngineError> {
     let held = Held::written_whole(written_whole(data, carried));
-    let load = load_calculation(sheets.iter().map(SheetPrint::circular_errors));
+    let load = load_calculation(load, sheets.iter().map(SheetPrint::circular_errors));
     let stored_errors = sheets
         .iter()
         .map(|print| StoredErrors::Replaced(print.replaced_errors()))
@@ -513,6 +516,8 @@ pub(crate) struct Asked<'a> {
     pub(crate) target: SaveTarget,
     pub(crate) history: History,
     pub(crate) text_limits: TextLimits,
+    // For the formulas whose values are not calculated here; its circles are told by the sheets.
+    pub(crate) load: LoadCalculation,
 }
 
 struct Choice {
@@ -627,7 +632,7 @@ fn choose(
         None => {
             let sheets = full_sheets(data, carried)?;
             let links = full_links(&sheets, data.book, carried, target, links_of)?;
-            let contents = full_contents(data, carried, book, prints, links.len())?;
+            let contents = full_contents(data, asked.load, carried, book, prints, links.len())?;
             let fate = whole_fate(&sheets);
             (Chosen::Full(sheets, links), contents, fate)
         }
@@ -673,6 +678,7 @@ pub(crate) fn snapshot(
             let (plan, strings) = tracing::info_span!("save_package_parts").in_scope(|| {
                 package_plan(
                     model,
+                    asked.load,
                     sheets,
                     links,
                     carried.details(),
@@ -977,6 +983,9 @@ pub fn save_xlsx(snapshot: SaveSnapshot) -> Result<(), EngineError> {
             contents.keep_zooms_of(&base.contents, &refused.zooms);
             if refused.front {
                 contents.keep_front_of(&base.contents);
+            }
+            if refused.load {
+                contents.load = base.contents.load;
             }
         }
         contents.keep_taken_items(refused.taken_items);

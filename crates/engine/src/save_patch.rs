@@ -18,7 +18,7 @@ use zenkai_xlsx_reader::{
     with_first_window_on, with_full_calculation, with_sheets_in_order,
 };
 
-use crate::circular_errors::{changed_load, load_calculation};
+use crate::circular_errors::{CircularErrors, changed_load, load_calculation};
 use crate::error::EngineError;
 use crate::external_links::NamedLinks;
 use crate::file::Unsupported;
@@ -112,6 +112,7 @@ pub(crate) struct PatchPlan {
     links: Vec<ExternalLink>,
     // What the file asks of Excel on opening, once it is not what it asked before.
     load: Option<LoadCalculation>,
+    circular_errors: CircularErrors,
     // The sheets the file holds under another name.
     renamed: Vec<RenamedSheet>,
     // The sheets it holds and the workbook does not.
@@ -816,7 +817,16 @@ pub(crate) fn patch_plan(
         );
         return Ok(None);
     }
-    let load_now = load_calculation(prints.iter().map(SheetPrint::circular_errors));
+    let mut circular_errors = CircularErrors::default();
+    for print in prints {
+        circular_errors.join(print.circular_errors());
+    }
+    // Only the 0 written for a circle is worth a save that writes everything.
+    let asked_load = match (asked.load, base.sheet_list) {
+        (LoadCalculation::Full, SheetList::Refused) => saved.load,
+        (load, _) => load,
+    };
+    let load_now = load_calculation(asked_load, [circular_errors]);
     let load = changed_load(saved, data.book, load_now);
     if load.is_some() && base.sheet_list == SheetList::Refused {
         tracing::info!("the options of the file cannot be edited; the save writes everything");
@@ -880,6 +890,7 @@ pub(crate) fn patch_plan(
             notes,
             links,
             load,
+            circular_errors,
             renamed,
             removed,
             added,
@@ -1005,6 +1016,8 @@ pub(crate) struct Refused {
     pub(crate) zooms: Vec<String>,
     // The sheet on screen as the one in front: the save went on, and the file keeps its own.
     pub(crate) front: bool,
+    // The request for a calculation on opening: the save went on, and the file does not have it.
+    pub(crate) load: bool,
     // The new, moved, renamed, hidden or shown sheets, or the shared strings part the file lacks:
     // the save failed, and the next one writes everything.
     pub(crate) sheet_list: SheetList,
@@ -1499,9 +1512,19 @@ pub(crate) fn write_patch<W: Write + Seek>(
         let (name, workbook) = base
             .text_of(WORKBOOK_PART, &rewritten)
             .map_err(read_failed)?;
-        let workbook = with_full_calculation(&workbook, load == LoadCalculation::Full)
-            .map_err(|error| list_failed(saved, refused, &error))?;
-        rewritten.insert(name, workbook.into_bytes());
+        match with_full_calculation(&workbook, load == LoadCalculation::Full) {
+            Ok(workbook) => {
+                rewritten.insert(name, workbook.into_bytes());
+            }
+            Err(error)
+                if load == LoadCalculation::Full
+                    && plan.circular_errors == CircularErrors::Absent =>
+            {
+                tracing::warn!(%error, "the file cannot be marked to ask for a calculation");
+                refused.load = true;
+            }
+            Err(error) => return Err(list_failed(saved, refused, &error)),
+        }
     }
     if relists {
         match base.properties_without_sheet_titles() {
@@ -1821,6 +1844,7 @@ mod tests {
                 target: SaveTarget::Document,
                 history: History::Edited,
                 text_limits: TextLimits::OF_AN_OPEN,
+                load: ironcalc::export::LoadCalculation::AsSet,
             },
             &carried,
         ) else {
