@@ -491,6 +491,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Tests: `a_column_name_is_read_without_its_escapes` in `src/import/tables.rs`,
   `a_name_the_formula_escapes_as_a_file_does_is_found` in `src/line_edit/renamed_columns.rs` and
   `crates/engine/tests/escaped_table_columns.rs`.
+- The import decodes the `_xHHHH_` escapes in the texts and the column names of the formulas of
+  cells, defined names and conditional formats, which the export already wrote: a text like
+  `_x0041_` in a formula gained a `_x005F_` in each save (`src/import/worksheets.rs`,
+  `src/import/workbook.rs`, `src/import/conditional_formatting.rs`). Needs `decode_formula_escapes`
+  in `src/expressions/utils/mod.rs` of `ironcalc_base`. Tests: `formula_escape_tests` there and
+  `crates/engine/tests/formula_text_escapes.rs`.
 
 Zenkai-only, not for upstream:
 
