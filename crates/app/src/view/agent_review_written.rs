@@ -237,6 +237,56 @@ fn a_cut_settles_what_its_blank_cells_clear(cx: &mut TestAppContext) {
     assert_all_are_settled(&mut app);
 }
 
+// F1 and F2 are the only cells with contents of the second sheet. An agent wrote `x` over 4, 5
+// and 6 in A4:A6 of the first one, and a filter hides row 5.
+fn assert_values_of_a_column_keep_the_hidden_change(
+    cx: &mut TestAppContext,
+    paste: impl FnOnce(&mut Harness<'_>),
+) {
+    let mut book = filtered(6, |row| row == 5);
+    book.add_sheet().unwrap();
+    for cell in ["F1", "F2"] {
+        book.set_input(SheetId(1), at(cell), "f").unwrap();
+    }
+    let (mut app, mut calls) = opened(cx, book, 1);
+    agent_writes(&mut app, calls.remove(0), "Sheet1", "A4", &["x", "x", "x"]);
+    app.update_in_window(|workspace, window, cx| {
+        assert!(workspace.show_sheet(SheetId(1), window, cx));
+    });
+    app.select("F1:F1048576");
+    app.dispatch(Copy);
+    app.update_in_window(|workspace, window, cx| {
+        assert!(workspace.show_sheet(SHEET, window, cx));
+    });
+    app.select("A1");
+    paste(&mut app);
+    assert_eq!(
+        inputs(&mut app, ["A1", "A3", "A4", "A5", "A6"]),
+        ["f", "", "", "x", ""]
+    );
+    assert_eq!(marked(&mut app), ["A5"]);
+    reject_all(&mut app);
+    assert_eq!(inputs(&mut app, ["A4", "A5", "A6"]), ["", "5", ""]);
+}
+
+#[gpui_kit::test]
+fn the_values_of_a_whole_column_keep_the_hidden_change_in_the_review(cx: &mut TestAppContext) {
+    assert_values_of_a_column_keep_the_hidden_change(cx, |app| app.dispatch(PasteValues));
+}
+
+#[gpui_kit::test]
+fn the_values_of_a_whole_column_from_the_dialog_keep_the_hidden_change_in_the_review(
+    cx: &mut TestAppContext,
+) {
+    assert_values_of_a_column_keep_the_hidden_change(cx, |app| {
+        app.dispatch(PasteSpecial);
+        app.update_in_window(|workspace, window, cx| {
+            workspace.pick_paste_special(Content::Values, window, cx);
+        });
+        app.dispatch(ApplyPasteSpecial);
+    });
+}
+
 fn an_agent_write_in_a4<'a>(cx: &'a mut TestAppContext, written: &str) -> Harness<'a> {
     let mut book = Workbook::new_empty().unwrap();
     for cell in ["A1", "A2", "A3"] {
