@@ -332,6 +332,7 @@ pub fn table() -> Vec<Group> {
                 cancel_fill_item(t!("palette.cancel_fill"), CancelFillSeries),
                 item(t!("palette.clear_formats"), ClearFormats),
                 item(t!("palette.clear_all"), ClearAll),
+                item(t!("palette.edit_note"), EditNote),
                 item(t!("palette.delete_note"), DeleteNote),
                 item(t!("palette.sort_ascending"), SortAscending),
                 item(t!("palette.sort_descending"), SortDescending),
@@ -680,12 +681,13 @@ mod tests {
     };
     use crate::actions::{
         AlignCenterAcrossSelection, AlignRight, AutoSum, AutoSumAverage, AutoSumCountNumbers,
-        AutoSumMax, AutoSumMin, CancelFilter, CancelTextToColumns, ClearAllFilters, DeleteSheet,
-        DuplicateSheet, FormatPainter, GoalSeek, HideSheet, LockFormatPainter, OpenFilterList,
-        PaintFormat, PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, RotateCCW, RotateCW,
-        RotateDown, RotateUp, RotateVerticalText, SelectDependents, SelectPrecedents, TabColor,
-        TextToColumns, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas, ToggleGridlines,
-        ToggleHeadings, ToggleShrinkToFit, UnhideSheet,
+        AutoSumMax, AutoSumMin, CancelFilter, CancelTextToColumns, ClearAllFilters, DeleteNote,
+        DeleteSheet, DuplicateSheet, EditNote, FormatPainter, GoalSeek, HideSheet,
+        LockFormatPainter, OpenFilterList, PaintFormat, PasteSpecial, PasteValues,
+        RemoveDuplicates, RenameSheet, RotateCCW, RotateCW, RotateDown, RotateUp,
+        RotateVerticalText, SelectDependents, SelectPrecedents, TabColor, TextToColumns,
+        ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas, ToggleGridlines, ToggleHeadings,
+        ToggleShrinkToFit, UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -1298,5 +1300,37 @@ mod tests {
             .collect();
         assert_eq!(precedent_keys, ["ctrl-["]);
         assert_eq!(dependent_keys, ["ctrl-]"]);
+    }
+
+    #[test]
+    fn edit_note_sits_above_delete_note_in_edit_with_shift_f2() {
+        let groups = table();
+        let edit = groups
+            .iter()
+            .find(|group| group.label == t!("palette.group.edit"))
+            .unwrap();
+        let names: Vec<&str> = edit
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let edit_at = names
+            .iter()
+            .position(|name| *name == EditNote.name())
+            .unwrap();
+        let delete_at = names
+            .iter()
+            .position(|name| *name == DeleteNote.name())
+            .unwrap();
+        assert_eq!(edit_at + 1, delete_at);
+        let model = crate::keymap::Model::build();
+        let command = model.command(EditNote.name()).unwrap();
+        let keys: Vec<String> = model
+            .default_keys(command)
+            .into_iter()
+            .map(|chord| chord.as_str().to_string())
+            .collect();
+        assert_eq!(keys, ["shift-f2"]);
+        assert!(command.home().is_some());
     }
 }

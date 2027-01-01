@@ -12,9 +12,9 @@ use zenkai_types::{CellNote, CellPos, CellRef, NoteKind};
 use super::Workspace;
 use crate::calm::Calm;
 use crate::note_card::{
-    AUTHOR_FONT_SIZE, AUTHOR_LINE_HEIGHT, BORDER, EDGE, FONT_SIZE, LINE_HEIGHT, MAX_BODY_HEIGHT,
-    MAX_WIDTH, MIN_WIDTH, NoteHover, PADDING_X, PADDING_Y, RADIUS, Rect, Side, find_note,
-    find_note_in_range, note_description, place,
+    AUTHOR_FONT_SIZE, AUTHOR_LINE_HEIGHT, BORDER, EDGE, FONT_SIZE, HINT_FONT_SIZE, HINT_GAP,
+    HINT_LINE_HEIGHT, LINE_HEIGHT, MAX_BODY_HEIGHT, MAX_WIDTH, MIN_WIDTH, NoteHover, PADDING_X,
+    PADDING_Y, RADIUS, Rect, Side, find_note, find_note_in_range, note_description, place,
 };
 use crate::scroll_thumb;
 
@@ -59,7 +59,7 @@ impl ShownCard {
         if let Some(measured) = cached {
             return measured;
         }
-        let measured = measure_card(self.author.as_ref(), &self.body, window, cx);
+        let measured = measure_card(self.author.as_ref(), &self.body, None, 0.0, window, cx);
         *self.measured.borrow_mut() = Some((family.clone(), measured));
         measured
     }
@@ -96,16 +96,19 @@ impl Default for NoteCardState {
 }
 
 #[derive(Clone, Copy)]
-struct MeasuredCard {
-    width: f32,
-    height: f32,
-    author_height: f32,
-    body_height: f32,
+pub(super) struct MeasuredCard {
+    pub(super) width: f32,
+    pub(super) height: f32,
+    pub(super) author_height: f32,
+    pub(super) body_height: f32,
+    pub(super) hint_height: f32,
 }
 
-fn measure_card(
+pub(super) fn measure_card(
     author: Option<&SharedString>,
     text: &SharedString,
+    hint: Option<&str>,
+    right_margin: f32,
     window: &Window,
     cx: &App,
 ) -> MeasuredCard {
@@ -136,6 +139,28 @@ fn measure_card(
         None => (0.0, 0.0),
     };
 
+    let (hint_w, hint_h) = match hint {
+        Some(hint) => {
+            let hint_str = SharedString::from(hint.to_string());
+            let run = TextRun {
+                len: hint_str.len(),
+                font: font(family.clone()),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = window
+                .text_system()
+                .shape_line(hint_str, px(HINT_FONT_SIZE), &[run], None);
+            (
+                f32::from(line.width).min(max_text_w),
+                HINT_GAP + HINT_LINE_HEIGHT,
+            )
+        }
+        None => (0.0, 0.0),
+    };
+
     let (body_w, body_h) = if text.is_empty() {
         (0.0, LINE_HEIGHT)
     } else if text.len() > MAX_MEASURED_BYTES {
@@ -153,7 +178,7 @@ fn measure_card(
             text.clone(),
             px(FONT_SIZE),
             &[run],
-            Some(px(max_text_w)),
+            Some(px(max_text_w - right_margin)),
             None,
         ) {
             Ok(lines) => {
@@ -164,7 +189,10 @@ fn measure_card(
                     widest = widest.max(f32::from(measured.width));
                     total_h += f32::from(measured.height);
                 }
-                (widest.min(max_text_w), total_h.max(LINE_HEIGHT))
+                (
+                    widest.min(max_text_w - right_margin),
+                    total_h.max(LINE_HEIGHT),
+                )
             }
             Err(error) => {
                 tracing::debug!(%error, "could not measure note card text");
@@ -173,16 +201,20 @@ fn measure_card(
         }
     };
 
-    let scrolls = body_h > MAX_BODY_HEIGHT;
-    let gutter = if scrolls { SCROLL_GUTTER } else { 0.0 };
-    let content_w = body_w.max(author_w) + gutter + 2.0;
+    let gutter = if body_h > MAX_BODY_HEIGHT {
+        right_margin.max(SCROLL_GUTTER)
+    } else {
+        right_margin
+    };
+    let content_w = body_w.max(author_w).max(hint_w) + gutter + 2.0;
     let width = (content_w.ceil() + chrome_x).clamp(MIN_WIDTH, MAX_WIDTH);
-    let height = (chrome_y + author_h + body_h.min(MAX_BODY_HEIGHT)).ceil();
+    let height = (chrome_y + author_h + body_h.min(MAX_BODY_HEIGHT) + hint_h).ceil();
     MeasuredCard {
         width,
         height,
         author_height: author_h,
         body_height: body_h,
+        hint_height: hint_h,
     }
 }
 
@@ -193,6 +225,7 @@ impl Workspace {
         if same {
             return;
         }
+        self.follow_note_editor(cx);
         self.note_card.shown = None;
         let marks: HashSet<CellPos> = self.note_card.notes.iter().map(|note| note.at).collect();
         self.grid
@@ -356,9 +389,11 @@ impl Workspace {
         self.note_card.shown = find_note(&self.note_card.notes, cell).map(ShownCard::of);
     }
 
-    fn sync_note_outline(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_note_outline(&mut self, cx: &mut Context<Self>) {
         self.sync_shown_card();
-        let shown = self.note_card.hover.shown_cell();
+        let shown = self
+            .note_editor_outline_cell()
+            .or_else(|| self.note_card.hover.shown_cell());
         self.grid
             .update(cx, |grid, cx| grid.set_note_outline(shown, cx));
     }

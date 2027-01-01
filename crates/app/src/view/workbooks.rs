@@ -317,6 +317,9 @@ impl Workspace {
     }
 
     pub(super) fn create_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.close_note_editor(window, cx) {
+            return;
+        }
         match Workbook::new_empty() {
             Ok(workbook) => {
                 self.park_active(window, cx);
@@ -336,6 +339,9 @@ impl Workspace {
         match self.documents.entry(id) {
             None => {}
             Some(Entry::Link(_)) => {
+                if !self.close_note_editor(window, cx) {
+                    return;
+                }
                 self.documents.want(id, Intent::Switch);
                 self.begin_load(id, window, cx);
             }
@@ -345,6 +351,9 @@ impl Workspace {
                 self.documents.activate(id);
             }
             Some(Entry::Loaded(_) | Entry::Text(_) | Entry::Pdf(_) | Entry::Notes(_)) => {
+                if !self.close_note_editor(window, cx) {
+                    return;
+                }
                 self.park_active(window, cx);
                 self.documents.activate(id);
                 self.present_active(window, cx);
@@ -365,6 +374,9 @@ impl Workspace {
             return;
         }
         self.switch_to(id, window, cx);
+        if self.note_editor.is_some() {
+            return;
+        }
         let name = self
             .documents
             .entry(id)
@@ -395,6 +407,7 @@ impl Workspace {
         if let Some((_, text)) = self.grid.update(cx, |grid, cx| grid.take_edit(cx)) {
             self.show_refused_text(text, cx);
         }
+        self.drop_note_editor(cx);
         self.drop_waiting_paste(cx);
         if let Some(clip) = self.clipboard_source.take() {
             self.left_copy = Some(clip.left_copy());
@@ -492,6 +505,9 @@ impl Workspace {
         }
         // Typing in the cell or the formula bar counts as an edit of the document being closed.
         if self.documents.active_id() == Some(id) {
+            if !self.close_note_editor(window, cx) {
+                return;
+            }
             self.park_active(window, cx);
         }
         if !self.documents.holds_unsaved_work(id) {
@@ -704,13 +720,18 @@ impl Workspace {
         };
         let announced = std::mem::replace(&mut document.announced, true);
         let kept = kept.filter(|_| !announced);
+        let unshown = match document.workbook() {
+            _ if document.read_only || announced => Vec::new(),
+            Some(workbook) => workbook.unshown_unsupported(&document.unsupported),
+            None => document.unsupported.clone(),
+        };
         if document.read_only && !announced {
             let text = with_time(t!("notice.opened_read_only").to_string(), started);
             self.notify_until_open(Severity::Warning, text, cx);
-        } else if !document.unsupported.is_empty() && !announced {
+        } else if !unshown.is_empty() {
             let text = t!(
                 "notice.opened_unsupported",
-                list = document::labels(&document.unsupported)
+                list = document::labels(&unshown)
             );
             self.notify_until_open(Severity::Warning, with_time(text.to_string(), started), cx);
         } else if document.origin == FileOrigin::Internet && opened == Opened::Requested {

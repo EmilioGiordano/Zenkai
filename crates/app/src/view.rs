@@ -152,6 +152,11 @@ mod note_card;
 #[cfg(test)]
 mod note_card_paths;
 mod note_delete;
+mod note_editor;
+mod note_editor_dialog;
+mod note_editor_follow;
+#[cfg(test)]
+mod note_editor_paths;
 mod notice_card;
 mod notices;
 #[cfg(test)]
@@ -489,6 +494,8 @@ pub struct Workspace {
     filter_job: Option<filters::FilterJob>,
     note_card: note_card::NoteCardState,
     note_deletes: Vec<note_delete::DeleteNotesJob>,
+    note_editor: Option<note_editor::NoteEditor>,
+    held_command: Option<dialog_gate::HeldCommand>,
     rotation_job: Option<rotation::RotationJob>,
     chart: Option<ChartPanel>,
     palette: Option<Entity<CommandState>>,
@@ -808,6 +815,8 @@ impl Workspace {
             filter_job: None,
             note_card: note_card::NoteCardState::default(),
             note_deletes: Vec::new(),
+            note_editor: None,
+            held_command: None,
             rotation_job: None,
             chart: None,
             palette: None,
@@ -1205,6 +1214,9 @@ impl Workspace {
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette_holds_focus(window, cx) {
             self.close_palette(window, cx);
+            return;
+        }
+        if !self.close_note_editor(window, cx) {
             return;
         }
         self.remember_focus_under_overlay(window, cx);
@@ -4853,6 +4865,7 @@ impl Workspace {
                             .children(self.render_error_tag(cx))
                             .children(self.render_error_menu(cx))
                             .children(self.render_note_card(window, cx))
+                            .children(self.render_note_editor(window, cx))
                             .context_menu({
                                 let grid = self.grid.clone();
                                 let grid_focus = grid.focus_handle(cx);
@@ -4867,16 +4880,23 @@ impl Workspace {
                                     let grid = grid.read(cx);
                                     let target = grid.menu_target();
                                     let show_errors = error_convert::error_tag_at(grid).is_some();
-                                    let show_delete_note = target == MenuTarget::Cells
-                                        && workspace.upgrade().is_some_and(|workspace| {
-                                            workspace.read(cx).selection_has_deletable_note(cx)
-                                        });
+                                    let notes = workspace
+                                        .upgrade()
+                                        .filter(|_| target == MenuTarget::Cells)
+                                        .map(|workspace| {
+                                            let workspace = workspace.read(cx);
+                                            selection_menu::NoteMenu {
+                                                edit: workspace.active_cell_has_editable_note(cx),
+                                                delete: workspace.selection_has_deletable_note(cx),
+                                            }
+                                        })
+                                        .unwrap_or_default();
                                     selection_menu::build(
                                         menu,
                                         grid_focus.clone(),
                                         target,
                                         show_errors,
-                                        show_delete_note,
+                                        notes,
                                         window,
                                     )
                                 }
@@ -4921,6 +4941,8 @@ impl Render for Workspace {
             window.focus(&focus, cx);
         }
         self.focus_pending_paste_alert(window, cx);
+        self.focus_pending_note_dialog(window, cx);
+        self.give_held_command(window, cx);
         self.release_review_focus(window, cx);
         self.close_overlay_under_dialog(window, cx);
         self.dismiss_note_hover_if_blocked(cx);
@@ -5340,6 +5362,15 @@ impl Render for Workspace {
                         wb.clear_all_areas(sheet, &areas)
                     });
                 }
+            }))
+            .on_action(cx.listener(|this, _: &EditNote, window, cx| {
+                this.open_note_editor(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseNoteEditor, window, cx| {
+                this.close_note_editor(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseNoteDialog, window, cx| {
+                this.close_note_dialog(window, cx);
             }))
             .on_action(cx.listener(|this, _: &DeleteNote, window, cx| {
                 this.delete_notes(window, cx);
@@ -5833,6 +5864,7 @@ impl Render for Workspace {
             .children(self.render_size_dialog(window, cx))
             .children(self.render_paste_special(window, cx))
             .children(self.render_paste_warning(window, cx))
+            .children(self.render_note_dialog(window, cx))
             .children(self.render_duplicates(window, cx))
             .children(self.render_condfmt(window, cx))
             .children(self.render_text_columns(window, cx))
