@@ -1,8 +1,9 @@
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Action, AnyWindowHandle, App, AppContext, Bounds, Entity, FocusHandle, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, TestAppContext,
-    TouchPhase, VisualTestContext, Window, WindowBounds, WindowOptions, point, px, size,
+    Action, AnyWindowHandle, App, AppContext, Bounds, Entity, FocusHandle, KeyDownEvent, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point,
+    ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, Window,
+    WindowBounds, WindowOptions, point, px, size,
 };
 use zenkai_engine::{Engine, Workbook};
 use zenkai_grid::{FillGesture, GridEvent};
@@ -85,6 +86,14 @@ impl<'a> Harness<'a> {
         self.cx.run_until_parked();
     }
 
+    // Runs what waits for the next frame, which no test window asks for by itself.
+    pub(super) fn next_frame(&mut self) {
+        self.cx
+            .update_window(self.window, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("the test window is open");
+        self.settle();
+    }
+
     // Lets the timers of the app run for that long.
     pub(super) fn advance(&mut self, time: std::time::Duration) {
         self.cx.executor().advance_clock(time);
@@ -139,6 +148,22 @@ impl<'a> Harness<'a> {
         self.settle();
         self.cx
             .update_window(self.window, |_, window, cx| window.press(keys, cx))
+            .expect("the test window is open");
+        self.settle();
+    }
+
+    // The key down the system sends again and again while a key stays pressed.
+    pub(super) fn repeat_held_key(&mut self, key: &str) {
+        self.settle();
+        let repeated = KeyDownEvent {
+            keystroke: Keystroke::parse(key).expect("the key exists"),
+            is_held: true,
+            prefer_character_input: false,
+        };
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_event(PlatformInput::KeyDown(repeated), cx);
+            })
             .expect("the test window is open");
         self.settle();
     }
@@ -434,6 +459,12 @@ impl<'a> Harness<'a> {
         focus_ring::take_rings_drawn()
     }
 
+    pub(super) fn lines_given(&mut self) -> usize {
+        focus_ring::take_lines_given();
+        self.settle();
+        focus_ring::take_lines_given()
+    }
+
     pub(super) fn set_input_mode(&mut self, mode: InputMode) {
         self.cx
             .update_window(self.window, |_, window, cx| {
@@ -492,6 +523,10 @@ impl<'a> Harness<'a> {
         self.settle();
         self.cx.simulate_prompt_answer(button);
         self.settle();
+    }
+
+    pub(super) fn opened_url(&self) -> Option<String> {
+        self.cx.opened_url()
     }
 
     pub(super) fn asks_for_a_path(&self) -> bool {

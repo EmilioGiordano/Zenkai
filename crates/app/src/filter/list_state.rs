@@ -10,6 +10,8 @@ pub enum CheckState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub text: String,
+    // What the criteria hold for it.
+    value: String,
     pub blank: bool,
     pub checked: bool,
     shown: bool,
@@ -97,7 +99,8 @@ impl ListState {
         }
         let searching = self.searching();
         let row = |item: FilterItem, blank: bool| Row {
-            text: item.text,
+            text: item.label.unwrap_or_else(|| item.text.clone()),
+            value: item.text,
             blank,
             checked: searching || item.shown,
             shown: item.shown,
@@ -180,7 +183,7 @@ impl ListState {
             values: checked
                 .iter()
                 .filter(|row| !row.blank)
-                .map(|row| row.text.clone())
+                .map(|row| row.value.clone())
                 .collect(),
             blanks: checked.iter().any(|row| row.blank),
         })
@@ -196,9 +199,31 @@ mod tests {
     fn item(text: &str, shown: bool) -> FilterItem {
         FilterItem {
             text: text.into(),
+            label: None,
             count: 1,
             shown,
         }
+    }
+
+    #[test]
+    fn a_value_shows_its_label_and_filters_by_its_text() {
+        let mut state = ListState::loading();
+        state.set_search("ene");
+        state.load(FilterList {
+            items: vec![FilterItem {
+                label: Some("1-ene".into()),
+                ..item("1-Jan", true)
+            }],
+            ..FilterList::default()
+        });
+        assert_eq!(state.rows()[0].text, "1-ene");
+        assert_eq!(
+            state.outcome(false),
+            Outcome::Set(ShownValues {
+                values: vec!["1-Jan".into()],
+                blanks: false,
+            })
+        );
     }
 
     fn list(shown: &[bool], blanks: Option<bool>) -> FilterList {

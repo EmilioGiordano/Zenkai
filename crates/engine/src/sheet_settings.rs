@@ -517,10 +517,19 @@ struct DeletedSheet {
 
 // The sheet a copy was made from, which had `sheet_id` when `deletion` was the last one: a new
 // sheet can take the id of a deleted one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CopySource {
     pub(crate) sheet_id: u32,
     deletion: u64,
+    // The one that sheet was a copy of, which outlives it.
+    before: Option<Arc<CopySource>>,
+}
+
+impl CopySource {
+    // This one and those before it, the nearest first.
+    pub(crate) fn chain(&self) -> impl Iterator<Item = &CopySource> {
+        std::iter::successors(Some(self), |source| source.before.as_deref())
+    }
 }
 
 // The settings carried for every sheet, by IronCalc's sheet id so they follow a sheet
@@ -575,6 +584,10 @@ impl Carried {
 
     pub(crate) fn with_links(self, links: CarriedLinks) -> Carried {
         Carried { links, ..self }
+    }
+
+    pub(crate) fn read_links_of(&mut self, file: Option<&std::path::Path>) {
+        self.links.read_from(file);
     }
 
     pub(crate) fn links(&self) -> &CarriedLinks {
@@ -1215,6 +1228,7 @@ impl Carried {
         let source = CopySource {
             sheet_id: source,
             deletion: self.deletion(),
+            before: self.copy_sources.get(&source).cloned().map(Arc::new),
         };
         self.deleted.push(DeletedSheet {
             id,

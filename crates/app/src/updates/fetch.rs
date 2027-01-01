@@ -2,7 +2,6 @@ use std::io::Read;
 use std::time::Duration;
 
 use super::releases::{self, NotAReleaseList, Releases};
-use super::version::Version;
 
 // Fixed at build time: no setting or argument can point the check somewhere else. ureq's
 // standard proxy environment variables only route the same TLS connection to GitHub.
@@ -28,7 +27,7 @@ pub enum FetchError {
 }
 
 // Blocks on the network: call it from a background task only.
-pub fn latest_releases(installed: Version) -> Result<Releases, FetchError> {
+pub fn latest_releases() -> Result<Releases, FetchError> {
     let config = ureq::Agent::config_builder()
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_global(Some(TOTAL_TIMEOUT))
@@ -42,7 +41,7 @@ pub fn latest_releases(installed: Version) -> Result<Releases, FetchError> {
         .call()?;
     require_ok(response.status().as_u16())?;
     let body = read_limited(response.into_body().into_reader(), MAX_RESPONSE_BYTES)?;
-    Ok(releases::parse(&body, installed)?)
+    Ok(releases::parse(&body)?)
 }
 
 // With redirects off, ureq hands a 3xx back as a response, not as an error.

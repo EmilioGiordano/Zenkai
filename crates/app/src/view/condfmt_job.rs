@@ -68,9 +68,9 @@ pub(super) struct Working {
     pub(super) cancel: Arc<AtomicBool>,
 }
 
-// The steps of a background rule edit: nothing is written once it is cancelled, and a cancel
-// that arrives while it writes, or a write that fails partway, takes the step back. The write
-// gets `cancelled` too, so its loops over the sheet's rules stop at a cancel.
+// The steps of a background rule edit: nothing is written once it is cancelled, and a write that
+// stops at a cancel or fails partway is taken back. Only the write looks at `cancelled` while it
+// runs: a cancel after its last look comes too late, and what it wrote stays.
 pub(super) fn apply(
     workbook: &mut Workbook,
     cancelled: impl Fn() -> bool,
@@ -80,17 +80,12 @@ pub(super) fn apply(
         return (Outcome::Cancelled, Ok(()));
     }
     let depth = workbook.undo_depth();
-    let written = write(workbook, &cancelled);
-    let stopped = matches!(written, Err(EngineError::Cancelled)) || cancelled();
-    let undone = if stopped || written.is_err() {
-        workbook.take_back_past(depth)
-    } else {
-        Ok(())
-    };
-    match (written, undone) {
-        (Ok(_) | Err(EngineError::Cancelled), Ok(())) if stopped => (Outcome::Cancelled, Ok(())),
-        (Ok(written), Ok(())) => (Outcome::Written(written), Ok(())),
-        (Err(error), Ok(())) | (_, Err(error)) => (Outcome::Failed, Err(error)),
+    match write(workbook, &cancelled) {
+        Ok(written) => (Outcome::Written(written), Ok(())),
+        Err(stopped) => match (stopped, workbook.take_back_past(depth)) {
+            (EngineError::Cancelled, Ok(())) => (Outcome::Cancelled, Ok(())),
+            (error, Ok(())) | (_, Err(error)) => (Outcome::Failed, Err(error)),
+        },
     }
 }
 
@@ -261,8 +256,9 @@ mod tests {
     }
 
     #[test]
-    fn a_cancel_that_arrives_during_the_write_reports_cancelled() {
+    fn a_cancel_that_arrives_once_the_write_ended_keeps_what_it_wrote() {
         let mut book = Workbook::new_empty().unwrap();
+        let depth = book.undo_depth();
         let calls = Cell::new(0);
         let (outcome, result) = apply(
             &mut book,
@@ -270,10 +266,15 @@ mod tests {
                 calls.set(calls.get() + 1);
                 calls.get() > 1
             },
-            |_, _| written(RuleAdded::Added),
+            |book, _| {
+                book.set_input(SheetId(0), CellPos::default(), "kept")?;
+                written(RuleAdded::Added)
+            },
         );
-        assert_eq!(outcome, Outcome::Cancelled);
+        assert_eq!(outcome, Outcome::Written(Written::Rule(RuleAdded::Added)));
         assert!(result.is_ok());
+        assert_eq!(book.input(SheetId(0), CellPos::default()), "kept");
+        assert_eq!(book.undo_depth(), depth + 1);
     }
 
     #[test]
@@ -281,17 +282,13 @@ mod tests {
         for cancelled in [true, false] {
             let mut book = Workbook::new_empty().unwrap();
             whole_history::fill(&mut book);
-            let calls = Cell::new(0);
             let (outcome, _) = apply(
                 &mut book,
-                || {
-                    calls.set(calls.get() + 1);
-                    cancelled && calls.get() > 1
-                },
+                || false,
                 |book, _| {
                     book.set_input(SheetId(0), CellPos::default(), "part")?;
                     match cancelled {
-                        true => written(RuleAdded::Added),
+                        true => Err(EngineError::Cancelled),
                         false => Err(EngineError::UnknownSheet(SheetId(9))),
                     }
                 },

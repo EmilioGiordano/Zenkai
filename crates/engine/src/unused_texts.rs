@@ -1,6 +1,6 @@
 // The model's list of texts only grows, as an undo may name any of them. No save adds to a file
-// one that no cell holds. Those a copied file has are left out only when a sheet was deleted:
-// finding them reads every cell.
+// one that no cell holds. Finding those a copied file has reads every cell, so only a save of the
+// document that writes cells, or without a sheet of the file, leaves them out.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -69,17 +69,35 @@ pub(crate) fn fits(items: &str, other_bytes: u64, limit: u64) -> bool {
 }
 
 // `numbers` are in order.
-pub(crate) fn named_among<'s>(
+pub(crate) fn used_among<'s>(
     sheets: impl Iterator<Item = &'s Worksheet>,
     numbers: &[usize],
+    texts: &[String],
 ) -> BTreeSet<usize> {
     if numbers.is_empty() {
         return BTreeSet::new();
     }
-    cells_of(sheets)
-        .filter_map(text_named_by)
-        .filter(|number| numbers.binary_search(number).is_ok())
-        .collect()
+    let mut shown = HashSet::new();
+    let mut used = BTreeSet::new();
+    for cell in cells_of(sheets) {
+        if let Some(text) = text_shown_by(cell) {
+            shown.insert(text);
+        }
+        if let Some(number) = text_named_by(cell)
+            && numbers.binary_search(&number).is_ok()
+        {
+            used.insert(number);
+        }
+    }
+    if !shown.is_empty() {
+        let shown_too = |number: &usize| {
+            texts
+                .get(*number)
+                .is_some_and(|text| shown.contains(text.as_str()))
+        };
+        used.extend(numbers.iter().copied().filter(shown_too));
+    }
+    used
 }
 
 // The numbers of `texts`, whose first is number `first`, whose text no cell of `sheets` uses, in

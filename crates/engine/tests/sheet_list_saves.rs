@@ -838,7 +838,8 @@ fn a_hidden_sheet_keeps_every_part_and_opens_on_a_visible_one() {
 // Excel saves grouped sheets with several tabs selected, and other programs select none.
 #[test]
 fn hiding_a_sheet_never_leaves_one_grouped_that_was_not() {
-    let cases: [(&str, &[usize], usize, u32); 7] = [
+    let cases: [(&str, &[usize], usize, u32); 8] = [
+        ("0", &[0, 1], 1, 0),
         ("0", &[0, 1], 1, 2),
         ("0", &[0, 1], 0, 2),
         ("0", &[0, 1], 0, 1),
@@ -875,10 +876,7 @@ fn hiding_a_sheet_never_leaves_one_grouped_that_was_not() {
         assert_follows_with_titles(&held, &path);
         let (opens_on, tabs) = tabs(&path);
         let stayed = active.parse::<usize>().unwrap();
-        let expected = match stayed == hidden || stayed >= NAMES.len() {
-            true => front as usize,
-            false => stayed,
-        };
+        let expected = front as usize;
         assert_eq!(opens_on, expected, "{case}");
         let may_be_selected = |index: usize| {
             index == expected
@@ -942,6 +940,8 @@ fn an_undone_new_sheet_leaves_the_file_as_it_was() {
     let mut book = open(&path);
     book.add_sheet().unwrap();
     book.undo().unwrap();
+    // The undo leaves the last sheet on screen, which a save puts in front.
+    book.select_sheet(DATA);
     assert_eq!(save(&book, &path), []);
     let held = parts(&path);
     std::fs::write(&path, before).unwrap();
@@ -1155,7 +1155,15 @@ fn a_copied_sheet_goes_next_to_its_source() {
     ] {
         assert_eq!(saved[name], held[name], "{name}");
     }
-    let copy = roxmltree::Document::parse(&saved["xl/worksheets/sheet3.xml"]).unwrap();
+    // The copy takes the id of the sheet added before it but not its part, which goes.
+    let sheets: Vec<&String> = saved
+        .keys()
+        .filter(|name| name.starts_with("xl/worksheets/sheet"))
+        .collect();
+    let [_, _, copy] = sheets[..] else {
+        panic!("{sheets:?}");
+    };
+    let copy = roxmltree::Document::parse(&saved[copy]).unwrap();
     assert!(!copy.descendants().any(|node| node.has_tag_name("drawing")));
     assert_same_model(&book, &path);
 }
@@ -1711,35 +1719,39 @@ fn assert_windows(path: &Path, expected: Windows, case: &str) {
 
 #[test]
 fn each_window_marks_the_tab_it_moves_to_when_a_sheet_is_hidden() {
-    let cases: [(&str, Windows, Windows); 4] = [
+    let cases: [(&str, u32, Windows, Windows); 4] = [
         (
             "only the second window moves",
+            0,
             [(0, &[0]), (1, &[1])],
-            [(0, &[0]), (2, &[2])],
+            [(0, &[0]), (0, &[0])],
         ),
         (
             "the first moves to the sheet of the second",
+            2,
             [(1, &[1]), (2, &[2])],
             [(2, &[2]), (2, &[2])],
         ),
         (
             "a group of the second stays",
+            2,
             [(1, &[1]), (0, &[0, 2])],
             [(2, &[2]), (0, &[0, 2])],
         ),
         (
             "the hidden sheet leaves the group of the second",
+            0,
             [(0, &[0]), (0, &[0, 1, 2])],
             [(0, &[0]), (0, &[0, 2])],
         ),
     ];
-    for (case, before, after) in cases {
+    for (case, front, before, after) in cases {
         let dir = tempfile::tempdir().unwrap();
         let path = source(dir.path());
         give_windows(&path, before);
         let mut book = open(&path);
         book.hide_sheet(PLOTS).unwrap();
-        book.select_sheet(SheetId(2));
+        book.select_sheet(SheetId(front));
         assert_eq!(save(&book, &path), [], "{case}");
         assert_windows(&path, after, case);
     }

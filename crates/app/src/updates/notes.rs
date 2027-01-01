@@ -117,18 +117,14 @@ impl Notes {
         }
     }
 
-    // Whether versions above the installed one were left out of the list: none were if the
-    // installed version has since moved past the oldest one kept.
-    pub fn truncated_above(&self, installed: Version) -> bool {
+    pub fn is_truncated(&self) -> bool {
         self.truncated
-            && self
-                .entries
-                .last()
-                .is_some_and(|note| note.version > installed)
     }
 
-    // The installed version moves up after an update, so the list is cut at read time, not
-    // when it was fetched.
+    pub fn iter(&self) -> std::slice::Iter<'_, Note> {
+        self.entries.iter()
+    }
+
     pub fn newer_than(&self, installed: Version) -> impl Iterator<Item = &Note> {
         self.entries
             .iter()
@@ -259,10 +255,7 @@ mod tests {
     }
 
     fn versions(notes: &Notes) -> Vec<String> {
-        notes
-            .newer_than(version("0.0.0"))
-            .map(|note| note.version.to_string())
-            .collect()
+        notes.iter().map(|note| note.version.to_string()).collect()
     }
 
     #[test]
@@ -320,21 +313,20 @@ mod tests {
                     .collect(),
             )
         };
-        assert!(made(21).truncated_above(version("0.0.0")));
-        assert!(!made(20).truncated_above(version("0.0.0")));
-        assert!(made(21).truncated_above(version("0.1.1")));
-        assert!(!made(21).truncated_above(version("0.1.2")));
+        assert!(made(21).is_truncated());
+        assert!(!made(20).is_truncated());
         let json = made(21).to_json().unwrap();
         assert_eq!(Notes::parse(json.as_bytes()).unwrap(), made(21));
     }
 
     #[test]
-    fn only_versions_above_the_installed_one_are_listed() {
+    fn all_notes_are_kept_and_newer_than_lists_only_those_above_installed() {
         let notes = Notes::from_releases(vec![
             note("0.1.0", Some("a")),
             note("0.1.1", Some("b")),
             note("0.2.0", Some("c")),
         ]);
+        assert_eq!(versions(&notes), ["0.2.0", "0.1.1", "0.1.0"]);
         let newer: Vec<String> = notes
             .newer_than(version("0.1.0"))
             .map(|note| note.version.to_string())
@@ -410,7 +402,7 @@ mod tests {
         let kept = Notes::parse(json.as_bytes()).unwrap();
         let listed = versions(&kept);
         assert!(!listed.is_empty() && listed.len() < MAX_NOTES);
-        assert!(kept.truncated_above(version("0.0.0")));
+        assert!(kept.is_truncated());
         assert_eq!(listed.first().map(String::as_str), Some("0.1.20"));
     }
 

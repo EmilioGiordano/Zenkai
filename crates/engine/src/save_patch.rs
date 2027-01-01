@@ -11,11 +11,11 @@ use ironcalc::base::types::{DefinedName, SheetState, Workbook, Worksheet};
 use ironcalc::export::{LoadCalculation, get_defined_name_formulas, get_filter_database_xml};
 use zenkai_xlsx_reader::{
     AddedSheet, BaseFacts, BasePackage, ChartSheet, EndSpaces, ExternalLink, FILTER_DATABASE,
-    NameFormula, NamesPlace, PackageLists, ReadError, Removal, RemovedSheet, RenamedSheet,
-    RowFormulas, SHARED_STRINGS_PART, STYLES_PART, SheetStates, StringChanges, StyleAppendix,
-    TabMark, TextUsers, ViewEdit, WORKBOOK_PART, Written, active_sheets, cannot_splice,
-    is_cannot_splice, normalized_part_name, relationships_part, shared_strings_part,
-    with_full_calculation, with_sheets_in_order,
+    MovedLinks, NameFormula, NamesPlace, PackageLists, ReadError, Removal, RemovedSheet,
+    RenamedSheet, RowFormulas, SHARED_STRINGS_PART, STYLES_PART, SheetStates, StringChanges,
+    StyleAppendix, TabMark, TakenItems, TextUsers, ViewEdit, WORKBOOK_PART, Written, active_sheets,
+    cannot_splice, is_cannot_splice, normalized_part_name, relationships_part, shared_strings_part,
+    with_first_window_on, with_full_calculation, with_sheets_in_order,
 };
 
 use crate::circular_errors::{changed_load, load_calculation};
@@ -45,8 +45,10 @@ use crate::table_references::{forget_dropped_tables, kept_tables, names_any_tabl
 use crate::table_shift::{SheetTables, xml_digest};
 use crate::text_runs::TextRuns;
 use crate::unused_texts::{
-    EMPTY_ITEM, TextLimits, fits, named_among, packing, unused_in, with_equal_texts, without_unused,
+    EMPTY_ITEM, TextLimits, fits, packing, unused_in, used_among, with_equal_texts, without_unused,
 };
+
+const EXTERNAL_LINK_RELATIONSHIPS: &str = "xl/externallinks/_rels/";
 
 enum SheetPatch {
     Whole(Box<SheetJob>),
@@ -117,8 +119,12 @@ pub(crate) struct PatchPlan {
     // The sheets it lacks.
     added: Vec<AddedSheet>,
     states: SheetStates,
+    // The sheet on screen, once it is not the one the file has in front.
+    front: Option<u32>,
     // The ids of all of them, once they are not the ones of the file with the new ones after.
     order: Option<Vec<u32>>,
+    // For a file that goes to another folder.
+    pub(crate) moved_links: Option<MovedLinks>,
 }
 
 enum StringsPatch {
@@ -182,19 +188,28 @@ fn strings_plan(
         return None;
     };
     let cells = || sheets.iter().filter_map(SheetPatch::cells);
-    let back = with_equal_texts(named_among(cells(), &file.emptied), &file.emptied, texts);
-    // Only the texts of the file: a new one that no cell holds never gets into it.
-    let left_out: Vec<usize> = match file.users {
-        TextUsers::Worksheets if !removed.is_empty() => unused_in(texts, 0, book.worksheets.iter())
-            .into_iter()
-            .filter(|number| *number < file.count && file.emptied.binary_search(number).is_err())
-            .collect(),
-        _ => Vec::new(),
-    };
+    let back = with_equal_texts(
+        used_among(cells(), &file.emptied, texts),
+        &file.emptied,
+        texts,
+    );
     // A save of the document with an edit repairs the part; one without edits, and a
     // recovery copy, copy it as it is.
     let edited =
         asked.target == SaveTarget::Document && (asked.history == History::Edited || writes_cells);
+    let rewritten = asked.target == SaveTarget::Document && writes_cells;
+    // Only the texts of the file: a new one that no cell holds never gets into it.
+    let left_out: Vec<usize> = match file.users {
+        TextUsers::Worksheets if rewritten || !removed.is_empty() => {
+            unused_in(texts, 0, book.worksheets.iter())
+                .into_iter()
+                .filter(|number| {
+                    *number < file.count && file.emptied.binary_search(number).is_err()
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
     let spaces = match edited {
         true => file.spaces,
         false => EndSpaces::Marked,
@@ -207,7 +222,10 @@ fn strings_plan(
     let mut copied = file.bytes + spaces.marking_bytes();
     for number in &back {
         let text = std::slice::from_ref(texts.get(*number)?);
-        let item = runs.items_of(text, *number, copied, limit);
+        let item = match file.taken.get(number) {
+            Some(item) if fits(item, copied, limit) => item.to_string(),
+            _ => runs.items_of(text, *number, copied, limit),
+        };
         copied += item.len() as u64;
         replaced.push((*number, item.into()));
     }
@@ -237,6 +255,16 @@ fn strings_plan(
         bytes: copied + items.len() as u64,
         users: file.users,
         emptied: all_emptied.into(),
+        taken: match back.iter().any(|number| file.taken.contains_key(number)) {
+            true => Arc::new(
+                file.taken
+                    .iter()
+                    .filter(|(number, _)| !back.contains(number))
+                    .map(|(number, item)| (*number, Arc::clone(item)))
+                    .collect(),
+            ),
+            false => Arc::clone(&file.taken),
+        },
     };
     Some(StringsPlan {
         patch: Some(StringsPatch::Append(AppendedStrings {
@@ -266,6 +294,7 @@ fn added_strings(book: &Workbook, limits: TextLimits, runs: &TextRuns) -> Option
         bytes: part.len() as u64,
         users: TextUsers::Worksheets,
         emptied: emptied.as_slice().into(),
+        taken: Arc::default(),
     });
     let packing = packing(texts, &emptied, limits.empty);
     Some(StringsPlan {
@@ -344,6 +373,14 @@ fn state_edits(saved: &Contents, book: &Workbook) -> SheetStates {
     }
 }
 
+// `deleted` are the ids of the sheets gone since, which a new one may have taken.
+fn front_now(on_disk: &Contents, book: &Workbook, deleted: &HashSet<u32>) -> Option<u32> {
+    let front = book.worksheets.get(selected_sheet(book))?;
+    let in_file = on_disk.sheet_ids.get(on_disk.selected);
+    let same = in_file == Some(&front.sheet_id) && !deleted.contains(&front.sheet_id);
+    (front.state == SheetState::Visible && !same).then_some(front.sheet_id)
+}
+
 // By position: a patch save has the sheets of the file in its order.
 fn renamed_sheets(saved: &Contents, names: &[String]) -> Vec<RenamedSheet> {
     let in_file = saved.sheet_ids.iter().zip(&saved.sheet_names);
@@ -378,10 +415,11 @@ pub(crate) fn patch_plan(
     carried: &Carried,
 ) -> Result<Option<Patched>, EngineError> {
     let on_disk = &base.contents;
-    let Some(deleted) = carried.deleted_after(on_disk.deletion) else {
+    let Some(mut deleted) = carried.deleted_after(on_disk.deletion) else {
         tracing::info!("the deletion of a sheet was undone; the save writes everything");
         return Ok(None);
     };
+    deleted.extend(on_disk.reused_ids(data.book, carried));
     let origins = on_disk
         .origins(data.book, &deleted)
         .filter(|_| on_disk.book.without_sheets(&deleted) == *book);
@@ -426,6 +464,8 @@ pub(crate) fn patch_plan(
     let renamed = renamed_sheets(saved, &names_now);
     let certain = base.sheet_list == SheetList::Editable && saved.names_place == NamesPlace::Found;
     let states = state_edits(saved, data.book);
+    // Like a zoom, no reason to write everything.
+    let front = front_now(on_disk, data.book, &deleted).filter(|_| certain);
     if (!renamed.is_empty() || arranged.is_some() || !states.is_empty()) && !certain {
         tracing::info!("the list of sheets cannot be edited in place; the save writes everything");
         return Ok(None);
@@ -804,7 +844,10 @@ pub(crate) fn patch_plan(
         names_place: saved.names_place,
         sheets: prints.to_vec(),
         zooms: sheet_zooms(data.book, carried),
-        selected: saved.selected,
+        selected: match front {
+            Some(_) => selected_sheet(data.book),
+            None => saved.selected,
+        },
         metadata: saved.metadata,
         held,
         remains,
@@ -824,6 +867,8 @@ pub(crate) fn patch_plan(
     };
     Ok(Some(Patched {
         plan: PatchPlan {
+            // `choose` sets it.
+            moved_links: None,
             base,
             sheets,
             strings: strings.patch,
@@ -839,6 +884,7 @@ pub(crate) fn patch_plan(
             removed,
             added,
             states,
+            front,
             order,
         },
         contents,
@@ -950,16 +996,20 @@ fn check_strings(
     Ok(())
 }
 
-// What a save could not write, or not in place.
+// What a save could not write, or not in place, and what it took out of the file.
 #[derive(Debug, Default)]
 pub(crate) struct Refused {
     // Their rows: the save failed, and the next one writes the sheets whole.
     pub(crate) rows: Vec<String>,
     // Their zoom alone: the save went on, and the file keeps the zoom it has.
     pub(crate) zooms: Vec<String>,
+    // The sheet on screen as the one in front: the save went on, and the file keeps its own.
+    pub(crate) front: bool,
     // The new, moved, renamed, hidden or shown sheets, or the shared strings part the file lacks:
     // the save failed, and the next one writes everything.
     pub(crate) sheet_list: SheetList,
+    // Texts no cell holds, that an undo may bring back.
+    pub(crate) taken_items: TakenItems,
 }
 
 // `error` stopped a part from following the sheets of the list.
@@ -1054,6 +1104,127 @@ impl Windows {
             views,
         }))
     }
+}
+
+// The relationships parts, by the names the package keeps, whose relative links are read from the
+// folder of the file.
+fn linking_parts(
+    base: &mut BasePackage,
+    names: &[String],
+    worksheets: &HashSet<&str>,
+) -> Vec<String> {
+    let has_base = base.has_link_base().unwrap_or_else(|error| {
+        tracing::warn!(%error, "the base of the links is not known; those of the cells are copied");
+        true
+    });
+    let of_sheets: HashSet<String> = match has_base {
+        true => HashSet::new(),
+        false => worksheets
+            .iter()
+            .map(|part| normalized_part_name(&relationships_part(part)))
+            .collect(),
+    };
+    names
+        .iter()
+        .filter(|name| {
+            let name = normalized_part_name(name);
+            // Excel reads the workbooks of formulas from the folder of the file even when there
+            // is a base for the links of the cells.
+            name.starts_with(EXTERNAL_LINK_RELATIONSHIPS) || of_sheets.contains(&name)
+        })
+        .cloned()
+        .collect()
+}
+
+// The workbook part of a save, before the sheets its windows open on are written in it.
+struct WrittenList<'a> {
+    before: String,
+    workbook: String,
+    // The sheets hidden or shown, once a sheet was or one was deleted.
+    states: Option<&'a SheetStates>,
+    removed: &'a HashSet<u32>,
+    // The parts of the worksheets left, by their ids.
+    in_file: &'a HashMap<u32, String>,
+    chart_sheets: &'a [ChartSheet],
+}
+
+// What a save writes for the sheets the windows open on.
+struct Fronts {
+    workbook: String,
+    // By worksheet part.
+    tabs: HashMap<String, Vec<TabMark>>,
+    chart_sheets: Vec<SheetPatch>,
+    // Of the first window.
+    active: Option<u32>,
+}
+
+impl WrittenList<'_> {
+    // `front` is the sheet the first window opens on, when it is another one.
+    fn fronts(&self, base: &mut BasePackage, front: Option<u32>) -> std::io::Result<Fronts> {
+        let mut workbook = match self.states {
+            Some(states) => states.written_in(&self.workbook)?,
+            None => self.workbook.clone(),
+        };
+        if let Some(front) = front {
+            workbook = with_first_window_on(&workbook, front)?;
+        }
+        let was_active: Vec<Option<u32>> = active_sheets(&self.before)?
+            .into_iter()
+            .map(|active| active.filter(|id| !self.removed.contains(id)))
+            .collect();
+        let windows = Windows::of(&was_active, &workbook)?;
+        let mut tabs = HashMap::new();
+        for (id, part) in self.in_file {
+            let changed = self
+                .states
+                .is_some_and(|states| states.changed.iter().any(|(changed, _)| changed == id));
+            let marks = windows.marks_in(base, *id, part, changed)?;
+            if !marks.is_empty() {
+                tabs.insert(part.clone(), marks);
+            }
+        }
+        let mut chart_sheets = Vec::new();
+        for sheet in self.chart_sheets {
+            match windows.chart_sheet(base, sheet) {
+                Ok(tabs) => chart_sheets.extend(tabs),
+                // It would stay grouped with the sheet that takes its place.
+                Err(error) if front.is_some() && is_cannot_splice(&error) => return Err(error),
+                // A tab is no reason to write everything, which would lose the chart.
+                Err(error) => {
+                    tracing::warn!(%error, part = %sheet.part, "the tab of a chart sheet stays as it is");
+                }
+            }
+        }
+        Ok(Fronts {
+            active: windows.active.first().copied().flatten(),
+            workbook,
+            tabs,
+            chart_sheets,
+        })
+    }
+}
+
+// An error means a sheet that `sheets` does not write whole cannot take its marks.
+fn check_marks(
+    base: &mut BasePackage,
+    sheets: &[SheetPatch],
+    tabs: &HashMap<String, Vec<TabMark>>,
+) -> std::io::Result<()> {
+    for (part, marks) in tabs {
+        let written = sheets.iter().find(|sheet| sheet.part() == part);
+        if matches!(written, Some(SheetPatch::Whole(_))) {
+            continue;
+        }
+        let zoom = written
+            .and_then(SheetPatch::views_in_place)
+            .and_then(|(_, views)| views.zoom);
+        let views = ViewEdit {
+            zoom,
+            tabs: marks.clone(),
+        };
+        base.check_views(part, &views)?;
+    }
+    Ok(())
 }
 
 // Returns what was written, part by part, for the verification.
@@ -1208,44 +1379,50 @@ pub(crate) fn write_patch<W: Write + Seek>(
         .collect();
     let mut active = None;
     let mut tabs: HashMap<String, Vec<TabMark>> = HashMap::new();
-    if !plan.states.is_empty() || !plan.removed.is_empty() {
+    let relisted = !plan.states.is_empty() || !plan.removed.is_empty();
+    let mut fronts = None;
+    if relisted || plan.front.is_some() {
         let (_, before) = base
             .text_of(WORKBOOK_PART, &HashMap::new())
             .map_err(read_failed)?;
         let (name, workbook) = base
             .text_of(WORKBOOK_PART, &rewritten)
             .map_err(read_failed)?;
-        let written = plan
-            .states
-            .written_in(&workbook)
-            .map_err(|error| list_failed(saved, refused, &error))?;
-        let was_active: Vec<Option<u32>> = active_sheets(&before)
-            .map_err(|error| list_failed(saved, refused, &error))?
-            .into_iter()
-            .map(|active| active.filter(|id| !removed_ids.contains(id)))
-            .collect();
-        let windows = Windows::of(&was_active, &written)
-            .map_err(|error| list_failed(saved, refused, &error))?;
-        for (id, part) in &in_file {
-            let changed = plan.states.changed.iter().any(|(changed, _)| changed == id);
-            let marks = windows
-                .marks_in(&mut base, *id, part, changed)
-                .map_err(|error| list_failed(saved, refused, &error))?;
-            if !marks.is_empty() {
-                tabs.insert(part.clone(), marks);
-            }
-        }
-        for sheet in &facts.chart_sheets {
-            match windows.chart_sheet(&mut base, sheet) {
-                Ok(tabs) => plan.sheets.extend(tabs),
-                // A tab is no reason to write everything, which would lose the chart.
-                Err(error) => {
-                    tracing::warn!(%error, part = %sheet.part, "the tab of a chart sheet stays as it is");
+        let list = WrittenList {
+            before,
+            workbook,
+            states: relisted.then_some(&plan.states),
+            removed: &removed_ids,
+            in_file: &in_file,
+            chart_sheets: &facts.chart_sheets,
+        };
+        if plan.front.is_some() {
+            let written = list.fronts(&mut base, plan.front).and_then(|fronts| {
+                check_marks(&mut base, &plan.sheets, &fronts.tabs)?;
+                Ok(fronts)
+            });
+            match written {
+                Ok(written) => fronts = Some((name.clone(), written)),
+                // Which sheet is in front is no reason to fail a save or to write everything.
+                Err(error) if is_cannot_splice(&error) => {
+                    tracing::warn!(%error, "the sheet on screen is not saved as the one in front");
+                    refused.front = true;
                 }
+                Err(error) => return Err(list_failed(saved, refused, &error)),
             }
         }
-        active = windows.active.first().copied().flatten();
-        rewritten.insert(name, written.into_bytes());
+        if fronts.is_none() && relisted {
+            let written = list
+                .fronts(&mut base, None)
+                .map_err(|error| list_failed(saved, refused, &error))?;
+            fronts = Some((name, written));
+        }
+    }
+    if let Some((name, fronts)) = fronts {
+        active = fronts.active;
+        tabs = fronts.tabs;
+        plan.sheets.extend(fronts.chart_sheets);
+        rewritten.insert(name, fronts.workbook.into_bytes());
     } else if plan
         .sheets
         .iter()
@@ -1318,6 +1495,25 @@ pub(crate) fn write_patch<W: Write + Seek>(
             .relationships_keeping_ids(&exact, keep_ids)
             .map_err(read_failed)?;
         rewritten.insert(exact, bytes);
+    }
+    if let Some(links) = &plan.moved_links {
+        let left_out: HashSet<String> = rels
+            .iter()
+            .chain(&dropped)
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        let linking: Vec<String> = linking_parts(&mut base, &names, &worksheets)
+            .into_iter()
+            .filter(|name| !left_out.contains(&name.to_ascii_lowercase()))
+            .collect();
+        for name in linking {
+            match base.relationships_with_moved_links(&name, links, &rewritten) {
+                Ok(moved) => rewritten.extend(moved),
+                Err(error) => {
+                    tracing::warn!(%error, %name, "the links are copied as they are");
+                }
+            }
+        }
     }
     let mut sheets: HashMap<String, SheetPatch> = HashMap::with_capacity(plan.sheets.len());
     for job in &mut plan.sheets {
@@ -1452,16 +1648,17 @@ pub(crate) fn write_patch<W: Write + Seek>(
             let _span = tracing::debug_span!("save_part", kind = "strings", part = %name).entered();
             parts.start_packed(&name, strings.packing)?;
             let mut buffered = BufWriter::new(&mut parts);
-            base.copy_shared_strings(
-                strings.in_file,
-                StringChanges {
-                    replaced: &strings.replaced,
-                    appended: strings.added.as_bytes(),
-                },
-                strings.spaces,
-                &mut buffered,
-            )
-            .map_err(copy_failed)?;
+            refused.taken_items = base
+                .copy_shared_strings(
+                    strings.in_file,
+                    StringChanges {
+                        replaced: &strings.replaced,
+                        appended: strings.added.as_bytes(),
+                    },
+                    strings.spaces,
+                    &mut buffered,
+                )
+                .map_err(copy_failed)?;
             buffered.flush().map_err(rejected)?;
         } else if renames {
             let _span = tracing::debug_span!("save_part", kind = "renamed", part = %name).entered();
@@ -1559,6 +1756,7 @@ mod tests {
                     bytes: 0,
                     users: TextUsers::Worksheets,
                     emptied: Arc::default(),
+                    taken: Arc::default(),
                 }),
                 styles: StylesBase::written(&data.book.styles).unwrap(),
                 book: book.clone(),

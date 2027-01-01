@@ -10,6 +10,9 @@ mod column_units;
 mod conditional_format;
 #[cfg(test)]
 mod content_cells_property;
+mod copy;
+#[cfg(test)]
+mod copy_tests;
 mod data_validations;
 mod date_names;
 mod date_system;
@@ -47,6 +50,7 @@ mod model;
 mod name_fill_tests;
 #[cfg(test)]
 mod name_recalculation_tests;
+mod new_columns;
 mod note_drawing;
 mod number_text;
 #[cfg(test)]

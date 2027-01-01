@@ -23,7 +23,7 @@ use crate::files;
 use crate::find::FindBar;
 use crate::pending_save::{AfterJob, JobEnd, PendingSave};
 use crate::sheet_layouts::SheetLayouts;
-use crate::sheet_place::SheetPlace;
+use crate::sheet_place::{SheetPlace, SheetToShow};
 use crate::sheet_tabs::{self, StripTab, UnhideOrigin};
 use crate::sheet_zooms::{SheetZooms, WaitingZooms};
 use crate::spaces::SpaceId;
@@ -84,6 +84,10 @@ pub struct Document {
     // Not to be read until they have followed the running batch.
     layouts_before_batch: SheetLayouts,
     batch_running: bool,
+    // The document before the first user edit still queued, and before those of the last batch
+    // with the edit count they left.
+    before_queued: Option<EditMark>,
+    before_batch: Option<(EditMark, u64)>,
     sheets_stale: bool,
     steps_left: StepsLeft,
     file_job: FileJob,
@@ -115,6 +119,9 @@ pub struct Document {
     // the copy can tell what saving over the file drops.
     pub restored: bool,
     pub read_only: bool,
+    // Its warnings about `unsupported` and `read_only` were shown, so they are no news when it
+    // comes back from rest.
+    pub announced: bool,
     // Set for every document whose path is a delimited text file: Save writes that file as a
     // CSV, never the workbook as xlsx.
     pub csv: Option<CsvBinding>,
@@ -127,10 +134,7 @@ pub struct Document {
     autosaved_at: Option<u64>,
     // A zoom is no edit, so the count above does not tell that the copy misses one.
     recovery_misses_zoom: bool,
-    // The sheet to show when the edit that makes or moves it has run, apart while that edit
-    // waits for a running batch, whose end would find no such sheet yet.
-    sheet_after_queued: Option<SheetId>,
-    sheet_after_batch: Option<SheetId>,
+    sheet_to_show: SheetToShow,
     pub view: ViewState,
     pub find: Option<FindBar>,
     pub review: Review,
@@ -174,6 +178,10 @@ pub fn unknown_functions_notice(names: &[String]) -> Option<String> {
         list.push_str(", ...");
     }
     Some(t!("notice.unknown_functions", names = list))
+}
+
+pub fn unparsed_formulas_notice(count: usize) -> Option<String> {
+    (count > 0).then(|| t!("notice.unparsed_formulas", count = count))
 }
 
 fn unsupported_label(unsupported: Unsupported) -> &'static str {
@@ -258,6 +266,8 @@ impl Document {
             layouts: SheetLayouts::default(),
             layouts_before_batch: SheetLayouts::default(),
             batch_running: false,
+            before_queued: None,
+            before_batch: None,
             sheets_stale: false,
             steps_left,
             file_job: FileJob::Idle,
@@ -279,6 +289,7 @@ impl Document {
             unsupported,
             restored: false,
             read_only: false,
+            announced: false,
             csv,
             origin: FileOrigin::Local,
             pending: Vec::new(),
@@ -286,8 +297,7 @@ impl Document {
             edit_count: 0,
             autosaved_at: None,
             recovery_misses_zoom: false,
-            sheet_after_queued: None,
-            sheet_after_batch: None,
+            sheet_to_show: SheetToShow::default(),
             view: ViewState::default(),
             find: None,
             review: Review::default(),
@@ -350,17 +360,8 @@ impl Document {
         Some(self.review.take_followed(followed))
     }
 
-    // For the edit just queued, which may have started already.
-    pub fn show_sheet_after_edit(&mut self, sheet: SheetId) {
-        if self.has_queued_edits() {
-            self.sheet_after_queued = Some(sheet);
-        } else {
-            self.sheet_after_batch = Some(sheet);
-        }
-    }
-
-    pub fn take_sheet_after_batch(&mut self) -> Option<SheetId> {
-        self.sheet_after_batch.take()
+    pub fn sheet_to_show(&self) -> SheetToShow {
+        self.sheet_to_show.clone()
     }
 
     pub fn has_queued_edits(&self) -> bool {
@@ -385,6 +386,8 @@ impl Document {
         if self.read_only {
             return Err(ReadOnlyRefusal);
         }
+        let before = self.edit_mark();
+        self.before_queued.get_or_insert(before);
         self.queue(edit);
         self.dirty = true;
         Ok(())
@@ -420,6 +423,19 @@ impl Document {
         true
     }
 
+    // For a batch that wrote nothing because every edit in it was refused. An edit queued since
+    // keeps the document as it is.
+    pub fn forget_refused_batch(&mut self) -> bool {
+        let Some((before, left)) = self.before_batch.take() else {
+            return false;
+        };
+        if self.edit_count != left {
+            return false;
+        }
+        self.restore(before);
+        true
+    }
+
     // For an edit and the edit that took it back. A recovery copy written in between, or a
     // file job still running, holds the first edit's content, so the document stays marked as
     // edited.
@@ -445,6 +461,12 @@ impl Document {
     #[cfg(test)]
     pub fn queue_in_test(&mut self, edit: Edit) {
         self.queue(edit);
+    }
+
+    // As if the user had paused, which is what an autosave waits for.
+    #[cfg(test)]
+    pub fn pause_editing_in_test(&mut self) {
+        self.last_edited = None;
     }
 
     fn queue(&mut self, edit: Edit) {
@@ -540,8 +562,22 @@ impl Document {
         }
         self.batch_running = true;
         self.layouts_before_batch = std::mem::take(&mut self.layouts);
-        self.sheet_after_batch = self.sheet_after_queued.take();
         let mut edits = std::mem::take(&mut self.pending);
+        self.before_batch = self
+            .before_queued
+            .take()
+            .map(|before| (before, self.edit_count));
+        let waiting = self.waiting_zooms();
+        if !waiting.is_empty() {
+            // Before the edits, as one of them can copy or delete the sheet of a zoom.
+            edits.insert(
+                0,
+                Box::new(move |workbook| {
+                    waiting.give_to(workbook);
+                    Ok(())
+                }),
+            );
+        }
         if let Some(review) = self.review.follow_up() {
             let left = Arc::clone(&self.review_followed);
             edits.push(Box::new(move |workbook| {
@@ -813,6 +849,13 @@ impl Document {
         }
         if changed || self.sheet != before {
             self.select_in_engine();
+        }
+    }
+
+    pub fn show_selected_sheet(&mut self) {
+        let selected = self.workbook().map(|workbook| workbook.selected_sheet());
+        if let Some(sheet) = selected.filter(|sheet| self.is_shown(*sheet)) {
+            self.sheet = sheet;
         }
     }
 
@@ -1385,6 +1428,36 @@ pub fn write_document_copy(
     )
 }
 
+// What every edit that writes something changes: it leaves an undo step or logs a change.
+#[derive(PartialEq, Eq)]
+pub struct EditTrace {
+    undo_depth: usize,
+    changes: FormatEdits,
+}
+
+impl EditTrace {
+    pub fn of(workbook: &Workbook) -> EditTrace {
+        EditTrace {
+            undo_depth: workbook.undo_depth(),
+            changes: workbook.format_edits(),
+        }
+    }
+
+    // `errors` are those of a batch of `count` edits run since.
+    pub fn nothing_written(
+        &self,
+        workbook: &Workbook,
+        count: usize,
+        errors: &[EngineError],
+    ) -> bool {
+        // An engine that stopped halfway answers with this error, and can have written with no trace.
+        let stopped = errors
+            .iter()
+            .any(|error| matches!(error, EngineError::InvalidFile(_)));
+        !stopped && errors.len() == count && *self == EditTrace::of(workbook)
+    }
+}
+
 // The engine recalculates in place and cannot yield, so the write lock is held for the whole
 // batch. The grid's reads meanwhile come from a copy of its surroundings taken just before.
 pub fn run_batch_serving(
@@ -1778,6 +1851,49 @@ mod tests {
         drop(guard);
         document.sync_sheets();
         assert!(!document.sheets_stale());
+    }
+
+    // Chooses 70 % for the first of two sheets while a job reads the workbook, then runs `edit`.
+    fn edited_after_a_zoom_that_waits(edit: Edit) -> Document {
+        use zenkai_engine::Engine;
+        let mut book = Workbook::new_empty().unwrap();
+        book.add_sheet().unwrap();
+        let mut document = Document::new(WorkbookId(0), SpaceId(0), 1, book, None, Vec::new());
+        let reader = document.begin_read().unwrap();
+        let reading = read_shared(&reader);
+        document.set_zoom(SheetZoom::new(70).unwrap());
+        document.queue(edit);
+        let (shared, edits) = document.take_batch().unwrap();
+        assert_eq!(reading.zoom(SheetId(0)).percent(), 100);
+        drop(reading);
+        assert!(run_batch_serving(&shared, edits, None).is_empty());
+        assert!(document.finish_batch(document.generation()));
+        document
+    }
+
+    fn percents(document: &Document) -> Vec<u16> {
+        let zooms = document.zooms().all();
+        zooms.iter().map(|zoom| zoom.percent()).collect()
+    }
+
+    #[test]
+    fn a_copy_of_a_sheet_opens_at_the_zoom_that_waited_for_the_workbook() {
+        use zenkai_engine::Engine;
+        let document =
+            edited_after_a_zoom_that_waits(Box::new(|book| book.duplicate_sheet(SheetId(0))));
+        assert_eq!(percents(&document), [70, 70, 100]);
+        assert!(document.waiting_zooms().is_empty());
+    }
+
+    #[test]
+    fn a_deleted_sheet_comes_back_at_the_zoom_that_waited_for_the_workbook() {
+        use zenkai_engine::Engine;
+        let mut document =
+            edited_after_a_zoom_that_waits(Box::new(|book| book.delete_sheet(SheetId(0))));
+        assert_eq!(percents(&document), [100]);
+        document.workbook_mut().unwrap().undo().unwrap();
+        document.sync_sheets();
+        assert_eq!(percents(&document), [70, 100]);
     }
 
     #[test]

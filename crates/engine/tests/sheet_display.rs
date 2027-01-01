@@ -368,6 +368,12 @@ fn the_selected_sheet_is_read_from_any_xsd_boolean_spelling() {
                 1,
             )
         });
+        // The tab of a window goes before the marks of the sheets.
+        edit_sheet(&path, "xl/workbook.xml", |xml| {
+            let start = xml.find("<bookViews>").unwrap();
+            let end = xml.find("</bookViews>").unwrap() + "</bookViews>".len();
+            format!("{}{}", &xml[..start], &xml[end..])
+        });
         for reader in READERS {
             let saved = open(&path, reader).to_xlsx().unwrap();
             let workbook = part(&saved, "xl/workbook.xml");

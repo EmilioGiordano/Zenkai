@@ -34,6 +34,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   from the `ironcalc_base` patch. Test:
   `formulas_that_do_not_parse_are_never_saved_as_a_shared_formula` in
   `crates/engine/tests/unknown_functions.rs`.
+- The cells that follow the first one of a shared formula that does not parse read its text with
+  the relative references moved to them, instead of pointing at the text of the first cell. The
+  copies of a workbook may take 256 MiB. A stored formula is found by its hash, no longer by
+  comparing it with all of them, and one whose first cell is not the first in the sheet no longer
+  moves the numbers of the formulas after it (`src/import/worksheets.rs`). Needs `SharedTexts`
+  (`src/expressions/shifted_text.rs`) and `has_parse_error` from the `ironcalc_base` patches. Tests:
+  in `shifted_text.rs`, and those with `shared_formula` in their name in
+  `crates/engine/tests/unknown_functions.rs`.
 - A formula that a shared formula of a file cannot hold is written in full in each cell: one
   with a reference that names a sheet, its own included, a range between two expressions, an
   array constant or a LAMBDA ([MS-XLSB] 2.5.98.98 and [MS-XLS] 2.5.198.118,
@@ -86,6 +94,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   fill, alignment, border); Excel refuses a file with them in another
   (`src/export/dxfs_styles.rs`). Test: `a_rule_format_is_written_in_the_order_excel_asks_for`
   in that file.
+- Each side of the border of a `<dxf>` is read, applied and written on its own: one it does not
+  write leaves the side of the cell, an empty one takes it away; `style="none"` is no line, in
+  cells too (`DxfBorder` in `src/types.rs` and `src/styles.rs` of `ironcalc_base`,
+  `src/import/styles.rs`, `src/export/styles_util.rs`). Test:
+  `test_each_side_of_a_rule_border_is_decided_on_its_own` in `tests/test.rs`.
 - A data bar keeps the lengths, border, direction, axis and colours of its extension, and is
   written with them (`src/import/conditional_formatting.rs`,
   `src/export/conditional_formatting.rs`). Needs `DataBarLook` in `ironcalc_base`
@@ -181,6 +194,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   of the element (`src/import/workbook.rs`). Stands on its own. Test:
   `a_comment_inside_a_defined_name_does_not_cut_its_formula` in Zenkai's
   `crates/engine/tests/comments_in_names.rs`.
+- The import selects the sheet the `activeTab` of the first window names, not the last one
+  with its tab selected, which grouped sheets all have, and never a hidden one while another is
+  visible (`src/import/workbook.rs`, `src/import/worksheets.rs`). Stands on its own. Tests:
+  `a_file_with_grouped_sheets_opens_on_the_one_in_front` and
+  `a_hidden_sheet_in_front_gives_its_place_to_a_visible_one` in Zenkai's
+  `crates/engine/tests/selected_sheet.rs`.
 - The export escapes tabs in attribute values (`&#x9;`), as it does line breaks, since a
   reader turns a raw tab in an attribute into a space (`src/export/escape.rs`). Stands on
   its own. Test: `test_white_space_an_attribute_would_lose_is_encoded` there.
@@ -745,6 +764,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Excel does; upstream compares it as FALSE, 0 and "" (`compare_neighbours` in `src/functions/util.rs`).
   The blanks after the data of a whole column or row count too (`neighbour_in_whole`). Needs the
   exact match patch above. Tests: `src/test/lookup_and_reference/test_neighbour_lookups.rs`.
+- VLOOKUP, HLOOKUP, LOOKUP and MATCH (match types 1 and -1) search sorted values passing over
+  blanks, errors and values of another type than the one searched, as Excel does. They
+  find the last of equal values, and MATCH -1 the first. A blank searched counts as 0
+  (#1089). Upstream compared a blank as 0, "" or FALSE, so a range longer than
+  its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
+  match patch above. Tests in
+  `src/test/lookup_and_reference/test_sorted_lookups.rs`.
 - `UserModel::range_clear_contents_of_areas` clears several areas of a sheet as one undo
   step, so a sparse selection clears only the cells it holds instead of every cell of its
   box; an array formula may span areas as long as it lies inside the given bounds
@@ -791,11 +817,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `UserModel::abandon_edit_group` ends an edit group by taking back what was edited in it,
   recording nothing, so a cancelled command leaves the undo and redo lists as they were.
   A group that evaluated nothing and changed no cell leaves the results as they stand
-  instead of evaluating again: the group keeps a copy of what was pending when it began
-  (`src/user_model/common.rs`, `src/user_model/recalculation.rs`). Needs the edit group
-  patch above. Tests: `an_abandoned_group_takes_back_its_edits_and_keeps_both_lists` in
+  instead of evaluating again, unless taking the edits back failed: the group keeps a copy of
+  what was pending when it began (`src/user_model/common.rs`,
+  `src/user_model/recalculation.rs`). Needs the edit group patch above. Tests:
+  `an_abandoned_group_takes_back_its_edits_and_keeps_both_lists` in
   `src/test/user_model/test_fill_formula.rs`,
-  `abandoning_rule_changes_evaluates_only_what_the_group_evaluated` in
+  `abandoning_rule_changes_evaluates_only_what_the_group_evaluated` and
+  `abandoning_what_cannot_be_undone_evaluates_what_is_left` in
   `src/test/test_recalculation_fallbacks.rs`.
 - `UserModel::end_edit_group` does not evaluate again a group that `evaluate` already
   evaluated after its last edit, so a caller can evaluate before choosing to end or
@@ -804,7 +832,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   in `src/test/test_recalculation_fallbacks.rs`.
 - `UserModel::evaluate_if_left_out` evaluates when an edit would have, had evaluation not been
   paused, so a caller can change the parser tables after an undo or redo and evaluate once,
-  and not at all after one that needs no evaluation (`src/user_model/common.rs`). Needs the
+  and not at all after one that needs no evaluation, and returns whether it did
+  (`src/user_model/common.rs`). Needs the
   edit group patch above. Tests: `an_evaluation_left_out_is_made_up_for_once` in
   `src/test/user_model/test_evaluation.rs`, `what_needs_no_evaluation_leaves_none_out` in
   `src/test/test_recalculation_fallbacks.rs`, and Zenkai's
@@ -1086,6 +1115,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/user_model/test_whole_column_formats.rs`,
   `undoing_a_row_format_leaves_a_style_the_file_does_not_apply_unapplied` in
   `src/test/test_row_entries.rs`.
+- A format or a border on whole rows starts from the default style when the row has one with
+  `customFormat="0"`, as Excel does: `Model::get_row_style` returned the style the file does not
+  apply (`src/model.rs`). Test: `a_row_format_does_not_start_from_a_style_the_file_does_not_apply`
+  in `crates/engine/tests/undo_line_formats.rs` of Zenkai.
+- `UserModel::set_widths_in_newest_step` gives columns a width in the undo step of the edit just
+  made, without an evaluation (`src/user_model/common.rs`). Needs the bulk row and column entry
+  edits above. Tests: `crates/engine/tests/undo_line_formats.rs` of Zenkai.
+- `UserModel::range_clear_formatting` over the whole sheet takes the style off the rows as well
+  as off the columns, and off the cells that have one (`clear_sheet_formatting` in
+  `src/user_model/common.rs`). It cleared column by column, so a row with a style got a cell
+  in each of the 16,384 columns. Needs the bulk row entry edits above. Test:
+  `clearing_the_formats_of_a_sheet_makes_no_cells` in
+  `src/test/user_model/test_whole_column_formats.rs`.
 - `Worksheet::rows` is kept sorted by row, the entries of a row in the order the file gave
   them, so `Worksheet::row_entry` finds the first one, the entry IronCalc reads, by binary
   search, without walking the others however many times a file repeats the row, and
@@ -1344,7 +1386,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   dependents read the kept value; replacing a cell evaluates normally and undoing restores
   the kept value and not-recalculable state; `Model::unknown_functions` and
   `UserModel::unknown_functions` report the deduplicated, uppercase, sorted names found on
-  open; `stringify` keeps the original spelling of `NamedFunctionKind` instead of
+  open, and `unparsed_formulas` in both how many cells kept their value because their formula
+  did not parse; `stringify` keeps the original spelling of `NamedFunctionKind` instead of
   lowercasing it (`src/unknown_functions.rs`, `src/types.rs`, `src/cell.rs`,
   `src/cell_store.rs`, `src/model.rs`, `src/incremental.rs`, `src/criteria_ranges.rs`,
   `src/actions.rs`, `src/new_empty.rs`, `src/open_budget.rs`,
@@ -1825,6 +1868,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   so an edit pays for its own step and not for the history. `UserModel::history_bytes` tells
   the count, `UserModel::dropped_steps` how many went, and `UserModel::undo_depth` counts them
   too, so what a caller keeps beside the history stays in its place.
+  `UserModel::limit_next_edits` sets the limit and drops nothing until the next edit, for a
+  model read with a history that an undo had left past it.
   `UserModel::weigh_undo_step` and `UserModel::weigh_redo_step` add the bytes a caller keeps
   there to those of its step. The steps an edit drops are freed by the next one, and until
   then `UserModel::restore_dropped_steps` gives them back for an edit that is taken back
@@ -1844,12 +1889,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   General instead of taking `@` (`src/units.rs`). Stands on its own. Test:
   `a_formula_reading_a_text_cell_does_not_take_the_text_format` in
   `src/test/test_set_user_input.rs`.
-- `UserModel::copy_to_clipboard_within` copies the selection cut at a last row and column
-  the caller gives, so a caller that tracks the sheet's dimension copies many small areas
-  without walking every cell of the sheet once per copy; `copy_to_clipboard` passes the
-  walked dimension and copies as before (`src/user_model/clipboard.rs`). Stands on its
-  own. Tests: `copy_within_the_dimension_matches_copy_to_clipboard` and
-  `copy_within_stops_at_the_given_last_row_and_column` in
+- `UserModel::copy_range_to_clipboard` copies a range the caller gives with `&self`, so a
+  copy leaves the selection as it is and other readers go on meanwhile. It is cut at a last
+  row and column the caller gives too, so a caller that tracks the sheet's dimension copies
+  many small areas without walking every cell of the sheet once per copy, and a callback
+  before each row can end it. `copy_to_clipboard` passes the selection and the walked
+  dimension and copies as before. `Clipboard::data` is public, so a caller can serialize
+  the rows one at a time (`src/user_model/clipboard.rs`). Stands on its own. Tests:
+  `copy_of_a_range_matches_the_copy_of_the_selection_and_leaves_it`,
+  `copy_of_a_range_stops_at_the_given_last_row_and_column`,
+  `copy_of_a_range_ends_at_the_row_before_which_it_is_told_to` and
+  `copy_of_a_range_of_a_missing_sheet_is_an_error` in
   `src/test/user_model/test_cut_n_paste.rs`.
 - `Model::set_parser_tables` and `UserModel::set_parser_tables` replace the table map the
   formula parser resolves structured references against without changing `workbook.tables`,
@@ -2057,6 +2107,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   so a cell can be shown in another language without changing the model's locale, which
   formulas and parsing also read (`src/model.rs`). Stands on its own. Test:
   `a_cell_is_formatted_with_the_locale_given` in `src/test/test_locale_names.rs`.
+- `Model::get_formatted_value_of_with_locale` is the same for a cell the caller already has.
+  Zenkai: `the_list_shows_and_searches_the_month_names_the_cells_show` in
+  `crates/engine/tests/auto_filter.rs`.
 - ROUND, ROUNDUP, ROUNDDOWN and TRUNC round the 15 significant digits Excel shows of a number
   instead of its scaled binary value, so `ROUND(1.005,2)` is 1.01, and any count of digits works
   (`src/functions/math_and_trigonometry/decimal_rounding.rs`). ROUNDUP adds its step in binary
@@ -2362,6 +2415,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`evaluate_argument` in `src/reference_operand.rs`; the choices and XLOOKUP take how to read what
   they give, in `src/functions/logical`, `src/functions/lookup_and_reference/mod.rs` and
   `src/functions/xlookup.rs`). Tests: `src/test/test_aggregates_over_arrays.rs`.
+- AVERAGE, AND, OR and XOR leave out the text of a cell that a name of one cell, a variable of LET, INDEX,
+  XLOOKUP or a choice such as IF or CHOOSE gives, as Excel does, and AVERAGE its boolean too
+  (`evaluate_to_noted_cell` in `src/functions/logical/let.rs`). Needs the patch that notes the cell of
+  a variable. Test: `src/test/test_text_of_a_given_cell.rs`.
 - A plain formula typed while a name pointed at one cell takes the cell of its row or column once the
   name points at a range, as Excel does, and stays plain and written without an `@`; it gave an array
   its cell could not hold. Filling it keeps it plain (`src/name_cuts.rs`, `cut_range_names` in

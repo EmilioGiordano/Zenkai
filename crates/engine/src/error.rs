@@ -38,6 +38,10 @@ pub enum EngineError {
         "a formula or a defined name uses link [{0}] to another workbook, which the saved file would not have, and Excel would refuse it; find [{0}] and correct it"
     )]
     UnlistedLink(usize),
+    #[error(
+        "the workbook has {listed} links to other workbooks, and a save that writes the whole file keeps {limit} at most; remove some of them in another program"
+    )]
+    TooManyLinks { listed: usize, limit: usize },
     #[error("sheet {} does not exist", .0.0)]
     UnknownSheet(SheetId),
     #[error("the style of {pos} cannot be read: {reason}")]

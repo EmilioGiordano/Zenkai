@@ -1289,6 +1289,34 @@ line 2"
     }
 
     #[test]
+    fn clearing_the_formats_of_a_sheet_does_not_fill_its_formatted_rows() {
+        use zenkai_types::StyleChange;
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        let b5 = CellPos::parse_a1("B5").unwrap();
+        let c5 = CellPos::parse_a1("C5").unwrap();
+        book.set_input(sheet, b5, "5").unwrap();
+        let row = Range::parse_a1("A5:XFD5").unwrap();
+        book.apply_style(sheet, row, StyleChange::Bold(true))
+            .unwrap();
+        assert!(book.cell(sheet, c5).style.bold);
+        let used = book.used_end(sheet);
+
+        book.clear_formats(sheet, Range::parse_a1("A1:XFD1048576").unwrap())
+            .unwrap();
+        assert_eq!(book.used_end(sheet), used);
+        let reopened = Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "b").unwrap();
+        for book in [&book, &reopened] {
+            assert!(!book.cell(sheet, b5).style.bold);
+            assert!(!book.cell(sheet, c5).style.bold);
+            assert_eq!(book.input(sheet, b5), "5");
+        }
+        book.undo().unwrap();
+        assert!(book.cell(sheet, b5).style.bold);
+        assert!(book.cell(sheet, c5).style.bold);
+    }
+
+    #[test]
     fn clear_formats_keeps_values_and_clear_all_empties() {
         use zenkai_types::StyleChange;
         let mut book = Workbook::new_empty().unwrap();
