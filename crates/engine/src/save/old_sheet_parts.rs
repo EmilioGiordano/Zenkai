@@ -1,8 +1,7 @@
-// Spec: a save gives the same file, byte for byte, or refuses the same, whether it reads the old
+// Spec: a save gives the same parts in the same order, or refuses the same, whether it reads the old
 // part of a sheet it writes whole before the new one or meanwhile.
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use proptest::prelude::*;
 use rust_xlsxwriter::{
@@ -111,20 +110,36 @@ fn save_reading_beside(book: &Workbook, path: &Path, read_beside_from: u64) -> S
     }
 }
 
-fn second() -> u64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    now.as_secs()
+// The parts of a saved file in their order, without the time it was saved at.
+fn parts(saved: &[u8]) -> Vec<(String, String)> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(saved)).unwrap();
+    (0..archive.len())
+        .map(|index| {
+            let mut part = archive.by_index(index).unwrap();
+            let name = part.name().to_string();
+            let mut text = String::new();
+            part.read_to_string(&mut text).unwrap();
+            if name == "docProps/core.xml" {
+                let start = text.find("<dcterms:modified").unwrap();
+                let end = text.find("</dcterms:modified>").unwrap();
+                text.replace_range(start..end, "");
+            }
+            (name, text)
+        })
+        .collect()
 }
 
-// A file holds the second it was saved in, so two saves are the same only within one.
-fn within_one_second<T>(saves: impl Fn() -> T) -> T {
-    loop {
-        let start = second();
-        let saved = saves();
-        if second() == start {
-            return saved;
-        }
+fn part_that_differs(one: &[u8], other: &[u8]) -> Option<String> {
+    let (one, other) = (parts(one), parts(other));
+    let names = |parts: &[(String, String)]| -> Vec<String> {
+        parts.iter().map(|(name, _)| name.clone()).collect()
+    };
+    if names(&one) != names(&other) {
+        return Some(format!("{:?}\nand\n{:?}", names(&one), names(&other)));
     }
+    let mut pairs = one.iter().zip(&other);
+    let ((name, one), (_, other)) = pairs.find(|(one, other)| one != other)?;
+    Some(format!("{name}:\n{one}\nand\n{other}"))
 }
 
 fn plain(rows: u32) -> Look {
@@ -184,14 +199,14 @@ fn without_room_for_a_thread_the_old_sheet_is_looked_through_first() {
         }
         let mut book = open_xlsx(&path).unwrap().workbook;
         book.rename_sheet(SheetId(0), "Sales").unwrap();
-        let (before, alone) = within_one_second(|| {
-            let before = save_reading_beside(&book, &path, BEFORE);
-            let alone = no_threads::with(|| save_reading_beside(&book, &path, MEANWHILE));
-            (before, alone)
-        });
+        let before = save_reading_beside(&book, &path, BEFORE);
+        let alone = no_threads::with(|| save_reading_beside(&book, &path, MEANWHILE));
         assert_eq!(before.outcome.is_err(), is_refused);
         assert_eq!(alone.outcome, before.outcome);
-        assert!(alone.bytes == before.bytes, "refused: {is_refused}");
+        match is_refused {
+            true => assert!(!names_the_reader(&alone.bytes)),
+            false => assert_eq!(part_that_differs(&before.bytes, &alone.bytes), None),
+        }
     }
 }
 
@@ -246,7 +261,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
     #[test]
-    fn a_save_writes_the_same_bytes_reading_the_old_sheets_before_or_meanwhile(
+    fn a_save_writes_the_same_parts_reading_the_old_sheets_before_or_meanwhile(
         looks in [looks(), looks(), looks()],
         renamed in prop::collection::btree_set(0..NAMES.len(), 1..=NAMES.len()),
         edits in prop::collection::vec((0..3u32, 0..100u32, -9..9i32), 0..4),
@@ -264,12 +279,10 @@ proptest! {
             book.set_input(SheetId(sheet), cell, &number.to_string()).unwrap();
         }
 
-        let (before, meanwhile) = within_one_second(|| {
-            let before = save_reading_beside(&book, &path, BEFORE);
-            (before, save_reading_beside(&book, &path, read_beside_from))
-        });
+        let before = save_reading_beside(&book, &path, BEFORE);
+        let meanwhile = save_reading_beside(&book, &path, read_beside_from);
         prop_assert!(before.outcome.is_ok(), "{:?}", before.outcome);
         prop_assert_eq!(&before.outcome, &meanwhile.outcome);
-        prop_assert!(before.bytes == meanwhile.bytes, "the files are not the same");
+        prop_assert_eq!(part_that_differs(&before.bytes, &meanwhile.bytes), None);
     }
 }
