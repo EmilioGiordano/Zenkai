@@ -865,6 +865,7 @@ impl<'a> Model<'a> {
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
             unparsed_formulas: 0,
+            data_tables: 0,
             keeps_file_values: false,
             table_moves: None,
         };

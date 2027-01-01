@@ -592,6 +592,11 @@ impl<'a> UserModel<'a> {
         self.model.unparsed_formulas()
     }
 
+    /// See [Model::data_tables()].
+    pub fn data_tables(&self) -> usize {
+        self.model.data_tables()
+    }
+
     /// Extends `value`, as typed at `source`, to `target`: a formula is shifted, anything else
     /// is returned as it is. Unlike [Model::extend_to()] it reads no cell, so nothing has to be
     /// written to `source` first.
