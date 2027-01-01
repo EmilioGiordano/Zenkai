@@ -383,6 +383,8 @@ impl Model<'_> {
 mod tests {
     use super::*;
     use crate::cell::CellValue;
+    use crate::cf_types::{CfRuleInput, ValueOperator};
+    use crate::types::Dxf;
 
     const ROWS: i32 = 100;
     const TEXT_LEN: u64 = 1000;
@@ -452,6 +454,53 @@ mod tests {
             model.get_cell_value_by_index(0, 7, 1).unwrap(),
             CellValue::String(format!("{}7", "x".repeat(TEXT_LEN as usize)))
         );
+    }
+
+    // The same column beside another of numbers that a rule formats.
+    fn long_text_book_with_rule(cached: bool) -> Workbook {
+        let book = long_text_book(cached);
+        let mut model = Model::from_workbook_within(book, "en", u64::MAX).unwrap();
+        for row in 1..=ROWS {
+            model.set_user_input(0, row, 2, "1".to_string()).unwrap();
+        }
+        let rule = CfRuleInput::CellIs {
+            operator: ValueOperator::GreaterThan,
+            formula: "0".to_string(),
+            formula2: None,
+            format: Dxf::default(),
+            stop_if_true: false,
+        };
+        model
+            .add_conditional_formatting(0, &format!("B1:B{ROWS}"), rule)
+            .unwrap();
+        model.workbook
+    }
+
+    #[test]
+    fn what_rules_give_takes_what_the_open_budget_leaves_after_the_result_text() {
+        for cached in [true, false] {
+            let book = long_text_book_with_rule(cached);
+            let mut model = Model::from_workbook_within(book.clone(), "en", u64::MAX).unwrap();
+            model.evaluate_opened().unwrap();
+            let rules = (model.cf_room.used() * 6).div_ceil(5);
+            let others = match cached {
+                true => needed_bytes(open_cost(&book)),
+                false => fitting_budget(&book, results_text_bytes()),
+            };
+            for (missing, left_out) in [(0, 0), (10, 1)] {
+                let budget = others + rules - missing;
+                let mut model = Model::from_workbook_within(book.clone(), "en", budget).unwrap();
+                if cached {
+                    assert_eq!(model.conditional_formatting_rules_left_out(), left_out);
+                }
+                model.evaluate_opened().unwrap();
+                assert_eq!(
+                    model.conditional_formatting_rules_left_out(),
+                    left_out,
+                    "cached: {cached}, {missing} bytes missing"
+                );
+            }
+        }
     }
 
     #[test]
