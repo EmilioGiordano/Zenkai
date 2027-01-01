@@ -286,7 +286,8 @@ mod tests {
         }
     }
 
-    // `'` tells a column whose name starts with `#` or `@` from the item or the row marker.
+    // `'` tells a column whose name starts with `#` from the item. One that starts with `@` needs
+    // none, as in a file.
     #[test]
     fn an_escaped_first_character_belongs_to_the_column_name() {
         let mut lost = LostColumns::default();
@@ -296,6 +297,7 @@ mod tests {
             "Sales['#Totals]",
             "Sales[[#All],['#Totals]]",
             "Sales['@x]",
+            "Sales[@x]",
             "Sales[@y]",
         ] {
             assert_eq!(
@@ -304,7 +306,7 @@ mod tests {
                 "{gone}"
             );
         }
-        for kept in ["Sales[#Totals]", "Sales[[#Totals],[Item]]", "Sales[@x]"] {
+        for kept in ["Sales[#Totals]", "Sales[[#Totals],[Item]]", "Sales[@z]"] {
             assert_eq!(lost.taken_out(kept, None), None, "{kept}");
         }
     }

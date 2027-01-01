@@ -45,6 +45,16 @@ impl ColumnRenames {
             .map(|(_, new)| new)
     }
 
+    /// The same with each new name as `write` gives it, for the formulas of a file, which hold
+    /// some characters escaped.
+    pub fn written_as(&self, write: impl Fn(&str) -> String) -> ColumnRenames {
+        let names = self.names.iter();
+        ColumnRenames {
+            table: self.table.clone(),
+            names: names.map(|(old, new)| (old.clone(), write(new))).collect(),
+        }
+    }
+
     pub(crate) fn opposite(&self) -> ColumnRenames {
         let names = self.names.iter();
         ColumnRenames {
