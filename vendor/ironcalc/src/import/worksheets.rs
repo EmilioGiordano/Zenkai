@@ -17,7 +17,7 @@ use ironcalc_base::{
         shifted_text::SharedTexts,
         token::Error,
         types::CellReferenceRC,
-        utils::{column_to_number, is_valid_row, parse_reference_a1},
+        utils::{column_to_number, decode_formula_escapes, is_valid_row, parse_reference_a1},
     },
     has_parse_error,
     open_budget::{ArrayCells, ARRAY_CAP_REFUSAL_PREFIX, MAX_ARRAY_CELLS_PER_SHEET},
@@ -1143,7 +1143,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                             Some(_) => {
                                 // It's the anchor cell. We do not use the ref attribute in IronCalc
                                 let formula =
-                                    decode_xlsx_escapes(formula_node.text().unwrap_or(""));
+                                    decode_formula_escapes(formula_node.text().unwrap_or(""));
                                 let context = format!("{sheet_name}!{cell_ref}");
                                 let node = parse_at_cell(
                                     &formula,
@@ -1250,7 +1250,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                             array_kind =
                                 CellArrayKind::ArrayFormula(column2 - column1 + 1, row2 - row1 + 1);
                         }
-                        let formula = decode_xlsx_escapes(formula_node.text().unwrap_or(""));
+                        let formula = decode_formula_escapes(formula_node.text().unwrap_or(""));
                         let context = format!("{sheet_name}!{cell_ref}");
                         let formula = from_a1_to_rc(
                             formula,
@@ -1265,7 +1265,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                     }
                     "normal" => {
                         // Its a cell with a simple formula
-                        let formula = decode_xlsx_escapes(formula_node.text().unwrap_or(""));
+                        let formula = decode_formula_escapes(formula_node.text().unwrap_or(""));
                         let context = format!("{sheet_name}!{cell_ref}");
                         let formula = from_a1_to_rc(
                             formula,

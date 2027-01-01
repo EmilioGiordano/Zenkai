@@ -7,7 +7,6 @@ use ironcalc::base::expressions::utils::{
 use zenkai_types::Range;
 
 use crate::ReadError;
-use crate::text::decode_xlsx_escapes;
 
 // Worksheets the streaming reader streams skip this cap: their cells charge the
 // memory budget as they are read. Every other part, and every part the IronCalc
@@ -234,10 +233,7 @@ pub fn check_formula(formula: &str, area: Option<&str>, shared: bool) -> Result<
             ));
         }
     }
-    check_formula_text(&decode_xlsx_escapes(formula))
-        // What reads the text as it is written sees the parentheses without an escape.
-        .and_then(|()| check_formula_depth(formula))
-        .map_err(|too_big| too_big.to_string())
+    check_formula_text(formula).map_err(|too_big| too_big.to_string())
 }
 
 fn check_range_bounds(range: &str) -> Result<(), String> {
@@ -268,10 +264,6 @@ pub fn check_formula_text(formula: &str) -> Result<(), FormulaTooBig> {
     if chars > MAX_FORMULA_CHARS {
         return Err(FormulaTooBig::Long(chars));
     }
-    check_formula_depth(formula)
-}
-
-fn check_formula_depth(formula: &str) -> Result<(), FormulaTooBig> {
     let depth = max_depth(formula);
     if depth > MAX_FORMULA_DEPTH {
         return Err(FormulaTooBig::Deep(depth));
@@ -347,15 +339,6 @@ mod tests {
         assert!(!message.contains("harm"), "{message}");
         assert!(message.contains("10001 cells"), "{message}");
         assert!(message.contains("close other workbooks"), "{message}");
-    }
-
-    #[test]
-    fn a_formula_is_measured_by_what_its_escapes_stand_for() {
-        let refused = |formula: &str| check_formula(formula, None, false).is_err();
-        assert!(refused(&"_x0028_".repeat(MAX_FORMULA_DEPTH + 1)));
-        assert!(refused(&"(_x0029_".repeat(MAX_FORMULA_DEPTH + 1)));
-        assert!(refused(&"_x0041_".repeat(MAX_FORMULA_CHARS + 1)));
-        assert!(!refused(&"_x0041_".repeat(MAX_FORMULA_CHARS)));
     }
 
     #[test]

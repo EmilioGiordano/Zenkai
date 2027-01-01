@@ -1,5 +1,6 @@
 use std::ops::Range as ByteRange;
 
+use ironcalc::base::expressions::utils::decode_formula_escapes;
 use roxmltree::Node;
 use zenkai_types::{
     CellPos, ColIdx, LineAxis, LineChange, LineOp, MAX_COLS, MAX_ROWS, Range, RowIdx,
@@ -117,11 +118,11 @@ pub(crate) fn calculated_column_formulas(xml: &str) -> Vec<(u16, String)> {
                 return None;
             }
             let formula: String = node.children().filter_map(|c| c.text()).collect();
-            let formula = decode_xlsx_escapes(formula.trim());
+            let formula = decode_formula_escapes(formula.trim());
             if formula.is_empty() || formula.chars().count() > MAX_FORMULA_CHARS {
                 return None;
             }
-            Some((u16::try_from(offset).ok()?, formula.to_string()))
+            Some((u16::try_from(offset).ok()?, formula))
         })
         .collect()
 }

@@ -29,8 +29,7 @@ pub fn decoded_xlsx_chars(s: &str) -> impl Iterator<Item = char> + '_ {
 }
 
 pub fn decode_xlsx_escapes(s: &str) -> Cow<'_, str> {
-    let is_escape = |(at, _): (usize, &str)| xlsx_escape_at(&s[at..]).is_some();
-    if !s.match_indices("_x").any(is_escape) {
+    if !s.contains("_x") {
         return Cow::Borrowed(s);
     }
     Cow::Owned(decoded_xlsx_chars(s).collect())

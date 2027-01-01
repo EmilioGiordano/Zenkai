@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use ironcalc::base::expressions::utils::decode_formula_escapes;
 use quick_xml::events::{BytesStart, Event};
 
 use super::runs::RunsXml;
@@ -340,11 +341,11 @@ pub(super) fn is_xml_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
 }
 
-fn without_escapes(text: Cow<'_, str>) -> Cow<'_, str> {
-    if let Cow::Owned(decoded) = decode_xlsx_escapes(&text) {
-        return Cow::Owned(decoded);
+fn without_escapes(formula: Cow<'_, str>) -> Cow<'_, str> {
+    if !formula.contains("_x") {
+        return formula;
     }
-    text
+    Cow::Owned(decode_formula_escapes(&formula))
 }
 
 fn is_plain_name(name: &[u8]) -> bool {

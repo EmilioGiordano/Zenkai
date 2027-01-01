@@ -10,10 +10,10 @@ use roxmltree::Node;
 
 use crate::error::XlsxError;
 
+use ironcalc_base::expressions::utils::decode_formula_escapes;
 use ironcalc_base::types::{Color, Dxf, Theme};
 
 use super::rule_formats::RuleFormats;
-use super::shared_strings::decode_xlsx_escapes;
 use super::styles::parse_dxf;
 use super::util::{get_attribute, get_color};
 
@@ -124,7 +124,7 @@ fn parse_cfvo(node: Node) -> Result<Cfvo, XlsxError> {
         "num" => Ok(Cfvo::Number(val.parse::<f64>().unwrap_or(0.0))),
         "percent" => Ok(Cfvo::Percent(val.parse::<f64>().unwrap_or(0.0))),
         "percentile" => Ok(Cfvo::Percentile(val.parse::<f64>().unwrap_or(0.0))),
-        "formula" => Ok(Cfvo::Formula(decode_xlsx_escapes(val))),
+        "formula" => Ok(Cfvo::Formula(decode_formula_escapes(val))),
         // autoMin/autoMax are Excel 2010+ extensions; treat as Min/Max
         "autoMin" => Ok(Cfvo::Min),
         "autoMax" => Ok(Cfvo::Max),
@@ -151,7 +151,7 @@ fn parse_cfvo_x14(node: Node) -> Option<Cfvo> {
         "num" => Some(Cfvo::Number(val.parse::<f64>().unwrap_or(0.0))),
         "percent" => Some(Cfvo::Percent(val.parse::<f64>().unwrap_or(0.0))),
         "percentile" => Some(Cfvo::Percentile(val.parse::<f64>().unwrap_or(0.0))),
-        "formula" => Some(Cfvo::Formula(decode_xlsx_escapes(val))),
+        "formula" => Some(Cfvo::Formula(decode_formula_escapes(val))),
         _ => None,
     }
 }
@@ -518,7 +518,7 @@ fn parse_x14_expression_rule(
         .children()
         .find(|n| n.has_tag_name("f"))
         .and_then(|n| n.text())
-        .map(decode_xlsx_escapes)
+        .map(decode_formula_escapes)
         .unwrap_or_default();
     let stop_if_true = rule.attribute("stopIfTrue") == Some("1");
     let dxf = match rule.children().find(|n| n.has_tag_name("dxf")) {
@@ -655,7 +655,7 @@ pub(super) fn load_conditional_formatting(
                     let formulas: Vec<String> = cf_rule
                         .children()
                         .filter(|n| n.has_tag_name("formula"))
-                        .filter_map(|n| n.text().map(decode_xlsx_escapes))
+                        .filter_map(|n| n.text().map(decode_formula_escapes))
                         .collect();
                     let formula = formulas.first().cloned().unwrap_or_default();
                     let formula2 = formulas.get(1).cloned();
@@ -676,7 +676,7 @@ pub(super) fn load_conditional_formatting(
                         .children()
                         .find(|n| n.has_tag_name("formula"))
                         .and_then(|n| n.text())
-                        .map(decode_xlsx_escapes)
+                        .map(decode_formula_escapes)
                         .unwrap_or_default();
                     CfRule::Formula {
                         formula: format!("={}", formula),

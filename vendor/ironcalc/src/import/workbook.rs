@@ -1,5 +1,6 @@
 use std::io::Read;
 
+use ironcalc_base::expressions::utils::decode_formula_escapes;
 use ironcalc_base::types::{
     CalculationMode, CalculationSettings, DateSystem, DefinedName, ReferenceStyle, SheetState,
 };
@@ -8,7 +9,6 @@ use roxmltree::Node;
 use crate::error::XlsxError;
 
 use super::{
-    shared_strings::decode_xlsx_escapes,
     util::get_attribute,
     worksheets::{Sheet, WorkbookXML},
 };
@@ -68,7 +68,7 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
             .filter_map(|text| text.text())
             .collect::<String>();
         // A range is only known as one when nothing follows it.
-        let formula = decode_xlsx_escapes(formula.trim_end());
+        let formula = decode_formula_escapes(formula.trim_end());
         // NOTE: In Excel the `localSheetId` is just the index of the worksheet and unrelated to the sheetId
         let sheet_id = match node.attribute("localSheetId") {
             Some(s) => {
