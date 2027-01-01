@@ -190,11 +190,119 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use zenkai_engine::{Engine, Workbook};
-    use zenkai_types::{CellPos, Range, SheetId};
+    use gpui_kit::TestAppContext;
+    use zenkai_engine::{Blanks, Engine, Orientation, PasteContent, Workbook};
+    use zenkai_types::{CellPos, CellStyle, Range, SheetId, StyleChange};
 
     use super::{Finished, Written, finished};
+    use crate::actions;
+    use crate::internal_clip::special::Content;
+    use crate::view::harness::Harness;
     use crate::whole_history;
+
+    #[gpui_kit::test]
+    fn formulas_of_one_cell_over_many_rows_are_one_formula_and_one_step(cx: &mut TestAppContext) {
+        const ROWS: usize = 6_000;
+        const SHEET: SheetId = SheetId(0);
+        let range = |a1: &str| Range::parse_a1(a1).unwrap();
+        let mut book = Workbook::new_empty().unwrap();
+        for (cell, text) in [("A1", "4"), ("A6000", "9"), ("B1", "=$A1*2"), ("D1", "old")] {
+            book.set_input(SHEET, range(cell).start, text).unwrap();
+        }
+        book.apply_style(SHEET, range("B1"), StyleChange::Bold(true))
+            .unwrap();
+        book.apply_style(SHEET, range("D1:D1048576"), StyleChange::Italic(true))
+            .unwrap();
+        let mut app = Harness::open(cx, book);
+        let history = |app: &mut Harness<'_>| {
+            app.with_workbook(|book, _| (book.undo_depth(), book.undo_history_bytes()))
+        };
+        let shown = |app: &mut Harness<'_>| {
+            ["D1", "D2", "D6000", "D6001"].map(|a1| {
+                app.with_workbook(|book, sheet| {
+                    let at = range(a1).start;
+                    let cell = book.cell(sheet, at);
+                    (book.input(sheet, at), cell.text, cell.style)
+                })
+            })
+        };
+        app.select("B1");
+        app.dispatch(actions::Copy);
+        app.select(&format!("D1:D{ROWS}"));
+        let (before, (depth, bytes)) = (shown(&mut app), history(&mut app));
+
+        app.dispatch(actions::PasteSpecial);
+        app.update(|workspace, _| {
+            let dialog = workspace.paste_special.as_mut().unwrap();
+            dialog.state.pick(Content::Formulas);
+        });
+        app.dispatch(actions::ApplyPasteSpecial);
+
+        let after = shown(&mut app);
+        assert_eq!(
+            after
+                .each_ref()
+                .map(|(input, text, _)| (input.as_str(), text.as_str())),
+            [
+                ("=$A1*2", "8"),
+                ("=$A2*2", "0"),
+                ("=$A6000*2", "18"),
+                ("", "")
+            ]
+        );
+        let styles =
+            |cells: &[(String, String, CellStyle); 4]| cells.clone().map(|(_, _, style)| style);
+        assert_eq!(
+            styles(&after),
+            styles(&before),
+            "each cell keeps its format"
+        );
+        let (steps, held) = history(&mut app);
+        assert_eq!(steps, depth + 1);
+        assert!(
+            held - bytes < ROWS,
+            "a text for each cell: {} bytes",
+            held - bytes
+        );
+
+        app.undo();
+        assert_eq!(shown(&mut app), before);
+        app.dispatch(actions::Redo);
+        assert_eq!(shown(&mut app), after);
+    }
+
+    #[test]
+    fn a_cancel_while_one_formula_is_written_over_many_rows_takes_it_back_whole() {
+        const SHEET: SheetId = SheetId(0);
+        let range = |a1: &str| Range::parse_a1(a1).unwrap();
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SHEET, range("B1").start, "=A1*2").unwrap();
+        whole_history::fill(&mut book);
+        let depth = book.undo_depth();
+        let copied = book.copy(SHEET, range("B1")).unwrap();
+        let settled = book
+            .paste_special(
+                SHEET,
+                range("D1:D500"),
+                &copied,
+                PasteContent::Formulas,
+                Orientation::AsCopied,
+                Blanks::Paste,
+            )
+            .unwrap();
+        assert_eq!(book.input(SHEET, range("D500").start), "=C500*2");
+        let done = Written::Done {
+            text_left: 0,
+            wrote: true,
+            settled,
+        };
+        let ended = finished(&mut book, SHEET, depth, Ok(done), true);
+        assert!(matches!(ended, Ok(Finished::Cancelled)));
+        for cell in ["D1", "D500"] {
+            assert_eq!(book.input(SHEET, range(cell).start), "", "{cell}");
+        }
+        whole_history::assert_whole(&mut book);
+    }
 
     #[test]
     fn a_cancel_while_the_paste_is_written_keeps_every_older_step() {
