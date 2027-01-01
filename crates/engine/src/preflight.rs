@@ -21,8 +21,9 @@ fn reject(reason: String) -> EngineError {
 
 // The part is parsed only for these: formulas are checked against the limits, and where an
 // extension rule sits decides what it holds.
-const PARSED_ELEMENTS: [&str; 6] = [
+const PARSED_ELEMENTS: &[&str] = &[
     "f",
+    "cfvo",
     "formula",
     "formula1",
     "formula2",
@@ -31,7 +32,7 @@ const PARSED_ELEMENTS: [&str; 6] = [
 ];
 
 // What a sheet's extension lists can hold that is read, or reported by its own name.
-const KNOWN_EXTENSIONS: [&str; 6] = [
+const KNOWN_EXTENSIONS: &[&str] = &[
     "conditionalFormattings",
     "dataValidations",
     "id",
@@ -95,6 +96,10 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
             "f" | "formula" | "formula1" | "formula2" | "definedName"
         ) {
             check_formula(&node)?;
+        }
+        if name == "cfvo" && node.attribute("type") == Some("formula") {
+            let formula = node.attribute("val").unwrap_or_default();
+            zenkai_xlsx_reader::limits::check_formula(formula, None, false).map_err(reject)?;
         }
         let dropped_rule = name == "cfRule" && extended_rules::is_dropped(node, &data_bar_ids);
         let placed = dropped_rule.then_some(Unsupported::ExtendedConditionalFormats);
@@ -361,6 +366,18 @@ mod tests {
     }
 
     #[test]
+    fn braces_count_in_the_nesting_and_an_array_keeps_its_value() {
+        let nested = |depth: usize| {
+            let formula = format!("{}1{}", "{".repeat(depth), "}".repeat(depth));
+            check_part(sheet(&format!("<c r=\"A1\"><f>{formula}</f></c>")).as_bytes())
+        };
+        let deepest = zenkai_xlsx_reader::limits::MAX_FORMULA_DEPTH;
+        assert!(nested(deepest).is_ok());
+        assert!(nested(deepest + 1).is_err());
+        assert_eq!(shown("=SUM((({1,2;3,4})))".to_string()), "10");
+    }
+
+    #[test]
     fn a_formula_split_in_parts_is_checked_whole() {
         // Each half is within the limits, and both together are past them.
         let deep = ["(".repeat(200), format!("{}1", "(".repeat(200))];
@@ -496,6 +513,7 @@ mod tests {
             b"<definedNames><definedName name=\"a\">1</definedName>"
         ));
         assert!(has_checked_element("<ñ:f>1</ñ:f>".as_bytes()));
+        assert!(has_checked_element(b"<x:cfvo type='formula' val='1'/>"));
         assert!(has_checked_element(b"<f>1</f"));
         assert!(!has_checked_element(
             b"<row r=\"1\"><c r=\"A1\"><v>12</v></c><font/><fill/></row>"
