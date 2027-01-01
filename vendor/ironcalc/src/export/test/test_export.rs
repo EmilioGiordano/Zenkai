@@ -278,7 +278,7 @@ fn the_attributes_of_a_name_are_read_as_they_were_written() {
     let attributes = [
         ("comment", "a < \"b\" & 'c'\n_x000a_d"),
         ("hidden", "1"),
-        ("functionGroupId", "14"),
+        ("workbookParameter", "true"),
     ];
     model.workbook.defined_names.push(DefinedName {
         name: "Rate".to_string(),
@@ -293,6 +293,37 @@ fn the_attributes_of_a_name_are_read_as_they_were_written() {
     let read = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
     fs::remove_file(temp_file_name).unwrap();
     assert_eq!(read.workbook.defined_names, model.workbook.defined_names);
+}
+
+#[test]
+fn the_name_of_a_macro_is_written_as_a_plain_one() {
+    use ironcalc_base::types::DefinedName;
+
+    let mut model = new_empty_model();
+    let attributes = [
+        ("function", "1"),
+        ("vbProcedure", "1"),
+        ("xlm", "1"),
+        ("functionGroupId", "14"),
+        ("shortcutKey", "k"),
+        ("comment", "kept"),
+    ];
+    model.workbook.defined_names.push(DefinedName {
+        name: "Rate".to_string(),
+        formula: "Sheet1!$A$1".to_string(),
+        sheet_id: None,
+        attributes: attributes
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .to_vec(),
+    });
+    let temp_file_name = "temp_file_test_name_of_a_macro.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let read = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    fs::remove_file(temp_file_name).unwrap();
+    assert_eq!(
+        read.workbook.defined_names[0].attributes,
+        [("comment".to_string(), "kept".to_string())]
+    );
 }
 
 #[test]

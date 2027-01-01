@@ -46,6 +46,15 @@ use super::number_text::NumberText;
 use super::xml_constants::XML_DECLARATION;
 use super::LoadCalculation;
 
+// Which macro a name is. An export writes no macros, so the name goes as a plain one.
+const MACRO_ATTRIBUTES: [&str; 5] = [
+    "function",
+    "vbProcedure",
+    "xlm",
+    "functionGroupId",
+    "shortcutKey",
+];
+
 /// The text of the `<definedName>` element of each of `names`, escaped. Formulas are stored in
 /// IronCalc's internal English form (`LAMBDA(x,x+1)`); Excel expects future-function and
 /// lambda-parameter prefixes (`_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)`), so they are parsed and
@@ -214,6 +223,7 @@ pub(crate) fn get_workbook_xml(
         let others: String = defined_name
             .attributes
             .iter()
+            .filter(|(name, _)| !MACRO_ATTRIBUTES.contains(&name.as_str()))
             .map(|(name, value)| format!(" {name}=\"{}\"", escape_text_of_file(value)))
             .collect();
         name_attributes.push(format!("name=\"{name}\"{local_sheet_id}{others}"));

@@ -126,7 +126,8 @@ fn load_date_system(doc: &roxmltree::Document) -> Result<DateSystem, XlsxError> 
 
 type IsValid = fn(&str) -> bool;
 
-// Of a `<definedName>` in the schema, besides its name and its sheet.
+// Of a `<definedName>` in the schema, besides its name and its sheet. Those about macros are not
+// exported, but a caller that copies the part of the file has to know that it holds them.
 const NAME_ATTRIBUTES: [(&str, IsValid); 13] = [
     ("comment", is_text),
     ("customMenu", is_text),
