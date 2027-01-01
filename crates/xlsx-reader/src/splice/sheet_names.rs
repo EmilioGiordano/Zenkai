@@ -882,8 +882,6 @@ impl<R: Read> Read for Renamed<'_, R> {
     }
 }
 
-// Whether the part names a renamed sheet. True as soon as it is known, so what comes after the
-// first name is only checked as it is copied.
 // Whether a worksheet, with its rows or without them, reads several sheets at once outside of
 // them. One that cannot be read for sure counts: a save looks at it again.
 pub fn reads_several_sheets(worksheet: &str) -> bool {
@@ -898,6 +896,8 @@ pub fn reads_several_sheets(worksheet: &str) -> bool {
     names_renamed_sheet(worksheet.as_bytes(), &any, RowFormulas::OfTheModel).unwrap_or(true)
 }
 
+// Whether the part names a renamed sheet. True as soon as it is known, so what comes after the
+// first name is only checked as it is copied.
 pub(crate) fn names_renamed_sheet(
     part: impl Read,
     renames: &SheetRenames,
