@@ -31,7 +31,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ironcalc_base::expressions::parser::{
     new_parser_english, stringify::to_excel_string, structured_reference::forget_tables_in_name,
@@ -77,19 +77,25 @@ enum MissingSheets {
     Lost,
 }
 
-// `present` holds the names of the sheets in upper case. Those of other workbooks are not read.
-fn without_missing_sheets(formula: &str, present: &HashSet<String>) -> String {
-    let missing = RefCell::new(Vec::new());
+// Each once and in upper case, as `present` holds them. Those of other workbooks are not read.
+fn missing_sheets_in(formula: &str, present: &HashSet<String>) -> BTreeSet<String> {
+    let missing = RefCell::new(BTreeSet::new());
     with_sheets_renamed(formula, |sheet| {
-        if !present.contains(&sheet.to_uppercase()) {
-            missing.borrow_mut().push(sheet.to_string());
+        let sheet = sheet.to_uppercase();
+        if !present.contains(&sheet) {
+            missing.borrow_mut().insert(sheet);
         }
         None
     });
-    let missing = missing.into_inner();
-    missing.iter().fold(formula.to_string(), |left, sheet| {
-        with_sheet_lost(&left, sheet).unwrap_or(left)
-    })
+    missing.into_inner()
+}
+
+fn without_missing_sheets(formula: &str, present: &HashSet<String>) -> String {
+    missing_sheets_in(formula, present)
+        .iter()
+        .fold(formula.to_string(), |left, sheet| {
+            with_sheet_lost(&left, sheet).unwrap_or(left)
+        })
 }
 
 // `tables` may cover other cells than those of the workbook, once a row or column edit moved them.
@@ -291,4 +297,24 @@ pub(crate) fn get_workbook_xml(
       </definedNames>\
       {calculation}\
     </workbook>")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_sheet_read_many_times_is_taken_out_once() {
+        let present = HashSet::from(["SHEET1".to_string()]);
+        let formula = "SUM(Macro1!$A$1,MACRO1!$B$1,Sheet1!$A$1,Macro1!$C$1,'My Macros'!$A$1)";
+        let missing = missing_sheets_in(formula, &present);
+        assert_eq!(
+            missing.into_iter().collect::<Vec<_>>(),
+            ["MACRO1", "MY MACROS"]
+        );
+        assert_eq!(
+            without_missing_sheets(formula, &present),
+            "SUM(#REF!,#REF!,Sheet1!$A$1,#REF!,#REF!)"
+        );
+    }
 }

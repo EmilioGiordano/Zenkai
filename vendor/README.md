@@ -356,8 +356,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   written with `#REF!` in its place, as a deleted sheet leaves it, instead of naming a sheet the file
   does not list (`without_missing_sheets` in `src/export/workbook.rs`). `get_defined_name_formulas`
   still keeps it, for a caller that writes into a file with other sheets. Needs `with_sheet_lost` and
-  `with_sheets_renamed` of `ironcalc_base`. Test:
-  `a_name_reads_no_sheet_the_exported_workbook_lacks` in `src/export/test/test_export.rs`.
+  `with_sheets_renamed` of `ironcalc_base`. Tests:
+  `a_name_reads_no_sheet_the_exported_workbook_lacks` in `src/export/test/test_export.rs` and
+  `a_missing_sheet_read_many_times_is_taken_out_once` in `src/export/workbook.rs`.
 - The export doubles a quote in the text of every text rule's formula (contains, does not
   contain, begins with, ends with), as it already did for equals, so a text such as
   `say "hi"` writes a formula Excel parses instead of one it repairs
