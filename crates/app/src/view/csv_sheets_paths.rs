@@ -26,7 +26,7 @@ pub(super) fn open_text<'a>(cx: &'a mut TestAppContext, path: &Path, text: &str)
 }
 
 // Leaves the sheet of the file on screen.
-fn type_in_a_new_sheet(app: &mut Harness<'_>, text: &str) {
+pub(super) fn type_in_a_new_sheet(app: &mut Harness<'_>, text: &str) {
     app.dispatch(actions::NewSheet);
     assert_eq!(app.input("A1"), "");
     app.select("A1");
@@ -45,13 +45,13 @@ fn asks_to_close(app: &mut Harness<'_>) -> bool {
     app.update(|workspace, _| workspace.close_dialog.is_some())
 }
 
-fn no_workbook_is_open(app: &mut Harness<'_>) -> bool {
+pub(super) fn no_workbook_is_open(app: &mut Harness<'_>) -> bool {
     app.update(|workspace, _| workspace.documents.active().is_none())
 }
 
-fn autosave(app: &mut Harness<'_>, directory: &Path) -> PathBuf {
+pub(super) fn autosave(app: &mut Harness<'_>, directory: &Path) -> PathBuf {
     let recovery_directory = directory.join("recovery");
-    std::fs::create_dir(&recovery_directory).unwrap();
+    std::fs::create_dir_all(&recovery_directory).unwrap();
     let copy = app.update_in(|workspace, window, cx| {
         let id = workspace.documents.active_id().unwrap();
         let copy = recovery::document_file(&recovery_directory, id);
@@ -166,7 +166,7 @@ fn each_save_says_that_only_one_sheet_was_written_and_asks_once(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn the_recovery_copy_stays_and_has_what_the_save_wrote(cx: &mut TestAppContext) {
+fn the_recovery_copy_stays_and_the_next_autosave_renews_it(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let mut app = open_text(cx, &directory.path().join("book.csv"), CSV);
     type_in_a_new_sheet(&mut app, "kept");
@@ -177,6 +177,8 @@ fn the_recovery_copy_stays_and_has_what_the_save_wrote(cx: &mut TestAppContext) 
 
     save_keeping_the_csv(&mut app);
 
+    assert_eq!(first_cells(&copy), ["a", "kept"]);
+    autosave(&mut app, directory.path());
     assert_eq!(first_cells(&copy), ["edited", "kept"]);
     app.update(|workspace, _| {
         let document = workspace.documents.active().unwrap();

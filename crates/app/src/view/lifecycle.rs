@@ -251,27 +251,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(document) = self.documents.get(id) else {
-            return;
-        };
-        let due = autosave::due(
-            document.since_last_edit(),
-            document.since_last_autosave_attempt(),
-            document.recovery_stale_for(),
-            every,
-        );
-        if due != Due::No {
-            self.renew_recovery_copy(id, due, window, cx);
-        }
-    }
-
-    pub(super) fn renew_recovery_copy(
-        &mut self,
-        id: WorkbookId,
-        due: Due,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let Some(directory) = self.recovery_dir.clone() else {
             return;
         };
@@ -281,6 +260,15 @@ impl Workspace {
         let Some(document) = self.documents.get_mut(id) else {
             return;
         };
+        let due = autosave::due(
+            document.since_last_edit(),
+            document.since_last_autosave_attempt(),
+            document.recovery_stale_for(),
+            every,
+        );
+        if due == Due::No {
+            return;
+        }
         let target = recovery::document_file(&directory, id);
         if !document.needs_recovery() {
             document.mark_autosave_attempt();
@@ -307,6 +295,7 @@ impl Workspace {
         let copied_zooms = document.zooms().all();
         let edits = document.edit_count();
         let generation = document.generation();
+        let copy = target.clone();
         self.start_long_job(LongJob::Autosaving, cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -331,6 +320,13 @@ impl Workspace {
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
                 this.end_long_job(LongJob::Autosaving, cx);
+                // Closed meanwhile without saving, which removed the copy before this one came.
+                if this.documents.entry(id).is_none() {
+                    cx.background_executor()
+                        .spawn(async move { recovery::remove_with_lock(&copy) })
+                        .detach();
+                    return;
+                }
                 let Some(document) = this.documents.get_mut(id) else {
                     return;
                 };
@@ -341,10 +337,11 @@ impl Workspace {
                 let follow_up = document.settle_save(generation, JobEnd::Autosaved);
                 match result {
                     Ok(Some((lacks, written))) => {
+                        let goes_with_a_newer_file = document.file_before_save().is_some();
                         document.recovery_written(edits);
                         document.compare_recovery_zooms(&copied_zooms);
                         // A restored copy must not be saved over a file it lacks content of.
-                        if document.recovery_lacks(&lacks, written) {
+                        if document.recovery_lacks(&lacks, written) || goes_with_a_newer_file {
                             this.persist_session(cx);
                         }
                     }
