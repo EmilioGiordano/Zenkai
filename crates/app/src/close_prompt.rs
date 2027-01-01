@@ -240,6 +240,8 @@ pub struct Departure {
     pub plan: ClosePlan,
     queue: VecDeque<WorkbookId>,
     current: Option<WorkbookId>,
+    // Saved to a file that holds one of their sheets, with the edit count the save wrote.
+    saved_in_part: Vec<(WorkbookId, u64)>,
 }
 
 impl Departure {
@@ -249,6 +251,7 @@ impl Departure {
             plan: ClosePlan::default(),
             queue: VecDeque::from([id]),
             current: None,
+            saved_in_part: Vec::new(),
         }
     }
 
@@ -258,6 +261,7 @@ impl Departure {
             plan,
             queue: save.into(),
             current: None,
+            saved_in_part: Vec::new(),
         }
     }
 
@@ -275,6 +279,28 @@ impl Departure {
 
     pub fn purpose_waiting_on(&self, id: WorkbookId) -> Option<Purpose> {
         (self.current == Some(id)).then_some(self.purpose)
+    }
+
+    // The user accepted that the rest of this workbook is lost once the close ends.
+    pub fn saved_in_part(&mut self, id: WorkbookId, edits: u64) {
+        if self.current == Some(id) {
+            self.saved_in_part.push((id, edits));
+        }
+    }
+
+    // A window that only hides keeps every workbook, and an edit made after the save is work
+    // nobody accepted to lose.
+    pub fn into_plan(self, edits_of: impl Fn(WorkbookId) -> Option<u64>) -> ClosePlan {
+        let mut plan = self.plan;
+        if !plan.goal.keeps_running() {
+            plan.discard.extend(
+                self.saved_in_part
+                    .into_iter()
+                    .filter(|(id, edits)| edits_of(*id) == Some(*edits))
+                    .map(|(id, _)| id),
+            );
+        }
+        plan
     }
 
     pub fn settled(&mut self, id: WorkbookId, saved: bool) -> Settled {
@@ -435,6 +461,44 @@ mod tests {
         assert_eq!(departure.next(), Next::Done);
         assert!(!departure.plan.keeps(WorkbookId(2)));
         assert!(departure.plan.keeps(WorkbookId(1)));
+    }
+
+    // A quit that saved `saved` in part when it had five edits.
+    fn quit_after_a_save_in_part(saved: WorkbookId, goal: CloseGoal) -> Departure {
+        let plan = ClosePlan {
+            goal,
+            ..ClosePlan::default()
+        };
+        let mut departure = Departure::closing_app(vec![saved], plan);
+        departure.next();
+        departure.saved_in_part(saved, 5);
+        departure.settled(saved, true);
+        departure
+    }
+
+    #[test]
+    fn what_a_save_left_out_is_given_up_unless_it_was_edited_since() {
+        let saved = WorkbookId(1);
+        let departure = || quit_after_a_save_in_part(saved, CloseGoal::Quit);
+        assert!(!departure().into_plan(|_| Some(5)).keeps(saved));
+        assert!(departure().into_plan(|_| Some(6)).keeps(saved));
+        assert!(departure().into_plan(|_| None).keeps(saved));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_window_that_hides_gives_up_nothing() {
+        let saved = WorkbookId(1);
+        let departure = quit_after_a_save_in_part(saved, CloseGoal::Hide);
+        assert!(departure.into_plan(|_| Some(5)).keeps(saved));
+    }
+
+    #[test]
+    fn a_save_outside_the_close_gives_up_nothing() {
+        let mut departure = Departure::closing_app(vec![WorkbookId(1)], ClosePlan::default());
+        departure.next();
+        departure.saved_in_part(WorkbookId(2), 5);
+        assert!(departure.into_plan(|_| Some(5)).keeps(WorkbookId(2)));
     }
 
     #[test]

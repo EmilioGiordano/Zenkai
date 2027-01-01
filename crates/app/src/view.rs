@@ -81,6 +81,10 @@ mod condfmt_preview;
 mod condfmt_render;
 mod csv_files;
 #[cfg(test)]
+mod csv_restart_paths;
+#[cfg(test)]
+mod csv_sheets_paths;
+#[cfg(test)]
 mod delete_sheet_paths;
 pub(crate) mod dialog_button;
 pub(crate) mod dialog_controls;
