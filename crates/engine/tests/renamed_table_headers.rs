@@ -9,12 +9,12 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use rust_xlsxwriter::{Formula, Table, TableColumn, Workbook as Source};
+use rust_xlsxwriter::{Formula, Note, Table, TableColumn, Workbook as Source, Worksheet};
 use zenkai_engine::{
     Engine, EngineError, GoalSeek, SaveTarget, Unsupported, Workbook, YearlessDates, open_xlsx,
     save_xlsx,
 };
-use zenkai_types::{CellPos, Language, SheetId};
+use zenkai_types::{CellPos, Language, Range, SheetId};
 
 const DATA: SheetId = SheetId(0);
 const OTHER: SheetId = SheetId(1);
@@ -27,6 +27,10 @@ fn at(text: &str) -> CellPos {
 // Data holds Ventas over A1:C4, with 2, 3 and 4 in Qty and its double in Twice, which the table
 // calculates. Data!E1, Other!A1 and the name `sold` sum Qty, and Other!A2 shows its header.
 fn opened(path: &Path) -> Workbook {
+    opened_with(path, |_| {})
+}
+
+fn opened_with(path: &Path, more_in_data: impl FnOnce(&mut Worksheet)) -> Workbook {
     let mut source = Source::new();
     let data = source.add_worksheet().set_name("Data").unwrap();
     let twice = Formula::new("=Ventas[[#This Row],[Qty]]*2");
@@ -43,6 +47,7 @@ fn opened(path: &Path) -> Workbook {
     }
     let sum = || Formula::new("=SUM(Ventas[Qty])").set_result("9");
     data.write_formula(0, 4, sum()).unwrap();
+    more_in_data(data);
     let other = source.add_worksheet().set_name("Other").unwrap();
     other.write_formula(0, 0, sum()).unwrap();
     let header = Formula::new("=Ventas[[#Headers],[Qty]]").set_result("Qty");
@@ -238,7 +243,7 @@ fn a_command_taken_back_leaves_the_name_as_it_was() {
 // Not followed yet: the save tells that the table goes, as it did before.
 #[test]
 fn a_header_that_gives_no_name_still_warns() {
-    for typed in ["", "=1+1", "a\nb", "@Name", "a@b"] {
+    for typed in ["=1+1", "a\nb", "@Name", "a@b"] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         let mut book = opened(&path);
@@ -248,6 +253,129 @@ fn a_header_that_gives_no_name_still_warns() {
             "{typed:?}"
         );
     }
+}
+
+// Excel names it `Column1`, in its language.
+#[test]
+fn a_header_left_blank_gets_a_name_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    for (language, name) in [
+        (Language::English, "Column1"),
+        (Language::Spanish, "Columna1"),
+    ] {
+        for deleted in [true, false] {
+            let mut book = opened(&path);
+            book.set_display_language(language);
+            let depth = book.undo_depth();
+            if deleted {
+                book.clear(DATA, Range::single(at("B1"))).unwrap();
+            } else {
+                book.set_input(DATA, at("B1"), "").unwrap();
+            }
+            assert_eq!(book.undo_depth(), depth + 1);
+            assert_reads(&book, name, &format!("[{name}]"));
+            assert_eq!(save(&book, &path), []);
+            assert_eq!(columns(&path), ["Name", name, "Twice"]);
+            let reopened = open_xlsx(&path).unwrap().workbook;
+            assert_reads(&reopened, name, &format!("[{name}]"));
+            book.undo().unwrap();
+            assert_reads(&book, "Qty", "[Qty]");
+            assert_eq!(save(&book, &path), []);
+            assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
+        }
+    }
+}
+
+#[test]
+fn clearing_a_row_or_a_column_of_a_table_names_the_headers_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    for (cleared, names) in [
+        ("A1:E1", ["Column1", "Column2", "Column3"]),
+        ("B1:B9", ["Name", "Column1", "Twice"]),
+        ("B2:B4", ["Name", "Qty", "Twice"]),
+    ] {
+        let mut book = opened(&path);
+        let depth = book.undo_depth();
+        book.clear(DATA, Range::parse_a1(cleared).unwrap()).unwrap();
+        assert_eq!(book.undo_depth(), depth + 1, "{cleared}");
+        let headers = ["A1", "B1", "C1"].map(|cell| book.cell(DATA, at(cell)).text);
+        assert_eq!(headers, names, "{cleared}");
+        assert_eq!(save(&book, &path), [], "{cleared}");
+        assert_eq!(columns(&path), names, "{cleared}");
+        book.undo().unwrap();
+        assert_reads(&book, "Qty", "[Qty]");
+        book.redo().unwrap();
+        assert_eq!(save(&book, &path), [], "{cleared}");
+        assert_eq!(columns(&path), names, "{cleared}");
+    }
+}
+
+// It is called `Column1` by then, which is free once it is cleared.
+#[test]
+fn a_header_called_as_it_would_be_named_keeps_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_input(DATA, at("B1"), "").unwrap();
+    book.clear(DATA, Range::parse_a1("B1:B2").unwrap()).unwrap();
+    assert_eq!(book.cell(DATA, at("B1")).text, "Column1");
+    assert_eq!(book.cell(DATA, at("B2")).text, "");
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Name", "Column1", "Twice"]);
+}
+
+// Clear All takes the format too and is not followed yet, over a cell or over whole lines.
+#[test]
+fn clear_all_over_a_header_still_warns() {
+    for cleared in ["B1", "B1:B1048576", "A1:XFD1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = opened(&path);
+        let range = Range::parse_a1(cleared).unwrap();
+        book.clear_all(DATA, range).unwrap();
+        assert_eq!(book.cell(DATA, at("B1")).text, "", "{cleared}");
+        let dropped = save(&book, &path);
+        assert!(dropped.contains(&Unsupported::Tables), "{cleared}");
+    }
+}
+
+#[test]
+fn the_note_of_a_header_stays_when_its_text_is_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened_with(&path, |data| {
+        data.insert_note(0, 1, &Note::new("units sold")).unwrap();
+    });
+    let state = |book: &Workbook| {
+        let notes = book.cell_notes(DATA).unwrap();
+        (book.cell(DATA, at("B1")).text, notes.len())
+    };
+    let header = Range::parse_a1("B1").unwrap();
+    book.clear(DATA, header).unwrap();
+    assert_eq!(state(&book), ("Column1".to_string(), 1));
+    book.clear_all(DATA, header).unwrap();
+    assert_eq!(state(&book), (String::new(), 0));
+    book.undo().unwrap();
+    assert_eq!(state(&book), ("Column1".to_string(), 1));
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Name", "Column1", "Twice"]);
+    let reopened = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(state(&reopened), ("Column1".to_string(), 1));
+    book.undo().unwrap();
+    assert_eq!(state(&book), ("Qty".to_string(), 1));
+    assert_eq!(book.input(DATA, at("E1")), "=SUM(Ventas[Qty])");
+}
+
+#[test]
+fn a_table_cleared_whole_still_warns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.clear(DATA, Range::parse_a1("A1:C4").unwrap()).unwrap();
+    assert_eq!(book.cell(DATA, at("B1")).text, "");
+    assert!(save(&book, &path).contains(&Unsupported::Tables));
 }
 
 // The app types through `enter_typed`, which gives a percent or a date its format first.
