@@ -99,13 +99,7 @@ impl AreaTree {
     fn last_at(&self, cell: (i32, i32)) -> impl Iterator<Item = u32> {
         let mut found = Lasts::default();
         if self.holds(1, cell) {
-            if self.lasts.is_empty() {
-                self.look_at(&self.areas, cell, &mut found);
-            } else {
-                for part in 0..FORMAT_PARTS {
-                    self.find(&self.areas, 1, cell, part, &mut found);
-                }
-            }
+            self.find(&self.areas, 1, cell, &mut found);
         }
         found.into_iter().filter_map(|last| last.checked_sub(1))
     }
@@ -120,32 +114,31 @@ impl AreaTree {
         }
     }
 
-    // Looks for the last rule to change `part` below a node that holds the cell, starting with
-    // the half that has the later one: most of the others are then skipped.
-    fn find(
-        &self,
-        areas: &[(Rect, u32)],
-        node: usize,
-        cell: (i32, i32),
-        part: usize,
-        found: &mut Lasts,
-    ) {
+    // The last rule below a node with halves to change a part that `found` has from an earlier
+    // one, or 0 when nothing there is later.
+    fn later_than(&self, found: &Lasts, node: usize) -> u32 {
+        let lasts = self.lasts.get(node).into_iter().flatten().zip(found);
+        let later = lasts.filter(|(last, found)| last > found);
+        later.map(|(last, _)| *last).max().unwrap_or(0)
+    }
+
+    // Looks below a node that holds the cell, starting with the half that has the later rule:
+    // most of the others are then skipped. One walk finds every part, so it never looks at more
+    // than listing all the rules there does.
+    fn find(&self, areas: &[(Rect, u32)], node: usize, cell: (i32, i32), found: &mut Lasts) {
         if areas.len() <= LEAF_AREAS {
             self.look_at(areas, cell, found);
             return;
         }
-        let last = |node: usize| self.lasts.get(node).map_or(0, |lasts| lasts[part]);
-        if last(node) <= found[part] {
-            return;
-        }
         let (first, second) = areas.split_at(areas.len() / 2);
         let mut halves = [(first, 2 * node), (second, 2 * node + 1)];
-        if last(2 * node + 1) > last(2 * node) {
+        if self.later_than(found, 2 * node + 1) > self.later_than(found, 2 * node) {
             halves.reverse();
         }
         for (areas, node) in halves {
-            if self.holds(node, cell) {
-                self.find(areas, node, cell, part, found);
+            let may_change = areas.len() <= LEAF_AREAS || self.later_than(found, node) != 0;
+            if may_change && self.holds(node, cell) {
+                self.find(areas, node, cell, found);
             }
         }
     }
@@ -239,5 +232,71 @@ pub(crate) mod checks {
 
     pub(crate) fn take() -> usize {
         CHECKS.with(|total| total.replace(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{checks, inside, note_last, AreaTree, Lasts, Parts, Rect, LEAF_AREAS};
+    use crate::cf_parts::FORMAT_PARTS;
+
+    const CELL: (i32, i32) = (30, 13);
+
+    // The boxes and areas to look at to list every rule that holds the cell.
+    fn checks_to_list(tree: &AreaTree, areas: &[(Rect, u32)], node: usize) -> usize {
+        if !inside(tree.boxes[node], CELL.0, CELL.1) {
+            return 1;
+        }
+        if areas.len() <= LEAF_AREAS {
+            return 1 + areas.len();
+        }
+        let (first, second) = areas.split_at(areas.len() / 2);
+        1 + checks_to_list(tree, first, 2 * node) + checks_to_list(tree, second, 2 * node + 1)
+    }
+
+    fn assert_finds_the_last(areas: Vec<(Rect, u32)>, parts: Vec<Parts>, what: &str) {
+        let mut expected = Lasts::default();
+        for &(area, run) in &areas {
+            if inside(area, CELL.0, CELL.1) {
+                note_last(&mut expected, run, &parts);
+            }
+        }
+        let tree = AreaTree::new(areas, parts);
+        checks::take();
+        let found: Vec<u32> = tree.last_at(CELL).collect();
+        let checked = checks::take();
+        let expected: Vec<u32> = expected.iter().filter_map(|l| l.checked_sub(1)).collect();
+        assert_eq!(found, expected, "{what}");
+        let listing = checks_to_list(&tree, &tree.areas, 1);
+        assert!(checked <= listing, "{checked} of {listing} checks, {what}");
+    }
+
+    #[test]
+    fn a_cell_between_the_areas_takes_no_more_than_listing_its_rules() {
+        // Above, below and at both sides of the cell, so that boxes hold it and no area does.
+        let around = |at: i32| {
+            let far = at / 4 % 40;
+            match at % 4 {
+                0 => (1, 1, 31 + far, 12),
+                1 => (1, 14, 31 + far, 26),
+                2 => (1, 1 + far % 13, 29, 26),
+                _ => (31, 1 + far % 13, 60, 26),
+            }
+        };
+        let holding = |at: i32| (1 + at % 7, 1 + at % 5, 30 + at % 11, 13 + at % 3);
+        for held in [0, 1, 100] {
+            for together in [true, false] {
+                let areas = (0..4000_i32).zip(0u32..).map(|(at, run)| {
+                    let area = if at < held { holding(at) } else { around(at) };
+                    (area, run)
+                });
+                let parts = (0..4000).map(|run| match together {
+                    true => 1 << (run * FORMAT_PARTS / 4000),
+                    false => 1 << (run % FORMAT_PARTS),
+                });
+                let what = format!("{held} areas with the cell, together {together}");
+                assert_finds_the_last(areas.collect(), parts.collect(), &what);
+            }
+        }
     }
 }
