@@ -737,7 +737,9 @@ impl Workspace {
     }
 
     pub(super) fn user_is_editing(&self, cx: &App) -> bool {
-        self.formula_bar.is_some() || self.grid.read(cx).editor().is_some()
+        self.formula_bar.is_some()
+            || self.grid.read(cx).editor().is_some()
+            || self.note_editor.is_some()
     }
 
     pub(super) fn typing_in_a_field(&self, cx: &App) -> bool {

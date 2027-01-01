@@ -24,6 +24,7 @@ fn note(a1: &str, author: Option<&str>, text: &str, kind: NoteKind) -> CellNote 
         author: author.map(Arc::from),
         text: Arc::from(text),
         kind,
+        styled: false,
     }
 }
 

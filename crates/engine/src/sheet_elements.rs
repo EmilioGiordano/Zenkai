@@ -12,7 +12,10 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use roxmltree::Node;
-use zenkai_types::{CellNote, GoToTarget, LineAxis, LineOp, NotesDeleted, Range, parse_go_to};
+use zenkai_types::{
+    CellNote, CellPos, GoToTarget, LineAxis, LineOp, NoteEdit, NoteKind, NotesDeleted, Range,
+    parse_go_to,
+};
 use zenkai_xlsx_reader::{
     BesideNotes, NoteParts, SheetLink, SheetLinks, SheetNotes, with_sheets_renamed_in_xml,
 };
@@ -25,7 +28,7 @@ use crate::preflight::element_kind;
 use crate::row_moves::{Landing, RowMoves};
 use crate::saved::Remains;
 use crate::sheet_notes::{
-    Notes, delete_shown, empty_notes, ref_value, reorder_shown, shift_shown, spliced,
+    Notes, delete_shown, edit_shown, empty_notes, ref_value, reorder_shown, shift_shown, spliced,
     still_held_shown, weigh_shown,
 };
 
@@ -307,6 +310,13 @@ fn names_own_sheet_only(link: SheetLink) -> bool {
 
 // The notes only shown, as they were before a move. None when the move left them alone.
 pub(crate) type ShownBefore = Option<Option<Arc<[CellNote]>>>;
+
+pub(crate) enum NotesShown<'a> {
+    NoNotes,
+    // Every note of the sheet is a plain one Zenkai shows.
+    Plain { drawing: Option<&'a str> },
+    NotAll,
+}
 
 // What of a sheet's elements a sort or Remove Duplicates takes along, already moved.
 #[derive(Clone, Debug)]
@@ -1156,6 +1166,33 @@ impl Elements {
         Ok((NotesDeleted::default(), None, None))
     }
 
+    pub(crate) fn saves_notes(&self) -> bool {
+        self.notes.is_some()
+    }
+
+    pub(crate) fn set_note_text(
+        &mut self,
+        at: CellPos,
+        text: &str,
+    ) -> Result<(NoteEdit, Option<Elements>), EngineError> {
+        if self.notes_unread {
+            return Err(EngineError::NotesUnreadable);
+        }
+        let Some(notes) = &self.notes else {
+            return Err(EngineError::NotesNotSaved);
+        };
+        let author_utf16 = notes.author_utf16_at(at);
+        let (edit, next) = edit_shown(notes.shown_slice(), at, text, author_utf16)?;
+        let Some(next) = next else {
+            return Ok((edit, None));
+        };
+        let before = self.snapshot_without_display();
+        if let Some(notes) = &mut self.notes {
+            notes.apply_edited(at, next);
+        }
+        Ok((edit, Some(before)))
+    }
+
     pub(crate) fn has_legacy_drawing(&self) -> bool {
         self.all().any(|element| element.name == LEGACY_DRAWING)
     }
@@ -1213,6 +1250,24 @@ impl Elements {
 
     pub(crate) fn notes(&self) -> Option<&Notes> {
         self.notes.as_ref()
+    }
+
+    pub(crate) fn notes_shown(&self) -> NotesShown<'_> {
+        if self.notes_unread {
+            return NotesShown::NotAll;
+        }
+        let shown = self.cell_notes();
+        if shown.iter().any(|note| note.kind != NoteKind::Note) {
+            return NotesShown::NotAll;
+        }
+        match &self.notes {
+            Some(notes) => NotesShown::Plain {
+                drawing: notes.drawing_of_notes_alone(),
+            },
+            None if shown.is_empty() => NotesShown::NoNotes,
+            // Read from a file whose notes a save drops.
+            None => NotesShown::NotAll,
+        }
     }
 
     // Those an inserted or deleted row or column takes along: anything but tables beside them

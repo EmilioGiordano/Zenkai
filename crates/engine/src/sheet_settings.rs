@@ -14,7 +14,9 @@ use ironcalc::base::types::{Color, DefaultSizes, Table, Workbook};
 use ironcalc::base::{ColumnRenames, LostColumns};
 use ironcalc::export::NumberText;
 use roxmltree::Node;
-use zenkai_types::{CellNote, CellPos, Language, LineAxis, LineOp, NotesDeleted, Range, SheetZoom};
+use zenkai_types::{
+    CellNote, CellPos, Language, LineAxis, LineOp, NoteEdit, NotesDeleted, Range, SheetZoom,
+};
 use zenkai_xlsx_reader::{DocumentDetails, ReadError, SheetRenames};
 
 use crate::carried_moves::{
@@ -1167,6 +1169,12 @@ impl Carried {
         });
     }
 
+    pub(crate) fn saves_notes(&self, sheet_id: u32) -> bool {
+        self.sheets
+            .get(&sheet_id)
+            .is_some_and(|settings| settings.elements.saves_notes())
+    }
+
     pub(crate) fn notes_state(&self, sheet_id: u32) -> NotesState {
         self.get(sheet_id)
             .map_or(NotesState::None, |settings| settings.elements.notes_state())
@@ -1192,7 +1200,24 @@ impl Carried {
         Ok((outcome, (!taken.is_empty()).then_some(taken)))
     }
 
-    pub(crate) fn record_notes_deleted(&mut self, sheet_id: u32, taken: Taken, model_depth: usize) {
+    pub(crate) fn set_note_text(
+        &mut self,
+        sheet_id: u32,
+        at: CellPos,
+        text: &str,
+    ) -> Result<(NoteEdit, Option<Taken>), EngineError> {
+        let Some(settings) = self.sheets.get_mut(&sheet_id) else {
+            return Err(EngineError::NoteGone);
+        };
+        let (edit, elements) = settings.elements.set_note_text(at, text)?;
+        let taken = Taken {
+            elements,
+            ..Taken::default()
+        };
+        Ok((edit, (!taken.is_empty()).then_some(taken)))
+    }
+
+    pub(crate) fn record_notes_change(&mut self, sheet_id: u32, taken: Taken, model_depth: usize) {
         self.taken.push(MoveTaken {
             from: model_depth,
             sheets: vec![(sheet_id, taken)],
@@ -1254,18 +1279,27 @@ impl Carried {
         });
     }
 
-    // The table whose header row holds the cell. None that names two columns alike, which Excel
-    // never writes.
-    pub(crate) fn table_with_header(&self, sheet_id: u32, pos: CellPos) -> Option<&CarriedTable> {
-        let table = self.sheet_tables(sheet_id)?.list().iter().find(|table| {
-            table.header_rows == 1 && table.range.start.row == pos.row && table.range.contains(pos)
-        })?;
-        let names: HashSet<String> = table
-            .columns
-            .iter()
-            .map(|name| name.to_lowercase())
-            .collect();
-        (names.len() == table.columns.len()).then_some(table)
+    // The tables with cells of their header row in `range`. None that names two columns alike,
+    // which Excel never writes.
+    pub(crate) fn tables_with_header_in(
+        &self,
+        sheet_id: u32,
+        range: Range,
+    ) -> impl Iterator<Item = &CarriedTable> {
+        let tables = self
+            .sheet_tables(sheet_id)
+            .map_or(&[][..], SheetTables::list);
+        tables.iter().filter(move |table| {
+            let header = Range::new(
+                table.range.start,
+                CellPos::new(table.range.start.row, table.range.end.col),
+            );
+            let alike = || {
+                let names = table.columns.iter().map(|name| name.to_lowercase());
+                names.collect::<HashSet<String>>().len() < table.columns.len()
+            };
+            table.header_rows == 1 && header.intersects(&range) && !alike()
+        })
     }
 
     // Whether the part of the table can hold the new names.

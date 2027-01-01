@@ -108,6 +108,9 @@ impl Workspace {
     // A cell being edited is committed first, as clicking another cell commits it. When
     // the commit is refused the edit stays open and the caller goes no further.
     pub(super) fn commit_open_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.close_note_editor(window, cx) {
+            return false;
+        }
         if self.grid.read(cx).editor().is_none() && self.formula_bar.is_none() {
             return true;
         }
@@ -120,6 +123,7 @@ impl Workspace {
     }
 
     pub(super) fn commit_edit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_note_editor(window, cx);
         if self.formula_bar.is_some() {
             self.close_formula_bar(true, window, cx);
             // Any editor open now holds the text of the bar, already refused.
@@ -136,7 +140,7 @@ impl Workspace {
     // the caller does nothing.
     pub(super) fn enter_typed_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let entered = self.commit_open_edit(window, cx);
-        if !entered && !self.can_enter_text() {
+        if !entered && !self.can_enter_text() && self.note_editor.is_none() {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
         }
         entered
@@ -144,7 +148,9 @@ impl Workspace {
 
     // A refused cell commit keeps the edit open, and then the tab menu stays closed.
     pub(super) fn tab_menu_suppressed(&self, cx: &App) -> bool {
-        self.formula_bar.is_some() || self.grid.read(cx).editor().is_some()
+        self.formula_bar.is_some()
+            || self.grid.read(cx).editor().is_some()
+            || self.note_editor.is_some()
     }
 
     pub(super) fn close_move_or_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {

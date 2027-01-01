@@ -378,6 +378,14 @@ pub struct CellNote {
     pub author: Option<Arc<str>>,
     pub text: Arc<str>,
     pub kind: NoteKind,
+    pub styled: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteEdit {
+    Unchanged,
+    Written,
+    Deleted,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

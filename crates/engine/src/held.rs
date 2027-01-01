@@ -20,6 +20,8 @@ pub(crate) struct Held {
     // By position, as the file's worksheets.
     sheets: Vec<Owned>,
     owners: LinkOwners,
+    // Lowercase archive part names that produced `Unsupported::Images`.
+    image_parts: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -168,10 +170,16 @@ impl Held {
             true => LinkOwners::OthersToo,
             false => layout.link_owners,
         };
+        let image_parts = found
+            .iter()
+            .filter(|(_, kind)| *kind == Unsupported::Images)
+            .map(|(name, _)| name.to_ascii_lowercase())
+            .collect();
         Held {
             book,
             sheets,
             owners,
+            image_parts,
         }
     }
 
@@ -199,6 +207,7 @@ impl Held {
                 })
                 .collect(),
             owners: LinkOwners::Worksheets,
+            image_parts: BTreeSet::new(),
         }
     }
 
@@ -208,7 +217,20 @@ impl Held {
             book: self.book.clone(),
             sheets: arranged(&self.sheets, origins, Owned::default()),
             owners: self.owners,
+            image_parts: self.image_parts.clone(),
         }
+    }
+
+    pub(crate) fn images_only_in(&self, note_drawings: &BTreeSet<String>) -> bool {
+        !self.image_parts.is_empty()
+            && self
+                .image_parts
+                .iter()
+                .all(|part| note_drawings.contains(part))
+            && self
+                .sheets
+                .iter()
+                .all(|owned| !owned.elements.contains(&Unsupported::Images))
     }
 
     pub(crate) fn with_external_links(mut self) -> Held {
