@@ -1,6 +1,7 @@
 use gpui_kit::base::v_flex;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{Sizable, Size};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError};
 use zenkai_grid::Grid;
@@ -13,7 +14,7 @@ use super::note_card::{CardAuthor, measure_card};
 use super::note_editor_dialog::{NoteDialog, NoteQuestion};
 use super::note_editor_signature::{SignatureMode, note_signature, render_signature_row};
 use super::{Severity, Workspace};
-use crate::actions::{Copy, Cut, Paste, Redo, Undo};
+use crate::actions::{Copy, Cut, FocusPreviousControl, Paste, Redo, Undo};
 use crate::calm::Calm;
 use crate::note_card::{
     AUTHOR_FONT_SIZE, AUTHOR_LINE_HEIGHT, BORDER, EDGE, FONT_SIZE, HINT_FONT_SIZE, HINT_GAP,
@@ -612,7 +613,7 @@ impl Workspace {
             .max_w(px(placed.max_width))
             .max_h(px(placed.max_height))
             .overflow_hidden()
-            .capture_key_down(cx.listener(Self::on_note_editor_key_down))
+            .capture_action(cx.listener(Self::unsign_on_backspace))
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
                 if let Some(editor) = this.note_editor.as_mut() {
@@ -657,6 +658,7 @@ impl Workspace {
                     .into_any_element()
             }),
         };
+        let has_signature_row = editor.has_signature_row(cx);
         let label = t!("note.editor_label", cell = editor.cell);
 
         Some(
@@ -665,6 +667,13 @@ impl Workspace {
                 .child(
                     div()
                         .id("note-editor-body")
+                        .when(has_signature_row, |body| {
+                            body.key_context("NoteText").on_action(cx.listener(
+                                |this, _: &FocusPreviousControl, window, cx| {
+                                    this.focus_note_signature(window, cx);
+                                },
+                            ))
+                        })
                         .min_h(px(LINE_HEIGHT))
                         .max_h(px(body_max_h))
                         .overflow_hidden()

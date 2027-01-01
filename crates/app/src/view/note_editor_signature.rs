@@ -1,4 +1,5 @@
 use gpui_kit::base::h_flex;
+use gpui_kit::component::input::Backspace;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -7,6 +8,7 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::dialog_button::{in_place, pressable, pressing};
 use super::note_editor::NoteTarget;
+use crate::actions::FocusNextControl;
 use crate::calm::Calm;
 use crate::focus_ring::keyboard_focus;
 use crate::note_card::{AUTHOR_FONT_SIZE, AUTHOR_LINE_HEIGHT};
@@ -56,6 +58,10 @@ pub(super) fn render_signature_row(
     let row = h_flex()
         .id("note-editor-signature")
         .debug_selector(|| "note-editor-signature".to_string())
+        .key_context("NoteSignature")
+        .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
+            this.focus_note_text(window, cx);
+        }))
         .flex_none()
         .h(px(SIGNATURE_ROW_HEIGHT))
         .items_center()
@@ -214,55 +220,36 @@ impl Workspace {
         }
     }
 
-    pub(super) fn on_note_editor_key_down(
+    // Backspace with nothing before it to delete takes the signature off.
+    pub(super) fn unsign_on_backspace(
         &mut self,
-        event: &KeyDownEvent,
+        _: &Backspace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(editor) = self.note_editor.as_ref() else {
-            return;
-        };
-        if editor.dialog.is_some() {
-            return;
-        }
-        let key = event.keystroke.key.as_str();
-        let modifiers = event.keystroke.modifiers;
-        let only_shift = modifiers.shift
-            && !modifiers.control
-            && !modifiers.alt
-            && !modifiers.platform
-            && !modifiers.function;
-        if key == "tab"
-            && only_shift
-            && editor.has_signature_row(cx)
-            && editor.input.focus_handle(cx).contains_focused(window, cx)
-        {
-            let focus = editor.signature_focus.clone();
-            window.focus(&focus, cx);
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-        if key == "tab"
-            && !modifiers.modified()
-            && editor.has_signature_row(cx)
-            && editor.signature_focus.is_focused(window)
-        {
-            let input = editor.input.clone();
-            input.update(cx, |state, cx| state.focus(window, cx));
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-        if key == "backspace"
-            && !modifiers.modified()
-            && editor.is_new_signed(cx)
-            && editor.input.focus_handle(cx).contains_focused(window, cx)
-            && editor.input.read(cx).selected_range() == (0..0)
-        {
+        let at_the_start = self.note_editor.as_ref().is_some_and(|editor| {
+            editor.is_new_signed(cx)
+                && editor.input.focus_handle(cx).contains_focused(window, cx)
+                && editor.input.read(cx).selected_range() == (0..0)
+        });
+        if at_the_start {
             self.unsign_new_note(cx);
             cx.stop_propagation();
+        }
+    }
+
+    pub(super) fn focus_note_signature(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.note_editor.as_ref() {
+            window.focus(&editor.signature_focus.clone(), cx);
+            cx.notify();
+        }
+    }
+
+    fn focus_note_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.note_editor.as_ref() {
+            let input = editor.input.clone();
+            input.update(cx, |state, cx| state.focus(window, cx));
+            cx.notify();
         }
     }
 }
