@@ -426,6 +426,19 @@ fn a_whole_column_pasted_brings_its_format_to_the_end() {
 }
 
 #[test]
+fn the_formats_of_a_whole_column_go_to_its_end_and_leave_the_contents() {
+    let mut book = book_with_an_italic_column();
+    in_one_step(&mut book, |book| {
+        let (formats, as_copied) = (PasteContent::Formats, Orientation::AsCopied);
+        special(book, "F1:F1048576", "B1", formats, as_copied, Blanks::Paste);
+    });
+    assert_eq!(texts(&book, "B1:B4"), ["b1", "b2", "b3", "b4"]);
+    for cell in ["B1", "B6", "B7", "B1048576"] {
+        assert!(is_italic(&book, cell) && !is_bold(&book, cell), "{cell}");
+    }
+}
+
+#[test]
 fn the_formulas_of_a_whole_column_clear_to_the_end_and_leave_the_formats() {
     let mut book = book();
     let other = book.add_sheet().unwrap();
