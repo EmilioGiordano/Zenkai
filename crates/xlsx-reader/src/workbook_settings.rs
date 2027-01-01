@@ -488,7 +488,7 @@ mod tests {
         );
         assert_eq!(
             written_after_names(&source),
-            format!(r#"<extLst><ext uri="1" xmlns:n="urn:n&amp;m"><n:on a="1"/></ext></extLst>"#)
+            r#"<extLst><ext uri="1" xmlns:n="urn:n&amp;m"><n:on a="1"/></ext></extLst>"#
         );
     }
 
