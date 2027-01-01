@@ -6,6 +6,7 @@ use gpui_kit::TestAppContext;
 use rust_xlsxwriter::Formula;
 use zenkai_engine::Workbook;
 use zenkai_i18n::t;
+use zip::write::SimpleFileOptions;
 
 use super::harness::Harness;
 
@@ -81,7 +82,7 @@ fn with_a_data_table(from: &Path, to: &Path) {
             body = body.replace(cell, &format!("{cell}{table}"));
         }
         written
-            .start_file(name, zip::write::FileOptions::default())
+            .start_file(name, SimpleFileOptions::default())
             .unwrap();
         written.write_all(body.as_bytes()).unwrap();
     }
