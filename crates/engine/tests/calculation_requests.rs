@@ -253,6 +253,8 @@ fn a_kept_value_of_a_function_excel_may_not_know_asks_for_nothing() {
 #[test]
 fn a_formula_over_a_pivot_table_asks_only_in_a_file_that_keeps_it() {
     for reader in READERS {
+        // The first save of a file that IronCalc's reader opened writes it whole.
+        let keeps_parts = matches!(reader, XlsxReader::Fast);
         for formulas in [&[OVER_PIVOT][..], &[OVER_PIVOT, SEVERAL]] {
             let dir = tempfile::tempdir().unwrap();
             let path = file_with(dir.path(), formulas, OPTIONS);
@@ -264,12 +266,13 @@ fn a_formula_over_a_pivot_table_asks_only_in_a_file_that_keeps_it() {
             for number in ["20", "30"] {
                 type_in(&mut book, SHEET2, "A1", number);
                 save(&book, &copy, SaveTarget::Copy);
-                assert!(asks(&copy), "{reader:?} {formulas:?}");
+                assert_eq!(asks(&copy), keeps_parts, "{reader:?} {formulas:?}");
+                assert_eq!(workbook_part(&copy).contains(COPIED), keeps_parts);
                 let whole = path.with_file_name("package.xlsx");
                 std::fs::write(&whole, book.to_xlsx().unwrap()).unwrap();
                 assert!(!asks(&whole), "{reader:?} {formulas:?}");
                 save(&book, &path, SaveTarget::Document);
-                assert!(asks(&path), "{reader:?} {formulas:?}");
+                assert_eq!(asks(&path), keeps_parts, "{reader:?} {formulas:?}");
             }
             // Another kind of file copies nothing, and the next save starts from it.
             let other = path.with_file_name("book.xlsm");
