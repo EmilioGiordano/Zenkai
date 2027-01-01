@@ -814,12 +814,13 @@ impl<'a> UserModel<'a> {
     }
 
     // Refuses a cut that takes part of an array formula, and a paste that lands on part of
-    // one, unless that one moves with the cut.
+    // one, unless that one moves with the cut. Excel does not cut a data table, whole or not.
     fn check_arrays_stay_whole(&self, cut: Option<&Area>, target: &Area) -> Result<(), String> {
         let source_is_whole = match cut {
             Some(source) => {
                 self.model.arrays_inside(source, &[source])?
                     && self.model.cached_arrays_reaching_out(source)?.is_empty()
+                    && !self.model.has_data_table_in(source)?
             }
             None => true,
         };

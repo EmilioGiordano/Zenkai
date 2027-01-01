@@ -5,8 +5,10 @@ use bitcode::{Decode, Encode};
 
 use crate::expressions::{
     parser::Node,
+    types::Area,
     utils::{is_valid_row, number_to_column, parse_reference_a1},
 };
+use crate::model::Model;
 use crate::types::{ArrayKind, Cell};
 
 /// The attributes a file gives to the formula element of a data table, in its order. The range
@@ -204,6 +206,16 @@ impl Cell {
             },
             _ => None,
         }
+    }
+}
+
+impl Model<'_> {
+    pub(crate) fn has_data_table_in(&self, area: &Area) -> Result<bool, String> {
+        let cells = &self.workbook.worksheet(area.sheet)?.sheet_data;
+        let last = (area.row + area.height - 1, area.column + area.width - 1);
+        Ok(cells
+            .iter_between((area.row, area.column), last)
+            .any(|(_, _, cell)| cell.data_table().is_some()))
     }
 }
 

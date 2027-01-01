@@ -227,7 +227,8 @@ impl LineEdit {
     }
 
     /// Whether the edit would tear the array anchored at (`row`, `column`). A dynamic array
-    /// computes its spill again where its anchor lands, unless its value is kept from the file.
+    /// computes its spill again where its anchor lands, unless its value is kept from the file. A
+    /// data table stays with the line before it, which holds the values of its input, as in Excel.
     pub(crate) fn tears(&self, row: i32, column: i32, array: &ArrayFormulaCell) -> bool {
         if array.kind == ArrayKind::Dynamic && !array.v.is_cached() {
             return false;
@@ -237,7 +238,9 @@ impl LineEdit {
             Axis::Row => (row, height),
             Axis::Column => (column, width),
         };
-        self.splits(first, first + length - 1)
+        let is_data_table = matches!(array.kind, ArrayKind::DataTable(_));
+        let start = if is_data_table { first - 1 } else { first };
+        self.splits(start.max(1), first + length - 1)
     }
 
     /// The first line of each run of lines that the edit, and `span` and `one` in
