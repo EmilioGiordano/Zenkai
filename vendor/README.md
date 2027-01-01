@@ -455,6 +455,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `#CALC!` and 2 as `#SPILL!`, which it still does when given none (`src/import/rich_errors.rs`,
   `src/import/mod.rs`, `src/import/worksheets.rs`). Needs the patch above. Test:
   `an_index_stands_for_the_error_of_its_rich_value` in `src/import/rich_errors.rs`.
+- A workbook that neither holds nor names a styles part, which the format allows, opens with the
+  styles of a new one instead of failing. `DEFAULT_STYLES` is exposed so a caller can add the part
+  when it saves (`src/import/styles.rs`, `src/import/mod.rs`). Tests:
+  `the_default_styles_are_those_of_a_part_without_lists` in `src/import/styles.rs` and
+  `crates/engine/tests/no_styles_part.rs`.
 
 Zenkai-only, not for upstream:
 

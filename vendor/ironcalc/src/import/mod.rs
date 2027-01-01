@@ -44,7 +44,8 @@ pub use rich_errors::{stored_error, ErrorOf, RichErrors};
 
 use metadata::load_metadata;
 use rule_formats::RuleFormats;
-use styles::{load_styles, LoadedStyles};
+pub use styles::DEFAULT_STYLES;
+use styles::{load_styles, read_styles, LoadedStyles};
 use util::get_attribute;
 use workbook::load_workbook;
 use worksheets::{load_sheets, LoadedSheets, Relationship};
@@ -132,6 +133,17 @@ fn oversized_part<R: Read + std::io::Seek>(
     Ok(())
 }
 
+// A workbook that names a styles part has one, here or under another name; reading it with the
+// default styles would lose its formats.
+fn lacks_styles<R: Read + std::io::Seek>(
+    archive: &zip::ZipArchive<R>,
+    path: &str,
+    rels: &HashMap<String, Relationship>,
+) -> bool {
+    !archive.file_names().any(|name| name == path)
+        && !rels.values().any(|rel| rel.rel_type.ends_with("/styles"))
+}
+
 fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     name: String,
     reader: R,
@@ -178,7 +190,11 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     let LoadedStyles {
         mut styles,
         formats_as_written,
-    } = load_styles(&mut archive, &styles_path, &theme)?;
+    } = if lacks_styles(&archive, &styles_path, &rels) {
+        read_styles(DEFAULT_STYLES, &theme)?
+    } else {
+        load_styles(&mut archive, &styles_path, &theme)?
+    };
     for sheet in &workbook.worksheets {
         let rel = rels.get(&sheet.id).ok_or_else(|| {
             XlsxError::Workbook(format!("sheet {} has no relationship", sheet.name))
