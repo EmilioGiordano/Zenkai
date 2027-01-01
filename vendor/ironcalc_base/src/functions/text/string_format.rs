@@ -209,7 +209,12 @@ impl<'a> Model<'a> {
                 }
                 CalcResult::Number(v)
             }
-            Err(_) => CalcResult::new_error(Error::VALUE, cell, "Cannot parse number".to_string()),
+            Err(_) => match self.time_or_date(text.trim_matches(' ')) {
+                Some(value) => CalcResult::Number(value),
+                None => {
+                    CalcResult::new_error(Error::VALUE, cell, "Cannot parse number".to_string())
+                }
+            },
         }
     }
 

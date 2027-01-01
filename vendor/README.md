@@ -2782,6 +2782,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`value_of_text` in `src/cast.rs`, `fn_value` in `src/functions/text/common.rs`), so
   `VALUE("12:30")` is no longer `#VALUE!`. It takes the spaces before them too, which arithmetic
   does not. Needs the patch above. Tests: `src/test/test_time_text.rs`.
+- NUMBERVALUE reads a date or a time where the text is no number (`fn_numbervalue` in
+  `src/functions/text/string_format.rs`). Needs the patch above. Tests:
+  `src/test/test_time_text.rs`.
 - IMSUM and IMPRODUCT take any number of values, ranges and arrays, as Excel does, and not exactly
   two (`combine_complex` in `src/functions/engineering/complex.rs`; their arguments are vectors in
   `src/expressions/parser/static_analysis.rs`). A blank cell is zero and a real number goes with
