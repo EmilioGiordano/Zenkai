@@ -1,6 +1,7 @@
 use gpui_kit::base::v_flex;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{Sizable, Size};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError};
 use zenkai_grid::Grid;
@@ -9,16 +10,18 @@ use zenkai_types::{
     CellPos, ColIdx, NoteEdit, NoteKind, NotesDeleted, RowIdx, SheetId, WorkbookId,
 };
 
-use super::note_card::measure_card;
+use super::note_card::{CardAuthor, measure_card};
 use super::note_editor_dialog::{NoteDialog, NoteQuestion};
+use super::note_editor_signature::{SignatureMode, note_signature, render_signature_row};
 use super::{Severity, Workspace};
-use crate::actions::{Copy, Cut, Paste, Redo, Undo};
+use crate::actions::{Copy, Cut, FocusPreviousControl, Paste, Redo, Undo};
 use crate::calm::Calm;
 use crate::note_card::{
     AUTHOR_FONT_SIZE, AUTHOR_LINE_HEIGHT, BORDER, EDGE, FONT_SIZE, HINT_FONT_SIZE, HINT_GAP,
     HINT_LINE_HEIGHT, LINE_HEIGHT, MAX_BODY_HEIGHT, MAX_EDITOR_LINES, MAX_NOTE_UTF16, PADDING_X,
     PADDING_Y, RADIUS, Rect, Side, cut_to_utf16_limit, find_active_note, place,
 };
+use crate::selection_menu::NoteEntry;
 
 // The text box of gpui-component wraps this much before its right edge, for the caret and the
 // scroll bar.
@@ -32,24 +35,68 @@ pub(super) struct Theirs {
     pub(super) styled: bool,
 }
 
+pub(super) enum NoteTarget {
+    New {
+        signature: SignatureMode,
+    },
+    Existing {
+        author: Option<SharedString>,
+        original: SharedString,
+        styled: bool,
+        style_confirmed: bool,
+    },
+}
+
 pub(super) struct NoteEditor {
     pub(super) document: WorkbookId,
     pub(super) generation: u64,
     pub(super) sheet: SheetId,
     pub(super) cell: CellPos,
-    pub(super) author: Option<SharedString>,
-    pub(super) original: SharedString,
-    pub(super) styled: bool,
-    pub(super) style_confirmed: bool,
+    pub(super) target: NoteTarget,
     pub(super) gone: bool,
     pub(super) conflict: Option<Theirs>,
     pub(super) moves_seen: u64,
     pub(super) input: Entity<TextareaState>,
+    pub(super) signature_focus: FocusHandle,
     pub(super) dialog: Option<NoteDialog>,
     // Where the system has no menus, as on Linux, the one of the text box is drawn in the
     // window, outside the card: the next click is on it or only closes it.
     pub(super) menu_asked: bool,
     pub(super) _subscription: Subscription,
+}
+
+impl NoteEditor {
+    pub(super) fn is_new(&self) -> bool {
+        matches!(self.target, NoteTarget::New { .. })
+    }
+
+    pub(super) fn original(&self) -> &str {
+        match &self.target {
+            NoteTarget::New { .. } => "",
+            NoteTarget::Existing { original, .. } => original.as_ref(),
+        }
+    }
+
+    pub(super) fn has_signature_row(&self, cx: &App) -> bool {
+        self.is_new() && note_signature(cx).is_some()
+    }
+
+    pub(super) fn is_new_signed(&self, cx: &App) -> bool {
+        matches!(
+            self.target,
+            NoteTarget::New {
+                signature: SignatureMode::Signed
+            }
+        ) && note_signature(cx).is_some()
+    }
+
+    pub(super) fn author_prefix_utf16(&self, cx: &App) -> usize {
+        let author = match &self.target {
+            NoteTarget::New { signature } => signature.author(cx),
+            NoteTarget::Existing { author, .. } => author.as_deref(),
+        };
+        author_prefix_utf16(author)
+    }
 }
 
 fn cell_is_hidden(grid: &Grid, pos: CellPos) -> bool {
@@ -66,26 +113,43 @@ fn cell_is_hidden(grid: &Grid, pos: CellPos) -> bool {
     }
 }
 
-fn author_prefix_utf16(author: Option<&SharedString>) -> usize {
+fn author_prefix_utf16(author: Option<&str>) -> usize {
     author.map_or(0, |author| {
         (author.encode_utf16().count() + 2).min(MAX_NOTE_UTF16)
     })
 }
 
 impl Workspace {
-    pub(super) fn active_cell_has_editable_note(&self, cx: &App) -> bool {
+    pub(super) fn active_cell_note_menu(&self, cx: &App) -> NoteEntry {
         let grid = self.grid.read(cx);
         let active = grid.selection().active;
         if cell_is_hidden(grid, active) {
-            return false;
+            return NoteEntry::None;
         }
-        find_active_note(self.note_card.notes(), active, grid.merge_at(active))
-            .is_some_and(|note| note.kind == NoteKind::Note)
-            && self.documents.active().is_some_and(|document| {
-                document
-                    .workbook()
-                    .is_some_and(|workbook| workbook.saves_notes(document.sheet))
-            })
+        let Some(document) = self.documents.active() else {
+            return NoteEntry::None;
+        };
+        let Some(workbook) = document.workbook() else {
+            return NoteEntry::None;
+        };
+        let notes = self.note_card.notes();
+        let active_note = find_active_note(notes, active, grid.merge_at(active));
+        if let Some(note) = active_note
+            && note.kind == NoteKind::Threaded
+        {
+            return if note.thread.is_empty() {
+                NoteEntry::None
+            } else {
+                NoteEntry::ShowComment
+            };
+        }
+        if !notes.is_empty() && !workbook.saves_notes(document.sheet) {
+            return NoteEntry::None;
+        }
+        match active_note {
+            None => NoteEntry::New,
+            Some(_) => NoteEntry::Edit,
+        }
     }
 
     pub(super) fn note_editor_read_only(&self) -> bool {
@@ -102,7 +166,9 @@ impl Workspace {
 
     pub(super) fn note_editor_holds_focus(&self, window: &Window, cx: &App) -> bool {
         self.note_editor.as_ref().is_some_and(|editor| {
-            editor.dialog.is_none() && editor.input.focus_handle(cx).contains_focused(window, cx)
+            editor.dialog.is_none()
+                && (editor.input.focus_handle(cx).contains_focused(window, cx)
+                    || editor.signature_focus.is_focused(window))
         })
     }
 
@@ -116,6 +182,10 @@ impl Workspace {
     pub(super) fn open_note_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.note_editor.is_some() {
             self.close_note_editor(window, cx);
+            return;
+        }
+        if self.note_card_is_keyboard_open() {
+            self.close_keyboard_note_card(window, cx);
             return;
         }
         if self.a_modal_is_open()
@@ -153,8 +223,15 @@ impl Workspace {
             .documents
             .active()
             .and_then(|document| document.workbook())
-            .map(|wb| (wb.cell_notes(sheet), wb.saves_notes(sheet), wb.moves_seen()));
-        let Some((notes, saves_notes, moves_seen)) = read else {
+            .map(|wb| {
+                (
+                    wb.cell_notes(sheet),
+                    wb.saves_notes(sheet),
+                    wb.takes_new_notes(sheet),
+                    wb.moves_seen(),
+                )
+            });
+        let Some((notes, saves_notes, takes_new_notes, moves_seen)) = read else {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
@@ -169,40 +246,64 @@ impl Workspace {
                 return;
             }
         };
-        let Some(note) = find_active_note(&notes, active, merge).cloned() else {
-            self.notify(Severity::Info, t!("note.none_here"), cx);
-            return;
+        let (cell, text, placeholder, target) = match find_active_note(&notes, active, merge) {
+            Some(note) => {
+                if note.kind == NoteKind::Threaded {
+                    if note.thread.is_empty() {
+                        self.notify(Severity::Info, t!("note.threaded"), cx);
+                    } else {
+                        self.open_thread_card_from_keyboard(note, window, cx);
+                    }
+                    return;
+                }
+                if !saves_notes && !read_only {
+                    self.notify(Severity::Warning, t!("note.not_saved"), cx);
+                    return;
+                }
+                let text = note.text.to_string();
+                let author = note
+                    .author
+                    .as_deref()
+                    .filter(|author| !author.is_empty())
+                    .map(|author| SharedString::from(author.to_string()));
+                let target = NoteTarget::Existing {
+                    author,
+                    original: SharedString::from(text.clone()),
+                    styled: note.styled,
+                    style_confirmed: false,
+                };
+                (note.at, text, None, target)
+            }
+            None => {
+                if read_only {
+                    self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
+                    return;
+                }
+                if let Err(error) = takes_new_notes {
+                    self.notify_edit_error(&error, cx);
+                    return;
+                }
+                let cell = merge.map_or(active, |range| range.start);
+                let target = NoteTarget::New {
+                    signature: SignatureMode::Signed,
+                };
+                (cell, String::new(), Some(t!("note.placeholder")), target)
+            }
         };
-        if note.kind == NoteKind::Threaded {
-            self.notify(Severity::Info, t!("note.threaded"), cx);
-            return;
-        }
-        if !saves_notes && !read_only {
-            self.notify(Severity::Warning, t!("note.not_saved"), cx);
-            return;
-        }
-        let text = note.text.to_string();
-        let input = self.new_note_textarea(&text, window, cx);
+        let input = self.new_note_textarea(&text, placeholder, window, cx);
         let subscription = cx.subscribe_in(&input, window, Self::on_note_editor_event);
-        let author = note
-            .author
-            .as_deref()
-            .filter(|author| !author.is_empty())
-            .map(|author| SharedString::from(author.to_string()));
         self.dismiss_note_hover(cx);
         self.note_editor = Some(NoteEditor {
             document: doc_id,
             generation,
             sheet,
-            cell: note.at,
-            author,
-            original: SharedString::from(text),
-            styled: note.styled,
-            style_confirmed: false,
+            cell,
+            target,
             gone: false,
             conflict: None,
             moves_seen,
             input: input.clone(),
+            signature_focus: cx.focus_handle().tab_stop(true),
             dialog: None,
             menu_asked: false,
             _subscription: subscription,
@@ -215,6 +316,7 @@ impl Workspace {
     pub(super) fn new_note_textarea(
         &self,
         text: &str,
+        placeholder: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TextareaState> {
@@ -222,6 +324,9 @@ impl Workspace {
         let end = initial.len();
         cx.new(|cx| {
             let mut state = TextareaState::new(window, cx).auto_grow(1, MAX_EDITOR_LINES);
+            if let Some(placeholder) = placeholder {
+                state = state.placeholder(placeholder);
+            }
             state.set_value(initial, window, cx);
             state.set_selected_range(end..end, cx);
             state
@@ -255,7 +360,7 @@ impl Workspace {
             self.ask_about_note(NoteQuestion::CellGone, cx);
             return false;
         }
-        if text == editor.original {
+        if text.as_ref() == editor.original() {
             self.finish_closing_note_editor(window, cx);
             return true;
         }
@@ -277,29 +382,44 @@ impl Workspace {
         }
         let (sheet, at, text) = (editor.sheet, editor.cell, text.to_string());
         let refused = self.refused_texts.clone();
-        let queued = if text.is_empty() {
-            self.delete_notes_with(sheet, window, cx, move |wb, sheet| {
-                let deleted = match wb.set_note_text(sheet, at, "")? {
-                    NoteEdit::Deleted => vec![at],
-                    NoteEdit::Unchanged | NoteEdit::Written => Vec::new(),
+        let queued = match &editor.target {
+            NoteTarget::New { signature } => {
+                let author = signature.author(cx).map(str::to_string);
+                let Some(place) = self.documents.active().map(|doc| doc.place_of(sheet)) else {
+                    return false;
                 };
-                Ok(NotesDeleted {
-                    deleted,
-                    threads_kept: 0,
-                })
-            })
-        } else {
-            let Some(place) = self.documents.active().map(|doc| doc.place_of(sheet)) else {
-                return false;
-            };
-            self.edit(window, cx, move |wb| {
-                refused
-                    .keep_if_refused(&text, wb, |wb| {
+                self.edit(window, cx, move |wb| {
+                    refused.keep_if_refused(&text, wb, |wb| {
                         let sheet = place.now(wb)?;
-                        wb.set_note_text(sheet, at, &text)
+                        wb.add_note(sheet, at, author.as_deref(), &text)
                     })
-                    .map(|_| ())
-            })
+                })
+            }
+            NoteTarget::Existing { .. } if text.is_empty() => {
+                self.delete_notes_with(sheet, window, cx, move |wb, sheet| {
+                    let deleted = match wb.set_note_text(sheet, at, "")? {
+                        NoteEdit::Deleted => vec![at],
+                        NoteEdit::Unchanged | NoteEdit::Written => Vec::new(),
+                    };
+                    Ok(NotesDeleted {
+                        deleted,
+                        threads_kept: 0,
+                    })
+                })
+            }
+            NoteTarget::Existing { .. } => {
+                let Some(place) = self.documents.active().map(|doc| doc.place_of(sheet)) else {
+                    return false;
+                };
+                self.edit(window, cx, move |wb| {
+                    refused
+                        .keep_if_refused(&text, wb, |wb| {
+                            let sheet = place.now(wb)?;
+                            wb.set_note_text(sheet, at, &text)
+                        })
+                        .map(|_| ())
+                })
+            }
         };
         if !queued {
             return false;
@@ -334,13 +454,22 @@ impl Workspace {
             return;
         };
         let current = editor.input.read(cx).value();
-        if editor.styled && !editor.style_confirmed && current != editor.original {
+        let needs_style_confirm = matches!(
+            &editor.target,
+            NoteTarget::Existing {
+                styled: true,
+                style_confirmed: false,
+                original,
+                ..
+            } if current != *original
+        );
+        if needs_style_confirm {
             if editor.dialog.is_none() {
                 self.ask_about_note(NoteQuestion::LosesStyle, cx);
             }
             return;
         }
-        if current != editor.original {
+        if current.as_ref() != editor.original() {
             self.enforce_note_length_limit(&current, window, cx);
         }
         cx.notify();
@@ -355,7 +484,7 @@ impl Workspace {
         let Some(editor) = self.note_editor.as_ref() else {
             return;
         };
-        let max_utf16 = MAX_NOTE_UTF16.saturating_sub(author_prefix_utf16(editor.author.as_ref()));
+        let max_utf16 = MAX_NOTE_UTF16.saturating_sub(editor.author_prefix_utf16(cx));
         if let Some(cut) = cut_to_utf16_limit(current, max_utf16) {
             self.replace_note_editor_text(SharedString::from(cut), window, cx);
             self.notify(
@@ -419,8 +548,26 @@ impl Workspace {
         } else {
             t!("note.close_hint")
         };
+        let signature_name = match &editor.target {
+            NoteTarget::New { .. } => {
+                note_signature(cx).map(|name| SharedString::from(name.to_string()))
+            }
+            NoteTarget::Existing { .. } => None,
+        };
+        let card_author = match (&editor.target, &signature_name) {
+            (NoteTarget::New { .. }, Some(name)) => CardAuthor::Signature(name),
+            (NoteTarget::New { .. }, None) => CardAuthor::None,
+            (
+                NoteTarget::Existing {
+                    author: Some(author),
+                    ..
+                },
+                _,
+            ) => CardAuthor::Existing(author),
+            (NoteTarget::Existing { author: None, .. }, _) => CardAuthor::None,
+        };
         let measured = measure_card(
-            editor.author.as_ref(),
+            card_author,
             &current_text,
             Some(hint),
             INPUT_RIGHT_MARGIN,
@@ -483,6 +630,7 @@ impl Workspace {
             .max_w(px(placed.max_width))
             .max_h(px(placed.max_height))
             .overflow_hidden()
+            .capture_action(cx.listener(Self::unsign_on_backspace))
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
                 if let Some(editor) = this.note_editor.as_mut() {
@@ -507,26 +655,42 @@ impl Workspace {
                 .bottom(px((grid_h - (placed.y + placed.max_height)).max(EDGE))),
         };
 
-        let author = editor.author.clone();
+        let header = match (&editor.target, signature_name) {
+            (NoteTarget::New { signature }, Some(name)) => Some(
+                render_signature_row(name, *signature, &editor.signature_focus, window, cx)
+                    .into_any_element(),
+            ),
+            (NoteTarget::New { .. }, None) => None,
+            (NoteTarget::Existing { author, .. }, _) => author.clone().map(|author| {
+                div()
+                    .flex_none()
+                    .text_size(px(AUTHOR_FONT_SIZE))
+                    .line_height(px(AUTHOR_LINE_HEIGHT))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(calm.muted_text)
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(author)
+                    .into_any_element()
+            }),
+        };
+        let has_signature_row = editor.has_signature_row(cx);
         let label = t!("note.editor_label", cell = editor.cell);
 
         Some(
             card.child(outside_click)
-                .children(author.map(|author| {
-                    div()
-                        .flex_none()
-                        .text_size(px(AUTHOR_FONT_SIZE))
-                        .line_height(px(AUTHOR_LINE_HEIGHT))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(calm.muted_text)
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(author)
-                }))
+                .children(header)
                 .child(
                     div()
                         .id("note-editor-body")
+                        .when(has_signature_row, |body| {
+                            body.key_context("NoteText").on_action(cx.listener(
+                                |this, _: &FocusPreviousControl, window, cx| {
+                                    this.focus_note_signature(window, cx);
+                                },
+                            ))
+                        })
                         .min_h(px(LINE_HEIGHT))
                         .max_h(px(body_max_h))
                         .overflow_hidden()

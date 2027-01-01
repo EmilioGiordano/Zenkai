@@ -1,6 +1,8 @@
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
+use crate::cf_parts::{Parts, FORMAT_PARTS};
 use crate::cf_runs::{bounding_box, inside, Rect};
 
 // Splitting fewer areas than this saves no check worth the box it needs.
@@ -36,22 +38,28 @@ impl CfIndex {
         }
     }
 
-    // `areas` are the ones of the rules that format blanks, each with its rule.
-    pub(crate) fn set_blank_areas(&mut self, areas: Vec<(Rect, u32)>) {
-        self.blanks = AreaTree::new(areas);
+    // `areas` are the ones of the rules that format blanks, each with its rule, and `parts` what
+    // each rule of the sheet changes in a blank.
+    pub(crate) fn set_blank_areas(&mut self, areas: Vec<(Rect, u32)>, parts: Vec<Parts>) {
+        self.blanks = AreaTree::new(areas, parts);
     }
 
-    // The rules to read for a cell, in priority order: the ones with a result for it and,
-    // when it is blank, the ones that format the blanks of an area holding it.
-    pub(crate) fn runs_at(&self, row: i32, column: i32, blank: bool) -> Vec<u32> {
-        let mut runs = self.cells.get(&(row, column)).cloned().unwrap_or_default();
-        if blank {
-            self.blanks
-                .collect(&self.blanks.areas, 1, (row, column), &mut runs);
-            runs.sort_unstable();
-            runs.dedup();
+    // The rules to read for a cell, in priority order: the ones with a result for it and, when it
+    // is blank, the last one to change each part among those that format the blanks of an area
+    // holding it. How a cell looks does not depend on the others.
+    pub(crate) fn runs_at(&self, row: i32, column: i32, blank: bool) -> Cow<'_, [u32]> {
+        let own = self
+            .cells
+            .get(&(row, column))
+            .map_or(&[][..], Vec::as_slice);
+        if !blank {
+            return Cow::Borrowed(own);
         }
-        runs
+        let mut runs = own.to_vec();
+        runs.extend(self.blanks.last_at((row, column)));
+        runs.sort_unstable();
+        runs.dedup();
+        Cow::Owned(runs)
     }
 }
 
@@ -62,46 +70,120 @@ impl CfIndex {
 struct AreaTree {
     areas: Vec<(Rect, u32)>,
     boxes: Vec<Rect>,
+    // Of each node with halves. At most one for every four areas, as `LEAF_AREAS` are not split.
+    lasts: Vec<Lasts>,
+    // What each rule changes in a blank.
+    parts: Vec<Parts>,
 }
 
+// The last rule to change each part among some areas, as one past its position; 0 when none does.
+type Lasts = [u32; FORMAT_PARTS];
+
 impl AreaTree {
-    fn new(mut areas: Vec<(Rect, u32)>) -> AreaTree {
+    fn new(mut areas: Vec<(Rect, u32)>, parts: Vec<Parts>) -> AreaTree {
         let mut boxes = Vec::new();
         split(&mut areas, 1, 0, &mut boxes);
-        AreaTree { areas, boxes }
+        let mut lasts = Vec::new();
+        note_lasts(&areas, &parts, 1, &mut lasts);
+        AreaTree {
+            areas,
+            boxes,
+            lasts,
+            parts,
+        }
     }
 
-    fn collect(
-        &self,
-        areas: &[(Rect, u32)],
-        node: usize,
-        (row, column): (i32, i32),
-        runs: &mut Vec<u32>,
-    ) {
+    fn holds(&self, node: usize, (row, column): (i32, i32)) -> bool {
         #[cfg(test)]
         checks::count(1);
-        if !self
-            .boxes
+        self.boxes
             .get(node)
             .is_some_and(|&around| inside(around, row, column))
-        {
-            return;
+    }
+
+    // The last rule to change each part at a cell, some more than once.
+    fn last_at(&self, cell: (i32, i32)) -> impl Iterator<Item = u32> {
+        let mut found = Lasts::default();
+        if self.holds(1, cell) {
+            self.find(&self.areas, 1, cell, &mut found);
         }
+        found.into_iter().filter_map(|last| last.checked_sub(1))
+    }
+
+    fn look_at(&self, areas: &[(Rect, u32)], (row, column): (i32, i32), found: &mut Lasts) {
+        #[cfg(test)]
+        checks::count(areas.len());
+        for &(area, run) in areas {
+            if inside(area, row, column) {
+                note_last(found, run, &self.parts);
+            }
+        }
+    }
+
+    // The last rule below a node with halves to change a part that `found` has from an earlier
+    // one, or 0 when nothing there is later.
+    fn later_than(&self, found: &Lasts, node: usize) -> u32 {
+        let lasts = self.lasts.get(node).into_iter().flatten().zip(found);
+        let later = lasts.filter(|(last, found)| last > found);
+        later.map(|(last, _)| *last).max().unwrap_or(0)
+    }
+
+    // Looks below a node that holds the cell, starting with the half that has the later rule:
+    // most of the others are then skipped. One walk finds every part, so it never looks at more
+    // than listing all the rules there does.
+    fn find(&self, areas: &[(Rect, u32)], node: usize, cell: (i32, i32), found: &mut Lasts) {
         if areas.len() <= LEAF_AREAS {
-            #[cfg(test)]
-            checks::count(areas.len());
-            runs.extend(
-                areas
-                    .iter()
-                    .filter(|(area, _)| inside(*area, row, column))
-                    .map(|(_, run)| *run),
-            );
+            self.look_at(areas, cell, found);
             return;
         }
         let (first, second) = areas.split_at(areas.len() / 2);
-        self.collect(first, 2 * node, (row, column), runs);
-        self.collect(second, 2 * node + 1, (row, column), runs);
+        let mut halves = [(first, 2 * node), (second, 2 * node + 1)];
+        if self.later_than(found, 2 * node + 1) > self.later_than(found, 2 * node) {
+            halves.reverse();
+        }
+        for (areas, node) in halves {
+            let may_change = areas.len() <= LEAF_AREAS || self.later_than(found, node) != 0;
+            if may_change && self.holds(node, cell) {
+                self.find(areas, node, cell, found);
+            }
+        }
     }
+}
+
+fn note_last(lasts: &mut Lasts, run: u32, parts: &[Parts]) {
+    let parts = parts.get(run as usize).copied().unwrap_or_default();
+    for (part, last) in lasts.iter_mut().enumerate() {
+        if parts & (1 << part) != 0 {
+            *last = (*last).max(run + 1);
+        }
+    }
+}
+
+// Notes in `lasts` the nodes with halves below `node`, which has the areas `areas`.
+fn note_lasts(
+    areas: &[(Rect, u32)],
+    parts: &[Parts],
+    node: usize,
+    lasts: &mut Vec<Lasts>,
+) -> Lasts {
+    let mut own = Lasts::default();
+    if areas.len() <= LEAF_AREAS {
+        for &(_, run) in areas {
+            note_last(&mut own, run, parts);
+        }
+        return own;
+    }
+    let (first, second) = areas.split_at(areas.len() / 2);
+    let first = note_lasts(first, parts, 2 * node, lasts);
+    let second = note_lasts(second, parts, 2 * node + 1, lasts);
+    for (last, halves) in own.iter_mut().zip(first.into_iter().zip(second)) {
+        *last = halves.0.max(halves.1);
+    }
+    if lasts.len() <= node {
+        lasts.resize(node + 1, Lasts::default());
+    }
+    lasts[node] = own;
+    own
 }
 
 fn coordinate((row1, column1, row2, column2): Rect, axis: usize) -> i32 {
@@ -130,7 +212,11 @@ fn split(areas: &mut [(Rect, u32)], node: usize, axis: usize, boxes: &mut Vec<Re
         })
         .unwrap_or(axis);
     let middle = areas.len() / 2;
-    areas.select_nth_unstable_by_key(middle, |(area, _)| coordinate(*area, axis));
+    // By the others after it, so that equal areas end up together: a box around them alone holds
+    // no cell that they do not.
+    areas.select_nth_unstable_by_key(middle, |(area, _)| {
+        [0, 1, 2, 3].map(|next| coordinate(*area, (axis + next) % 4))
+    });
     let (first, second) = areas.split_at_mut(middle);
     split(first, 2 * node, (axis + 1) % 4, boxes);
     split(second, 2 * node + 1, (axis + 1) % 4, boxes);
@@ -152,5 +238,71 @@ pub(crate) mod checks {
 
     pub(crate) fn take() -> usize {
         CHECKS.with(|total| total.replace(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{checks, inside, note_last, AreaTree, Lasts, Parts, Rect, LEAF_AREAS};
+    use crate::cf_parts::FORMAT_PARTS;
+
+    const CELL: (i32, i32) = (30, 13);
+
+    // The boxes and areas to look at to list every rule that holds the cell.
+    fn checks_to_list(tree: &AreaTree, areas: &[(Rect, u32)], node: usize) -> usize {
+        if !inside(tree.boxes[node], CELL.0, CELL.1) {
+            return 1;
+        }
+        if areas.len() <= LEAF_AREAS {
+            return 1 + areas.len();
+        }
+        let (first, second) = areas.split_at(areas.len() / 2);
+        1 + checks_to_list(tree, first, 2 * node) + checks_to_list(tree, second, 2 * node + 1)
+    }
+
+    fn assert_finds_the_last(areas: Vec<(Rect, u32)>, parts: Vec<Parts>, what: &str) {
+        let mut expected = Lasts::default();
+        for &(area, run) in &areas {
+            if inside(area, CELL.0, CELL.1) {
+                note_last(&mut expected, run, &parts);
+            }
+        }
+        let tree = AreaTree::new(areas, parts);
+        checks::take();
+        let found: Vec<u32> = tree.last_at(CELL).collect();
+        let checked = checks::take();
+        let expected: Vec<u32> = expected.iter().filter_map(|l| l.checked_sub(1)).collect();
+        assert_eq!(found, expected, "{what}");
+        let listing = checks_to_list(&tree, &tree.areas, 1);
+        assert!(checked <= listing, "{checked} of {listing} checks, {what}");
+    }
+
+    #[test]
+    fn a_cell_between_the_areas_takes_no_more_than_listing_its_rules() {
+        // Above, below and at both sides of the cell, so that boxes hold it and no area does.
+        let around = |at: i32| {
+            let far = at / 4 % 40;
+            match at % 4 {
+                0 => (1, 1, 31 + far, 12),
+                1 => (1, 14, 31 + far, 26),
+                2 => (1, 1 + far % 13, 29, 26),
+                _ => (31, 1 + far % 13, 60, 26),
+            }
+        };
+        let holding = |at: i32| (1 + at % 7, 1 + at % 5, 30 + at % 11, 13 + at % 3);
+        for held in [0, 1, 100] {
+            for together in [true, false] {
+                let areas = (0..4000_i32).zip(0u32..).map(|(at, run)| {
+                    let area = if at < held { holding(at) } else { around(at) };
+                    (area, run)
+                });
+                let parts = (0..4000).map(|run| match together {
+                    true => 1 << (run * FORMAT_PARTS / 4000),
+                    false => 1 << (run % FORMAT_PARTS),
+                });
+                let what = format!("{held} areas with the cell, together {together}");
+                assert_finds_the_last(areas.collect(), parts.collect(), &what);
+            }
+        }
     }
 }

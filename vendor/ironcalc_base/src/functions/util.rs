@@ -30,7 +30,7 @@ fn plain_number(text: &str) -> Option<f64> {
 }
 
 // Nothing here allocates, as a criterion reads every text of a column with it.
-fn date_or_time(
+pub(crate) fn date_or_time(
     text: &str,
     locale: &Locale,
     date_system: DateSystem,

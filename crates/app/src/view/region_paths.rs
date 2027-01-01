@@ -115,6 +115,24 @@ fn sort_from_one_cell_on_a_small_sheet_sorts_its_table(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_row_hidden_by_hand_stays_in_place_in_a_sort(cx: &mut TestAppContext) {
+    let mut book = small_table();
+    let another = vec![vec!["Carla".to_string(), "9".to_string()]];
+    let origin = CellPos::parse_a1("A4").unwrap();
+    book.set_inputs(SHEET, origin, &another).unwrap();
+    let hidden = Range::parse_a1("A2").unwrap();
+    book.set_rows_hidden(SHEET, hidden, true).unwrap();
+    let mut app = Harness::open(cx, book);
+    app.select("B3");
+    app.dispatch(actions::SortDescending);
+    let names = ["A1", "A2", "A3", "A4"].map(|at| app.input(at));
+    assert_eq!(names, ["Name", "Ana", "Carla", "Bruno"]);
+    app.dispatch(actions::Undo);
+    let names = ["A1", "A2", "A3", "A4"].map(|at| app.input(at));
+    assert_eq!(names, ["Name", "Ana", "Bruno", "Carla"]);
+}
+
+#[gpui_kit::test]
 fn remove_duplicates_from_one_cell_takes_a_table_past_a_million_rows(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, long_table());
     app.select("B2");

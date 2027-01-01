@@ -299,29 +299,41 @@ impl<'a> Model<'a> {
         right: CellReferenceIndex,
         cell: CellReferenceIndex,
     ) -> Result<Vec<f64>, CalcResult> {
-        let cells = RangeCells::new(self, left, right, cell)?;
-        let (numbers, error) = self.read_numbers(cells);
-        if let Some((_, error)) = error {
-            return Err(error);
-        }
+        let mut numbers = Vec::new();
+        self.visit_numbers(left, right, cell, |_, number| numbers.push(number))?;
         self.room_for::<f64>(1, numbers.len(), cell)?;
         Ok(numbers)
     }
 
-    /// The numbers of the cells up to the first error, and that error with the cell it is in.
-    pub(crate) fn read_numbers(
+    /// Gives `visit` each number of the reference with its cell, row by row, up to the first error.
+    pub(crate) fn visit_numbers(
+        &mut self,
+        left: CellReferenceIndex,
+        right: CellReferenceIndex,
+        cell: CellReferenceIndex,
+        visit: impl FnMut(CellReferenceIndex, f64),
+    ) -> Result<(), CalcResult> {
+        let cells = RangeCells::new(self, left, right, cell)?;
+        match self.visit_numbers_until_error(cells, visit) {
+            Some((_, error)) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// As [Model::visit_numbers], with the first error and the cell it is in.
+    pub(crate) fn visit_numbers_until_error(
         &mut self,
         mut cells: RangeCells,
-    ) -> (Vec<f64>, Option<(CellReferenceIndex, CalcResult)>) {
-        let mut numbers = Vec::new();
+        mut visit: impl FnMut(CellReferenceIndex, f64),
+    ) -> Option<(CellReferenceIndex, CalcResult)> {
         while let Some(reference) = cells.next(self, RangeWalk::Occupied) {
             match self.evaluate_cell(reference) {
-                CalcResult::Number(number) => numbers.push(number),
-                error @ CalcResult::Error { .. } => return (numbers, Some((reference, error))),
+                CalcResult::Number(number) => visit(reference, number),
+                error @ CalcResult::Error { .. } => return Some((reference, error)),
                 _ => {}
             }
         }
-        (numbers, None)
+        None
     }
 
     pub(crate) fn values_from_array(

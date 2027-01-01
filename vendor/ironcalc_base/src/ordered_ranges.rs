@@ -302,7 +302,8 @@ impl Model<'_> {
         let cells = RangeCells::new(self, left, right, cell).ok()?;
         let spills = self.ordered_ranges.spills;
         let circular_hits = self.circular_hits;
-        let (mut numbers, error) = self.read_numbers(cells);
+        let mut numbers = Vec::new();
+        let error = self.visit_numbers_until_error(cells, |_, number| numbers.push(number));
         // The first reader of a formula can see an infinite number or a NaN that the cell then
         // stores as an error.
         let is_final = self.ordered_ranges.spills == spills

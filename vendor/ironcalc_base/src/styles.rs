@@ -731,7 +731,7 @@ impl Dxf {
 
         if let Some(ref dxf_font) = self.font {
             // Override color only when it differs from the default (#000000)
-            if dxf_font.color != Font::default().color {
+            if dxf_font.color != Font::DEFAULT_COLOR {
                 style.font.color = dxf_font.color.clone();
             }
             if let Some(b) = dxf_font.b {
