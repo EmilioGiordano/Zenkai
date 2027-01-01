@@ -1,0 +1,66 @@
+use crate::cf_types::CfCellResult;
+use crate::types::{Dxf, Font};
+
+/// What a result of a rule changes of how its cell looks, a bit for each thing that two rules may
+/// differ on. The last result that changes a thing decides it, so no other one needs applying.
+pub(crate) type Parts = u32;
+
+/// Every result has it: it tells that a rule formats the cell, even with a format that says nothing.
+const ANY: Parts = 1;
+/// The rule stops the ones before it.
+pub(crate) const STOPS: Parts = 1 << 1;
+const FILL: Parts = 1 << 2;
+const FONT_COLOR: Parts = 1 << 3;
+const BOLD: Parts = 1 << 4;
+const ITALIC: Parts = 1 << 5;
+const UNDERLINE: Parts = 1 << 6;
+const STRIKE: Parts = 1 << 7;
+const LEFT: Parts = 1 << 8;
+const RIGHT: Parts = 1 << 9;
+const TOP: Parts = 1 << 10;
+const BOTTOM: Parts = 1 << 11;
+const NUMBER_FORMAT: Parts = 1 << 12;
+const ALIGNMENT: Parts = 1 << 13;
+/// How many of the bits, the first ones, a format may have. A blank gets nothing else.
+pub(crate) const FORMAT_PARTS: usize = 14;
+const DATA_BAR: Parts = 1 << 14;
+const ICON: Parts = 1 << 15;
+const RATING: Parts = 1 << 16;
+
+/// The `dxfs` are the formats a result tells by their place.
+pub(crate) fn parts_of(result: &CfCellResult, dxfs: &[Dxf]) -> Parts {
+    let own = match result {
+        CfCellResult::Dxf(id) => dxfs.get(*id as usize).map_or(0, parts_of_format),
+        CfCellResult::ColorScale(_) => FILL,
+        CfCellResult::DataBar { .. } => DATA_BAR,
+        CfCellResult::Icon { .. } => ICON,
+        CfCellResult::Rating { .. } => RATING,
+    };
+    ANY | own
+}
+
+// What `Dxf::apply_to` changes.
+fn parts_of_format(dxf: &Dxf) -> Parts {
+    let font = dxf.font.as_ref();
+    let border = dxf.border.as_ref();
+    [
+        (dxf.fill.is_some(), FILL),
+        (
+            font.is_some_and(|font| font.color != Font::default().color),
+            FONT_COLOR,
+        ),
+        (font.is_some_and(|font| font.b.is_some()), BOLD),
+        (font.is_some_and(|font| font.i.is_some()), ITALIC),
+        (font.is_some_and(|font| font.u.is_some()), UNDERLINE),
+        (font.is_some_and(|font| font.strike.is_some()), STRIKE),
+        (border.is_some_and(|border| border.left.is_some()), LEFT),
+        (border.is_some_and(|border| border.right.is_some()), RIGHT),
+        (border.is_some_and(|border| border.top.is_some()), TOP),
+        (border.is_some_and(|border| border.bottom.is_some()), BOTTOM),
+        (dxf.num_fmt.is_some(), NUMBER_FORMAT),
+        (dxf.alignment.is_some(), ALIGNMENT),
+    ]
+    .into_iter()
+    .filter(|(changes, _)| *changes)
+    .fold(0, |parts, (_, part)| parts | part)
+}

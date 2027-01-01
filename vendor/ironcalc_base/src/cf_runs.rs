@@ -5,6 +5,7 @@ use crate::{
     cell_hash::CellHashMap,
     cell_store::CellStore,
     cf_index::CfIndex,
+    cf_parts::{parts_of, Parts, STOPS},
     cf_types::{CfCellResult, CfRule, Cfvo},
     conditional_formatting::parse_sqref,
     dependency_index::{
@@ -13,7 +14,7 @@ use crate::{
     },
     expressions::{parser::Node, types::CellReferenceRC},
     name_dependencies::Names,
-    types::Cell,
+    types::{Cell, Dxf},
     Model,
 };
 
@@ -133,13 +134,14 @@ pub(crate) struct CfSheet {
 }
 
 impl CfSheet {
-    fn index_blanks(&mut self) {
+    fn index_blanks(&mut self, dxfs: &[Dxf]) {
+        let parts = self.runs.iter().map(|run| run.blank_parts(dxfs)).collect();
         let areas = (0u32..)
             .zip(&self.runs)
             .filter(|(_, run)| run.formats_blanks())
             .flat_map(|(at, run)| run.ranges.iter().map(move |&area| (area, at)))
             .collect();
-        self.index.set_blank_areas(areas);
+        self.index.set_blank_areas(areas, parts);
     }
 }
 
@@ -366,6 +368,13 @@ impl CfRun {
         !self.blanks.is_empty() && !self.many_ranges()
     }
 
+    fn blank_parts(&self, dxfs: &[Dxf]) -> Parts {
+        self.blanks.iter().fold(0, |parts, (result, stop_if_true)| {
+            let stops = if *stop_if_true { STOPS } else { 0 };
+            parts | parts_of(result, dxfs) | stops
+        })
+    }
+
     fn holds(&self, row: i32, column: i32) -> bool {
         if self.many_ranges() {
             inside(self.bounds, row, column)
@@ -481,7 +490,7 @@ impl Model<'_> {
                 });
                 self.evaluate_cf_run(sheet, &mut cf_sheet, at, today);
             }
-            cf_sheet.index_blanks();
+            cf_sheet.index_blanks(&self.workbook.styles.dxfs);
             sheets.push(cf_sheet);
         }
         self.cf_runs = sheets;
@@ -557,7 +566,7 @@ impl Model<'_> {
                 blanks_changed |= cf_sheet.runs[at].formats_blanks() != formatted_blanks;
             }
             if blanks_changed {
-                cf_sheet.index_blanks();
+                cf_sheet.index_blanks(&self.workbook.styles.dxfs);
             }
         }
         self.cf_runs = sheets;
@@ -741,18 +750,22 @@ impl Model<'_> {
             .map(|serial| serial.floor() as i64)
     }
 
-    // The results of the rules of a sheet at a cell in priority order, where a rule that
-    // stops the others leaves only its own and the ones after it.
+    // The results that tell how a cell looks, in priority order. A rule that stops the others
+    // leaves only its own and the ones after it, and of those, the results whose every part a
+    // later one changes again are left out. Empty only when no rule formats the cell.
     pub(crate) fn cf_results(&self, sheet: u32, row: i32, column: i32) -> Vec<&CfCellResult> {
-        let mut merged = Vec::new();
+        let mut shown = Vec::new();
         let (Some(cf_sheet), Some(worksheet)) = (
             self.cf_runs.get(sheet as usize),
             self.workbook.worksheets.get(sheet as usize),
         ) else {
-            return merged;
+            return shown;
         };
+        let dxfs = &self.workbook.styles.dxfs;
         let blank = cell_with_value(&worksheet.sheet_data, row, column).is_none();
-        for at in cf_sheet.index.runs_at(row, column, blank) {
+        let mut decided = 0;
+        let runs = cf_sheet.index.runs_at(row, column, blank);
+        'runs: for at in runs.into_iter().rev() {
             #[cfg(test)]
             crate::cf_index::checks::count(1);
             let Some(run) = cf_sheet.runs.get(at as usize) else {
@@ -760,14 +773,19 @@ impl Model<'_> {
             };
             // Without a result of its own, the rule is here for the blanks it formats.
             let results = run.results.get(&(row, column)).unwrap_or(&run.blanks);
-            for (result, stop_if_true) in results {
-                if *stop_if_true {
-                    merged.clear();
+            for (result, stop_if_true) in results.iter().rev() {
+                let parts = parts_of(result, dxfs);
+                if parts & !decided != 0 {
+                    decided |= parts;
+                    shown.push(result);
                 }
-                merged.push(result);
+                if *stop_if_true {
+                    break 'runs;
+                }
             }
         }
-        merged
+        shown.reverse();
+        shown
     }
 
     fn parse_cf_formula(
