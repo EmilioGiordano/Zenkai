@@ -338,6 +338,7 @@ mod line_edit;
 mod line_resize;
 #[cfg(test)]
 mod line_size_paths;
+mod macro_save;
 #[cfg(test)]
 mod macro_save_paths;
 mod main_window;
@@ -2441,17 +2442,12 @@ impl Workspace {
                 window,
                 cx,
             ),
+            (Some(path), _) if document.is_macro_enabled() && !document.read_only => {
+                self.offer_save_without_macros(id, path, window, cx)
+            }
             (Some(_), _) => {
-                let held = document::labels(&document.unsupported);
                 let detail = if document.read_only {
                     t!("save.read_only_detail").to_string()
-                } else if document.is_macro_enabled() {
-                    let mut text = t!("save.macros_detail").to_string();
-                    if !document.unsupported.is_empty() {
-                        text.push(' ');
-                        text.push_str(&t!("save.also_lost", list = held));
-                    }
-                    text
                 } else {
                     let lost = document::labels(document.unseen_losses());
                     t!("save.loses_detail", list = lost)
