@@ -589,6 +589,12 @@ mod tests {
         let image = relationship(1, "image", "../media/image1.png");
         let read = sheet_notes_of(&entries(rels(&image)), &[SheetLink::Image]);
         assert_eq!(read, SheetNotes::Absent);
+        let mut elsewhere = entries(rels(&noted()));
+        elsewhere[1].0 = "xl/worksheets/../worksheets/_rels/sheet1.xml.rels";
+        assert!(matches!(
+            sheet_notes_of(&elsewhere, &NOTES),
+            SheetNotes::Read(_)
+        ));
     }
 
     #[test]
