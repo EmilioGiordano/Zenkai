@@ -245,6 +245,32 @@ impl Notices {
         self.restore_held_update();
     }
 
+    pub fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
+    // Goes on with `text` in the problem on the card, when it was posted from `since` on. False
+    // when there is none.
+    #[must_use]
+    pub fn add_to_card(&mut self, since: u64, text: &str) -> bool {
+        let Some(card) = self
+            .card
+            .as_ref()
+            .filter(|card| card.id >= since && !card.is_update())
+        else {
+            return false;
+        };
+        let id = card.id;
+        let both = SharedString::from(format!("{} {text}", card.text));
+        let shown = self.status.iter_mut().chain(&mut self.card);
+        for notice in shown.chain(&mut self.history) {
+            if notice.id == id {
+                notice.text = both.clone();
+            }
+        }
+        true
+    }
+
     // Takes a notice that is true no more off the screen, whatever its text goes on with. The
     // history keeps it.
     pub fn withdraw(&mut self, text: &str) {

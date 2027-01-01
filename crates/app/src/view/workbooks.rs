@@ -472,6 +472,11 @@ impl Workspace {
         window.set_window_title(&self.window_title());
         let focus = self.grid.focus_handle(cx);
         self.focus_unless_held_strip_has_it(focus, window, cx);
+        // After whoever shows it gave its own warnings, which would take the card from this one.
+        let since = self.notices.next_id();
+        cx.defer_in(window, move |this, _, cx| {
+            this.tell_rules_left_out(since, cx)
+        });
     }
 
     fn show_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -735,10 +740,6 @@ impl Workspace {
         } else {
             None
         };
-        let warning = match warning {
-            Some(warning) => Some(self.with_rules_left_out(warning, opened)),
-            None => self.rules_left_out_text(opened).map(str::to_string),
-        };
         if let Some(warning) = warning {
             self.notify_until_open(Severity::Warning, with_time(warning, started), cx);
         } else if let Some(started) = started.filter(|_| kept.is_none()) {
@@ -969,18 +970,15 @@ impl Workspace {
         let opened = opened_as(provenance, dump_lost);
         if dump_lost {
             let text = hibernation_lost_text(name, provenance);
-            let text = self.with_rules_left_out(text, opened);
             self.notify(Severity::Warning, text, cx);
         } else if recovery_lost {
             let text = t!("notice.recovery_lost", name = name);
-            let text = self.with_rules_left_out(text, opened);
             self.notify(Severity::Warning, text, cx);
             self.announce_kept_values(opened, cx);
         } else {
             match provenance {
                 Provenance::Recovery => {
                     let text = with_time(t!("notice.recovered", name = name).to_string(), started);
-                    let text = self.with_rules_left_out(text, opened);
                     self.notify(Severity::Warning, text, cx);
                     self.announce_kept_values(opened, cx);
                 }

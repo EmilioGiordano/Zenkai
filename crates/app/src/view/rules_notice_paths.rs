@@ -1,11 +1,11 @@
-use gpui_kit::TestAppContext;
+use gpui_kit::{Context, TestAppContext};
 use zenkai_engine::{Engine, HighlightRule, Preset, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_types::{CellPos, Range, SheetId, WorkbookId};
 
-use super::Severity;
 use super::harness::Harness;
 use super::workbooks::Opened;
+use super::{Severity, Workspace};
 use crate::actions::Redo;
 use crate::documents::Provenance;
 
@@ -28,15 +28,24 @@ fn book(filled: usize) -> Workbook {
     book
 }
 
-fn open(app: &mut Harness<'_>, book: Workbook, read_only: bool) {
-    app.update_in(|workspace, window, cx| {
-        workspace.open_document(book, None, Vec::new(), window, cx);
-        workspace.documents.active_mut().unwrap().read_only = read_only;
+// Opens the workbook and then does `then` in the same step, as every way of opening one does.
+fn open(
+    app: &mut Harness<'_>,
+    book: Workbook,
+    then: impl FnOnce(&mut Workspace, &mut Context<Workspace>),
+) -> WorkbookId {
+    let id = app.update_in(|workspace, window, cx| {
+        let id = workspace.open_document(book, None, Vec::new(), window, cx);
+        then(workspace, cx);
+        id
     });
+    app.settle();
+    id
 }
 
-fn announce(app: &mut Harness<'_>, opened: Opened) {
-    app.update(|workspace, cx| workspace.announce_opened(None, opened, cx));
+fn show(app: &mut Harness<'_>, id: WorkbookId) {
+    app.update_in(|workspace, window, cx| workspace.switch_to(id, window, cx));
+    app.settle();
 }
 
 fn card(app: &mut Harness<'_>) -> Option<String> {
@@ -52,12 +61,12 @@ fn times_told(app: &mut Harness<'_>) -> usize {
 #[gpui_kit::test]
 fn opening_tells_once_that_some_rules_are_not_shown(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
-    open(&mut app, book(300), false);
-    announce(&mut app, Opened::Requested);
+    open(&mut app, book(300), |workspace, cx| {
+        workspace.announce_opened(None, Opened::Requested, cx);
+    });
     let told = t!("notice.rules_left_out");
     assert_eq!(card(&mut app).as_deref(), Some(told));
     assert_eq!(app.notice_severity(told), Some(Severity::Warning));
-    announce(&mut app, Opened::Lazy);
     app.select("C1");
     app.commit_to_selection("2");
     assert_eq!(times_told(&mut app), 1);
@@ -66,8 +75,9 @@ fn opening_tells_once_that_some_rules_are_not_shown(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_workbook_whose_rules_are_all_shown_has_no_such_notice(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
-    open(&mut app, book(3), false);
-    announce(&mut app, Opened::Requested);
+    open(&mut app, book(3), |workspace, cx| {
+        workspace.announce_opened(None, Opened::Requested, cx);
+    });
     app.select("C1");
     app.commit_to_selection("2");
     assert_eq!(times_told(&mut app), 0);
@@ -78,24 +88,73 @@ fn a_workbook_whose_rules_are_all_shown_has_no_such_notice(cx: &mut TestAppConte
 fn the_warning_of_the_file_stays_beside_the_one_of_the_rules(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
     let rules = t!("notice.rules_left_out");
-    open(&mut app, book(300), true);
-    announce(&mut app, Opened::Requested);
+    open(&mut app, book(300), |workspace, cx| {
+        workspace.documents.active_mut().unwrap().read_only = true;
+        workspace.announce_opened(None, Opened::Requested, cx);
+    });
     let both = format!("{} {rules}", t!("notice.opened_read_only"));
     assert_eq!(card(&mut app), Some(both));
 
-    open(&mut app, book(300), false);
-    app.update(|workspace, cx| {
+    open(&mut app, book(300), |workspace, cx| {
         workspace.announce_loaded("book.xlsx", Provenance::Recovery, false, false, None, cx);
     });
     let both = format!("{} {rules}", t!("notice.recovered", name = "book.xlsx"));
     assert_eq!(card(&mut app), Some(both));
 }
 
+// As an agent opens one, and as the work of a lost session comes back.
+#[gpui_kit::test]
+fn a_workbook_opened_without_other_notices_tells_it(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    open(&mut app, book(300), |_, _| {});
+    let told = t!("notice.rules_left_out");
+    assert_eq!(card(&mut app).as_deref(), Some(told));
+
+    open(&mut app, book(300), |workspace, cx| {
+        workspace.notify(Severity::Warning, t!("notice.recovered_work"), cx);
+    });
+    let both = format!("{} {told}", t!("notice.recovered_work"));
+    assert_eq!(card(&mut app), Some(both));
+}
+
+#[gpui_kit::test]
+fn a_workbook_off_screen_tells_it_once_it_is_shown(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book(3));
+    // A blank workbook gives its place to the next one.
+    app.select("C1");
+    app.commit_to_selection("1");
+    let first = app.update(|workspace, _| workspace.documents.shown_id().unwrap());
+    open(&mut app, Workbook::new_empty().unwrap(), |_, _| {});
+    app.update(|workspace, cx| {
+        let document = workspace.documents.get_mut(first).unwrap();
+        let inputs = vec![vec!["1".to_string()]; 300];
+        let mut book = document.workbook_mut().unwrap();
+        book.set_inputs(SheetId(0), CellPos::default(), &inputs)
+            .unwrap();
+        drop(book);
+        workspace.follow_rules_left_out(first, true, cx);
+        // Of something else, so the one of the rules does not go on with it.
+        workspace.notify(Severity::Warning, "Older", cx);
+    });
+    assert_eq!(times_told(&mut app), 0);
+    show(&mut app, first);
+    let told = t!("notice.rules_left_out");
+    assert_eq!(card(&mut app).as_deref(), Some(told));
+    let second = open(&mut app, Workbook::new_empty().unwrap(), |_, _| {});
+    assert_eq!(card(&mut app), None);
+    show(&mut app, first);
+    show(&mut app, second);
+    assert_eq!(times_told(&mut app), 1);
+}
+
 #[gpui_kit::test]
 fn a_workbook_that_comes_back_from_rest_does_not_tell_it_again(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
-    open(&mut app, book(300), false);
-    announce(&mut app, Opened::Woken);
+    open(&mut app, book(300), |workspace, cx| {
+        let document = workspace.documents.active_mut().unwrap();
+        document.rules_left_out_told = true;
+        workspace.announce_opened(None, Opened::Woken, cx);
+    });
     app.select("C1");
     app.commit_to_selection("2");
     assert_eq!(times_told(&mut app), 0);
