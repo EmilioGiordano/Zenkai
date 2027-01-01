@@ -47,7 +47,6 @@ No direction has a title bar, buttons, resize handles or an arrow line. Card: 28
 | Key | English | Español |
 | --- | --- | --- |
 | `menu.new_note` / `menu.edit_note` | `New note` / `Edit note` | `Nueva nota` / `Editar nota` |
-| `palette.edit_note` | `New or edit note` | `Crear o editar nota` |
 | `note.do_not_sign` / `note.sign_as` | `Do not sign this note` / `Sign as {name}` | `No firmar esta nota` / `Firmar como {name}` |
 | `menu.delete_note` / `menu.show_comment` | `Delete note` / `Show comment` | `Eliminar nota` / `Ver comentario` |
 | `palette.edit_note` | `New or edit note` | `Crear o editar nota` |
