@@ -1002,6 +1002,10 @@ impl Elements {
                 links_unread: false,
                 validations_lost: self.validations_lost,
             },
+            Remains::Relinked => Elements {
+                notes: whole_notes(),
+                ..self.left_in(Remains::TablesOnly)
+            },
             Remains::NotesOnly => {
                 let mut kept = self.relinked(self.linked_to(&[]));
                 kept.display_notes = None;
@@ -1013,7 +1017,7 @@ impl Elements {
                 kept
             }
             // The notes an undo brought back go into parts of their own.
-            Remains::Unlinked => Elements {
+            Remains::Unlinked | Remains::Unmatched => Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
                 notes: whole_notes(),
@@ -1055,7 +1059,12 @@ impl Elements {
         if kept.len() == existing.len() {
             return (self.clone(), false);
         }
-        (self.relinked(self.linked_to(&kept)), true)
+        let mut left = self.relinked(self.linked_to(&kept));
+        // Notes that are not linked beside the tables are written on their own.
+        if matches!(self.linked, Linked::TablesOnly { .. }) {
+            left.notes = self.notes.clone();
+        }
+        (left, true)
     }
 
     // The file's relationships for this sheet point at `links`, as the package was read.
