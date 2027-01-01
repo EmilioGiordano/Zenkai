@@ -3,7 +3,7 @@ use ironcalc::base::types::Cell;
 use proptest::prelude::*;
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx};
 
-use crate::model::content_cells_within;
+use crate::model::{any_content_within, content_cells_within};
 use crate::workbook::{col_i32, row_i32};
 
 const GRID: i64 = 12;
@@ -105,9 +105,15 @@ proptest! {
     ) {
         let sheet_data = sheet(&entries);
         for range in ranges {
+            let expected = full_scan(&sheet_data, range);
+            prop_assert_eq!(
+                any_content_within(&sheet_data, range),
+                !expected.is_empty(),
+                "range {:?}", range
+            );
             prop_assert_eq!(
                 sorted(content_cells_within(&sheet_data, range)),
-                sorted(full_scan(&sheet_data, range)),
+                sorted(expected),
                 "range {:?}", range
             );
         }

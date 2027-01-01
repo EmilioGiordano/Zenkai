@@ -1,11 +1,11 @@
 use std::ops::RangeInclusive;
 
 use ironcalc::base::cell_store::CellStore;
-use zenkai_types::{CellPos, ColIdx, Contents, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Contents, Range, RowIdx, SheetId};
 
 use crate::auto_filter::worksheet;
 use crate::error::EngineError;
-use crate::model::position;
+use crate::model::{any_content_within, position};
 use crate::workbook::{Workbook, col_i32, contents_of, row_i32};
 
 // The rows of a sheet for a caller that walks many of them and lets go of the workbook on the
@@ -18,6 +18,13 @@ impl Workbook {
     pub fn stored_rows(&self, sheet: SheetId) -> Result<StoredRows<'_>, EngineError> {
         let cells = &worksheet(self.model.get_model(), sheet)?.sheet_data;
         Ok(StoredRows { cells })
+    }
+
+    // Looks only at stored cells, up to the first one with contents. Unlike
+    // `filled_cells_within`, an empty text that a formula spills counts.
+    pub fn any_contents_within(&self, sheet: SheetId, range: Range) -> Result<bool, EngineError> {
+        let cells = &worksheet(self.model.get_model(), sheet)?.sheet_data;
+        Ok(any_content_within(cells, range))
     }
 
     // `None` when `used_end` would have to walk the whole sheet.
@@ -162,10 +169,36 @@ mod tests {
     }
 
     #[test]
+    fn a_range_has_contents_when_one_cell_does_even_an_empty_text() {
+        let at = |a1: &str| CellPos::parse_a1(a1).unwrap();
+        let range = |a1: &str| Range::parse_a1(a1).unwrap();
+        let mut book = Workbook::new_empty().unwrap();
+        for (cell, text) in [("B900000", "1"), ("C2", "=\"\""), ("D2", "'")] {
+            book.set_input(SHEET, at(cell), text).unwrap();
+        }
+        book.set_input(SHEET, at("E1"), "=G1:G3&\"\"").unwrap();
+        book.apply_style(SHEET, range("F1:F9"), StyleChange::Bold(true))
+            .unwrap();
+        let filled = |cells: &str| book.any_contents_within(SHEET, range(cells)).unwrap();
+        assert!(filled("B1:B1048576"));
+        assert!(!filled("B1:B899999"));
+        assert!(filled("C1:C3"));
+        assert!(filled("D1:D3"));
+        assert!(filled("E2:E3"), "the cells the formula spills on");
+        assert!(!filled("F1:F1048576"));
+        assert!(!filled("G1:XFD1048576"));
+        assert!(filled("A1:XFD1048576"));
+    }
+
+    #[test]
     fn a_missing_sheet_is_an_error() {
         let book = Workbook::new_empty().unwrap();
         assert!(matches!(
             book.stored_rows(SheetId(9)),
+            Err(EngineError::UnknownSheet(SheetId(9)))
+        ));
+        assert!(matches!(
+            book.any_contents_within(SheetId(9), Range::single(CellPos::default())),
             Err(EngineError::UnknownSheet(SheetId(9)))
         ));
     }
