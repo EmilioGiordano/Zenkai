@@ -12,7 +12,10 @@ use rust_xlsxwriter::{
     Chart, ChartType, ConditionalFormatFormula, DataValidation, Format, Formula, Note, Shape,
     Sparkline, Table, TableColumn, Workbook as Source,
 };
-use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
+use zenkai_engine::{
+    Engine, EngineError, SaveTarget, Unsupported, Workbook, XlsxReader, open_xlsx, open_xlsx_with,
+    save_xlsx,
+};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, SheetVisibility};
 
 const NAMES: [&str; 3] = ["Data", "Plots", "Q&A's"];
@@ -1837,6 +1840,154 @@ fn a_chart_sheet_whose_tab_cannot_be_changed_is_copied_as_it_is() {
         let written = parts(&path);
         assert_eq!(written[chart_sheet], held[chart_sheet]);
         assert!(written.contains_key("xl/charts/chart1.xml"));
+    }
+}
+
+// A sheet of a kind the model does not hold, as Excel writes it.
+struct ForeignSheet {
+    label: &'static str,
+    part: &'static str,
+    relationship: &'static str,
+    content_type: &'static str,
+    content: &'static str,
+}
+
+const FOREIGN_SHEETS: [ForeignSheet; 3] = [
+    ForeignSheet {
+        label: "macros",
+        part: "macrosheets/sheet1.xml",
+        relationship: "http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet",
+        content_type: "application/vnd.ms-excel.macrosheet+xml",
+        content: r#"<xm:macrosheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><sheetData><row r="1"><c r="A1" t="b"><f>HALT()</f><v>0</v></c></row></sheetData></xm:macrosheet>"#,
+    },
+    ForeignSheet {
+        label: "macros",
+        part: "macrosheets/intlsheet1.xml",
+        relationship: "http://schemas.microsoft.com/office/2006/relationships/xlIntlMacrosheet",
+        content_type: "application/vnd.ms-excel.intlmacrosheet+xml",
+        content: r#"<xm:macrosheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><sheetData/></xm:macrosheet>"#,
+    },
+    ForeignSheet {
+        label: "dialog sheets",
+        part: "dialogsheets/sheet1.xml",
+        relationship: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/dialogsheet",
+        content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.dialogsheet+xml",
+        content: r#"<dialogsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr defaultRowHeight="15"/></dialogsheet>"#,
+    },
+];
+
+impl ForeignSheet {
+    fn between_two(&self, dir: &Path) -> PathBuf {
+        let path = dir.join("foreign.xlsx");
+        let mut source = Source::new();
+        for name in ["Data", "Foreign", "Other"] {
+            let sheet = source.add_worksheet().set_name(name).unwrap();
+            sheet.write_number(0, 0, 1.0).unwrap();
+        }
+        source.save(&path).unwrap();
+        edit_part(
+            &path,
+            "xl/_rels/workbook.xml.rels",
+            &format!("{RELATIONSHIPS}/worksheet\" Target=\"worksheets/sheet2.xml\""),
+            &format!("{}\" Target=\"{}\"", self.relationship, self.part),
+        );
+        edit_part(
+            &path,
+            "[Content_Types].xml",
+            "/xl/worksheets/sheet2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"",
+            &format!("/xl/{}\" ContentType=\"{}\"", self.part, self.content_type),
+        );
+        let mut held = parts(&path);
+        held.remove("xl/worksheets/sheet2.xml").unwrap();
+        held.insert(self.entry(), self.content.to_string());
+        write_parts(&path, &held);
+        path
+    }
+
+    fn entry(&self) -> String {
+        format!("xl/{}", self.part)
+    }
+
+    fn assert_copied(&self, path: &Path, names: &[&str]) {
+        let written = parts(path);
+        assert_eq!(written[&self.entry()], self.content);
+        assert_eq!(listed_sheets(&written), names, "{}", self.part);
+        assert_relationships_resolve(&written);
+    }
+}
+
+fn listed_sheets(parts: &Parts) -> Vec<String> {
+    let workbook = roxmltree::Document::parse(&parts["xl/workbook.xml"]).unwrap();
+    workbook
+        .descendants()
+        .filter(|node| node.has_tag_name((MAIN, "sheet")))
+        .map(|sheet| sheet.attribute("name").unwrap().to_string())
+        .collect()
+}
+
+fn labels(kinds: &[Unsupported]) -> Vec<&'static str> {
+    kinds.iter().map(|kind| kind.label()).collect()
+}
+
+#[test]
+fn macro_and_dialog_sheets_are_told_on_open_and_before_a_whole_save() {
+    for sheet in &FOREIGN_SHEETS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sheet.between_two(dir.path());
+        for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+            let opened = open_xlsx_with(&path, reader).unwrap();
+            assert_eq!(names_of(&opened.workbook), ["Data", "Other"], "{reader:?}");
+            assert_eq!(labels(&opened.unsupported), [sheet.label], "{reader:?}");
+        }
+
+        let whole = dir.path().join("whole.xlsm");
+        let snapshot = open(&path)
+            .save_snapshot(&whole, SaveTarget::Document)
+            .unwrap();
+        assert_eq!(labels(snapshot.dropped()), [sheet.label]);
+        save_xlsx(snapshot).unwrap();
+        assert_eq!(listed_sheets(&parts(&whole)), ["Data", "Other"]);
+        assert_eq!(open_xlsx(&whole).unwrap().unsupported, []);
+    }
+}
+
+#[test]
+fn macro_and_dialog_sheets_stay_when_sheets_are_edited_added_or_deleted() {
+    for sheet in &FOREIGN_SHEETS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sheet.between_two(dir.path());
+        let mut book = open(&path);
+        book.set_input(DATA, pos("A2"), "8").unwrap();
+        assert_eq!(save(&book, &path), []);
+        sheet.assert_copied(&path, &["Data", "Foreign", "Other"]);
+
+        let added = book.add_sheet().unwrap();
+        book.rename_sheet(added, "New").unwrap();
+        assert_eq!(save(&book, &path), []);
+        sheet.assert_copied(&path, &["Data", "Foreign", "Other", "New"]);
+
+        book.delete_sheet(SheetId(1)).unwrap();
+        assert_eq!(save(&book, &path), []);
+        sheet.assert_copied(&path, &["Data", "Foreign", "New"]);
+        assert_eq!(
+            labels(&open_xlsx(&path).unwrap().unsupported),
+            [sheet.label]
+        );
+    }
+}
+
+// The model does not know the place of such a sheet among the others.
+#[test]
+fn a_moved_sheet_beside_a_macro_or_dialog_sheet_is_left_to_a_whole_save_that_tells_it() {
+    for sheet in &FOREIGN_SHEETS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sheet.between_two(dir.path());
+        let mut book = open(&path);
+        book.move_sheet(DATA, 1).unwrap();
+        let dropped = assert_left_to_a_whole_save(&book, &path);
+        assert_eq!(labels(&dropped), [sheet.label]);
+        assert_eq!(listed_sheets(&parts(&path)), ["Other", "Data"]);
+        assert_eq!(save(&book, &path), []);
     }
 }
 
