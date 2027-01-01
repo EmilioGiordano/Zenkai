@@ -3,7 +3,7 @@
 // step of the edit. A header that gets no name here keeps the table out of the next save, which
 // warns (see `table_headers`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use ironcalc::base::ColumnRenames;
 use ironcalc::base::types::{Cell, FormulaValue};
@@ -182,12 +182,12 @@ impl Workbook {
         names: &[String],
         written: &[usize],
     ) -> Result<(), EngineError> {
-        if may_be_confused(&header.columns) {
-            return Ok(());
-        }
         let renamed: Vec<usize> = (0..names.len())
             .filter(|&column| names[column] != header.columns[column])
             .collect();
+        if !renamed.is_empty() && may_be_confused(&header.columns) {
+            return Ok(());
+        }
         // Another header that lost its name already keeps the table out of the save.
         let others_hold = renamed.iter().all(|&column| {
             written.contains(&column)
@@ -340,10 +340,14 @@ pub(crate) fn with_columns_renamed(
 // Whether a formula kept as text may read one of the columns where it names another: `[@x]` is the
 // row of the formula in the column `x`, or the column `@x`, and a name can spell the escape of one.
 fn may_be_confused(columns: &[String]) -> bool {
-    let mut seen = HashSet::new();
-    columns.iter().any(|name| {
-        let name = decode_xlsx_escapes(name).to_lowercase();
-        !seen.insert(name.strip_prefix('@').unwrap_or(&name).to_string())
+    let mut places: HashMap<String, usize> = HashMap::new();
+    (0..).zip(columns).any(|(at, name)| {
+        [name.clone(), decode_xlsx_escapes(name).into_owned()]
+            .iter()
+            .any(|name| {
+                let plain = name.trim_start_matches('@').to_lowercase();
+                *places.entry(plain).or_insert(at) != at
+            })
     })
 }
 
@@ -496,7 +500,12 @@ mod tests {
                     .collect::<Vec<_>>(),
             )
         };
-        for columns in [["x", "@X"], ["a\nb", "a_x000a_b"]] {
+        for columns in [
+            ["x", "@X"],
+            ["@x", "@@x"],
+            ["a\nb", "a_x000a_b"],
+            ["a_x000a_b", "a_x005F_x000a_b"],
+        ] {
             assert!(confused(&columns), "{columns:?}");
         }
         for columns in [["x", "y"], ["@x", "a@b"], ["a@b", "ab"]] {
