@@ -1002,6 +1002,10 @@ impl Elements {
                 links_unread: false,
                 validations_lost: self.validations_lost,
             },
+            Remains::Relinked => Elements {
+                notes: whole_notes(),
+                ..self.left_in(Remains::TablesOnly)
+            },
             Remains::NotesOnly => {
                 let mut kept = self.relinked(self.linked_to(&[]));
                 kept.display_notes = None;
@@ -1038,11 +1042,6 @@ impl Elements {
                 validations_lost: self.validations_lost,
             },
         }
-    }
-
-    // The notes of `model`, for a file that holds none of them, as in `Remains::Unlinked`.
-    pub(crate) fn take_notes_of(&mut self, model: &Elements) {
-        self.notes = model.left_in(Remains::Unlinked).notes;
     }
 
     // Restricts the <tableParts> of a pruned relationships part to the IDs still present on disk.
