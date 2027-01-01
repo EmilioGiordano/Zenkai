@@ -1,5 +1,8 @@
 use super::structured_reference::StructuredReference;
-use super::{super::utils::quote_name, unknown_function_name, ArrayNode, Node, Reference};
+use super::{
+    super::utils::{quote_name, quote_sheets},
+    unknown_function_name, ArrayNode, Node, Reference,
+};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::static_analysis::remove_redundant_implicit_intersection;
 use crate::expressions::token::{OpSum, OpUnary, TableSpecifier};
@@ -434,7 +437,7 @@ pub(crate) fn stringify_reference(
             }
             match &sheet_name {
                 Some(name) => {
-                    format!("{}!{}{}", quote_name(name), col_abs, row_abs)
+                    format!("{}!{}{}", quoted_sheet(name), col_abs, row_abs)
                 }
                 None => {
                     format!("{col_abs}{row_abs}")
@@ -454,13 +457,22 @@ pub(crate) fn stringify_reference(
             };
             match &sheet_name {
                 Some(name) => {
-                    format!("{}!{}{}", quote_name(name), row_abs, col_abs)
+                    format!("{}!{}{}", quoted_sheet(name), row_abs, col_abs)
                 }
                 None => {
                     format!("{row_abs}{col_abs}")
                 }
             }
         }
+    }
+}
+
+// The sheet of a reference is two in one over several. Those of another workbook, as
+// `[1]Jan:Mar`, take quotes as one name.
+fn quoted_sheet(name: &str) -> String {
+    match name.split_once(':') {
+        Some((first, last)) if !name.contains('[') => quote_sheets(first, last),
+        _ => quote_name(name),
     }
 }
 

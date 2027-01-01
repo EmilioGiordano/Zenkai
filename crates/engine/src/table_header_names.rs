@@ -45,6 +45,15 @@ impl Header {
     }
 }
 
+// The cells of a sheet an edit writes. A table among them that it leaves without any of its cells,
+// all in one of the areas `emptied`, gets no names: Excel drops one that is cleared and moves one
+// that is cut, and its blank headers keep the warning of the save.
+struct Written {
+    sheet: SheetId,
+    areas: Vec<Range>,
+    emptied: Vec<Range>,
+}
+
 impl Workbook {
     // Runs `edit`, which writes the contents of the cells in `areas` and of no other, and moves
     // none, and names the columns of the headers among them. One written again with what it held
@@ -55,13 +64,69 @@ impl Workbook {
         areas: &[Range],
         edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
-        if self.headers_in(sheet, areas).is_empty() {
+        let written = Written {
+            sheet,
+            areas: areas.to_vec(),
+            emptied: Vec::new(),
+        };
+        self.naming_written(&[written], edit)
+    }
+
+    pub(crate) fn naming_cleared_headers<T>(
+        &mut self,
+        sheet: SheetId,
+        areas: &[Range],
+        edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        let cleared = Written {
+            sheet,
+            areas: areas.to_vec(),
+            emptied: areas.to_vec(),
+        };
+        self.naming_written(&[cleared], edit)
+    }
+
+    pub(crate) fn naming_cut_headers<T>(
+        &mut self,
+        (from_sheet, from): (SheetId, Range),
+        (to_sheet, to): (SheetId, Range),
+        edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        let mut landed = Written {
+            sheet: to_sheet,
+            areas: vec![to],
+            emptied: Vec::new(),
+        };
+        if from_sheet == to_sheet {
+            landed.areas.push(from);
+            landed.emptied.push(from);
+            return self.naming_written(&[landed], edit);
+        }
+        let left = Written {
+            sheet: from_sheet,
+            areas: vec![from],
+            emptied: vec![from],
+        };
+        self.naming_written(&[left, landed], edit)
+    }
+
+    fn naming_written<T>(
+        &mut self,
+        written: &[Written],
+        edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        if written
+            .iter()
+            .all(|cells| self.headers_in(cells).is_empty())
+        {
             return edit(self);
         }
         self.as_one_undo_step_or_nothing(|book| {
             let edited = edit(book)?;
-            for header in book.headers_in(sheet, areas) {
-                book.name_written_headers(sheet, &header, areas)?;
+            for cells in written {
+                for header in book.headers_in(cells) {
+                    book.name_written_headers(cells.sheet, &header, &cells.areas)?;
+                }
             }
             Ok(edited)
         })
@@ -80,20 +145,23 @@ impl Workbook {
                 Some(Cell::CellFormula { .. } | Cell::ArrayFormula(_))
             )
         });
-        if !holds_formula || self.headers_in(sheet, &[Range::single(pos)]).is_empty() {
+        let typed = Written {
+            sheet,
+            areas: vec![Range::single(pos)],
+            emptied: Vec::new(),
+        };
+        if !holds_formula || self.headers_in(&typed).is_empty() {
             return Ok(());
         }
         self.enter_in_cell(sheet, pos, "'0")
     }
 
-    // The tables with headers in `areas`. One that an area covers whole is left out: Excel drops
-    // it when it is cleared, and keeping its headers as written keeps the warning of the save.
-    fn headers_in(&self, sheet: SheetId, areas: &[Range]) -> Vec<Header> {
-        let Some(id) = self.sheet_key(sheet) else {
+    fn headers_in(&self, written: &Written) -> Vec<Header> {
+        let Some(id) = self.sheet_key(written.sheet) else {
             return Vec::new();
         };
         let mut headers: Vec<Header> = Vec::new();
-        for &area in areas {
+        for &area in &written.areas {
             for table in self.carried.tables_with_header_in(id, area) {
                 if headers.iter().all(|header| header.table != table.name) {
                     headers.push(Header::of(table));
@@ -102,7 +170,8 @@ impl Workbook {
         }
         headers.retain(|header| {
             let whole = Some(header.table_range);
-            areas
+            written
+                .emptied
                 .iter()
                 .all(|area| header.table_range.intersection(area) != whole)
         });
@@ -255,10 +324,16 @@ fn names_with(
     for &column in blank.iter().chain(texts.iter().map(|(column, _)| column)) {
         names[column].clear();
     }
+    // Excel names the blank ones last: a text keeps the name one of them would take.
     let kept: Vec<String> = names
         .iter()
         .filter(|name| !name.is_empty())
         .cloned()
+        .chain(
+            texts
+                .iter()
+                .map(|(_, text)| cut(text, MAX_NAME_UNITS).to_string()),
+        )
         .collect();
     let count = u32::try_from(blank.len()).unwrap_or(u32::MAX);
     for (&column, name) in blank.iter().zip(new_names(&kept, count, language)) {
@@ -464,6 +539,13 @@ mod tests {
         assert_eq!(named(&[0]), ["Column2", "Column1", "B", "Column3"]);
         assert_eq!(named(&[0, 2]), ["Column2", "Column1", "Column4", "Column3"]);
         assert_eq!(named(&[1]), columns);
+        let with_text = names_with(
+            &columns,
+            &[0],
+            &[(2, "column2".to_string())],
+            Language::English,
+        );
+        assert_eq!(with_text, ["Column4", "Column1", "column2", "Column3"]);
         let spanish = names_with(&columns, &[2], &[], Language::Spanish);
         assert_eq!(spanish, ["A", "Column1", "Columna1", "Column3"]);
     }

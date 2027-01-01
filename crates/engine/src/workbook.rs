@@ -9,8 +9,8 @@ use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
-    Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
-    SpillValue, Style, VerticalAlignment,
+    Alignment, BorderItem, Cell, CellType, CellXfs, Color, DefaultSizes, FormulaValue,
+    HorizontalAlignment, SpillValue, Style, Styles, VerticalAlignment,
 };
 use ironcalc::base::{
     BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
@@ -49,6 +49,7 @@ use crate::shared_copies::FilledFormat;
 use crate::sheet_elements::{Followed, NotesShown, NotesState, Relationships};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
+use crate::sort_key::SortKey;
 use crate::table_headers::tables_on;
 use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::trace::DirectDependents;
@@ -921,9 +922,17 @@ fn same_entry<T: PartialEq>(items: &[T], a: i32, b: i32) -> bool {
         .is_some_and(|(left, right)| left == right)
 }
 
+// Whether a cell of each looks the same, their number formats apart.
+pub(crate) fn same_look(styles: &Styles, one: &CellXfs, two: &CellXfs) -> bool {
+    one.alignment == two.alignment
+        && same_entry(&styles.fonts, one.font_id, two.font_id)
+        && same_entry(&styles.fills, one.fill_id, two.fill_id)
+        && same_entry(&styles.borders, one.border_id, two.border_id)
+}
+
 // The Text format `@` and quote prefix are how a CSV Text column stores its strings, not
 // formatting that saving back to CSV would lose.
-fn style_is_beyond_text_format(styles: &ironcalc::base::types::Styles, style_id: i32) -> bool {
+fn style_is_beyond_text_format(styles: &Styles, style_id: i32) -> bool {
     if style_id == 0 {
         return false;
     }
@@ -936,11 +945,7 @@ fn style_is_beyond_text_format(styles: &ironcalc::base::types::Styles, style_id:
     else {
         return true;
     };
-    if xf.alignment != default_xf.alignment
-        || !same_entry(&styles.fonts, xf.font_id, default_xf.font_id)
-        || !same_entry(&styles.fills, xf.fill_id, default_xf.fill_id)
-        || !same_entry(&styles.borders, xf.border_id, default_xf.border_id)
-    {
+    if !same_look(styles, xf, default_xf) {
         return true;
     }
     if xf.num_fmt_id == default_xf.num_fmt_id {
@@ -1191,40 +1196,74 @@ impl Workbook {
     fn prepare_lines(
         &self,
         sheet: SheetId,
-        lines: Vec<(Option<CellPos>, Range)>,
+        lines: Vec<(Option<Range>, Range)>,
         text_at: &TextAt,
         watch: &mut Watch,
     ) -> Result<Vec<PreparedLine>, EngineError> {
         let _span = tracing::info_span!("fill_prepare").entered();
-        let prepared = lines
-            .into_iter()
-            .map(|(source, line)| {
-                let shared = match source {
-                    Some(source) => self
-                        .model
-                        .can_fill_formula(
-                            (row_i32(source.row), col_i32(source.col)),
-                            &area(sheet, line),
-                        )
-                        .map_err(rejected)?
-                        .then_some(source),
-                    None => None,
-                };
-                match shared {
-                    Some(source) => {
-                        watch.tick(line.cell_count())?;
-                        Ok(PreparedLine::Shared { source, line })
-                    }
-                    None => {
-                        let model = self.model.get_model();
-                        let rows = line_rows(model, line, text_at, || watch.tick(1))?;
-                        Ok(PreparedLine::Texts { source, line, rows })
-                    }
+        let mut prepared = PreparedLines::default();
+        for (source, line) in lines {
+            let shared = match source {
+                Some(source) => self.shared_line(sheet, source, line)?,
+                None => None,
+            };
+            match shared {
+                Some(shared) => {
+                    watch.tick(line.cell_count())?;
+                    let with = match &shared {
+                        PreparedLine::Shared { source, line } if line.rows() == 1 => {
+                            self.filled_with(sheet, *source, *line)
+                        }
+                        _ => None,
+                    };
+                    prepared.push(shared, with);
                 }
-            })
-            .collect::<Result<Vec<_>, EngineError>>()?;
+                None => {
+                    let model = self.model.get_model();
+                    let rows = line_rows(model, line, text_at, || watch.tick(1))?;
+                    let source = source.map(|source| source.start);
+                    prepared.push(PreparedLine::Texts { source, line, rows }, None);
+                }
+            }
+        }
         watch.flush()?;
-        Ok(prepared)
+        Ok(prepared.lines)
+    }
+
+    // `line` filled with the formulas of `source` as they are stored, when every cell can hold
+    // them so.
+    fn shared_line(
+        &self,
+        sheet: SheetId,
+        source: Range,
+        line: Range,
+    ) -> Result<Option<PreparedLine>, EngineError> {
+        let target = area(sheet, line);
+        let shared = if source.cell_count() == 1 {
+            let source = source.start;
+            self.model
+                .can_fill_formula((row_i32(source.row), col_i32(source.col)), &target)
+                .map(|fills| fills.then_some(PreparedLine::Shared { source, line }))
+        } else {
+            self.model
+                .can_repeat_formulas(&area(sheet, source), &target)
+                .map(|repeats| repeats.then_some(PreparedLine::Repeated { source, line }))
+        };
+        shared.map_err(rejected)
+    }
+
+    fn filled_with(&self, sheet: SheetId, source: CellPos, line: Range) -> Option<FilledWith> {
+        let worksheet = self.model.get_model().workbook.worksheet(sheet.0).ok()?;
+        let (row, col) = (row_i32(source.row), col_i32(source.col));
+        let cell = worksheet.cell(row, col)?;
+        let mut is_over_cells = false;
+        for_each_within(&worksheet.sheet_data, line, |_, _, _| is_over_cells = true);
+        Some(FilledWith {
+            index: cell.get_formula()?,
+            is_dynamic: matches!(cell, Cell::ArrayFormula(_)),
+            style: cell.get_style(),
+            is_over_cells,
+        })
     }
 
     fn check_lines(&self, sheet: SheetId, lines: &[PreparedLine]) -> Result<(), EngineError> {
@@ -1248,6 +1287,16 @@ impl Workbook {
                     .map_err(rejected)?;
                 check_input(&longest)
             }
+            PreparedLine::Repeated { source, line } => {
+                let model = self.model.get_model();
+                let col = col_i32(line.start.col);
+                last_repeats(*source, *line).try_for_each(|(from, to)| {
+                    let longest = model
+                        .extend_to(sheet.0, row_i32(from), col, row_i32(to), col)
+                        .map_err(rejected)?;
+                    check_input(&longest)
+                })
+            }
         })
     }
 
@@ -1264,7 +1313,7 @@ impl Workbook {
             .iter()
             .filter_map(|prepared| match prepared {
                 PreparedLine::Texts { source, line, .. } => source.map(|source| (source, *line)),
-                PreparedLine::Shared { .. } => None,
+                PreparedLine::Shared { .. } | PreparedLine::Repeated { .. } => None,
             })
             .collect();
         self.in_fill_group(sheet, rest, |book| {
@@ -1341,31 +1390,26 @@ impl Workbook {
         } else {
             u32::from(source.cols())
         };
-        let rest_line = |index: u32| {
+        let line_of = |area: Range, index: u32| {
             if columns {
                 let col = source.start.col.offset(i64::from(index));
                 Range::new(
-                    CellPos::new(rest.start.row, col),
-                    CellPos::new(rest.end.row, col),
+                    CellPos::new(area.start.row, col),
+                    CellPos::new(area.end.row, col),
                 )
             } else {
                 let row = source.start.row.offset(i64::from(index));
                 Range::new(
-                    CellPos::new(row, rest.start.col),
-                    CellPos::new(row, rest.end.col),
+                    CellPos::new(row, area.start.col),
+                    CellPos::new(row, area.end.col),
                 )
             }
         };
         let lines_to_fill = (0..source_line_count(source, direction))
             .map(|index| {
-                let line = rest_line(index);
-                let shared = if line_length == 1 && matches!(lines.get(index as usize), Some(None))
-                {
-                    source_line(source, direction, index).next()
-                } else {
-                    None
-                };
-                (shared, line)
+                let is_copied = matches!(lines.get(index as usize), Some(None));
+                let shared = is_copied && (columns || line_length == 1);
+                (shared.then(|| line_of(source, index)), line_of(rest, index))
             })
             .collect();
         // As `fill`, the rows a filter hides keep what they hold.
@@ -1441,7 +1485,7 @@ impl Workbook {
                         entered_as_default: formats.iter().all(|format| format.entered_under == 0),
                     })
                 }
-                PreparedLine::Shared { .. } => None,
+                PreparedLine::Shared { .. } | PreparedLine::Repeated { .. } => None,
             })
             .collect();
         // Asked before any format is written, so a fill that is refused changes nothing.
@@ -1483,7 +1527,7 @@ impl Workbook {
 
     // Only the user fills: an agent enters each of its cells.
     fn log_filled(&mut self, sheet: SheetId, rest: Range, skipped: &HashSet<u32>) {
-        let written = crate::auto_filter::lines_around(vec![(None, rest)], skipped);
+        let written = crate::auto_filter::lines_around(vec![((), rest)], skipped);
         self.log_overwritten(sheet, written.into_iter().map(|(_, area)| area));
     }
 
@@ -1496,6 +1540,7 @@ impl Workbook {
             PreparedLine::Shared { source, line } => {
                 self.fill_shared(sheet, source, line, FilledFormat::OfSource)
             }
+            PreparedLine::Repeated { source, line } => self.repeat_shared(sheet, source, line),
         })
     }
 
@@ -1658,21 +1703,6 @@ impl Workbook {
         })
     }
 
-    pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        if range.cell_count() > MAX_FILL_CELLS {
-            return Err(EngineError::SortTooManyCells);
-        }
-        // Excel refuses too: merged areas would stay put while their contents move.
-        match self
-            .merged(sheet)
-            .into_iter()
-            .find(|merge| merge.intersects(&range))
-        {
-            Some(merge) => Err(EngineError::MergedCells(merge)),
-            None => Ok(()),
-        }
-    }
-
     // Pairs of 1-based `(source, target)` rows reordering `rows` (which lie in `range`) by
     // the `key` column with Excel's order: numbers, text (ignoring case), logicals, errors,
     // and blanks always last; ties keep their order. `None` when nothing moves.
@@ -1687,30 +1717,32 @@ impl Workbook {
         if rows.len() < 2 {
             return Ok(None);
         }
+        let workbook = &self.model.get_model().workbook;
+        let sheet_data = &workbook
+            .worksheet(sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(sheet))?
+            .sheet_data;
         let keys: Vec<SortKey> = rows
             .iter()
-            .map(|row| SortKey::of(&self.cell(sheet, CellPos::new(*row, key))))
+            .map(|row| {
+                let cell = sheet_data.get(row_i32(*row), col_i32(key));
+                SortKey::of(cell, &workbook.shared_strings)
+            })
             .collect();
         let mut order: Vec<usize> = (0..rows.len()).collect();
         order.sort_by(|a, b| SortKey::compare(&keys[*a], &keys[*b], descending));
         if order.iter().enumerate().all(|(at, from)| at == *from) {
             return Ok(None);
         }
-        let sheet_data = &self
-            .model
-            .get_model()
-            .workbook
-            .worksheet(sheet.0)
-            .map_err(|_| EngineError::UnknownSheet(sheet))?
-            .sheet_data;
         if holds_fixed_array(sheet_data, range) {
             return Err(EngineError::ArrayCellsKept);
         }
-        let moves = order
+        let moves: Vec<(i32, i32)> = order
             .into_iter()
             .zip(rows)
             .map(|(from, to)| (row_i32(rows[from]), row_i32(*to)))
             .collect();
+        self.check_restyled_cells(sheet, range, &moves)?;
         Ok(Some(moves))
     }
 
@@ -2743,7 +2775,7 @@ impl Workbook {
 
     // One undo step for every area, or nothing when one of them is refused.
     pub fn clear_all_areas(&mut self, sheet: SheetId, areas: &[Range]) -> Result<(), EngineError> {
-        self.naming_headers(sheet, areas, |book| {
+        self.naming_cleared_headers(sheet, areas, |book| {
             book.as_one_undo_step_or_nothing(|book| {
                 let mut skipped = HashSet::new();
                 for &range in areas {
@@ -3065,7 +3097,9 @@ impl Engine for Workbook {
         key: ColIdx,
         descending: bool,
     ) -> Result<(), EngineError> {
-        self.check_sort_range(sheet, range)?;
+        let Some(range) = self.sorted_range(sheet, range, key)? else {
+            return Ok(());
+        };
         let (rows, skipped) = self.shown_and_hidden_rows(sheet, range)?;
         let (data_rows, target) = match rows.split_first() {
             Some((top, rest @ [_, ..]))
@@ -3265,32 +3299,35 @@ impl Engine for Workbook {
                 cut,
             )
         };
-        let pasted = if cut {
-            write(&mut self.model).map_err(rejected)
-        } else {
-            self.naming_headers(sheet, &[target], |book| {
-                book.model
-                    .write_within(sheet, target, write)
-                    .map_err(rejected)
-            })
-        };
-        let pasted = pasted.inspect(|()| {
+        let paste = |book: &mut Workbook| -> Result<(), EngineError> {
+            let pasted = if cut {
+                write(&mut book.model)
+            } else {
+                book.model.write_within(sheet, target, write)
+            };
+            pasted.map_err(rejected)?;
             if copied.styled {
-                self.model.count_copy_edit();
+                book.model.count_copy_edit();
             }
             // The formats and sizes of whole lines, and the rules over the cells, came too.
             if lines.is_some() || brings_rules {
-                self.model.count_style_edit();
+                book.model.count_style_edit();
             }
             // Other cells' formulas that pointed into the cut range were rewritten too,
             // and none of them is logged.
             if cut {
-                self.model.record_unknown();
-                self.log_move(SheetId(source_sheet), CellMove::Mixed(source));
-                self.log_overwritten(sheet, [target]);
-                self.log_move(sheet, CellMove::Cut);
+                book.model.record_unknown();
+                book.log_move(SheetId(source_sheet), CellMove::Mixed(source));
+                book.log_overwritten(sheet, [target]);
+                book.log_move(sheet, CellMove::Cut);
             }
-        });
+            Ok(())
+        };
+        let pasted = if cut {
+            self.naming_cut_headers((SheetId(source_sheet), source), (sheet, target), paste)
+        } else {
+            self.naming_headers(sheet, &[target], paste)
+        };
         self.settled(pasted)
     }
 
@@ -3361,7 +3398,7 @@ impl Engine for Workbook {
         if rest.cell_count() > MAX_FILL_CELLS {
             return Err(EngineError::FillTooManyCells);
         }
-        let lines: Vec<(Option<CellPos>, Range)> = if down {
+        let lines: Vec<(Option<Range>, Range)> = if down {
             (rest.start.col.get()..=rest.end.col.get())
                 .map(|col| {
                     let col = ColIdx::clamped(i64::from(col));
@@ -3370,7 +3407,7 @@ impl Engine for Workbook {
                         CellPos::new(rest.start.row, col),
                         CellPos::new(rest.end.row, col),
                     );
-                    (Some(source), line)
+                    (Some(Range::single(source)), line)
                 })
                 .collect()
         } else {
@@ -3382,21 +3419,18 @@ impl Engine for Workbook {
                         CellPos::new(row, rest.start.col),
                         CellPos::new(row, rest.end.col),
                     );
-                    (Some(source), line)
+                    (Some(Range::single(source)), line)
                 })
                 .collect()
         };
         let skipped = self.skipped_rows(sheet, rest)?;
         let lines = crate::auto_filter::lines_around(lines, &skipped);
-        let style_sources: Vec<(CellPos, Range)> = lines
-            .iter()
-            .filter_map(|(source, line)| source.map(|source| (source, *line)))
-            .collect();
+        let sources = || lines.iter().filter_map(|(source, _)| *source);
         let styled = match (
-            style_sources.iter().map(|(source, _)| source.row).min(),
-            style_sources.iter().map(|(source, _)| source.row).max(),
-            style_sources.iter().map(|(source, _)| source.col).min(),
-            style_sources.iter().map(|(source, _)| source.col).max(),
+            sources().map(|source| source.start.row).min(),
+            sources().map(|source| source.start.row).max(),
+            sources().map(|source| source.start.col).min(),
+            sources().map(|source| source.start.col).max(),
         ) {
             (Some(first_row), Some(last_row), Some(first_col), Some(last_col)) => self
                 .range_has_style(
@@ -3462,7 +3496,7 @@ impl Engine for Workbook {
     }
 
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.naming_headers(sheet, &[range], |book| book.clear_contents(sheet, range))
+        self.naming_cleared_headers(sheet, &[range], |book| book.clear_contents(sheet, range))
     }
 
     fn apply_style(
@@ -4680,58 +4714,6 @@ impl Engine for Workbook {
     }
 }
 
-enum SortKey {
-    Number(f64),
-    Text(String),
-    Bool(bool),
-    Error,
-    Blank,
-}
-
-impl SortKey {
-    fn of(view: &CellView) -> SortKey {
-        match view.kind {
-            ValueKind::Number => view.number.map_or(SortKey::Blank, SortKey::Number),
-            ValueKind::Text => SortKey::Text(view.text.to_lowercase()),
-            ValueKind::Bool => SortKey::Bool(view.text.eq_ignore_ascii_case("true")),
-            ValueKind::Error => SortKey::Error,
-            ValueKind::Empty => SortKey::Blank,
-        }
-    }
-
-    fn rank(&self) -> u8 {
-        match self {
-            SortKey::Number(_) => 0,
-            SortKey::Text(_) => 1,
-            SortKey::Bool(_) => 2,
-            SortKey::Error => 3,
-            SortKey::Blank => 4,
-        }
-    }
-
-    fn compare(a: &SortKey, b: &SortKey, descending: bool) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-        // Blanks stay last in both directions, as in Excel.
-        match (a, b) {
-            (SortKey::Blank, SortKey::Blank) => return Ordering::Equal,
-            (SortKey::Blank, _) => return Ordering::Greater,
-            (_, SortKey::Blank) => return Ordering::Less,
-            _ => {}
-        }
-        let ascending = match (a, b) {
-            (SortKey::Number(x), SortKey::Number(y)) => x.total_cmp(y),
-            (SortKey::Text(x), SortKey::Text(y)) => x.cmp(y),
-            (SortKey::Bool(x), SortKey::Bool(y)) => x.cmp(y),
-            _ => a.rank().cmp(&b.rank()),
-        };
-        if descending {
-            ascending.reverse()
-        } else {
-            ascending
-        }
-    }
-}
-
 // A least-squares line, as Excel's AutoFill trend: the value at step k is first + slope * k.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Trend {
@@ -4777,8 +4759,14 @@ impl Trend {
 type TextAt<'a> = dyn Fn(&Model, CellPos) -> Result<String, EngineError> + 'a;
 
 enum PreparedLine {
+    // The formula of a cell, over one line or over consecutive rows whose cells get the same.
     Shared {
         source: CellPos,
+        line: Range,
+    },
+    // The formulas of a block of a column, one under the other again and again.
+    Repeated {
+        source: Range,
         line: Range,
     },
     Texts {
@@ -4786,6 +4774,54 @@ enum PreparedLine {
         line: Range,
         rows: Vec<Vec<String>>,
     },
+}
+
+// What a line filled from a cell with a formula is written with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FilledWith {
+    index: i32,
+    is_dynamic: bool,
+    style: i32,
+    // Undo keeps a place for every cell of an area that had any, so an empty line joined to one
+    // with cells would take memory it does not take alone.
+    is_over_cells: bool,
+}
+
+// The lines of a fill in order, the consecutive rows that get the same as one area: a fill of
+// each would take an undo entry and an area to recalculate for every row.
+#[derive(Default)]
+struct PreparedLines {
+    lines: Vec<PreparedLine>,
+    last: Option<FilledWith>,
+}
+
+impl PreparedLines {
+    fn push(&mut self, next: PreparedLine, with: Option<FilledWith>) {
+        let is_same = with.is_some() && with == self.last;
+        if is_same
+            && let PreparedLine::Shared { line: below, .. } = &next
+            && let Some(PreparedLine::Shared { line, .. }) = self.lines.last_mut()
+            && (line.start.col, line.end.col) == (below.start.col, below.end.col)
+            && line.end.row < below.start.row
+            && line.end.row.offset(1) == below.start.row
+        {
+            line.end = below.end;
+            return;
+        }
+        self.last = with;
+        self.lines.push(next);
+    }
+}
+
+// The last row of `line` that repeats each row of `source` used in it, with that row.
+fn last_repeats(source: Range, line: Range) -> impl Iterator<Item = (RowIdx, RowIdx)> {
+    let first = i64::from(source.start.row.get());
+    let height = i64::from(source.rows());
+    (0..height.min(i64::from(line.rows()))).map(move |up| {
+        let to = line.end.row.offset(-up);
+        let step = (i64::from(to.get()) - first).rem_euclid(height);
+        (source.start.row.offset(step), to)
+    })
 }
 
 // The texts of the cells of `line`, laid out as rows for `set_inputs`; `each_cell` runs

@@ -10,12 +10,18 @@ use bitcode::{Decode, Encode};
 
 use crate::constants::LAST_ROW;
 use crate::expressions::parser::stringify::{rename_sheet_in_node, to_rc_format};
-use crate::expressions::parser::structured_reference::{any_node, change_leaves};
+use crate::expressions::parser::structured_reference::{
+    any_node, change_leaves, push_children_mut,
+};
 use crate::expressions::parser::Node;
 use crate::expressions::token::Error;
-use crate::line_edit::{rule_formulas, with_sheet_lost, with_sheet_renamed, LostColumns, LostName};
+use crate::line_edit::{
+    rule_formulas, with_sheet_lost, with_sheet_renamed, with_sheet_renamed_among, LostColumns,
+    LostName,
+};
 use crate::model::Model;
 use crate::types::Worksheet;
+use crate::unknown_functions::{first_of_several_sheets, is_several_sheets};
 
 /// Cells below each other that held the same formula, by its number in their sheet.
 #[derive(Clone, Encode, Decode)]
@@ -80,6 +86,65 @@ fn names_missing_sheet(node: &Node, name: &str) -> bool {
             ..
         } if missing.to_uppercase() == name
     )
+}
+
+// The sheet of a reference that reads no cells here, as those over several sheets.
+fn unread_sheet(reference: &Node) -> Option<&str> {
+    match reference {
+        Node::WrongReferenceKind { sheet_name, .. }
+        | Node::WrongRangeKind {
+            sheet_name,
+            structured: None,
+            ..
+        } => sheet_name.as_deref(),
+        _ => None,
+    }
+}
+
+// A reference over several sheets that starts or ends at the sheet `old`, once it is called `new`:
+// as one of a sheet called `First:Last`, which is how it is read with quotes. The parser holds the
+// cells of `First:Last!A1` as unread, unlike those of a range as `total:Last!A1`.
+fn with_end_renamed(node: &Node, old: &str, new: &str) -> Option<Node> {
+    let (first, last, cells) = match node {
+        Node::OpRangeKind { left, right } => (
+            first_of_several_sheets(left, right)?,
+            unread_sheet(right)?,
+            right.as_ref(),
+        ),
+        node => {
+            let sheets = unread_sheet(node).filter(|sheets| is_several_sheets(sheets))?;
+            let (first, last) = sheets.split_once(':')?;
+            (first, last, node)
+        }
+    };
+    let old = old.to_uppercase();
+    let renamed = |sheet| match str::to_uppercase(sheet) == old {
+        true => new,
+        false => sheet,
+    };
+    let sheets = (renamed(first), renamed(last));
+    if sheets == (first, last) {
+        return None;
+    }
+    let mut reference = cells.clone();
+    if let Node::WrongReferenceKind { sheet_name, .. } | Node::WrongRangeKind { sheet_name, .. } =
+        &mut reference
+    {
+        *sheet_name = Some(format!("{}:{}", sheets.0, sheets.1));
+    }
+    Some(reference)
+}
+
+/// Gives the sheet `old` the name `new` where a reference over several sheets starts or ends at it.
+pub(crate) fn rename_sheet_at_ends(formula: &mut Node, old: &str, new: &str) {
+    let mut pending = vec![formula];
+    while let Some(node) = pending.pop() {
+        if let Some(renamed) = with_end_renamed(node, old, new) {
+            *node = renamed;
+        } else {
+            push_children_mut(node, &mut |child| pending.push(child));
+        }
+    }
 }
 
 impl Model<'_> {
@@ -180,14 +245,18 @@ impl Model<'_> {
     ) -> Vec<FormulaRun> {
         let names = self.workbook.get_worksheet_names();
         let old_name = names.get(sheet as usize).map_or("", String::as_str);
+        let names_it = |node: &Node| {
+            reads_sheet(node, sheet) || with_end_renamed(node, old_name, new_name).is_some()
+        };
         self.rewrite_formulas(&|node| {
             if let Node::ParseErrorKind { formula, .. } = node {
-                return with_sheet_renamed(formula, old_name, new_name);
+                return with_sheet_renamed_among(formula, old_name, new_name, &names);
             }
-            if !any_node(node, &|node| reads_sheet(node, sheet)) {
+            if !any_node(node, &names_it) {
                 return None;
             }
             let mut node = node.clone();
+            rename_sheet_at_ends(&mut node, old_name, new_name);
             rename_sheet_in_node(&mut node, sheet, new_name);
             Some(to_rc_format(&node))
         })
