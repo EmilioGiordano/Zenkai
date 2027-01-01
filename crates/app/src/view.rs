@@ -338,6 +338,8 @@ mod line_edit;
 mod line_resize;
 #[cfg(test)]
 mod line_size_paths;
+#[cfg(test)]
+mod macro_save_paths;
 mod main_window;
 mod panels;
 mod prompt;
