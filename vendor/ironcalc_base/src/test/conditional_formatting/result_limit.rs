@@ -1,5 +1,5 @@
 use crate::cf_room::offered;
-use crate::cf_runs::forced;
+use crate::cf_runs::{forced, TRIED_PER_CHANGED_CELL};
 use crate::cf_types::{CfRuleInput, ValueOperator};
 use crate::test::util::new_empty_model;
 use crate::types::Dxf;
@@ -242,6 +242,30 @@ fn an_edit_stops_at_the_first_results_that_do_not_fit() {
     model.set_user_inputs(0, fill(1000)).unwrap();
     // Once where the cells changed and once for the whole rule, each with one that does not fit.
     assert!(offered::take() <= 22);
+    assert_eq!(model.conditional_formatting_rules_left_out(), 1);
+}
+
+// A rule is not evaluated again for each of a few cells when it has many more.
+#[test]
+fn a_rule_left_out_comes_back_once_enough_of_its_cells_changed() {
+    let rows = 4 * TRIED_PER_CHANGED_CELL;
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+    let positive = cell_is(ValueOperator::GreaterThan, "0", None);
+    model
+        .add_conditional_formatting(0, &format!("A1:A{rows}"), positive)
+        .unwrap();
+    model.set_user_input(0, 1, 1, "1").unwrap();
+    let workbook = model.to_bytes();
+    let mut model = within(&workbook, least(&workbook));
+    for (input, left_out) in [("1", 1), ("0", 1), ("-1", 0)] {
+        let inputs = [2, 3].map(|row| (row, 1, input.to_string()));
+        model.set_user_inputs(0, inputs).unwrap();
+        let recalculation = model.get_model().last_recalculation();
+        assert_eq!(recalculation, Recalculation::Incremental);
+        assert_eq!(model.conditional_formatting_rules_left_out(), left_out);
+    }
+    model.undo().unwrap();
+    model.undo().unwrap();
     assert_eq!(model.conditional_formatting_rules_left_out(), 1);
 }
 

@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::mem::size_of;
 
 use crate::cf_parts::{Parts, FORMAT_PARTS};
 use crate::cf_runs::{bounding_box, inside, Rect};
@@ -13,7 +14,8 @@ const LEAF_AREAS: usize = 8;
 /// priority order, so that reading a cell does not look at the rules that do not reach it.
 #[derive(Default)]
 pub(crate) struct CfIndex {
-    // The rules holding a result of their own for the cell, the one that wins first. Never empty.
+    // The rules holding a result of their own for the cell, the one that wins first, which is the
+    // order they are evaluated in. Never empty.
     cells: HashMap<(i32, i32), Vec<u32>>,
     blanks: AreaTree,
 }
@@ -83,6 +85,12 @@ struct AreaTree {
 
 // The last rule to change each part among some areas, as one past its position; 0 when none does.
 type Lasts = [u32; FORMAT_PARTS];
+
+/// What an area takes in the tree at most, in lists that may have as much room again as they use.
+/// Only a node of more than `LEAF_AREAS` has halves, so there are at most half as many boxes as
+/// areas, and a quarter as many nodes with halves.
+pub(crate) const AREA_BYTES: usize =
+    2 * size_of::<(Rect, u32)>() + size_of::<Rect>() + size_of::<Lasts>() / 2;
 
 impl AreaTree {
     fn new(mut areas: Vec<(Rect, u32)>, parts: Vec<Parts>) -> AreaTree {

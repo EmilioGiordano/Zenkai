@@ -201,6 +201,11 @@ pub fn check_open_budget(book: &Workbook) -> Result<(), String> {
     check_with_budget(book, production_budget_bytes())
 }
 
+/// What fits in `bytes` when it is charged at the 1.2x margin of every other cost.
+pub(crate) fn without_margin(bytes: u64) -> u64 {
+    bytes.saturating_mul(5) / 6
+}
+
 // The estimate and budget a workbook passed when its model was built, kept until its first
 // evaluation, which is the only one that can still refuse it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,15 +221,19 @@ impl OpenAllowance {
         Ok(OpenAllowance { cost, budget_bytes })
     }
 
+    // What the budget leaves once the workbook is charged, without the 1.2x margin.
+    pub(crate) fn left_bytes(self) -> u64 {
+        without_margin(self.budget_bytes.saturating_sub(needed_bytes(self.cost)))
+    }
+
     // Headroom buys text at the 1.2x margin; the text cells already hold used its share of
     // the formulas' allowance, so what is left plus what is held never exceeds the charge.
     fn result_text_bytes(self) -> u64 {
-        let headroom = self.budget_bytes.saturating_sub(needed_bytes(self.cost));
         self.cost
             .formulas
             .saturating_mul(TEXT_BYTES_PER_FORMULA)
             .saturating_sub(self.cost.result_text)
-            .saturating_add(headroom.saturating_mul(5) / 6)
+            .saturating_add(self.left_bytes())
     }
 
     // The evaluation stops at the first result past the budget, so all that is known of
