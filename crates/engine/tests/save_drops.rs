@@ -327,8 +327,8 @@ fn assert_sound(saved: &Saved, original: &[u8]) {
 // Checks every save path against the file it wrote. An edit on the sheet holding the
 // content keeps it: the relationships part goes along unchanged, and `element`, the sheet
 // element holding the content or pointing at it, is written back. Of all this only the
-// validations and the notes, whose drawing counts as an image, are written by a save that
-// writes every part.
+// validations, the tables and the notes, whose drawing counts as an image, are written by a
+// save that writes every part.
 fn kept_by_each_path(source: &Path, element: Option<&str>) {
     let original = std::fs::read(source).unwrap();
     let found = scan(&original);
@@ -364,7 +364,7 @@ fn kept_by_each_path(source: &Path, element: Option<&str>) {
     let notes = found.contains(&Unsupported::Comments);
     let (written, lost): (Vec<Unsupported>, Vec<Unsupported>) =
         found.into_iter().partition(|kind| match kind {
-            Unsupported::DataValidation => true,
+            Unsupported::DataValidation | Unsupported::Tables => true,
             Unsupported::Comments | Unsupported::Images => notes,
             _ => false,
         });

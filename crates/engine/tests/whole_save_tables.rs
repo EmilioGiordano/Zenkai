@@ -309,7 +309,8 @@ fn a_table_keeps_both_of_its_names_and_follows_its_sheet() {
 fn a_table_that_an_undo_brings_back_is_written_again() {
     let dir = tempfile::tempdir().unwrap();
     let book = dir.path().join("book.xlsx");
-    source(&book);
+    // The undo would bring the link back too, which a whole save does not write.
+    source_with(&book, false);
     let path = dir.path().join("whole.xlsm");
 
     // Its header row is deleted.

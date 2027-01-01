@@ -285,13 +285,13 @@ fn a_whole_save_after_the_undo_writes_both_tables() {
 }
 
 #[test]
-fn a_name_that_reads_a_table_the_file_lost_is_written_as_its_cells() {
+fn a_name_that_reads_a_table_the_file_lost_reads_it_again_after_the_undo() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
     let mut book = opened(&path, Beside::FirstTable, "Second[Q2]");
-    let assert_sold = |cells: &str| {
+    let assert_sold = |read: &str| {
         let xml = part(&path, "xl/workbook.xml");
-        assert!(xml.contains(&format!(">{cells}</definedName>")), "{xml}");
+        assert!(xml.contains(&format!(">{read}</definedName>")), "{xml}");
     };
     delete_header_of_second(&mut book);
     save(&book, &path);
@@ -299,16 +299,14 @@ fn a_name_that_reads_a_table_the_file_lost_is_written_as_its_cells() {
     assert_second_as_cells(&path, (10, 12));
 
     book.undo().unwrap();
-    let dropped = save(&book, &path);
-    assert!(dropped.contains(&Unsupported::Tables), "{dropped:?}");
-    assert_sold(SOLD_AS_CELLS);
-    assert_second_as_cells(&path, (11, 13));
+    assert_eq!(save(&book, &path), []);
+    assert_sold("Second[Q2]");
+    assert_second_by_name(&path);
 
-    // The text of the name stays, and the cells it reads move.
     book.insert_rows(DRAWN, row(5), 1).unwrap();
-    save(&book, &path);
-    assert_sold("Drawn!$B$12:$B$14");
-    assert_second_as_cells(&path, (12, 14));
+    assert_eq!(save(&book, &path), []);
+    assert_sold("Second[Q2]");
+    assert_second_by_name(&path);
     assert_shown_by_name(&book);
 }
 

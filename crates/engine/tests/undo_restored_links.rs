@@ -236,8 +236,10 @@ fn a_deleted_sheet_an_undo_brings_back_is_told_once() {
     }
 }
 
+// A save that copies the parts of an .xlsx does not bring the table back, one that writes every
+// part does.
 #[test]
-fn a_table_of_a_deleted_sheet_an_undo_brings_back_is_written_again() {
+fn a_table_of_a_deleted_sheet_an_undo_brings_back_is_told_once_or_written() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("table.xlsx");
     let mut source = Source::new();
@@ -249,17 +251,18 @@ fn a_table_of_a_deleted_sheet_an_undo_brings_back_is_written_again() {
     source.add_worksheet().set_name("Other").unwrap();
     source.save(&path).unwrap();
 
-    for extension in ["xlsx", "xlsm"] {
+    let told = [Unsupported::Tables];
+    for (extension, told, written) in [("xlsx", &told[..], 0), ("xlsm", &[][..], 1)] {
         let mut book = open_xlsx(&path).unwrap().workbook;
         let saved = dir.path().join("saved").with_extension(extension);
         std::fs::copy(&path, &saved).unwrap();
         book.delete_sheet(DRAWN).unwrap();
         save(&book, &saved);
         book.undo().unwrap();
-        for _ in 0..2 {
-            assert_eq!(save(&book, &saved), [], "{extension}");
+        for told in [told, &[][..]] {
+            assert_eq!(save(&book, &saved), told, "{extension}");
             let tables = tables_of_first_sheet(&saved);
-            assert_eq!(tables, 1, "{extension}");
+            assert_eq!(tables, written, "{extension}");
         }
     }
 }
