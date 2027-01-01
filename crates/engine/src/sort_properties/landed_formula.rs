@@ -19,10 +19,8 @@ impl Corner<'_> {
         (1..=i32::try_from(MAX_ROWS).unwrap()).contains(&self.read_from(row))
     }
 
-    fn text(&self, row: i32) -> String {
-        if !self.on_sheet(row) {
-            "#REF!".to_string()
-        } else if self.fixed {
+    fn text(&self) -> String {
+        if self.fixed {
             format!("R{}{}", self.row, self.column)
         } else {
             format!("R[{}]{}", self.row, self.column)
@@ -65,8 +63,8 @@ pub(super) fn first_read(formula: &str, row: i32, column: i32) -> Option<(&str, 
     })
 }
 
-// The distances stay. What they read off the sheet is lost, with the name of its sheet, and the
-// upper row of a range is its first while both are on the sheet.
+// The distances stay, and the upper row of a range is its first. A cell off the sheet is lost with
+// the name of its sheet, and so is a whole range with one corner there.
 pub(super) fn landed_on(formula: &str, row: i32) -> String {
     let mut landed = String::new();
     let mut rest = formula;
@@ -78,26 +76,29 @@ pub(super) fn landed_on(formula: &str, row: i32) -> String {
         };
         rest = after;
         let mut two = after.strip_prefix(':').and_then(corner);
+        if let Some((_, after)) = two {
+            rest = after;
+        }
+        if !one.on_sheet(row) || two.as_ref().is_some_and(|(two, _)| !two.on_sheet(row)) {
+            if let Some(named) = landed.strip_suffix('!') {
+                let name = named
+                    .rfind(|letter: char| !letter.is_alphanumeric())
+                    .map_or(0, |letter| letter + 1);
+                landed.truncate(name);
+            }
+            landed.push_str("#REF!");
+            continue;
+        }
         if let Some((two, _)) = &mut two
-            && one.on_sheet(row)
-            && two.on_sheet(row)
             && one.read_from(row) > two.read_from(row)
         {
             std::mem::swap(&mut one.fixed, &mut two.fixed);
             std::mem::swap(&mut one.row, &mut two.row);
         }
-        let text = one.text(row);
-        if text == "#REF!" && landed.ends_with('!') {
-            let name = landed[..landed.len() - 1]
-                .rfind(|letter: char| !letter.is_alphanumeric())
-                .map_or(0, |letter| letter + 1);
-            landed.truncate(name);
-        }
-        landed.push_str(&text);
-        if let Some((two, after)) = two {
+        landed.push_str(&one.text());
+        if let Some((two, _)) = two {
             landed.push(':');
-            landed.push_str(&two.text(row));
-            rest = after;
+            landed.push_str(&two.text());
         }
     }
     landed
