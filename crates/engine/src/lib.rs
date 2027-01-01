@@ -6,6 +6,7 @@ mod add_notes_loss_tests;
 mod add_notes_tests;
 mod alignment;
 mod auto_filter;
+mod blank_stretch;
 mod carried_moves;
 mod cell_entry;
 mod cell_moves;
@@ -68,6 +69,7 @@ mod note_drawing;
 #[cfg(test)]
 mod notes_test_fixture;
 mod number_text;
+mod old_parts;
 #[cfg(test)]
 mod paint_format_tests;
 #[cfg(test)]
