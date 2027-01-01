@@ -68,7 +68,6 @@ impl<'a> Model<'a> {
         self.cast_number_or_date(s).or_else(|| self.time_or_date(s))
     }
 
-    /// The number VALUE reads in a text, in the locale of the workbook.
     pub(crate) fn value_of_text(&self, s: &str) -> Option<f64> {
         self.formatted_number(s).or_else(|| self.time_or_date(s))
     }
@@ -103,7 +102,6 @@ impl<'a> Model<'a> {
         }
     }
 
-    // A number, a date, a currency or a percentage.
     fn formatted_number(&self, s: &str) -> Option<f64> {
         let currency = &self.locale.currency.symbol;
         let mut currencies = vec!["$", "€"];
