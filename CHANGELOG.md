@@ -173,6 +173,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas
 
+- LEN, MID, FIND, SEARCH, REPLACE and LENB give another result for texts with an emoji: it counts as 2, as in Excel, unless the file says Version 2, where only LENB counts 2. Zenkai 0.1.5 always counted 1.
+  ([#764](https://github.com/EmilioGiordano/Zenkai/issues/764))
+- Renaming, deleting or moving a sheet updates the formulas that read several sheets at once, such as `=SUM(Sheet1:Sheet3!A1)`, as Excel does.
+  ([#1158](https://github.com/EmilioGiordano/Zenkai/issues/1158))
+- XMATCH and XLOOKUP give Excel's answer with blanks between the data, whole columns or rows, repeated values, values out of order and an empty argument.
+  ([#1093](https://github.com/EmilioGiordano/Zenkai/issues/1093))
+- VALUE reads times, dates with a time and spaces before them, and NUMBERVALUE reads dates and times. REPT, TEXTBEFORE and TEXTAFTER no longer refuse texts with accents that are within the limit, and a negative instance finds a delimiter at the start of the text.
+  ([#764](https://github.com/EmilioGiordano/Zenkai/issues/764))
+- A formula that a sort, a paste or a fill takes to where it reads past the last row gives `#REF!` instead of `#NAME?`.
+  ([#1133](https://github.com/EmilioGiordano/Zenkai/issues/1133))
+- PROB pairs its ranges by row when they hold blanks or texts, as Excel does.
+  ([#1064](https://github.com/EmilioGiordano/Zenkai/issues/1064))
+- Formulas as long as Excel allows, with thousands of operations, can be opened, edited, copied and saved.
+  ([#1213](https://github.com/EmilioGiordano/Zenkai/pull/1213))
+- Formulas that spill, such as XLOOKUP returning several columns, no longer make the other lookups, SUMIF and COUNTIF read their whole table again. An edit under such results went from 50 s to 0.07 s in our test.
+  ([#1145](https://github.com/EmilioGiordano/Zenkai/pull/1145))
+- Many RANK, MEDIAN, LARGE, SMALL, PERCENTILE, QUARTILE or PERCENTRANK formulas over the same range read and order it once instead of once per formula.
+  ([#1148](https://github.com/EmilioGiordano/Zenkai/pull/1148))
 - A formula that builds or holds more than 1 GB of arrays at the same time now gives `#VALUE!` instead of using up the memory of the computer. The limit is the same on every computer, about 40 whole columns of numbers.
   ([#233](https://github.com/EmilioGiordano/Zenkai/issues/233)), ([#810](https://github.com/EmilioGiordano/Zenkai/issues/810))
 - Array formulas over whole columns are faster and use less memory: `SUMPRODUCT` takes a third less time, and `LARGE` over almost empty columns is instant.
