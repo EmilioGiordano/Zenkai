@@ -96,9 +96,7 @@ proptest! {
             let expected = match (read(source), read(target)) {
                 (None, _) => String::new(),
                 (Some(_), Some(read)) => format!("=C{read}+1"),
-                (Some(_), None) if matches!(edge, Edge::Top) => "=#REF!+1".to_string(),
-                // As `FormulaCase::reading_upwards`: it reads a row below the last one.
-                (Some(_), None) => continue,
+                (Some(_), None) => "=#REF!+1".to_string(),
             };
             prop_assert_eq!(book.input(DATA, pos(target, 1)), expected, "row {}", target + 1);
         }

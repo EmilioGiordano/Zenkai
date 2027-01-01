@@ -99,15 +99,6 @@ impl Reference {
 }
 
 impl FormulaCase {
-    // For a table at the end of the sheet: a sort there can take a formula to where it reads
-    // past the last row, and today it is left naming a row no sheet has, not #REF!.
-    pub(super) fn reading_upwards(mut self) -> FormulaCase {
-        for reference in [&mut self.one, &mut self.two] {
-            reference.distance = -reference.distance.abs();
-        }
-        self
-    }
-
     pub(super) fn text(&self, row: u32) -> String {
         let (one, two) = (self.one.text(row), self.two.text(row));
         let corner = Reference {

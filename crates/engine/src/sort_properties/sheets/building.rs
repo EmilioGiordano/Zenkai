@@ -94,9 +94,6 @@ impl Case {
             for column in 0..COLUMNS {
                 let text = match self.content(index, column).0 {
                     Content::Error(text) => text.to_string(),
-                    Content::Formula(formula) if matches!(self.place, Place::Bottom) => {
-                        formula.reading_upwards().text(row)
-                    }
                     Content::Formula(formula) => formula.text(row),
                     _ => continue,
                 };
