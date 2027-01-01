@@ -70,4 +70,16 @@ impl Case {
         let over = Range::new(pos(row, case.first), pos(row + 1, case.first));
         (case, over)
     }
+
+    pub(in crate::sort_properties) fn by_the_next_column(&self) -> Case {
+        let key = if self.key == self.last {
+            self.first
+        } else {
+            self.key + 1
+        };
+        Case {
+            key,
+            ..self.clone()
+        }
+    }
 }
