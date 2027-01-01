@@ -240,7 +240,7 @@ fn read(workbook: &Document<'_>) -> (WorkbookSettings, Outcome) {
 // All of it or nothing: a part of a password would lock the file with no way to open it.
 fn whole_sharing(sharing: Node<'_, '_>, room: &mut Room) -> Option<String> {
     let attributes = sharing.attributes();
-    let length = attributes
+    let length: usize = attributes
         .clone()
         .map(|held| held.name().len() + held.value().len())
         .sum();
