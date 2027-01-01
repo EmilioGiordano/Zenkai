@@ -158,6 +158,7 @@ fn results_given_back_do_not_keep_their_memory() {
         let inputs = (1..=rows).map(|row| (row, column, input.to_string()));
         inputs.collect::<Vec<_>>()
     };
+    model.set_user_input(0, 1, 3, "0").unwrap();
     for column in 1..=2 {
         model.set_user_inputs(0, fill(column, 1000, "1")).unwrap();
     }
