@@ -11,6 +11,7 @@ pub enum NoteEntry {
     None,
     New,
     Edit,
+    ShowComment,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,6 +99,9 @@ pub fn entries(target: MenuTarget, show_errors: bool, notes: NoteMenu) -> Vec<En
             match notes.entry {
                 NoteEntry::New => entries.push(item(t!("menu.new_note"), actions::EditNote)),
                 NoteEntry::Edit => entries.push(item(t!("menu.edit_note"), actions::EditNote)),
+                NoteEntry::ShowComment => {
+                    entries.push(item(t!("menu.show_comment"), actions::EditNote))
+                }
                 NoteEntry::None => {}
             }
             if notes.delete {
@@ -439,11 +443,35 @@ mod tests {
             action_of(MenuTarget::Cells, "Edit note"),
             "zenkai::EditNote"
         );
+
+        let show_comment = NoteMenu {
+            entry: NoteEntry::ShowComment,
+            delete: false,
+        };
+        let cell = labels_with(MenuTarget::Cells, false, show_comment);
+        let at = cell
+            .iter()
+            .position(|label| *label == "Show comment")
+            .unwrap();
+        assert_eq!(
+            cell[at - 2..at + 3],
+            ["Sort Z to A", "-", "Show comment", "-", "Format cells…"]
+        );
+        let show_action = entries(MenuTarget::Cells, false, show_comment)
+            .into_iter()
+            .find_map(|entry| match entry {
+                Entry::Item("Show comment", action) => Some(action.name().to_string()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(show_action, "zenkai::EditNote");
+
         for target in [MenuTarget::RowHeader, MenuTarget::ColumnHeader] {
-            for notes in [new_only, both] {
+            for notes in [new_only, both, show_comment] {
                 let labels = labels_with(target, false, notes);
                 assert!(!labels.contains(&"New note"));
                 assert!(!labels.contains(&"Edit note"));
+                assert!(!labels.contains(&"Show comment"));
                 assert!(!labels.contains(&"Delete note"));
             }
         }

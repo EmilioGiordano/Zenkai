@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use zenkai_engine::Unfollowed;
 use zenkai_i18n::t;
-use zenkai_types::{CellNote, CellPos, NoteKind, Range};
+use zenkai_types::{CellNote, CellPos, NoteKind, Range, ThreadComment};
 
 const HOVER_DELAY: Duration = Duration::from_millis(300);
 const LEAVE_DELAY: Duration = Duration::from_millis(150);
@@ -29,6 +29,10 @@ pub const BORDER: f32 = 1.0;
 pub const RADIUS: f32 = 8.0;
 pub const MAX_DESCRIPTION_CHARS: usize = 1_000;
 pub const MAX_NOTE_UTF16: usize = 32_767;
+pub const MAX_THREAD_COMMENTS: usize = 100;
+pub const MAX_THREAD_CHARS: usize = MAX_NOTE_UTF16;
+pub const MAX_THREAD_LINES: usize = 2_000;
+pub const THREAD_GAP: f32 = 8.0;
 
 pub fn find_active_note(
     notes: &[CellNote],
@@ -164,9 +168,138 @@ fn cut_with_ellipsis(text: String, max_chars: usize) -> String {
     out
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownThreadComment {
+    pub author: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownThread {
+    pub comments: Vec<ShownThreadComment>,
+    pub hidden: usize,
+}
+
+fn comment_author<'a>(comment: &'a ThreadComment, unknown_author: &'a str) -> &'a str {
+    comment
+        .author
+        .as_deref()
+        .filter(|author| !author.is_empty())
+        .unwrap_or(unknown_author)
+}
+
+fn fit_comment_text(
+    text: &str,
+    max_chars: usize,
+    max_lines: usize,
+) -> (String, usize, usize, bool) {
+    let mut chars = 0usize;
+    let mut lines = 1usize;
+    let mut cut_at: Option<usize> = None;
+    let mut last_char_index = 0usize;
+    let mut prev_lines_at_last = 1usize;
+
+    for (index, ch) in text.char_indices() {
+        if (ch == '\n' && lines >= max_lines) || chars >= max_chars {
+            cut_at = Some(index);
+            break;
+        }
+        last_char_index = index;
+        prev_lines_at_last = lines;
+        chars += 1;
+        if ch == '\n' {
+            lines += 1;
+        }
+    }
+
+    let Some(mut cut) = cut_at else {
+        return (text.to_string(), chars, lines, false);
+    };
+
+    if text[..cut].ends_with('\r') && text[cut..].starts_with('\n') {
+        cut -= 1;
+        chars -= 1;
+    }
+    if chars >= max_chars && chars > 0 {
+        cut = last_char_index;
+        chars -= 1;
+        lines = prev_lines_at_last;
+        if text[..cut].ends_with('\r') && text[cut..].starts_with('\n') {
+            cut -= 1;
+            chars -= 1;
+        }
+    }
+    let mut out = String::with_capacity(cut + '…'.len_utf8());
+    out.push_str(&text[..cut]);
+    out.push('…');
+    (out, chars + 1, lines, true)
+}
+
+pub fn shown_thread(thread: &[ThreadComment], unknown_author: &str) -> ShownThread {
+    let mut comments = Vec::new();
+    let mut used_chars = 0usize;
+    let mut used_lines = 0usize;
+
+    for comment in thread.iter().take(MAX_THREAD_COMMENTS) {
+        let remaining_lines = MAX_THREAD_LINES.saturating_sub(used_lines);
+        let remaining_chars = MAX_THREAD_CHARS.saturating_sub(used_chars);
+        if !comments.is_empty()
+            && (remaining_lines == 0 || (remaining_chars == 0 && !comment.text.is_empty()))
+        {
+            break;
+        }
+        let (text, chars, lines, cut) =
+            fit_comment_text(&comment.text, remaining_chars, remaining_lines);
+        used_chars += chars;
+        used_lines += lines;
+        comments.push(ShownThreadComment {
+            author: comment_author(comment, unknown_author).to_string(),
+            text,
+        });
+        if cut {
+            break;
+        }
+    }
+
+    let hidden = thread.len().saturating_sub(comments.len());
+    ShownThread { comments, hidden }
+}
+
+fn thread_description_body(thread: &[ThreadComment], unknown_author: &str) -> String {
+    let limit = MAX_DESCRIPTION_CHARS + 1;
+    let mut out = String::new();
+    let mut chars = 0;
+    for (index, comment) in thread.iter().enumerate() {
+        if chars >= limit {
+            break;
+        }
+        let pieces = [
+            if index > 0 { "; " } else { "" },
+            comment_author(comment, unknown_author),
+            ": ",
+            comment.text.as_ref(),
+        ];
+        for piece in pieces {
+            if chars >= limit {
+                break;
+            }
+            let take = prefix_chars(piece, limit - chars);
+            out.push_str(take);
+            chars += take.chars().count();
+        }
+    }
+    out
+}
+
 pub fn note_description(note: &CellNote) -> String {
     let description = match note.kind {
-        NoteKind::Threaded => return t!("note.threaded").to_string(),
+        NoteKind::Threaded => {
+            if note.thread.is_empty() {
+                return t!("note.threaded").to_string();
+            }
+            let body = thread_description_body(&note.thread, t!("note.thread_unknown_author"));
+            t!("note.comment_description", text = body)
+        }
         NoteKind::Note => {
             let text = prefix_chars(&note.text, MAX_DESCRIPTION_CHARS + 1);
             match note.author.as_deref() {
@@ -334,6 +467,9 @@ enum Phase {
         shown_at: Instant,
         since: Instant,
     },
+    Pinned {
+        cell: CellPos,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -346,6 +482,16 @@ pub struct NoteHover {
 }
 
 impl NoteHover {
+    pub fn open_from_keyboard(&mut self, cell: CellPos) {
+        self.phase = Phase::Pinned { cell };
+        self.on_card = false;
+        self.dismissed = None;
+    }
+
+    pub fn is_pinned(&self) -> bool {
+        matches!(self.phase, Phase::Pinned { .. })
+    }
+
     pub fn pointer_cell(&mut self, cell: Option<CellPos>, now: Instant) {
         if cell != self.dismissed {
             self.dismissed = None;
@@ -355,6 +501,7 @@ impl NoteHover {
             self.cell_since = cell.map(|_| now);
         }
         match (self.phase, cell, self.on_card) {
+            (Phase::Pinned { .. }, _, _) => {}
             (Phase::Shown { cell: shown, .. }, Some(current), _) if current == shown => {}
             (
                 Phase::Leaving {
@@ -506,7 +653,8 @@ impl NoteHover {
         let missing = match self.phase {
             Phase::Waiting { cell, .. }
             | Phase::Shown { cell, .. }
-            | Phase::Leaving { cell, .. } => !has_note(cell),
+            | Phase::Leaving { cell, .. }
+            | Phase::Pinned { cell } => !has_note(cell),
             Phase::Idle => false,
         };
         if missing {
@@ -515,30 +663,28 @@ impl NoteHover {
         }
     }
 
-    pub fn shown(&self) -> Option<(CellPos, Instant)> {
+    pub fn shown_cell(&self) -> Option<CellPos> {
         match self.phase {
-            Phase::Shown { cell, shown_at } | Phase::Leaving { cell, shown_at, .. } => {
-                Some((cell, shown_at))
+            Phase::Shown { cell, .. } | Phase::Leaving { cell, .. } | Phase::Pinned { cell } => {
+                Some(cell)
             }
             Phase::Idle | Phase::Waiting { .. } => None,
         }
-    }
-
-    pub fn shown_cell(&self) -> Option<CellPos> {
-        self.shown().map(|(cell, _)| cell)
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
         match self.phase {
             Phase::Waiting { since, .. } => Some(since + HOVER_DELAY),
             Phase::Leaving { since, .. } => Some(since + LEAVE_DELAY),
-            Phase::Idle | Phase::Shown { .. } => None,
+            Phase::Idle | Phase::Shown { .. } | Phase::Pinned { .. } => None,
         }
     }
 
     pub fn opacity(&self, now: Instant, reduce_motion: bool) -> f32 {
-        let Some((_, shown_at)) = self.shown() else {
-            return 0.0;
+        let shown_at = match self.phase {
+            Phase::Pinned { .. } => return 1.0,
+            Phase::Shown { shown_at, .. } | Phase::Leaving { shown_at, .. } => shown_at,
+            Phase::Idle | Phase::Waiting { .. } => return 0.0,
         };
         if reduce_motion {
             return 1.0;
@@ -556,12 +702,15 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use zenkai_engine::Unfollowed;
-    use zenkai_types::{CellNote, CellPos, NoteKind, Range};
+    use zenkai_i18n::{Arguments, Translator, embedded_catalog};
+    use zenkai_types::{CellNote, CellPos, Language, NoteKind, Range, ThreadComment};
 
     use super::{
         CardPlacement, EDGE, FADE_IN, GAP, HOVER_DELAY, LEAVE_DELAY, MAX_DESCRIPTION_CHARS,
-        NoteFollow, NoteHover, Rect, Side, cut_to_utf16_limit, find_note, find_note_in_range,
-        note_description, place, relocate_new_note, relocate_note,
+        MAX_THREAD_CHARS, MAX_THREAD_COMMENTS, MAX_THREAD_LINES, NoteFollow, NoteHover, Rect,
+        ShownThreadComment, Side, cut_to_utf16_limit, find_note, find_note_in_range,
+        note_description, place, relocate_new_note, relocate_note, shown_thread,
+        thread_description_body,
     };
 
     fn pos(a1: &str) -> CellPos {
@@ -784,6 +933,7 @@ mod tests {
             text: Arc::from("Missing PO"),
             kind: NoteKind::Note,
             styled: false,
+            thread: Arc::default(),
         };
         let authored = CellNote {
             at: pos("B4"),
@@ -791,6 +941,15 @@ mod tests {
             text: Arc::from("Confirm by phone"),
             kind: NoteKind::Note,
             styled: false,
+            thread: Arc::default(),
+        };
+        let empty_thread = CellNote {
+            at: pos("C15"),
+            author: None,
+            text: Arc::from(""),
+            kind: NoteKind::Threaded,
+            styled: false,
+            thread: Arc::default(),
         };
         let threaded = CellNote {
             at: pos("C16"),
@@ -798,6 +957,16 @@ mod tests {
             text: Arc::from(""),
             kind: NoteKind::Threaded,
             styled: false,
+            thread: Arc::from([
+                ThreadComment {
+                    author: Some(Arc::from("Ann")),
+                    text: Arc::from("Check total"),
+                },
+                ThreadComment {
+                    author: None,
+                    text: Arc::from("Done"),
+                },
+            ]),
         };
         let long = CellNote {
             at: pos("D2"),
@@ -805,16 +974,83 @@ mod tests {
             text: Arc::from("ñ".repeat(2_000)),
             kind: NoteKind::Note,
             styled: false,
+            thread: Arc::default(),
+        };
+        let long_thread = CellNote {
+            at: pos("E2"),
+            author: None,
+            text: Arc::from(""),
+            kind: NoteKind::Threaded,
+            styled: false,
+            thread: (0..200)
+                .map(|i| ThreadComment {
+                    author: Some(Arc::from("Ann")),
+                    text: Arc::from(format!("reply number {i}")),
+                })
+                .collect(),
         };
         assert_eq!(note_description(&plain), "Note: Missing PO");
         assert_eq!(
             note_description(&authored),
             "Note by Marta: Confirm by phone"
         );
-        assert_eq!(note_description(&threaded), "Excel 365 comment, read-only");
+        assert_eq!(
+            note_description(&empty_thread),
+            "Excel 365 comment, read-only"
+        );
+        assert_eq!(
+            note_description(&threaded),
+            "Comment: Ann: Check total; Unknown person: Done"
+        );
         let cut = note_description(&long);
         assert_eq!(cut.chars().count(), MAX_DESCRIPTION_CHARS);
         assert!(cut.ends_with('…'));
+        let cut_thread = note_description(&long_thread);
+        assert_eq!(cut_thread.chars().count(), MAX_DESCRIPTION_CHARS);
+        assert!(cut_thread.starts_with("Comment: Ann: reply number 0; "));
+        assert!(cut_thread.ends_with('…'));
+
+        let spanish = Translator::new(
+            Language::Spanish,
+            embedded_catalog(Language::Spanish).unwrap(),
+            embedded_catalog(Language::English).unwrap(),
+        );
+        let body =
+            thread_description_body(&threaded.thread, spanish.text("note.thread_unknown_author"));
+        assert_eq!(
+            spanish.format(
+                "note.comment_description",
+                &Arguments {
+                    count: None,
+                    named: &[("text", body)],
+                },
+            ),
+            "Comentario: Ann: Check total; Persona desconocida: Done"
+        );
+        assert_eq!(
+            spanish.text("note.threaded"),
+            "Comentario de Excel 365, solo lectura"
+        );
+        assert_eq!(
+            spanish.format(
+                "note.thread_more",
+                &Arguments {
+                    count: Some(1),
+                    named: &[],
+                },
+            ),
+            "1 comentario más sin mostrar"
+        );
+        assert_eq!(
+            spanish.format(
+                "note.thread_more",
+                &Arguments {
+                    count: Some(5),
+                    named: &[],
+                },
+            ),
+            "5 comentarios más sin mostrar"
+        );
 
         let sorted = [long, authored, plain, threaded];
         assert_eq!(find_note(&sorted, pos("F9")).map(|n| n.at), Some(pos("F9")));
@@ -846,6 +1082,7 @@ mod tests {
             text: Arc::from(text),
             kind: NoteKind::Note,
             styled: false,
+            thread: Arc::default(),
         };
         let follow = |notes: &[CellNote], place| relocate_note(notes, place, Some("Alice"), "old");
         let twins = [make("B2", "old"), make("B4", "old")];
@@ -876,6 +1113,7 @@ mod tests {
             text: Arc::from("theirs"),
             kind: NoteKind::Note,
             styled: false,
+            thread: Arc::default(),
         };
         let thread = CellNote {
             at: pos("C3"),
@@ -883,6 +1121,7 @@ mod tests {
             text: Arc::from(""),
             kind: NoteKind::Threaded,
             styled: false,
+            thread: Arc::default(),
         };
         let notes = [note, thread];
         assert_eq!(
@@ -907,5 +1146,226 @@ mod tests {
             }
         );
         assert_eq!(relocate_new_note(&notes, Ok(pos("C3"))), NoteFollow::Gone);
+    }
+
+    fn comment(author: Option<&str>, text: impl Into<Arc<str>>) -> ThreadComment {
+        ThreadComment {
+            author: author.map(Arc::from),
+            text: text.into(),
+        }
+    }
+
+    fn line_count(text: &str) -> usize {
+        1 + text.bytes().filter(|&b| b == b'\n').count()
+    }
+
+    #[test]
+    fn shown_thread_resolves_authors_and_caps_comment_count() {
+        let empty = shown_thread(&[], "Unknown person");
+        assert!(empty.comments.is_empty());
+        assert_eq!(empty.hidden, 0);
+
+        let short = [
+            comment(Some("Ann"), "First"),
+            comment(None, "Second"),
+            comment(Some(""), "Third"),
+        ];
+        let shown = shown_thread(&short, "Unknown person");
+        assert_eq!(shown.hidden, 0);
+        assert_eq!(
+            shown.comments,
+            [
+                ShownThreadComment {
+                    author: "Ann".into(),
+                    text: "First".into(),
+                },
+                ShownThreadComment {
+                    author: "Unknown person".into(),
+                    text: "Second".into(),
+                },
+                ShownThreadComment {
+                    author: "Unknown person".into(),
+                    text: "Third".into(),
+                },
+            ]
+        );
+
+        let many: Vec<ThreadComment> = (0..MAX_THREAD_COMMENTS + 5)
+            .map(|i| comment(Some("Ann"), format!("Reply {i}")))
+            .collect();
+        let shown = shown_thread(&many, "Unknown person");
+        assert_eq!(shown.comments.len(), MAX_THREAD_COMMENTS);
+        assert_eq!(shown.hidden, 5);
+        assert_eq!(shown.comments[0].text, "Reply 0");
+        assert_eq!(shown.comments[99].text, "Reply 99");
+    }
+
+    #[test]
+    fn shown_thread_caps_total_characters_cuts_with_ellipsis_and_counts_hidden() {
+        // First comment alone over the character cap is still shown, cut with an ellipsis.
+        let single_over = [comment(Some("Ann"), "ñ".repeat(MAX_THREAD_CHARS + 50))];
+        let shown = shown_thread(&single_over, "Unknown person");
+        assert_eq!(shown.comments.len(), 1);
+        assert_eq!(shown.hidden, 0);
+        assert_eq!(shown.comments[0].text.chars().count(), MAX_THREAD_CHARS);
+        assert!(shown.comments[0].text.ends_with('…'));
+
+        // Comment crossing the character cap is cut; later comments (including past 100) are hidden.
+        let mut mixed = vec![
+            comment(Some("Ann"), "a".repeat(MAX_THREAD_CHARS - 10)),
+            comment(Some("Bob"), "0123456789abcdef"),
+        ];
+        mixed.extend(
+            (0..MAX_THREAD_COMMENTS + 3).map(|i| comment(Some("Cam"), format!("after {i}"))),
+        );
+        let shown = shown_thread(&mixed, "Unknown person");
+        assert_eq!(shown.comments.len(), 2);
+        assert_eq!(shown.hidden, mixed.len() - 2);
+        assert_eq!(
+            shown.comments[0].text.chars().count(),
+            MAX_THREAD_CHARS - 10
+        );
+        assert!(!shown.comments[0].text.ends_with('…'));
+        assert_eq!(shown.comments[1].text, "012345678…");
+        let total_chars: usize = shown
+            .comments
+            .iter()
+            .map(|entry| entry.text.chars().count())
+            .sum();
+        assert_eq!(total_chars, MAX_THREAD_CHARS);
+
+        // First comment at exact cap is kept intact; a non-empty second comment is hidden.
+        let exact = [
+            comment(Some("Ann"), "a".repeat(MAX_THREAD_CHARS)),
+            comment(Some("Bob"), "overflow"),
+        ];
+        let shown = shown_thread(&exact, "Unknown person");
+        assert_eq!(shown.comments.len(), 1);
+        assert_eq!(shown.hidden, 1);
+        assert_eq!(shown.comments[0].text.chars().count(), MAX_THREAD_CHARS);
+        assert!(!shown.comments[0].text.ends_with('…'));
+    }
+
+    #[test]
+    fn shown_thread_caps_total_lines_and_handles_crlf_and_simultaneous_caps() {
+        // First comment alone over 2,000 lines is cut to 2,000 lines with an ellipsis.
+        let many_lines = [comment(Some("Ann"), "x\n".repeat(MAX_THREAD_LINES + 50))];
+        let shown = shown_thread(&many_lines, "Unknown person");
+        assert_eq!(shown.comments.len(), 1);
+        assert_eq!(shown.hidden, 0);
+        assert_eq!(line_count(&shown.comments[0].text), MAX_THREAD_LINES);
+        assert!(shown.comments[0].text.ends_with('…'));
+
+        // Across comments: first uses 1,998 lines, second has 5 lines -> cut to 2 lines, third hidden.
+        let first_text = format!("{}end", "a\n".repeat(MAX_THREAD_LINES - 3));
+        assert_eq!(line_count(&first_text), MAX_THREAD_LINES - 2);
+        let thread = [
+            comment(Some("Ann"), first_text),
+            comment(Some("Bob"), "l1\nl2\nl3\nl4\nl5"),
+            comment(Some("Cam"), "later"),
+        ];
+        let shown = shown_thread(&thread, "Unknown person");
+        assert_eq!(shown.comments.len(), 2);
+        assert_eq!(shown.hidden, 1);
+        assert_eq!(shown.comments[1].text, "l1\nl2…");
+        let total_lines: usize = shown
+            .comments
+            .iter()
+            .map(|entry| line_count(&entry.text))
+            .sum();
+        assert_eq!(total_lines, MAX_THREAD_LINES);
+
+        // Exact 2,000 lines on first comment: second comment cannot fit even one line, so hidden.
+        let exact_lines = [
+            comment(
+                Some("Ann"),
+                format!("{}last", "a\n".repeat(MAX_THREAD_LINES - 1)),
+            ),
+            comment(Some("Bob"), "one more"),
+        ];
+        let shown = shown_thread(&exact_lines, "Unknown person");
+        assert_eq!(shown.comments.len(), 1);
+        assert_eq!(shown.hidden, 1);
+        assert!(!shown.comments[0].text.ends_with('…'));
+
+        // CRLF line break cut does not leave a trailing CR before the ellipsis.
+        let crlf = [
+            comment(
+                Some("Ann"),
+                format!("{}end", "a\n".repeat(MAX_THREAD_LINES - 2)),
+            ),
+            comment(Some("Bob"), "first\r\nsecond"),
+        ];
+        let shown = shown_thread(&crlf, "Unknown person");
+        assert_eq!(shown.comments.len(), 2);
+        assert_eq!(shown.comments[1].text, "first…");
+
+        // Hitting line cap and char cap at the exact same character still stays within both caps.
+        let pad_newlines = MAX_THREAD_LINES - 3;
+        let pad_chars = MAX_THREAD_CHARS - 5 - pad_newlines;
+        let at_both = [
+            comment(
+                Some("Ann"),
+                format!("{}{}", "\n".repeat(pad_newlines), "a".repeat(pad_chars)),
+            ),
+            comment(Some("Bob"), "aa\nbb\ncc"),
+        ];
+        assert_eq!(line_count(&at_both[0].text), MAX_THREAD_LINES - 2);
+        assert_eq!(at_both[0].text.chars().count(), MAX_THREAD_CHARS - 5);
+        let shown = shown_thread(&at_both, "Unknown person");
+        assert_eq!(shown.comments.len(), 2);
+        assert_eq!(shown.comments[1].text, "aa\nb…");
+        let total_chars: usize = shown
+            .comments
+            .iter()
+            .map(|entry| entry.text.chars().count())
+            .sum();
+        let total_lines: usize = shown
+            .comments
+            .iter()
+            .map(|entry| line_count(&entry.text))
+            .sum();
+        assert_eq!(total_chars, MAX_THREAD_CHARS);
+        assert_eq!(total_lines, MAX_THREAD_LINES);
+    }
+
+    #[test]
+    fn keyboard_pinned_card_ignores_pointer_moves_and_closes_on_escape_or_interaction() {
+        let t0 = Instant::now();
+        let mut hover = NoteHover::default();
+        hover.open_from_keyboard(pos("B2"));
+        assert_eq!(hover.shown_cell(), Some(pos("B2")));
+        assert!(hover.is_pinned());
+        assert_eq!(hover.opacity(t0, false), 1.0);
+        assert_eq!(hover.next_deadline(), None);
+
+        // Pointer moving to another noted cell, leaving the grid, or leaving the card does nothing.
+        hover.pointer_cell(Some(pos("C2")), after(t0, 100));
+        hover.advance(after(t0, 1_000));
+        assert_eq!(hover.shown_cell(), Some(pos("B2")));
+        assert!(hover.is_pinned());
+
+        hover.pointer_cell(None, after(t0, 1_100));
+        hover.pointer_card(false, after(t0, 1_150));
+        hover.advance(after(t0, 2_000));
+        assert_eq!(hover.shown_cell(), Some(pos("B2")));
+        assert!(hover.is_pinned());
+
+        // Escape closes it.
+        assert!(hover.escape());
+        assert_eq!(hover.shown_cell(), None);
+        assert!(!hover.is_pinned());
+
+        // Deleting its note closes it.
+        hover.open_from_keyboard(pos("B2"));
+        hover.retain_notes(|cell| cell != pos("B2"));
+        assert_eq!(hover.shown_cell(), None);
+        assert!(!hover.is_pinned());
+
+        // Interaction closes it.
+        hover.open_from_keyboard(pos("B2"));
+        hover.hide_for_interaction();
+        assert_eq!(hover.shown_cell(), None);
+        assert!(!hover.is_pinned());
     }
 }

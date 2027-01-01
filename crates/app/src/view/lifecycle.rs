@@ -295,6 +295,7 @@ impl Workspace {
         let copied_zooms = document.zooms().all();
         let edits = document.edit_count();
         let generation = document.generation();
+        let copy = target.clone();
         self.start_long_job(LongJob::Autosaving, cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -319,6 +320,13 @@ impl Workspace {
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
                 this.end_long_job(LongJob::Autosaving, cx);
+                // Closed meanwhile without saving, which removed the copy before this one came.
+                if this.documents.entry(id).is_none() {
+                    cx.background_executor()
+                        .spawn(async move { recovery::remove_with_lock(&copy) })
+                        .detach();
+                    return;
+                }
                 let Some(document) = this.documents.get_mut(id) else {
                     return;
                 };
@@ -329,10 +337,11 @@ impl Workspace {
                 let follow_up = document.settle_save(generation, JobEnd::Autosaved);
                 match result {
                     Ok(Some((lacks, written))) => {
+                        let goes_with_a_newer_file = document.file_before_save().is_some();
                         document.recovery_written(edits);
                         document.compare_recovery_zooms(&copied_zooms);
                         // A restored copy must not be saved over a file it lacks content of.
-                        if document.recovery_lacks(&lacks, written) {
+                        if document.recovery_lacks(&lacks, written) || goes_with_a_newer_file {
                             this.persist_session(cx);
                         }
                     }

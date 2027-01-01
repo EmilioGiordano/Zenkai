@@ -107,9 +107,11 @@ impl Workspace {
             large,
             guard: document.file_guard(),
         };
+        // With more sheets the copy is the only place that holds the others.
         let obsolete_copy = self
             .recovery_dir
             .as_deref()
+            .filter(|_| run.sheets == 1)
             .map(|directory| recovery::document_file(directory, id));
         let cancel = Arc::new(AtomicBool::new(false));
         self.export_cancels.insert(id, Arc::clone(&cancel));
@@ -180,6 +182,9 @@ impl Workspace {
         };
         let fully_saved = match result {
             Ok(CsvSave::Written(seen, options, consumed, sheet)) => {
+                if sheets > 1 {
+                    document.keep_recovery_copy_through_save(edits_at_start);
+                }
                 document.saved_over_file(Vec::new());
                 document.guard_file(seen);
                 let edited_meanwhile = document.edit_count() != edits_at_start;
@@ -187,15 +192,19 @@ impl Workspace {
                     binding.options = Some(options);
                     binding.saved(consumed, sheet);
                 }
-                document.dirty = edited_meanwhile;
+                document.dirty = edited_meanwhile || sheets > 1;
                 if shown {
                     window.set_window_title(&self.documents.shown_title());
                 }
-                self.retire_recovery_copy(id, cx);
                 if sheets > 1 {
+                    if let Some(departure) = self.departure.as_mut() {
+                        departure.saved_in_part(id, edits_at_start);
+                    }
                     let text = t!("notice.saved_active_sheet_only", path = path.display());
                     self.notify(Severity::Warning, text, cx);
+                    self.persist_session(cx);
                 } else {
+                    self.retire_recovery_copy(id, cx);
                     self.notify(Severity::Info, t!("notice.saved"), cx);
                 }
                 !edited_meanwhile
