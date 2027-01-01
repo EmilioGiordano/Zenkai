@@ -118,7 +118,8 @@ impl<'a> SheetTaken<'a> {
                     None => continue,
                 },
             };
-            left.push_str(&formula[copied..reference.start]);
+            // What goes with a lost sheet may reach into the next reference: `One!One:Two!A1`.
+            left.push_str(formula.get(copied..reference.start)?);
             copied = match sheets {
                 Some(sheets) => {
                     left.push_str(&sheets);

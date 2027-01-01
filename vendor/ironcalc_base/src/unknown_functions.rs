@@ -16,8 +16,8 @@ use crate::{
     functions::Function,
     language::get_default_language,
     line_edit::{
-        is_of_another_workbook, may_read_a_name, reads_another_workbook, reads_several_at_once,
-        LostName,
+        ends_over_several_sheets, is_of_another_workbook, may_read_a_name, reads_another_workbook,
+        reads_several_at_once, LostName,
     },
     model::{Model, ParsedDefinedName},
     name_formulas::NameKey,
@@ -376,7 +376,11 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &Names) ->
                     calls.reads_link |= is_of_another_workbook(sheet);
                     calls.reads_several |= is_several_sheets(sheet);
                 }
-                Node::ParseErrorKind { .. } => calls.unparsed = true,
+                Node::ParseErrorKind { formula, .. } => {
+                    calls.unparsed = true;
+                    calls.reads_several |=
+                        ends_over_several_sheets(formula).is_some_and(|ends| !ends.is_empty());
+                }
                 Node::BooleanKind(_)
                 | Node::NumberKind(_)
                 | Node::StringKind(_)
@@ -497,6 +501,7 @@ struct NameReach {
     calls: HashMap<NameKey, Calls>,
     tainted: HashSet<NameKey>,
     unread: HashSet<NameKey>,
+    over_several: HashSet<NameKey>,
 }
 
 impl NameReach {
@@ -523,10 +528,12 @@ impl NameReach {
         let callers = callers_in(&calls);
         let tainted = names_that_reach(&calls, &callers, &|_, found| found.keeps_cached_value());
         let unread = names_that_reach(&calls, &callers, &|_, found| found.is_unread());
+        let over_several = names_that_reach(&calls, &callers, &|_, found| found.reads_several);
         NameReach {
             calls,
             tainted,
             unread,
+            over_several,
         }
     }
 
@@ -536,6 +543,14 @@ impl NameReach {
 
     fn is_unread(&self, calls: &Calls) -> bool {
         calls.is_unread() || calls.names.iter().any(|key| self.unread.contains(key))
+    }
+
+    fn reads_several(&self, calls: &Calls) -> bool {
+        calls.reads_several
+            || calls
+                .names
+                .iter()
+                .any(|key| self.over_several.contains(key))
     }
 
     // Those of `names` and the names that read one of them in any chain.
@@ -636,9 +651,9 @@ impl Model<'_> {
     }
 
     // The cells that keep a value of the file which their formula now gives by itself, as a name
-    // no longer leads it to a function that is not known, and those whose formula is not read here
-    // and lost what `losses` tells, itself or in a name: no value is known for what is left. With
-    // each array come the cells it fills.
+    // no longer leads it to a function that is not known, and those whose formula reads several
+    // sheets and lost what `losses` tells, itself or in a name: no value is known for what is left.
+    // With each array come the cells it fills.
     pub(crate) fn cells_with_outdated_values(&self, losses: &SheetLosses) -> Vec<(u32, i32, i32)> {
         let names = self.names_as_written();
         let changed_names = self.names_changed_by(losses);
@@ -658,20 +673,27 @@ impl Model<'_> {
             }
             let (per_formula, reach) = calls_of_sheet(parsed, sheet, &names);
             let over_changed = reach.names_over(&changed_names);
+            let calls_of = |formula: i32| {
+                let formula = usize::try_from(formula).ok()?;
+                per_formula.get(formula)
+            };
             let released: HashSet<(i32, i32)> = kept
                 .into_iter()
                 .filter(|(row, column, formula)| {
-                    let Some(calls) = usize::try_from(*formula)
-                        .ok()
-                        .and_then(|formula| per_formula.get(formula))
-                    else {
+                    let Some(calls) = calls_of(*formula) else {
                         return false;
                     };
+                    // The formula it had is still in the list, and tells of an end that is gone.
+                    let before = losses
+                        .formula_before(sheet, *row, *column)
+                        .and_then(calls_of);
                     let mut read = calls.names.iter().chain(&calls.unread_names);
                     !reach.keeps_value_of(calls)
-                        || (reach.is_unread(calls)
-                            && (losses.changed_formula_of(sheet, *row, *column)
-                                || read.any(|name| over_changed.contains(name))))
+                        || before.is_some_and(|before| {
+                            reach.reads_several(before) || reach.reads_several(calls)
+                        })
+                        || (reach.reads_several(calls)
+                            && read.any(|name| over_changed.contains(name)))
                 })
                 .map(|(row, column, _)| (row, column))
                 .collect();

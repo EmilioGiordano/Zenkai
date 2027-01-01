@@ -61,7 +61,8 @@ impl SheetLosses {
             && self.tables.is_empty()
     }
 
-    pub(crate) fn changed_formula_of(&self, sheet: u32, row: i32, column: i32) -> bool {
+    /// The formula the cell had, by its number in the sheet, when it was written over.
+    pub(crate) fn formula_before(&self, sheet: u32, row: i32, column: i32) -> Option<i32> {
         // `rewrite_formulas` lists them in this order.
         let after = self
             .formulas
@@ -69,9 +70,8 @@ impl SheetLosses {
         after
             .checked_sub(1)
             .and_then(|last| self.formulas.get(last))
-            .is_some_and(|run| {
-                (run.sheet, run.column) == (sheet, column) && row - run.row < run.count
-            })
+            .filter(|run| (run.sheet, run.column) == (sheet, column) && row - run.row < run.count)
+            .map(|run| run.formula)
     }
 }
 
@@ -127,7 +127,7 @@ fn unread_sheet(reference: &Node) -> Option<&str> {
 fn ends_of(node: &Node) -> Option<(&str, &str, &Node)> {
     if let Node::OpRangeKind { left, right } = node {
         let first = first_of_several_sheets(left, right)?;
-        return Some((first, unread_sheet(right)?, right));
+        return Some((first, unread_sheet(right)?, right.as_ref()));
     }
     let sheets = unread_sheet(node).filter(|sheets| is_several_sheets(sheets))?;
     let (first, last) = sheets.split_once(':')?;

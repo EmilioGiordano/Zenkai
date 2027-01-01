@@ -1577,7 +1577,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `SheetTaken::in_formula` and `ends_over_several_sheets` are public, for what the model does not
   hold. Depends on the rename above. Tests: `src/line_edit/sheet_taken.rs`,
   `src/unknown_functions.rs`.
-- A cell that keeps the value of its file because its formula is not read here leaves it to the
+- A cell that keeps the value of its file because its formula reads several sheets leaves it to the
   evaluation when deleting or moving a sheet rewrites the formula, or a name it reads: no value is
   known for what is left (`cells_with_outdated_values` in `src/unknown_functions.rs`,
   `release_values_of_taken_sheet` in `src/user_model/common.rs`). One whose text stays keeps it, as
