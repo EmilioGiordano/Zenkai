@@ -577,10 +577,12 @@ impl<'a> UserModel<'a> {
                 Diff::MoveSheet {
                     sheet_index,
                     new_index,
+                    losses,
                 } => {
                     // Undo a move by moving the sheet back to its original index.
                     let selected = self.get_selected_sheet();
-                    self.model.move_sheet(*new_index, *sheet_index)?;
+                    self.model
+                        .restore_moved_sheet(*sheet_index, *new_index, losses)?;
                     self.set_selected_sheet(selected_sheet_after_move(
                         selected,
                         *new_index,
@@ -1299,6 +1301,7 @@ impl<'a> UserModel<'a> {
                 Diff::MoveSheet {
                     sheet_index,
                     new_index,
+                    losses: _,
                 } => {
                     let selected = self.get_selected_sheet();
                     self.model.move_sheet(*sheet_index, *new_index)?;

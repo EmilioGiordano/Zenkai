@@ -1296,7 +1296,8 @@ impl<'a> UserModel<'a> {
     /// The reorder is undoable/redoable, and the new order is preserved when the
     /// workbook is saved. Cross-sheet formula references stay valid across the
     /// move (sheet order is a position, not an identity — references key off the
-    /// sheet name/id). The selection follows the same sheet across the move.
+    /// sheet name/id), but for those over several sheets, which leave out an end that
+    /// goes past the other. The selection follows the same sheet across the move.
     ///
     /// Moving a sheet to its current position is a no-op (no history entry). Fails
     /// if either index is out of range.
@@ -1316,13 +1317,14 @@ impl<'a> UserModel<'a> {
         }
         let selected = self.get_selected_sheet();
         let mut diff_list = self.release_circles_sheets_reach(None);
-        self.or_keep(&diff_list, |book| {
-            book.model.move_sheet(sheet_index, new_index)
+        let losses = self.or_keep(&diff_list, |book| {
+            book.model.move_sheet_and_references(sheet_index, new_index)
         })?;
         self.set_selected_sheet(selected_sheet_after_move(selected, sheet_index, new_index))?;
         diff_list.push(Diff::MoveSheet {
             sheet_index,
             new_index,
+            losses: Box::new(losses),
         });
         self.push_diff_list(diff_list);
         Ok(())

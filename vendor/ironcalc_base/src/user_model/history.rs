@@ -360,6 +360,7 @@ pub(crate) enum Diff {
         sheet_index: u32,
         /// Index the worksheet was moved to.
         new_index: u32,
+        losses: Box<SheetLosses>,
     },
     SetSheetColor {
         index: u32,
