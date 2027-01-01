@@ -170,6 +170,12 @@ impl Fate {
         self.also_hold(kind);
     }
 
+    // Their drawing counts as an image.
+    fn also_hold_notes(&mut self) {
+        self.also_hold(Unsupported::Comments);
+        self.also_hold(Unsupported::Images);
+    }
+
     // The file holds some of the kind, whatever else of it was lost.
     fn also_hold(&mut self, kind: Unsupported) {
         self.kept.push(kind);
@@ -695,7 +701,7 @@ fn choose(
                 .is_some_and(|notes| !notes.is_empty())
         });
         if wrote_notes {
-            fate.also_hold(Unsupported::Comments);
+            fate.also_hold_notes();
         }
         if carried.links().kept() {
             fate.keep(Unsupported::ExternalLinks);
@@ -753,7 +759,7 @@ fn choose(
                 kept: contents.held.all().into_iter().collect(),
             };
             if plan.writes_new_notes() {
-                fate.also_hold(Unsupported::Comments);
+                fate.also_hold_notes();
             }
             plan.moved_links = read_from
                 .as_deref()
