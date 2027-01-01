@@ -1543,9 +1543,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/unknown_functions.rs`, `a_name_of_several_sheets_or_areas_is_told_from_one_that_is_broken`
   in `src/line_edit/name_text.rs` and `crates/engine/tests/several_sheet_references.rs`.
 - Deleting rows, columns or a sheet leaves to the evaluation the values kept for a name that lost
-  an area, which then give `#REF!`; undo gives them back (`src/user_model/common.rs`). Needs the
-  patch above. Test: `a_kept_value_goes_when_an_area_of_its_name_is_deleted` in
-  `src/unknown_functions.rs`.
+  an area, which then give `#REF!`; undo gives them back (`src/user_model/common.rs`). What a name
+  reads is told by the text it has in the workbook and not by the one in the parsed formulas, which
+  a line edit does not change (`Names` in `src/unknown_functions.rs`). Needs the patch above.
+  Tests: `a_kept_value_goes_when_an_area_of_its_name_is_deleted` and
+  `a_kept_value_goes_by_the_text_its_name_has_now` in `src/unknown_functions.rs`.
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
   `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
