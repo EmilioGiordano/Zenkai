@@ -86,6 +86,18 @@ mod tests {
         model.criteria_ranges.start_full();
         model.lookup_indexes.start();
         model.range_totals.start();
+        model.ordered_ranges.start();
+    }
+
+    // Keeps the numbers of the 70 cells down from `first` in order, as two formulas over them do.
+    fn order_down(model: &mut Model, first: CellReferenceIndex) -> CellArea {
+        let last = at(first.row + 69, first.column);
+        for _ in 0..2 {
+            assert!(model.range_numbers(first, last, at(1, 9)).is_ok());
+        }
+        let ordered = area(0, (first.row, first.column), (last.row, last.column));
+        assert!(model.ordered_ranges.holds(&ordered));
+        ordered
     }
 
     // What a criteria function keeps of the 1,024 cells down from `first`.
@@ -156,6 +168,7 @@ mod tests {
         start(&mut model);
         let under = read_down(&mut model, at(2, COLUMN_E));
         let beside = read_down(&mut model, at(2, COLUMN_G));
+        let ordered = [COLUMN_E, COLUMN_G].map(|column| order_down(&mut model, at(2, column)));
         for column in [COLUMN_E, COLUMN_G] {
             assert_eq!(search_down(&mut model, at(2, column)), None);
             assert_eq!(search_down(&mut model, at(2, column)), Some(None));
@@ -164,6 +177,8 @@ mod tests {
         assert_eq!(model._get_text("E3"), "3");
         assert!(!model.criteria_ranges.holds(&under));
         assert!(model.criteria_ranges.holds(&beside));
+        let still_ordered = ordered.map(|area| model.ordered_ranges.holds(&area));
+        assert_eq!(still_ordered, [false, true]);
         assert_eq!(search_down(&mut model, at(2, COLUMN_E)), None);
         assert_eq!(search_down(&mut model, at(2, COLUMN_G)), Some(None));
     }
@@ -177,11 +192,13 @@ mod tests {
         model._set("A1", "5");
         start(&mut model);
         let under = read_down(&mut model, at(4, COLUMN_E));
+        let ordered = order_down(&mut model, at(4, COLUMN_E));
         assert_eq!(search_down(&mut model, at(4, COLUMN_E)), None);
         assert_eq!(search_down(&mut model, at(4, COLUMN_E)), Some(None));
         evaluate_again(&mut model, at(1, COLUMN_E));
         assert_eq!(model._get_text("E5"), "5");
         assert!(!model.criteria_ranges.holds(&under));
+        assert!(!model.ordered_ranges.holds(&ordered));
         assert_eq!(search_down(&mut model, at(4, COLUMN_E)), None);
     }
 
@@ -195,10 +212,12 @@ mod tests {
         model._set("A1", "-1");
         start(&mut model);
         let under = read_down(&mut model, at(2, COLUMN_E));
+        let ordered = order_down(&mut model, at(2, COLUMN_E));
         evaluate_again(&mut model, at(1, COLUMN_E));
         assert_eq!(model._get_text("E1"), "#VALUE!");
         assert_eq!(model._get_text("E2"), "");
         assert!(!model.criteria_ranges.holds(&under));
+        assert!(!model.ordered_ranges.holds(&ordered));
     }
 
     #[test]
@@ -213,9 +232,11 @@ mod tests {
             model._set("A1", "2");
             start(&mut model);
             let under = read_down(&mut model, at(2, COLUMN_E));
+            let ordered = order_down(&mut model, at(2, COLUMN_E));
             evaluate_again(&mut model, at(1, COLUMN_E));
             assert_eq!(model._get_text("E3"), last, "{formula}");
             assert!(!model.criteria_ranges.holds(&under), "{formula}");
+            assert!(!model.ordered_ranges.holds(&ordered), "{formula}");
         }
     }
 
