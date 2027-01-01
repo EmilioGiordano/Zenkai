@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use zenkai_xlsx_reader::start_tag_names;
+use zenkai_xlsx_reader::{loses_workbook_settings, start_tag_names};
 
 use crate::data_validations::text_of;
 use crate::error::EngineError;
@@ -57,15 +57,21 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
         Some("worksheet") => kinds_outside_cells(text, &names)?,
         _ => Vec::new(),
     };
+    let holds_settings = root_start_tag(text) == Some("workbook")
+        && (names.contains("ext") || names.contains("fileSharing"));
     // Shared strings with phonetic runs, or a sheet without formulas, are judged by their tag
     // names alone, so a large part is never built into a tree for them.
     if !names.iter().any(|name| PARSED_ELEMENTS.contains(name)) {
         let protected = names.contains("workbookProtection") && is_workbook_locked(text);
+        let loses_settings = holds_settings
+            && roxmltree::Document::parse(text)
+                .is_ok_and(|workbook| loses_workbook_settings(&workbook));
         let kinds: BTreeSet<Unsupported> = names
             .into_iter()
             .filter_map(element_kind)
             .chain(found)
             .chain(protected.then_some(Unsupported::WorkbookProtection))
+            .chain(loses_settings.then_some(Unsupported::UnknownExtensions))
             .collect();
         return Ok(kinds.into_iter().collect());
     }
@@ -78,6 +84,9 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
             return Ok(found);
         }
     };
+    if holds_settings && loses_workbook_settings(&document) {
+        found.push(Unsupported::UnknownExtensions);
+    }
     let data_bar_ids = extended_rules::data_bar_ids(&document);
     for node in document.descendants().filter(roxmltree::Node::is_element) {
         let name = node.tag_name().name();

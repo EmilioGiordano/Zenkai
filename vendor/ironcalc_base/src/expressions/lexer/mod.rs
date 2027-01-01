@@ -376,6 +376,10 @@ impl<'a> Lexer<'a> {
                             }
                             if self.mode == LexerMode::A1 {
                                 let parsed_reference = utils::parse_reference_a1(&name_upper);
+                                // `Jan:Dec!A1` names the first of several sheets and no column.
+                                if parsed_reference.is_none() && self.is_before_last_sheet() {
+                                    return TokenType::Ident(name);
+                                }
                                 // A cell is never followed by '[', so a table whose name
                                 // reads as a cell, like Tbl1, is still a table here. Anything
                                 // else is read again below as before.
@@ -548,6 +552,19 @@ impl<'a> Lexer<'a> {
         } else {
             None
         }
+    }
+
+    // Whether the last sheet of a reference over several follows: the `:Sheet3!` of
+    // `Sheet1:Sheet3!A1`.
+    fn is_before_last_sheet(&self) -> bool {
+        let Some((':', rest)) = self.chars[self.position..].split_first() else {
+            return false;
+        };
+        let name = rest
+            .iter()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
+            .count();
+        name > 0 && rest.get(name) == Some(&'!')
     }
 
     // Consumes an integer from the input stream

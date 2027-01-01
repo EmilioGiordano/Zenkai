@@ -263,6 +263,7 @@ fn unsupported_label(unsupported: Unsupported) -> &'static str {
         Unsupported::FormControls => t!("unsupported.form_controls"),
         Unsupported::EmbeddedObjects => t!("unsupported.embedded_objects"),
         Unsupported::OtherSheetContent => t!("unsupported.other_sheet_content"),
+        Unsupported::DialogSheets => t!("unsupported.dialog_sheets"),
     }
 }
 

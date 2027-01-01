@@ -316,8 +316,9 @@ impl HeapBytes for DefinedName {
             name,
             formula,
             sheet_id: _,
+            attributes,
         } = self;
-        name.heap_bytes() + formula.heap_bytes()
+        name.heap_bytes() + formula.heap_bytes() + attributes.heap_bytes()
     }
 }
 
@@ -922,6 +923,11 @@ impl HeapBytes for Diff {
                 new_value,
                 losses,
             } => old_value.heap_bytes() + new_value.heap_bytes() + losses.heap_bytes(),
+            Diff::MoveSheet {
+                sheet_index: _,
+                new_index: _,
+                losses,
+            } => losses.heap_bytes(),
             Diff::RenameTableColumns { renames, losses } => {
                 renames.heap_bytes() + losses.heap_bytes()
             }
@@ -968,7 +974,8 @@ impl HeapBytes for Diff {
                 name,
                 scope: _,
                 old_value,
-            } => name.heap_bytes() + old_value.heap_bytes(),
+                old_attributes,
+            } => name.heap_bytes() + old_value.heap_bytes() + old_attributes.heap_bytes(),
             Diff::UpdateDefinedName {
                 name,
                 scope: _,
@@ -1127,10 +1134,6 @@ impl HeapBytes for Diff {
                 sheet: _,
                 new_value: _,
                 old_value: _,
-            }
-            | Diff::MoveSheet {
-                sheet_index: _,
-                new_index: _,
             }
             | Diff::SetSheetState {
                 index: _,

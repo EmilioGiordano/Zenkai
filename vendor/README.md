@@ -352,6 +352,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   chart sheet of the file, instead of panicking (`src/export/workbook.rs`). Stands on its own.
   Test: `a_name_scoped_to_a_sheet_the_workbook_lacks_is_left_out` in
   `src/export/test/test_export.rs`.
+- A name that reads a sheet the exported workbook lacks, such as a macro sheet of the file, is
+  written with `#REF!` in its place, as a deleted sheet leaves it, instead of naming a sheet the file
+  does not list (`without_missing_sheets` in `src/export/workbook.rs`). `get_defined_name_formulas`
+  still keeps it, for a caller that writes into a file with other sheets. Needs `with_sheet_lost` and
+  `with_sheets_renamed` of `ironcalc_base`. Tests:
+  `a_name_reads_no_sheet_the_exported_workbook_lacks` in `src/export/test/test_export.rs` and
+  `a_missing_sheet_read_many_times_is_taken_out_once` in `src/export/workbook.rs`.
 - The export doubles a quote in the text of every text rule's formula (contains, does not
   contain, begins with, ends with), as it already did for equals, so a text such as
   `say "hi"` writes a formula Excel parses instead of one it repairs
@@ -477,6 +484,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   default one, so a caller does not copy the index beside new styles (`src/import/worksheets.rs`,
   `src/import/mod.rs`). Test: `a_column_style_past_cell_xfs_is_not_copied_beside_new_styles` in
   `crates/engine/tests/no_styles_part.rs`.
+- The import keeps the attributes the schema gives a `<definedName>` besides its name and its sheet,
+  such as `hidden` and `comment`, and the export writes them back with their `_xHHHH_` sequences as
+  the file had them; both dropped them, so a hidden name showed. One with a value outside the schema
+  is left out, and the export leaves out those that say which macro a name is (`function`,
+  `vbProcedure`, `xlm`, `functionGroupId`, `shortcutKey`), as it writes no macros. The name of a
+  sheet's AutoFilter is still written from the filter (`src/import/workbook.rs`,
+  `src/export/workbook.rs`, `src/export/escape.rs`). Needs `DefinedName::attributes` of the
+  `ironcalc_base` patch. Tests: `the_attributes_of_a_name_are_read_as_they_were_written` and
+  `the_name_of_a_macro_is_written_as_a_plain_one` in `src/export/test/test_export.rs`,
+  `an_attribute_of_a_name_outside_the_schema_is_not_kept` in `src/import/workbook.rs` and
+  `crates/engine/src/name_attributes_tests.rs`.
 - The import decodes the `_xHHHH_` escapes in the name of a table column, such as the `_x000a_` of
   a line break, which the header cell holds as the character. A formula may name the column either
   way: `decode_xlsx_escapes` moved to `expressions::utils` of `ironcalc_base`, where the lookup of a
@@ -1634,6 +1652,27 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/unknown_functions.rs`,
   `the_ends_of_a_reference_over_several_sheets_take_their_new_names` in
   `src/line_edit/name_text.rs` and `crates/engine/tests/several_sheet_references.rs`.
+- A first sheet called as a column, as in `Jan:Dec!A1`, is read and written without quotes, as Excel
+  writes it: in A1 mode a column followed by `:`, a word and `!` is a name and no range of columns
+  (`Lexer::is_before_last_sheet` in `src/expressions/lexer/mod.rs`, `quote_sheets` in
+  `src/expressions/utils/mod.rs`). Depends on the references over several sheets above. Tests:
+  `src/expressions/lexer/test/test_links.rs`, `src/expressions/utils/mod.rs`.
+- Deleting or moving a sheet follows in the references over several sheets that start or end at it,
+  in the formulas, the names and the conditional formats: as in Excel, the next sheet inside takes
+  the place of an end that is deleted or that goes past the other one, the last one left is an
+  ordinary reference, and with none it is `#REF!` (`SheetTaken` in `src/line_edit/sheet_taken.rs`,
+  `delete_sheet_and_references` and `move_sheet_and_references` in `src/sheet_references.rs`).
+  `Diff::MoveSheet` holds what it wrote over, as `Diff::DeleteSheet` does, and undo gives it back.
+  `SheetTaken::in_formula` and `ends_over_several_sheets` are public, for what the model does not
+  hold. Depends on the rename above. Tests: `src/line_edit/sheet_taken.rs`,
+  `src/unknown_functions.rs`.
+- A cell that keeps the value of its file because its formula reads several sheets leaves it to the
+  evaluation when deleting or moving a sheet rewrites the formula, or a name it reads: no value is
+  known for what is left (`cells_with_outdated_values` in `src/unknown_functions.rs`,
+  `release_values_of_taken_sheet` in `src/user_model/common.rs`). One whose text stays keeps it, as
+  after an edit of a cell it reads. The dump with the history tells whether the workbook kept any,
+  as undo may bring one back that no formula there tells of. Depends on the patch before. Tests:
+  `src/unknown_functions.rs`.
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
   `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
@@ -1942,6 +1981,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/user_model/remove_duplicates.rs`, `src/user_model/history.rs`,
   `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`). Needs the
   `remove_duplicate_rows` patch. Tests: `src/test/user_model/test_reorder_rows.rs`.
+- `UserModel::cells_reordering_restyles` tells at most how many empty cells `reorder_rows` writes to
+  keep the style of the slots it moves, so a caller can hold the sheet to a limit of its own before
+  anything is written (`src/user_model/remove_duplicates.rs`). Needs the `reorder_rows` patch. Test:
+  `the_blank_cells_a_reorder_writes_are_told_before_it` in
+  `src/test/user_model/test_reorder_rows.rs`.
 - `UserModel::duplicate_rows` tells the rows `remove_duplicate_rows` would remove, so a caller
   can move or refuse what it keeps beside the cells before anything is written; the removal
   reads its rows through it (`src/user_model/remove_duplicates.rs`). Needs the
@@ -2986,6 +3030,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `end_edit_group` no longer evaluates a group with no diffs and nothing pending
   (`src/user_model/common.rs`). Stands on its own. Tests:
   `src/test/user_model/test_empty_step.rs`.
+- `DefinedName::attributes` holds what a file says of a name besides its text, and follows it: a name
+  that is renamed, moved to another scope or given another formula keeps them, a copied sheet takes
+  them with its names, and undoing the deletion of a name gives them back
+  (`Diff::DeleteDefinedName` keeps them, so the bitcode encoding of the workbook and of the history
+  changes) (`src/types.rs`, `src/model.rs`, `src/new_empty.rs`,
+  `src/user_model/{common,history,undo_redo}.rs`, `src/user_model/history/size.rs`). Stands on its
+  own. Test: `the_attributes_of_a_name_follow_it` in `src/test/user_model/test_defined_names.rs`.
 
 Zenkai-only, not for upstream:
 

@@ -11,7 +11,7 @@ pub(super) struct Written {
     /// The sheet it names, without quotes.
     pub(super) sheet: Option<String>,
     /// The last sheet of one over several, whose first is `sheet`.
-    last_sheet: Option<String>,
+    pub(super) last_sheet: Option<String>,
     pub(super) start: usize,
     /// Where the cells start, after the sheet. Nothing is there in `Sheet1!#REF!`.
     pub(super) cells: usize,
@@ -164,7 +164,7 @@ impl NameText {
     }
 
     // As `read`, with the references over several sheets.
-    fn read_with_several_sheets(text: &str) -> Option<NameText> {
+    pub(super) fn read_with_several_sheets(text: &str) -> Option<NameText> {
         let mut read = NameText::default();
         let mut before = Before::Other;
         let mut at = 0;
@@ -379,11 +379,6 @@ pub(crate) fn called_functions(formula: &str) -> Option<Vec<&str>> {
     Some(called)
 }
 
-fn names_sheet(reference: &Written, sheet: &str) -> bool {
-    let named = reference.sheet.as_ref();
-    named.is_some_and(|named| named.to_uppercase() == sheet.to_uppercase())
-}
-
 /// The formula of a rule or a validation, or of a name that does not parse, once a sheet is
 /// called `new`, `None` when it stays as it is.
 pub fn with_sheet_renamed(formula: &str, old: &str, new: &str) -> Option<String> {
@@ -461,48 +456,9 @@ pub fn with_sheets_renamed_among<'f, 'n>(
     Some(Cow::Owned(renamed))
 }
 
-/// The formula of a name, a rule or a validation once `sheet` is deleted, `None` when it does
-/// not name it.
-pub fn with_sheet_lost(formula: &str, sheet: &str) -> Option<String> {
-    let mut left = String::new();
-    let mut copied = 0;
-    for reference in NameText::read(formula)?.references {
-        if !names_sheet(&reference, sheet) {
-            continue;
-        }
-        left.push_str(&formula[copied..reference.start]);
-        left.push_str(LOST);
-        // The sheet goes with what followed it: `Sheet1!#REF!`, `Sheet1!Total`, `Sheet1!Sales[Qty]`.
-        // A word before a `!` is the next reference instead.
-        let after = &formula[reference.end..];
-        let name = word(after).len();
-        // A short name of a table, as `Tax`, was read as cells.
-        let is_named = reference.end + name > reference.cells;
-        let columns = match is_named && after[name..].starts_with('[') {
-            true => bracketed(&after[name..])?,
-            false => 0,
-        };
-        // In `Sheet1!Sales[1]Sheet1!A1` the brackets are of the next reference, and tell that it
-        // reads another workbook.
-        let is_of_next =
-            after[name + columns..].starts_with(|c| matches!(c, '\'' | '!') || is_in_word(c));
-        copied = reference.end
-            + match after.starts_with(LOST) {
-                true => LOST.len(),
-                false if after[name..].starts_with('!') => 0,
-                false if is_of_next => name,
-                false => name + columns,
-            };
-    }
-    if copied == 0 {
-        return None;
-    }
-    left.push_str(&formula[copied..]);
-    Some(left)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::sheet_taken::with_sheet_lost;
     use super::*;
 
     #[test]
