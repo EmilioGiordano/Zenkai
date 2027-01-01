@@ -240,19 +240,65 @@ fn a_command_taken_back_leaves_the_name_as_it_was() {
     assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
 }
 
-// Not followed yet: the save tells that the table goes, as it did before.
+// Measured in Excel: only the name in the table part escapes the line break and the tab, and it
+// writes the text of an escape in its own way.
 #[test]
-fn a_header_that_gives_no_name_still_warns() {
-    for typed in ["=1+1", "a\nb", "@Name", "a@b"] {
+fn a_header_with_a_special_character_names_its_column() {
+    for (typed, in_part, in_formulas) in [
+        ("a\nb", "a_x000a_b", "a\nb"),
+        ("a\tb", "a_x0009_b", "a\tb"),
+        ("a_x000a_b", "a_x005f_x000a_b", "a_x005F_x000a_b"),
+        ("@x", "@x", "@x"),
+        ("a@b", "a@b", "a@b"),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         let mut book = opened(&path);
         book.set_input(DATA, at("B1"), typed).unwrap();
-        assert!(
-            save(&book, &path).contains(&Unsupported::Tables),
-            "{typed:?}"
-        );
+        let column = format!("[{typed}]");
+        assert_reads(&book, typed, &column);
+        assert_eq!(save(&book, &path), [], "{typed:?}");
+        let table = part(&path, TABLE_PART);
+        assert!(table.contains(&format!("name=\"{in_part}\"")), "{table}");
+        let calculated = format!("Ventas[[#This Row],[{in_formulas}]]*2<");
+        assert!(table.contains(&calculated), "{table}");
+
+        let mut again = open_xlsx(&path).unwrap().workbook;
+        assert_reads(&again, typed, &column);
+        again.set_input(DATA, at("B1"), "Plain").unwrap();
+        assert_reads(&again, "Plain", "[Plain]");
+        assert_eq!(save(&again, &path), [], "{typed:?}");
+        let plain = open_xlsx(&path).unwrap().workbook;
+        assert_reads(&plain, "Plain", "[Plain]");
+        let table = part(&path, TABLE_PART);
+        assert!(table.contains("Ventas[[#This Row],[Plain]]*2<"), "{table}");
+
+        book.undo().unwrap();
+        assert_reads(&book, "Qty", "[Qty]");
     }
+}
+
+// Excel leaves a 0 in place of a formula typed in a header, and the value of a copied one.
+#[test]
+fn a_formula_over_a_header_leaves_a_text_that_names_its_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_input(DATA, at("B1"), "=1+1").unwrap();
+    assert_eq!(book.input(DATA, at("B1")), "'0");
+    assert_reads(&book, "0", "[0]");
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Name", "0", "Twice"]);
+    book.undo().unwrap();
+    assert_reads(&book, "Qty", "[Qty]");
+
+    book.set_input(DATA, at("F1"), "=1+1").unwrap();
+    let copied = book.copy(DATA, range("F1")).unwrap();
+    book.paste(DATA, at("B1"), &copied, false).unwrap();
+    assert_eq!(book.input(DATA, at("B1")), "'2");
+    assert_reads(&book, "2", "[2]");
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["Name", "2", "Twice"]);
 }
 
 // Excel names it `Column1`, in its language.
@@ -675,7 +721,7 @@ fn a_paste_taken_back_leaves_the_names_as_they_were() {
 // A cut moves the cells and the formulas that read them, which is not followed yet.
 #[test]
 fn a_cut_or_a_formula_pasted_over_a_header_still_warns() {
-    for (beside, cut) in [("One", true), ("=1+1", false)] {
+    for (beside, cut) in [("One", true), ("=1/0", false)] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         let mut book = opened(&path);
