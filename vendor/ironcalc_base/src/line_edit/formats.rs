@@ -356,11 +356,12 @@ impl Model<'_> {
                 worksheet.give_row_format(lines, &formats.cells, formats.row_entry);
             }
             Axis::Column => {
-                for cell in &formats.cells {
-                    worksheet
-                        .sheet_data
-                        .insert_empty_run(cell.at, lines.clone(), cell.style);
-                }
+                let runs: Vec<(i32, i32)> = formats
+                    .cells
+                    .iter()
+                    .map(|cell| (cell.at, cell.style))
+                    .collect();
+                worksheet.sheet_data.insert_empty_runs(&lines, &runs);
             }
         }
         Ok(())

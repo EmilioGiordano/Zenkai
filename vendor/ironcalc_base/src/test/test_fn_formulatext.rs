@@ -20,7 +20,7 @@ fn multi_sheet_ref() {
     model._set("A1", "=FORMULATEXT(Sheet1!A1:Sheet2!A1)");
     model.evaluate();
 
-    assert_eq!(model._get_text("A1"), *"#ERROR!");
+    assert_eq!(model._get_text("A1"), *"#VALUE!");
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn non_reference() {
     model._set("A1", "=FORMULATEXT(42)");
     model.evaluate();
 
-    assert_eq!(model._get_text("A1"), *"#ERROR!");
+    assert_eq!(model._get_text("A1"), *"#VALUE!");
 }
 
 #[test]

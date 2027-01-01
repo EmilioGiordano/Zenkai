@@ -204,24 +204,14 @@ pub(super) fn reordered_changed_cells<'a>(
 }
 
 impl UserModel<'_> {
-    /// Removes the rows of `area` below its first `header_rows` rows whose cells in
-    /// `key_columns` match those of an earlier such row, as one undo step, the way Excel's
-    /// Remove Duplicates does. Cells match when they show the same text ignoring case, so
-    /// the number 1 and the text "1" match and so do two blank cells. The first of each set
-    /// of matching rows is kept; the rows below move up within `area` only, their formulas
-    /// rewritten for their new row, and the rows freed at the bottom of `area` are emptied,
-    /// formats included. Cells outside `area` never move, and references to cells of `area`
-    /// keep their addresses. Nothing is written, nor an undo step added, when no row
-    /// matches.
-    ///
-    /// Refuses, changing nothing, an area that overlaps merged cells and one whose rows that
-    /// would move hold part of an array of more than one cell.
-    pub fn remove_duplicate_rows(
-        &mut self,
+    /// The rows [UserModel::remove_duplicate_rows] would remove, ascending. Refuses what it
+    /// refuses but for the arrays in the rows that would move and the cells to restyle.
+    pub fn duplicate_rows(
+        &self,
         area: &Area,
         header_rows: i32,
         key_columns: &[i32],
-    ) -> Result<RemovedRows, RemoveDuplicatesError> {
+    ) -> Result<Vec<i32>, RemoveDuplicatesError> {
         if !valid_area(area) {
             return Err(RemoveDuplicatesError::Model("Invalid area".to_string()));
         }
@@ -253,12 +243,34 @@ impl UserModel<'_> {
             &self.key_ids(area.sheet, first_row, last_row, key_columns)?,
             key_width,
         );
-        let removed_rows: Vec<i32> = (first_row..)
+        Ok((first_row..)
             .zip(&keep)
             .filter(|(_, kept)| !**kept)
             .map(|(row, _)| row)
-            .collect();
-        let remaining = (keep.len() - removed_rows.len()) as u32;
+            .collect())
+    }
+
+    /// Removes the rows of `area` below its first `header_rows` rows whose cells in
+    /// `key_columns` match those of an earlier such row, as one undo step, the way Excel's
+    /// Remove Duplicates does. Cells match when they show the same text ignoring case, so
+    /// the number 1 and the text "1" match and so do two blank cells. The first of each set
+    /// of matching rows is kept; the rows below move up within `area` only, their formulas
+    /// rewritten for their new row, and the rows freed at the bottom of `area` are emptied,
+    /// formats included. Cells outside `area` never move, and references to cells of `area`
+    /// keep their addresses. Nothing is written, nor an undo step added, when no row
+    /// matches.
+    ///
+    /// Refuses, changing nothing, an area that overlaps merged cells and one whose rows that
+    /// would move hold part of an array of more than one cell.
+    pub fn remove_duplicate_rows(
+        &mut self,
+        area: &Area,
+        header_rows: i32,
+        key_columns: &[i32],
+    ) -> Result<RemovedRows, RemoveDuplicatesError> {
+        let removed_rows = self.duplicate_rows(area, header_rows, key_columns)?;
+        let last_row = area.row + area.height - 1;
+        let remaining = (area.height - header_rows) as u32 - removed_rows.len() as u32;
         let Some(&first_removed) = removed_rows.first() else {
             return Ok(RemovedRows {
                 removed: 0,

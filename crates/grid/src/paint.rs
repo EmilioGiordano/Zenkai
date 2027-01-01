@@ -16,6 +16,7 @@ use crate::grid::{EditMode, Editor, GridCell};
 use crate::layout::Layout;
 use crate::paint_failure::PaintFailure;
 use crate::rotated_text::{self, Drawn, Face, Placement, Wrapped};
+use crate::scrollbar::THICKNESS;
 
 const CELL_PADDING: f32 = 4.0;
 const SHRINK_PADDING: f32 = 6.0;
@@ -679,7 +680,7 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
             );
         }
         if let Some(editor) = &frame.editor {
-            paint_editor(frame, editor, &columns, &rows, origin, window, cx);
+            paint_editor(frame, editor, &columns, &rows, bounds, window, cx);
         }
     });
 }
@@ -935,9 +936,8 @@ fn shrink_for_rotation(
     })
 }
 
-// Stacked (Vertical Text): one upright character per line, centred in the cell and
-// clipped to it, as in Excel. A rotated cell never joins a centre run, so this always
-// paints the cell's own text.
+// As in Excel, each line of a stacked text is a column of upright characters, left to right. A
+// rotated cell never joins a centre run, so this always paints the cell's own text.
 fn paint_stacked_text(
     frame: &Frame,
     cell: &GridCell,
@@ -949,39 +949,66 @@ fn paint_stacked_text(
     let Some(shrunk) = shrink_for_rotation(frame, cell, metrics, bounds.size.width, window) else {
         return;
     };
-    let chars: Vec<char> = shown_text(cell).chars().collect();
-    if chars.is_empty() {
-        return;
-    }
-    let height = shrunk.line_height * (chars.len() as f32);
+    let text = shown_text(cell);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let half = bounds.size.width / 2.0;
+    window.with_content_mask(Some(cell_clip(bounds)), |window| {
+        for (index, line) in lines.iter().enumerate() {
+            let offset = stacked_column_offset(index, lines.len(), shrunk.line_height);
+            if offset.abs() > half + shrunk.line_height / 2.0 {
+                continue;
+            }
+            let column = Bounds::new(
+                point(bounds.origin.x + offset, bounds.origin.y),
+                bounds.size,
+            );
+            paint_stacked_column(frame, cell, line, column, &shrunk, window, cx);
+        }
+    });
+}
+
+fn stacked_column_offset(index: usize, columns: usize, pitch: Pixels) -> Pixels {
+    pitch * (index as f32 - (columns as f32 - 1.0) / 2.0)
+}
+
+// `bounds` is the cell moved to where the column is: each one is aligned on its own.
+fn paint_stacked_column(
+    frame: &Frame,
+    cell: &GridCell,
+    text: &str,
+    bounds: Bounds<Pixels>,
+    metrics: &TextMetrics,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let text = text.trim_end_matches('\r');
+    let height = metrics.line_height * (text.chars().count() as f32);
     let mut y = vertical_origin(cell.style.valign, bounds, height, frame.zoom);
     let first = first_visible_line(
         f32::from(y),
         f32::from(bounds.origin.y),
-        f32::from(shrunk.line_height),
+        f32::from(metrics.line_height),
     );
-    y += shrunk.line_height * (first as f32);
-    window.with_content_mask(Some(cell_clip(bounds)), |window| {
-        for character in chars.into_iter().skip(first) {
-            if y > bounds.origin.y + bounds.size.height {
-                break;
-            }
-            let line = shaped_line(frame, cell, character.to_string().into(), &shrunk, window);
-            let x = bounds.origin.x + (bounds.size.width - line.width) / 2.0;
-            if let Err(error) = line.paint(
-                point(x, y),
-                shrunk.line_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            ) && PaintFailure::CellText.first_occurrence()
-            {
-                tracing::warn!(%error, "failed to paint stacked cell text");
-            }
-            y += shrunk.line_height;
+    y += metrics.line_height * (first as f32);
+    for character in text.chars().skip(first) {
+        if y > bounds.origin.y + bounds.size.height {
+            break;
         }
-    });
+        let line = shaped_line(frame, cell, character.to_string().into(), metrics, window);
+        let x = bounds.origin.x + (bounds.size.width - line.width) / 2.0;
+        if let Err(error) = line.paint(
+            point(x, y),
+            metrics.line_height,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        ) && PaintFailure::CellText.first_occurrence()
+        {
+            tracing::warn!(%error, "failed to paint stacked cell text");
+        }
+        y += metrics.line_height;
+    }
 }
 
 // Lines above the cell are skipped before they are shaped: a 2,000 character cell with
@@ -1783,19 +1810,28 @@ fn paint_editor(
     editor: &Editor,
     columns: &Columns,
     rows: &Rows,
-    origin: Point<Pixels>,
+    bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let c = frame.colors;
-    let Some(area) = range_rect(Range::single(editor.pos), columns, rows, origin) else {
+    let Some(area) = range_rect(Range::single(editor.pos), columns, rows, bounds.origin) else {
         return;
     };
     let font_size = px(BASE_FONT_SIZE * frame.zoom);
     let line_height = font_size * 1.3;
+    let margin = px(2.0 * frame.zoom);
+    // The scrollbar is painted over the last strip of the grid.
+    let visible = bounds.origin.y + bounds.size.height - px(THICKNESS) - area.origin.y;
+    let room = visible - margin * 2.0;
+    let total = editor.text.split('\n').count();
+    let caret_line = editor_lines::line_index(&editor.text, editor.caret);
+    let shown = editor_lines::shown_lines(total, caret_line, (room / line_height) as usize);
     let lines: Vec<ShapedLine> = editor
         .text
         .split('\n')
+        .skip(shown.start)
+        .take(shown.len())
         .map(|text| {
             let run = TextRun {
                 len: text.len(),
@@ -1819,8 +1855,10 @@ fn paint_editor(
         .map(|line| line.width)
         .fold(px(0.0), |widest, width| widest.max(width));
     let width = (text_width + padding * 3.0).max(area.size.width);
-    let margin = px(2.0 * frame.zoom);
-    let height = (line_height * lines.len() as f32 + margin * 2.0).max(area.size.height);
+    let text_height = line_height * lines.len() as f32 + margin * 2.0;
+    // The text sits at the bottom of the box: one as tall as a cell that runs past the grid would
+    // leave it, and the caret, out of sight.
+    let height = text_height.max(area.size.height.min(visible));
     let editor_area = Bounds::new(area.origin, size(width, height));
     window.paint_quad(quad(
         editor_area,
@@ -1842,7 +1880,7 @@ fn paint_editor(
             tracing::warn!(%error, "failed to paint editor text");
         }
     }
-    let caret_line = editor_lines::line_index(&editor.text, editor.caret).min(lines.len() - 1);
+    let caret_line = caret_line - shown.start;
     let caret_in_line = editor.caret - editor_lines::line_start(&editor.text, editor.caret);
     let caret_x = editor_area.origin.x + padding + lines[caret_line].x_for_index(caret_in_line);
     let caret_color = match editor.mode {
@@ -1863,7 +1901,7 @@ mod tests {
     use super::{
         BorderPalette, BorderedCell, Columns, HeaderSize, PixelRect, Rows, angled_degrees,
         first_visible_line, for_each_border_stroke, is_rotated, is_stacked, lifted_red_text,
-        overflows_right, range_rect, red_text_lift, run_span, shrink_scale,
+        overflows_right, range_rect, red_text_lift, run_span, shrink_scale, stacked_column_offset,
     };
     use crate::center_runs::{CenterRun, RunRows, StartedRun};
     use crate::grid::GridCell;
@@ -2169,6 +2207,18 @@ mod tests {
         assert_eq!(shrink_scale(px(50.0), px(200.0)), 0.25);
         assert_eq!(shrink_scale(px(12.0), px(96.0)), 0.125);
         assert_eq!(shrink_scale(px(100.0), px(0.0)), 1.0);
+    }
+
+    #[test]
+    fn stacked_lines_go_from_left_to_right_around_the_centre_of_the_cell() {
+        let offsets = |columns| -> Vec<f32> {
+            (0..columns)
+                .map(|index| f32::from(stacked_column_offset(index, columns, px(10.0))))
+                .collect()
+        };
+        assert_eq!(offsets(1), [0.0]);
+        assert_eq!(offsets(2), [-5.0, 5.0]);
+        assert_eq!(offsets(3), [-10.0, 0.0, 10.0]);
     }
 
     #[test]

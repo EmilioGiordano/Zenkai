@@ -78,7 +78,13 @@ pub(super) fn agent_writes(
     app.click_center("agent-allow");
 }
 
-fn agent_asks(app: &mut Harness<'_>, call: ToolCall, sheet: &str, start: &str, cells: &[&str]) {
+pub(super) fn agent_asks(
+    app: &mut Harness<'_>,
+    call: ToolCall,
+    sheet: &str,
+    start: &str,
+    cells: &[&str],
+) {
     let (sheet, start, rows) = (sheet.to_string(), start.to_string(), column(cells));
     app.update_in(|workspace, window, cx| {
         let document = workspace.documents.active().expect("a workbook is open");

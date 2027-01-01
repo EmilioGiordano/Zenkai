@@ -48,6 +48,31 @@ pub enum FileJob {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReadOnlyRefusal;
 
+// What a save writes and the workbook may not have yet: the zooms and the sheet on screen.
+pub struct ChosenInWindow {
+    zooms: WaitingZooms,
+    sheet: SheetPlace,
+}
+
+impl ChosenInWindow {
+    // For a job in the background: it waits for whoever is reading the workbook.
+    pub fn settle(&self, shared: &RwLock<Workbook>) {
+        self.zooms.settle(shared);
+        // An edit that ran first may have deleted the sheet, which leaves nothing to select.
+        let missed = |workbook: &Workbook| {
+            let sheet = self.sheet.now(workbook).ok()?;
+            (sheet != workbook.selected_sheet()).then_some(sheet)
+        };
+        if missed(&read_shared(shared)).is_none() {
+            return;
+        }
+        let mut workbook = shared.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(sheet) = missed(&workbook) {
+            workbook.select_sheet(sheet);
+        }
+    }
+}
+
 // What queueing a user edit changes about a document, taken before it so an edit that ends up
 // changing nothing can put it back.
 #[derive(Clone, Copy, Debug)]
@@ -583,7 +608,7 @@ impl Document {
             .before_queued
             .take()
             .map(|before| (before, self.edit_count));
-        let waiting = self.waiting_zooms();
+        let waiting = self.zooms.waiting().clone();
         if !waiting.is_empty() {
             // Before the edits, as one of them can copy or delete the sheet of a zoom.
             edits.insert(
@@ -878,8 +903,8 @@ impl Document {
         }
     }
 
-    // What a save writes as the active tab is the sheet the user is on; best effort, as a
-    // busy workbook is written next time.
+    // What a save writes as the active tab is the sheet the user is on. A busy workbook misses
+    // it until the save itself, which settles what `chosen_in_window` gives.
     pub fn select_in_engine(&self) {
         if let Some(mut workbook) = self.workbook_mut() {
             workbook.select_sheet(self.sheet);
@@ -904,8 +929,11 @@ impl Document {
     }
 
     // For a job that writes the workbook, which may start while another one is reading it.
-    pub fn waiting_zooms(&self) -> WaitingZooms {
-        self.zooms.waiting().clone()
+    pub fn chosen_in_window(&self) -> ChosenInWindow {
+        ChosenInWindow {
+            zooms: self.zooms.waiting().clone(),
+            sheet: self.place_of(self.sheet),
+        }
     }
 
     fn settle_zooms(&self) {
@@ -1901,7 +1929,7 @@ mod tests {
         let document =
             edited_after_a_zoom_that_waits(Box::new(|book| book.duplicate_sheet(SheetId(0))));
         assert_eq!(percents(&document), [70, 70, 100]);
-        assert!(document.waiting_zooms().is_empty());
+        assert!(document.zooms.waiting().is_empty());
     }
 
     #[test]

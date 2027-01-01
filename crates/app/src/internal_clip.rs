@@ -50,6 +50,13 @@ pub struct CopyStamp {
 pub struct RunningCopy {
     request: u64,
     cancel: Arc<AtomicBool>,
+    // Until it ends.
+    reading: Option<Reading>,
+}
+
+struct Reading {
+    document: WorkbookId,
+    cut: bool,
 }
 
 impl RunningCopy {
@@ -58,6 +65,29 @@ impl RunningCopy {
         self.request += 1;
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::default();
+        self.reading = None;
+    }
+
+    pub fn start(&mut self, document: WorkbookId, cut: bool) {
+        self.reading = Some(Reading { document, cut });
+    }
+
+    pub fn end(&mut self) {
+        self.reading = None;
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    pub fn reads(&self, document: WorkbookId) -> bool {
+        self.reading
+            .as_ref()
+            .is_some_and(|reading| reading.document == document)
+    }
+
+    pub fn is_cut(&self) -> bool {
+        self.reading.as_ref().is_some_and(|reading| reading.cut)
     }
 
     pub fn request(&self) -> u64 {

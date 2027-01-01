@@ -419,7 +419,7 @@ pub(crate) fn exact_matcher(lookup_value: &CalcResult) -> Box<dyn Fn(&CalcResult
             Box::new(move |x| matches!(x, CalcResult::Boolean(other) if *other == boolean))
         }
         // Excel's XLOOKUP finds the first blank cell for a blank lookup value, never a 0, ""
-        // or FALSE; MATCH, VLOOKUP and HLOOKUP refuse a blank lookup value before searching.
+        // or FALSE; MATCH, VLOOKUP and HLOOKUP read a blank lookup value as 0 before searching.
         CalcResult::EmptyCell => Box::new(|x| matches!(x, CalcResult::EmptyCell)),
         _ => Box::new(|_| false),
     }

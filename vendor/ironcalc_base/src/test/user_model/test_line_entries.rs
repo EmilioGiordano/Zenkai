@@ -643,19 +643,36 @@ fn a_fit_never_changes_a_custom_or_hidden_row_and_keeps_the_style_of_the_others(
 #[test]
 fn entering_several_lines_grows_the_row_without_marking_it_set_by_hand() {
     let mut model = new_empty_user_model();
+    let before = rows_of(&model);
     model.set_user_input(0, 1, 1, "uno\ndos\ntres").unwrap();
-    let grown = model.get_row_height(0, 1).unwrap();
-    assert!(grown > 25.0);
-    assert!(!rows_of(&model)[0].custom_height);
+    let grown = rows_of(&model);
+    assert!(model.get_row_height(0, 1).unwrap() > 25.0);
+    assert!(!grown[0].custom_height);
 
     model.set_rows_height(0, 2, 2, 25.0).unwrap();
+    let sized = rows_of(&model);
     model.set_user_input(0, 2, 1, "uno\ndos\ntres").unwrap();
-    assert_eq!(model.get_row_height(0, 2).unwrap(), 25.0);
+    assert_eq!(rows_of(&model), sized);
 
-    for _ in 0..3 {
-        model.undo().unwrap();
-    }
-    assert_eq!(model.get_row_height(0, 1).unwrap(), 25.0);
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), sized);
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), grown);
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), before);
     model.redo().unwrap();
-    assert_eq!(model.get_row_height(0, 1).unwrap(), grown);
+    assert_eq!(rows_of(&model), grown);
+}
+
+#[test]
+fn a_write_into_a_hidden_row_leaves_its_entry_as_it_was() {
+    let mut model = new_empty_user_model();
+    let hidden = vec![without_height(2, true), row(4, 30.0, true)];
+    model.model.workbook.worksheet_mut(0).unwrap().rows = hidden.clone();
+    for row in [2, 4] {
+        model.set_user_input(0, row, 1, "uno\ndos\ntres").unwrap();
+        assert_eq!(rows_of(&model), hidden);
+        model.undo().unwrap();
+        assert_eq!(rows_of(&model), hidden);
+    }
 }

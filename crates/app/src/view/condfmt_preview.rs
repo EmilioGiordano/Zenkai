@@ -51,6 +51,20 @@ impl Workspace {
         if dialog.preview_key.as_ref() == Some(&key) {
             return false;
         }
+        if let Some(readers) = self.stats_jobs.hold() {
+            cx.spawn(async move |this, cx| {
+                readers.left().await;
+                let update = this.update(cx, |this, cx| {
+                    this.request_condfmt_preview(cx);
+                    this.release_stats(cx);
+                });
+                if let Err(error) = update {
+                    tracing::debug!(%error, "workspace closed before a rule was previewed");
+                }
+            })
+            .detach();
+            return false;
+        }
         let rule = build_rule(dialog.kind, &key.first, &key.second, key.repeats);
         let Some(mut workbook) = document.workbook_mut() else {
             return false;

@@ -42,10 +42,11 @@ use crate::paste_operation::{self, Loss, MathPaste, MathPasted};
 use crate::paste_special::{self, Blanks, Orientation, PasteContent};
 use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
+use crate::row_moves::RowMoves;
 use crate::save::{Asked, History, ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::shared_copies::FilledFormat;
-use crate::sheet_elements::Relationships;
+use crate::sheet_elements::{Followed, Relationships};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
@@ -786,6 +787,21 @@ pub(crate) fn row_i32(row: RowIdx) -> i32 {
 
 pub(crate) fn col_i32(col: ColIdx) -> i32 {
     i32::from(col.get()) + 1
+}
+
+pub(crate) fn contents_of(cell: &Cell) -> Contents {
+    match cell {
+        Cell::EmptyCell { .. } => Contents::Empty,
+        Cell::NumberCell { v, .. } => Contents::Number(*v),
+        Cell::SpillCell(spill) => match spill.v {
+            SpillValue::Number(v) => Contents::Number(v),
+            _ => Contents::NonNumeric,
+        },
+        cell => match cell.formula_value().and_then(FormulaValue::number) {
+            Some(v) => Contents::Number(v),
+            None => Contents::NonNumeric,
+        },
+    }
 }
 
 // Rows of one length written as one engine paste. The engine's TSV reader drops records
@@ -1672,6 +1688,42 @@ impl Workbook {
         Ok(Some(moves))
     }
 
+    // What the sheet keeps on its cells and goes with them, asked before the first cell is
+    // written, so a refusal leaves everything as it was. `moves` runs only for a sheet that
+    // has any.
+    fn following_rows(
+        &self,
+        sheet: SheetId,
+        moves: impl FnOnce() -> Result<RowMoves, EngineError>,
+    ) -> Result<Option<Followed>, EngineError> {
+        match self.sheet_key(sheet) {
+            Some(id) if self.carried.may_follow_rows(id) => {
+                let file = self.saved.current();
+                let copied = file
+                    .map(|file| file.contents.copied_around(id))
+                    .unwrap_or_default();
+                self.carried.following_rows(id, &moves()?, copied)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    // Before the step is settled, which weighs it with what this keeps for its undo.
+    fn follow_rows(&mut self, sheet: SheetId, followed: Option<Followed>) {
+        if let (Some(id), Some(followed)) = (self.sheet_key(sheet), followed) {
+            let depth = self.depth_before_last_edit();
+            self.carried.follow_rows(id, followed, depth);
+        }
+    }
+
+    fn depth_before_last_edit(&self) -> usize {
+        // Outside an edit group the edit is already the last step of the model.
+        let group_open = self.model.is_edit_group_open();
+        self.model
+            .undo_depth()
+            .saturating_sub(usize::from(!group_open))
+    }
+
     pub(crate) fn apply_row_moves(
         &mut self,
         sheet: SheetId,
@@ -1679,6 +1731,7 @@ impl Workbook {
         moves: &[(i32, i32)],
         skipped: &HashSet<u32>,
     ) -> Result<(), EngineError> {
+        let followed = self.following_rows(sheet, || Ok(RowMoves::sorted(range, moves)))?;
         let styled = self.range_has_style(sheet, range);
         self.forget_shown_ignores(sheet, range, skipped);
         self.log_bookkeeping(sheet, range);
@@ -1688,6 +1741,9 @@ impl Workbook {
                 model.reorder_rows(&area(sheet, range), moves)
             })
             .map_err(rejected);
+        if written.is_ok() {
+            self.follow_rows(sheet, followed);
+        }
         self.settled(written)?;
         self.log_move(sheet, CellMove::Mixed(range));
         self.model.count_moved_edit();
@@ -2109,12 +2165,7 @@ impl Workbook {
 
     fn lines_moved(&mut self, sheet: SheetId, op: LineOp) {
         if let Some(id) = self.sheet_key(sheet) {
-            // Outside an edit group the move is already the last step of the model.
-            let group_open = self.model.is_edit_group_open();
-            let depth = self
-                .model
-                .undo_depth()
-                .saturating_sub(usize::from(!group_open));
+            let depth = self.depth_before_last_edit();
             self.carried.lines_moved(
                 id,
                 op,
@@ -2173,7 +2224,8 @@ impl Workbook {
         // Before the ignored errors, which write into the settings a delete's undo restores.
         self.carried.deletes_replayed(step, depth, replayed);
         self.carried.sheet_changes_replayed(step, depth, replayed);
-        if moved.as_ref().is_some_and(|ids| !ids.is_empty()) {
+        let lines_moved = moved.as_ref().is_some_and(|ids| !ids.is_empty());
+        if lines_moved || self.carried.rows_followed_by(step, depth) {
             if replayed {
                 self.carried.move_replayed(step);
             } else {
@@ -2674,18 +2726,7 @@ impl Engine for Workbook {
     // thousands of cells does not build a string per cell.
     fn contents(&self, sheet: SheetId) -> Result<impl Fn(CellPos) -> Contents + Sync, EngineError> {
         let cell_at = self.cell_lookup(sheet)?;
-        Ok(move |pos| match cell_at(pos) {
-            None | Some(Cell::EmptyCell { .. }) => Contents::Empty,
-            Some(Cell::NumberCell { v, .. }) => Contents::Number(*v),
-            Some(Cell::SpillCell(spill)) => match spill.v {
-                SpillValue::Number(v) => Contents::Number(v),
-                _ => Contents::NonNumeric,
-            },
-            Some(cell) => match cell.formula_value().and_then(FormulaValue::number) {
-                Some(v) => Contents::Number(v),
-                None => Contents::NonNumeric,
-            },
-        })
+        Ok(move |pos| cell_at(pos).map_or(Contents::Empty, contents_of))
     }
 
     fn input(&self, sheet: SheetId, pos: CellPos) -> String {
@@ -2826,6 +2867,13 @@ impl Engine for Workbook {
             .worksheet(sheet.0)
             .map_err(|_| EngineError::UnknownSheet(sheet))?;
         let columns: Vec<i32> = key_columns.iter().map(|col| col_i32(*col)).collect();
+        let followed = self.following_rows(sheet, || {
+            let removed = self
+                .model
+                .duplicate_rows(&area(sheet, range), headers.rows(), &columns)
+                .map_err(engine_error)?;
+            Ok(RowMoves::removed(range, &removed))
+        })?;
         let styled = self.range_has_style(sheet, range);
         self.log_content(sheet, range);
         let rows = self
@@ -2834,6 +2882,9 @@ impl Engine for Workbook {
                 model.remove_duplicate_rows(&area(sheet, range), headers.rows(), &columns)
             })
             .map_err(engine_error);
+        if rows.is_ok() {
+            self.follow_rows(sheet, followed);
+        }
         let rows = self.settled(rows)?;
         if rows.removed > 0 {
             self.log_move(sheet, CellMove::Mixed(range));

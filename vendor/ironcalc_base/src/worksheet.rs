@@ -765,8 +765,9 @@ impl Worksheet {
         Ok(None)
     }
 
+    /// Takes back a cell an edit made.
     pub(crate) fn remove_cell(&mut self, row: i32, column: i32) -> Result<(), String> {
-        self.sheet_data.remove(row, column);
+        self.sheet_data.remove_undone(row, column);
         Ok(())
     }
 

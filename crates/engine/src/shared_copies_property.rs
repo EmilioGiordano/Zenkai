@@ -1,14 +1,16 @@
 // A formula shared over a range, against the longer way to the same cells: Ctrl+Enter with a
-// text for every cell, and one copied cell pasted on each cell of the target in turn.
+// text for every cell, and one copied cell pasted on each cell of the target in turn, whole or
+// with the options of Paste Special.
 #![allow(clippy::unwrap_used)]
 
 use std::cell::Cell;
 use std::io::{Cursor, Read, Write};
+use std::mem::size_of;
 use std::sync::LazyLock;
 
 use ironcalc::base::UserModel;
 use ironcalc::base::cell_store::CellStore;
-use ironcalc::base::types::Cell as StoredCell;
+use ironcalc::base::types::{Cell as StoredCell, Style};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use zenkai_types::{
@@ -47,6 +49,7 @@ enum Setup {
 enum Written {
     Typed(CellPos, String),
     Pasted(SheetId, CellPos),
+    PastedSpecial(SheetId, CellPos, PasteContent, Blanks),
 }
 
 fn pos(row: i64, col: i64) -> CellPos {
@@ -134,6 +137,19 @@ fn written() -> impl Strategy<Value = Written> {
         (prop::sample::select(vec![SHEET, SHEET, OTHER]), cell())
             .prop_map(|(sheet, from)| Written::Pasted(sheet, from)),
     ]
+}
+
+fn written_special() -> impl Strategy<Value = Written> {
+    let options = prop::sample::select(vec![
+        (PasteContent::Formulas, Blanks::Paste),
+        (PasteContent::Formulas, Blanks::Paste),
+        (PasteContent::Formulas, Blanks::Skip),
+        (PasteContent::All, Blanks::Skip),
+    ]);
+    let sheet = prop::sample::select(vec![SHEET, SHEET, OTHER]);
+    (sheet, cell(), options).prop_map(|(sheet, from, (content, blanks))| {
+        Written::PastedSpecial(sheet, from, content, blanks)
+    })
 }
 
 fn whole_column(at: CellPos) -> Range {
@@ -248,10 +264,14 @@ fn type_each(
     book.fill_rows(SHEET, range, &rows, &skipped)
 }
 
-fn paste_each(book: &mut Workbook, copied: &Copied, range: Range) -> Result<(), EngineError> {
+fn paste_each(
+    book: &mut Workbook,
+    range: Range,
+    paste: impl Fn(&mut Workbook, CellPos) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
     let pasted = book.as_one_undo_step_or_nothing(|book| {
         book.forget_ignores(SHEET, &RangeSet::of([range]));
-        cells_of(range).try_for_each(|at| book.paste(SHEET, at, copied, false))
+        cells_of(range).try_for_each(|at| paste(book, at))
     });
     book.settled(pasted)
 }
@@ -460,22 +480,33 @@ fn has_spilling_formula(model: &UserModel) -> bool {
     })
 }
 
+fn paste_with(
+    book: &mut Workbook,
+    copied: &Copied,
+    target: Range,
+    (content, blanks): (PasteContent, Blanks),
+) -> Result<(), EngineError> {
+    book.paste_special(
+        SHEET,
+        target,
+        copied,
+        content,
+        Orientation::AsCopied,
+        blanks,
+    )
+    .map(|_| ())
+}
+
 fn write(book: &mut Workbook, written: &Written, target: Range) -> Result<(), EngineError> {
-    match written {
-        Written::Typed(from, text) => book.fill_with(SHEET, *from, text, target),
-        Written::Pasted(sheet, from) => {
-            let copied = book.copy(*sheet, Range::single(*from))?;
-            book.paste_special(
-                SHEET,
-                target,
-                &copied,
-                PasteContent::All,
-                Orientation::AsCopied,
-                Blanks::Paste,
-            )
-            .map(|_| ())
+    let (sheet, from, options) = match written {
+        Written::Typed(from, text) => return book.fill_with(SHEET, *from, text, target),
+        Written::Pasted(sheet, from) => (*sheet, *from, (PasteContent::All, Blanks::Paste)),
+        Written::PastedSpecial(sheet, from, content, blanks) => {
+            (*sheet, *from, (*content, *blanks))
         }
-    }
+    };
+    let copied = book.copy(sheet, Range::single(from))?;
+    paste_with(book, &copied, target, options)
 }
 
 fn write_each(book: &mut Workbook, written: &Written, target: Range) -> Result<(), EngineError> {
@@ -483,15 +514,25 @@ fn write_each(book: &mut Workbook, written: &Written, target: Range) -> Result<(
         Written::Typed(from, text) => type_each(book, *from, text, target),
         Written::Pasted(sheet, from) => {
             let copied = book.copy(*sheet, Range::single(*from))?;
-            paste_each(book, &copied, target)
+            paste_each(book, target, |book, at| {
+                book.paste(SHEET, at, &copied, false)
+            })
+        }
+        Written::PastedSpecial(sheet, from, content, blanks) => {
+            let copied = book.copy(*sheet, Range::single(*from))?;
+            paste_each(book, target, |book, at| {
+                paste_with(book, &copied, Range::single(at), (*content, *blanks))
+            })
         }
     }
 }
 
+// A special paste is counted by its undo step instead, in `check`.
 fn shares(book: &mut Workbook, written: &Written, target: Range) -> bool {
     let (from, text) = match written {
         Written::Typed(from, text) => (*from, text.clone()),
         Written::Pasted(sheet, from) => (*from, book.input(*sheet, *from)),
+        Written::PastedSpecial(..) => return false,
     };
     book.can_share_copies(SHEET, &text, from, target).unwrap()
 }
@@ -622,6 +663,7 @@ fn check(
     for writes in writes.chunks(writes_in_a_step) {
         assert_same(&once, &each, &counts.each)?;
         let (before, depth) = (State::of(&once), once.undo_depth());
+        let held = [&once, &each].map(Workbook::undo_history_bytes);
         let result = write_in_step(&mut once, writes, steps, |book, written, target| {
             let is_shared = shares(book, written, target);
             add(&counts.shared, is_shared);
@@ -632,6 +674,18 @@ fn check(
             write(book, written, target)
         });
         let expected = write_in_step(&mut each, writes, steps, write_each);
+        // Not shared, both steps hold the same; shared, at least the style of a cell is saved.
+        // Written so that nothing is subtracted, as a refused step holds nothing.
+        let is_shared = writes
+            .iter()
+            .all(|(written, _)| matches!(written, Written::PastedSpecial(..)))
+            && once.undo_history_bytes() + held[1] + size_of::<Style>()
+                <= each.undo_history_bytes() + held[0];
+        add(&counts.shared, is_shared);
+        add(
+            &counts.shared_in_open_step,
+            is_shared && steps == Steps::OneOpen,
+        );
         prop_assert_eq!(result.is_ok(), expected.is_ok());
         assert_same(&once, &each, &counts.each)?;
         prop_assert_eq!(once.undo_depth(), each.undo_depth());
@@ -663,8 +717,28 @@ fn check(
 
 #[test]
 fn a_shared_formula_leaves_what_writing_each_cell_does() {
-    let counts = Counts::default();
     let cases = 768;
+    let counts = compare_with_each_cell(written(), cases);
+    let shared = counts.shared.get();
+    assert!(shared > cases / 2, "only {shared} shared");
+    let shared = counts.shared_in_open_step.get();
+    assert!(shared > cases / 4, "only {shared} shared in an open step");
+}
+
+#[test]
+fn a_formula_pasted_special_leaves_what_pasting_it_on_each_cell_does() {
+    // Fewer, as each takes long and the ones above go over the same sheets.
+    let cases = 256;
+    let counts = compare_with_each_cell(written_special(), cases);
+    // Counted by step and only once written, and a filter refuses many of these pastes.
+    let shared = counts.shared.get();
+    assert!(shared > cases / 8, "only {shared} shared");
+    let shared = counts.shared_in_open_step.get();
+    assert!(shared > cases / 16, "only {shared} shared in an open step");
+}
+
+fn compare_with_each_cell(written: impl Strategy<Value = Written>, cases: u32) -> Counts {
+    let counts = Counts::default();
     let config = Config {
         cases,
         source_file: Some(file!()),
@@ -676,13 +750,15 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
                 prop::collection::vec(setup(), 8..40),
                 // Most pastes should copy a formula, which few of the cells set hold.
                 prop::collection::vec(formula(), 3),
-                prop::collection::vec((written(), cells()), 1..4),
+                prop::collection::vec((written, cells()), 1..4),
                 prop::sample::select(vec![Steps::OfEachWrite, Steps::OneOpen]),
             ),
             |(mut setups, formulas, writes, steps)| {
                 let sources = writes.iter().map(|(written, _)| match written {
                     Written::Typed(..) => None,
-                    Written::Pasted(sheet, from) => Some((*sheet, *from)),
+                    Written::Pasted(sheet, from) | Written::PastedSpecial(sheet, from, ..) => {
+                        Some((*sheet, *from))
+                    }
                 });
                 setups.extend(sources.zip(formulas).filter_map(|(source, text)| {
                     source.map(|(sheet, from)| Setup::Set(sheet, from, text))
@@ -691,10 +767,6 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
             },
         )
         .unwrap();
-    let shared = counts.shared.get();
-    assert!(shared > cases / 2, "only {shared} shared");
-    let shared = counts.shared_in_open_step.get();
-    assert!(shared > cases / 4, "only {shared} shared in an open step");
     for (what, compared) in [
         ("written", &counts.each),
         ("evaluated", &counts.evaluated),
@@ -707,6 +779,7 @@ fn a_shared_formula_leaves_what_writing_each_cell_does() {
             "{what}: {whole} compared, {left_out} left out"
         );
     }
+    counts
 }
 
 const CROWDED_ROWS: i64 = 6;
