@@ -1536,6 +1536,7 @@ mod tests {
                 name: "Read".to_string(),
                 formula: name.to_string(),
                 sheet_id: None,
+                attributes: Vec::new(),
             });
             let mut model = Model::from_workbook(book, "en").unwrap();
             model.evaluate_opened().unwrap();
