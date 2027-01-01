@@ -381,6 +381,19 @@ impl UserModel<'_> {
         Ok(())
     }
 
+    /// At most how many empty cells [UserModel::reorder_rows] writes for `moves`, so that the
+    /// slots without a cell keep the style they show.
+    pub fn cells_reordering_restyles(
+        &self,
+        area: &Area,
+        moves: &[(i32, i32)],
+    ) -> Result<u64, String> {
+        if !valid_area(area) {
+            return Err("Invalid area".to_string());
+        }
+        self.restyled_slots_for(area, moves.iter().copied())
+    }
+
     // The first merged range overlapping `area`, as (row, column, width, height). A merge
     // that does not read as a range covers no cell the model can tell.
     fn first_merge_in(&self, area: &Area) -> Result<Option<(i32, i32, i32, i32)>, String> {
@@ -823,7 +836,8 @@ impl UserModel<'_> {
             .row_columns(row)
             .filter(|column| columns.contains(column))
             .collect();
-        for column in cleared {
+        // From the last one, as each cell removed moves those after it in the row.
+        for column in cleared.into_iter().rev() {
             data.remove(row, column);
         }
         Ok(())

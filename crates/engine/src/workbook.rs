@@ -1670,11 +1670,12 @@ impl Workbook {
         if holds_cached_array(sheet_data, range) {
             return Err(EngineError::ArrayCellsKept);
         }
-        let moves = order
+        let moves: Vec<(i32, i32)> = order
             .into_iter()
             .zip(rows)
             .map(|(from, to)| (row_i32(rows[from]), row_i32(*to)))
             .collect();
+        self.check_restyled_cells(sheet, range, &moves)?;
         Ok(Some(moves))
     }
 

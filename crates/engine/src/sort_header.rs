@@ -213,7 +213,8 @@ fn row_styles(worksheet: &Worksheet) -> HashMap<i32, Option<i32>> {
 mod tests {
     use proptest::prelude::*;
     use zenkai_types::{
-        CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId, StyleChange, ValueKind,
+        CellPos, ColIdx, HAlign, MAX_COLS, MAX_ROWS, Range, Rgb, RowIdx, SheetId, StyleChange,
+        ValueKind,
     };
 
     use super::sort_has_header;
@@ -241,9 +242,11 @@ mod tests {
     #[derive(Clone, Debug)]
     struct Sheet {
         cells: Vec<Vec<(&'static str, bool)>>,
-        bold_rows: Vec<bool>,
-        bold_columns: Vec<bool>,
+        formatted_rows: Vec<bool>,
+        formatted_columns: Vec<bool>,
         skipped: Vec<bool>,
+        // Of the columns, the rows and the cells.
+        formats: [StyleChange; 3],
     }
 
     fn sheet() -> impl Strategy<Value = Sheet> {
@@ -252,18 +255,26 @@ mod tests {
         let title = prop::sample::select(vec!["Title", "Title", "Title", ""]);
         let titles = prop::collection::vec((title, prop::bool::weighted(0.7)), WIDTH);
         let some = |count| prop::collection::vec(prop::bool::weighted(0.3), count);
+        let format = prop::sample::select(vec![
+            StyleChange::Bold(true),
+            StyleChange::Fill(Some(Rgb(0xFF_FF_00))),
+            StyleChange::FontColor(Some(Rgb(0xFF_00_00))),
+            StyleChange::Align(HAlign::Center),
+        ]);
         (
             (titles, prop::collection::vec(row, HEIGHT - 1)),
             some(HEIGHT),
             some(WIDTH),
             some(HEIGHT),
+            [format.clone(), format.clone(), format],
         )
             .prop_map(
-                |((titles, below), bold_rows, bold_columns, skipped)| Sheet {
+                |((titles, below), formatted_rows, formatted_columns, skipped, formats)| Sheet {
                     cells: std::iter::once(titles).chain(below).collect(),
-                    bold_rows,
-                    bold_columns,
+                    formatted_rows,
+                    formatted_columns,
                     skipped,
+                    formats,
                 },
             )
     }
@@ -271,26 +282,25 @@ mod tests {
     impl Sheet {
         fn open(&self) -> Workbook {
             let mut book = Workbook::new_empty().unwrap();
-            let bold = |book: &mut Workbook, range: Range| {
-                book.apply_style(SHEET, range, StyleChange::Bold(true))
-                    .unwrap();
+            let format = |book: &mut Workbook, range: Range, change: &StyleChange| {
+                book.apply_style(SHEET, range, change.clone()).unwrap();
             };
+            let [of_columns, of_rows, of_cells] = &self.formats;
             let last = (i64::from(MAX_ROWS) - 1, i64::from(MAX_COLS) - 1);
-            for column in (0..WIDTH).filter(|column| self.bold_columns[*column]) {
+            for column in (0..WIDTH).filter(|column| self.formatted_columns[*column]) {
                 let column = column as i64;
-                bold(&mut book, Range::new(at(0, column), at(last.0, column)));
+                let whole = Range::new(at(0, column), at(last.0, column));
+                format(&mut book, whole, of_columns);
             }
-            for row in (0..HEIGHT).filter(|row| self.bold_rows[*row]) {
-                bold(
-                    &mut book,
-                    Range::new(at(row as i64, 0), at(row as i64, last.1)),
-                );
+            for row in (0..HEIGHT).filter(|row| self.formatted_rows[*row]) {
+                let whole = Range::new(at(row as i64, 0), at(row as i64, last.1));
+                format(&mut book, whole, of_rows);
             }
             for (row, cells) in (0..).zip(&self.cells) {
                 for (column, (text, with_format)) in (0..).zip(cells) {
                     book.set_input(SHEET, at(row, column), text).unwrap();
                     if *with_format {
-                        bold(&mut book, Range::single(at(row, column)));
+                        format(&mut book, Range::single(at(row, column)), of_cells);
                     }
                 }
             }
@@ -310,8 +320,8 @@ mod tests {
                     && kinds().any(|kind| kind != ValueKind::Empty)
             };
             let apart = |column: &usize| {
-                let bold = kind(0, *column).style.bold;
-                below().all(|row| kind(row, *column).style.bold != bold)
+                let title = kind(0, *column).style;
+                below().all(|row| kind(row, *column).style != title)
             };
             below().next().is_some() && (titled.iter().any(typed) || titled.iter().any(apart))
         }

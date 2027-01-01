@@ -16,6 +16,7 @@ mod sheets;
 mod state;
 mod undo;
 mod used_cells;
+mod whole_rows;
 
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 
