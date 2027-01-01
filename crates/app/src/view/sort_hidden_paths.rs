@@ -124,7 +124,6 @@ fn the_titles_are_guessed_from_the_rows_hidden_by_hand_too(cx: &mut TestAppConte
             "A2",
             vec!["1 r4", "none r0", "2 r3", "3 r2", "4 r1", "Key Record"],
         ),
-        // Not measured: a hidden record is as much of a column of numbers as one that shows.
         (
             vec![titles, ["5", "r0"]],
             "A2",

@@ -1,8 +1,7 @@
 // Excel's guess for "My data has headers" when a sort starts from a selection: the first
-// row is a header when its filled cells are all text and either a column holds text over
-// values that are all typed (numbers, dates, logicals, errors), or a text cell of it is
-// formatted unlike every cell below it. Without such a signal, a column of mixed text
-// and numbers included, the range sorts whole.
+// row is a header when its filled cells are all text and either one of them is over a typed
+// value (a number, date, logical or error), or is formatted unlike every cell below it.
+// Without such a signal the range sorts whole.
 
 use std::collections::HashMap;
 
@@ -62,9 +61,9 @@ pub(crate) fn sort_has_header(
     let Some((&first, below)) = rows.split_first() else {
         return Ok(false);
     };
-    if below.is_empty() {
+    let Some(&second) = below.first() else {
         return Ok(false);
-    }
+    };
     let model = book.model.get_model();
     let mut titled = Vec::new();
     for col in range.start.col.get()..=range.end.col.get() {
@@ -75,8 +74,9 @@ pub(crate) fn sort_has_header(
             Content::Typed => return Ok(false),
         }
     }
+    // Excel compares the types of the first two rows alone, whatever is further down.
     for col in &titled {
-        if typed_below(model, sheet, *col, below)? {
+        if matches!(content(model, sheet, second, *col)?, Content::Typed) {
             return Ok(true);
         }
     }
@@ -107,23 +107,6 @@ fn row_styles(worksheet: &Worksheet) -> HashMap<i32, Option<i32>> {
             .or_insert(entry.custom_format.then_some(entry.s));
     }
     styles
-}
-
-fn typed_below(
-    model: &Model,
-    sheet: SheetId,
-    col: ColIdx,
-    below: &[RowIdx],
-) -> Result<bool, EngineError> {
-    let mut typed = false;
-    for row in below {
-        match content(model, sheet, *row, col)? {
-            Content::Text => return Ok(false),
-            Content::Typed => typed = true,
-            Content::Blank => {}
-        }
-    }
-    Ok(typed)
 }
 
 fn formatted_apart(
@@ -221,9 +204,17 @@ mod tests {
     }
 
     #[test]
-    fn text_over_a_column_that_mixes_text_and_numbers_is_data() {
-        let book = book(&[&["b"], &["3"], &[""], &["1"], &["a"]]);
-        assert!(!guess(&book, 5, 1));
+    fn text_over_a_number_is_a_header_whatever_is_further_down() {
+        let book = book(&[&["Key"], &["5"], &[""], &["b"], &["a"]]);
+        assert!(guess(&book, 5, 1));
+    }
+
+    #[test]
+    fn text_over_text_or_a_blank_is_data_with_numbers_further_down() {
+        for second in ["none", ""] {
+            let book = book(&[&["Key"], &[second], &["4"], &["3"]]);
+            assert!(!guess(&book, 4, 1), "{second:?}");
+        }
     }
 
     #[test]
