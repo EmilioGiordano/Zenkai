@@ -29,6 +29,16 @@ fn opening_a_file_tells_how_many_formulas_cannot_be_read(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn opening_a_file_counts_the_formulas_that_read_several_sheets(cx: &mut TestAppContext) {
+    let notices = notices_on_opening(
+        cx,
+        &["=SUM(Sheet1:Sheet2!B1)", "=SUM('Sheet1:My Sheet'!B1)"],
+    );
+    let told = t!("notice.unparsed_formulas", count = 2);
+    assert!(notices.contains(&told), "{notices:?}");
+}
+
+#[gpui_kit::test]
 fn one_notice_tells_of_unknown_functions_and_of_formulas_that_cannot_be_read(
     cx: &mut TestAppContext,
 ) {
