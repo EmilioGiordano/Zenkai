@@ -107,11 +107,11 @@ fn text_sensitive_reverse(
     delimiter: &str,
     instance_num: i32,
 ) -> Option<(usize, usize)> {
-    let text_len = text.len();
-    let mut byte_index = text_len;
     let mut local_index = 1;
     let delimiter_len = delimiter.len();
-    for c in text.chars().rev() {
+    // The end of the text too, where an empty delimiter is found.
+    let starts = text.char_indices().rev().map(|(byte_index, _)| byte_index);
+    for byte_index in std::iter::once(text.len()).chain(starts) {
         if text[byte_index..].starts_with(delimiter) {
             if local_index == instance_num {
                 return Some((byte_index, byte_index + delimiter_len));
@@ -119,8 +119,6 @@ fn text_sensitive_reverse(
                 local_index += 1;
             }
         }
-
-        byte_index -= c.len_utf8();
     }
     None
 }
