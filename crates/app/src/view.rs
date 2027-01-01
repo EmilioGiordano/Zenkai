@@ -325,6 +325,8 @@ mod main_window;
 mod panels;
 mod prompt;
 #[cfg(test)]
+mod restart_loss_paths;
+#[cfg(test)]
 mod restored_parts_paths;
 mod search;
 mod sidebar;
@@ -2390,7 +2392,8 @@ impl Workspace {
                     }
                     text
                 } else {
-                    t!("save.loses_detail", list = held)
+                    let lost = document::labels(document.unseen_losses());
+                    t!("save.loses_detail", list = lost)
                 };
                 self.offer_save_as(id, &detail, window, cx);
             }
@@ -2628,7 +2631,7 @@ impl Workspace {
                 self.save_ended(id, false, window, cx);
             }
             TargetAction::ConfirmReplacingOriginal => {
-                let lost = document.unsupported.clone();
+                let lost = document.unseen_losses().to_vec();
                 self.confirm_replace(id, path, Replacing::Original(lost), window, cx);
             }
             TargetAction::SaveOverOriginal => self.save_to(
