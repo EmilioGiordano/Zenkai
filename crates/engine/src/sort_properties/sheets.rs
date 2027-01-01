@@ -1,7 +1,9 @@
 // Random sheets to sort: a table with values, formulas, formats, notes and links, part of which
 // is the range of the sort.
 
+mod beside;
 mod building;
+mod variants;
 
 use std::ops::RangeInclusive;
 
@@ -9,13 +11,13 @@ use proptest::prelude::*;
 use rust_xlsxwriter::{Color, Format, FormatBorder};
 use zenkai_types::{CellPos, MAX_ROWS, Range};
 
+use self::beside::{OnTheRows, OverTheCells, on_the_rows, over_the_cells};
 use super::formulas::{FormulaCase, formula};
 use super::{DATA, pos};
 use crate::error::EngineError;
 use crate::workbook::{Engine, Workbook, col_i32, row_i32};
 
 pub(super) const COLUMNS: u16 = 8;
-const MANY_ROWS: usize = 2_500;
 const TEXTS: [&str; 8] = ["pear", "Pear", "apple", "fig", "10", "", "ñandú", "Zoe"];
 
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +88,8 @@ pub(super) struct Case {
     filter: Option<(u16, Option<&'static str>)>,
     pub(super) command: Command,
     column_format: Option<(u16, usize)>,
+    on_the_rows: Vec<OnTheRows>,
+    over_the_cells: Vec<OverTheCells>,
     reopened: bool,
 }
 
@@ -164,9 +168,15 @@ pub(super) fn case() -> impl Strategy<Value = Case> {
         prop::sample::select(vec![Command::Sort, Command::Sort, Command::OfFilter]),
         any::<bool>(),
     );
-    (prop::collection::vec(row(), 8..32), layout, asked).prop_map(
-        |(rows, layout, (descending, header, command, reopened))| {
+    let around = (on_the_rows(), over_the_cells());
+    (prop::collection::vec(row(), 8..32), layout, asked, around).prop_map(
+        |(rows, layout, (descending, header, command, reopened), around)| {
             let (place, above, below, (first, last, key), filter, column_format) = layout;
+            let (on_the_rows, mut over_the_cells) = around;
+            if matches!(place, Place::Bottom) {
+                // Seconds for each sheet, as they are read down to its last row.
+                over_the_cells.retain(|over| *over != OverTheCells::WholeColumns);
+            }
             let filter = filter.map(|(column, out)| (first + column % (last - first + 1), out));
             Case {
                 place,
@@ -185,6 +195,8 @@ pub(super) fn case() -> impl Strategy<Value = Case> {
                 },
                 filter,
                 column_format,
+                on_the_rows,
+                over_the_cells,
                 reopened,
             }
         },
@@ -266,13 +278,17 @@ impl Case {
         }
     }
 
+    pub(super) fn holds_a_spill(&self) -> bool {
+        self.on_the_rows.contains(&OnTheRows::Spill)
+    }
+
     pub(super) fn label(row: u32) -> String {
         format!("row {row}")
     }
 
     // A link is written with the text it is on, so a cell without one has none.
     fn carried_by(&self, index: usize) -> Option<(u16, Carried)> {
-        let (column, kind) = self.rows[index].carried?;
+        let (column, kind) = self.rows[index].carried.filter(|_| !self.holds_a_spill())?;
         match (kind, self.content(index, column).0) {
             (Kind::Note, _) => Some((column, Carried::Note)),
             (Kind::Link, Content::Text(text)) if !text.is_empty() => {
@@ -292,62 +308,6 @@ impl Case {
             };
             Some((kind, pos(row, column)))
         })
-    }
-
-    // In the last column of the range, which is then no key and holds no title.
-    pub(super) fn with_a_number_on_each_row(mut self) -> Case {
-        for (index, row) in (0u32..).zip(&mut self.rows) {
-            let cells = row
-                .cells
-                .get_or_insert_with(|| vec![(Content::Blank, None); usize::from(COLUMNS)]);
-            cells[usize::from(self.last)] = (Content::Number(1000.0 + f64::from(index)), None);
-        }
-        self.key = self.key.min(self.last - 1);
-        self.header = Header::Nothing;
-        self
-    }
-
-    // The same rows over and over, for more than two blocks of the cell store. Few formulas, as
-    // each is typed apart.
-    pub(super) fn over_many_rows(mut self) -> Case {
-        let rows = std::mem::take(&mut self.rows);
-        self.rows = rows.iter().cloned().cycle().take(MANY_ROWS).collect();
-        for row in &mut self.rows[rows.len()..] {
-            for (content, _) in row.cells.iter_mut().flatten() {
-                if matches!(content, Content::Formula(_) | Content::Error(_)) {
-                    *content = Content::Number(1.5);
-                }
-            }
-        }
-        self.place = Place::Top;
-        self
-    }
-
-    // Every row that can move does, and the two rows given are blank in the first column of the
-    // range and in the one before it.
-    pub(super) fn reversed_around_two_blank_rows(mut self) -> (Case, Range) {
-        self.first = self.first.max(1);
-        self.last = self.last.max(self.first + 1);
-        self.filter = None;
-        self.command = Command::Sort;
-        let mut case = self.with_a_number_on_each_row();
-        case.key = case.last;
-        case.descending = true;
-        let first = case.above as usize + 1;
-        for row in &mut case.rows[first..first + 2] {
-            row.carried = None;
-            for cell in row
-                .cells
-                .iter_mut()
-                .flatten()
-                .take(usize::from(case.first) + 1)
-            {
-                *cell = (Content::Blank, None);
-            }
-        }
-        let row = case.range().start.row.get() + 1;
-        let over = Range::new(pos(row, case.first), pos(row + 1, case.first));
-        (case, over)
     }
 
     pub(super) fn sort(&self, book: &mut Workbook) -> Result<(), EngineError> {

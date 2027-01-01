@@ -12,9 +12,10 @@ use crate::sort_properties::formulas::formula_outside;
 use crate::sort_properties::{DATA, pos};
 use crate::workbook::{Engine, Workbook};
 
-// Right of the table, in a cell of each row above it.
-const FILLER_COLUMN: u16 = 11;
-const OTHER: SheetId = SheetId(1);
+// Of each row above the table. A row with a height and no cells takes its place in a block of the
+// cell store, and costs far less than one with cells.
+const FILLER_HEIGHT: u8 = 18;
+pub(in crate::sort_properties) const OTHER: SheetId = SheetId(1);
 
 impl Case {
     fn write_row(&self, sheet: &mut Worksheet, index: usize) {
@@ -61,11 +62,14 @@ impl Case {
         }
         if let Place::After(rows) = self.place {
             for row in 0..rows {
-                sheet.write_number(row, FILLER_COLUMN, row).unwrap();
+                sheet.set_row_height(row, FILLER_HEIGHT).unwrap();
             }
         }
         for index in 0..self.rows.len() {
             self.write_row(sheet, index);
+        }
+        for beside in &self.on_the_rows {
+            beside.write(sheet, self.range());
         }
         edit(sheet);
         let other = book.add_worksheet().set_name("Other").unwrap();
@@ -78,6 +82,9 @@ impl Case {
         }
         let untouched = book.add_worksheet().set_name("Untouched").unwrap();
         untouched.write_string(0, 0, "as it was").unwrap();
+        for over in &self.over_the_cells {
+            over.write(&mut book, self.range());
+        }
         book.save(path).unwrap();
     }
 
@@ -107,6 +114,9 @@ impl Case {
         let total = format!("=SUM(Data!{range})+COUNTA(Data!{range})");
         book.set_input(OTHER, pos(self.first_row(), 3), &total)
             .unwrap();
+        for over in &self.over_the_cells {
+            over.type_in(book, range);
+        }
     }
 
     fn filter_rows(&self, book: &mut Workbook) {
@@ -148,7 +158,13 @@ impl Case {
         self.write_source(&path, edit);
         edit_file(&path);
         let mut book = open_xlsx(&path).unwrap().workbook;
-        self.type_formulas(&mut book);
+        book.as_one_undo_step(|book| {
+            // Evaluated once, when the step ends.
+            book.model.pause_evaluation();
+            self.type_formulas(book);
+            Ok(())
+        })
+        .unwrap();
         self.filter_rows(&mut book);
         if !self.reopened {
             return book;
