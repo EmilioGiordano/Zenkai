@@ -135,12 +135,14 @@ fn row() -> impl Strategy<Value = RowCase> {
 pub(super) fn case() -> impl Strategy<Value = Case> {
     let place = prop_oneof![
         3 => Just(Place::Top),
-        5 => (1000..1024u32).prop_map(Place::After),
+        5 => (1004..1024u32).prop_map(Place::After),
         1 => Just(Place::Bottom),
     ];
-    let columns = (0..3u16).prop_flat_map(|first| {
+    let some_columns = (0..3u16).prop_flat_map(|first| {
         (first + 1..COLUMNS).prop_flat_map(move |last| (Just(first), Just(last), first..=last))
     });
+    let every_column = (0..COLUMNS).prop_map(|key| (0, COLUMNS - 1, key));
+    let columns = prop_oneof![some_columns, every_column];
     let filter = (
         0..COLUMNS,
         prop_oneof![
