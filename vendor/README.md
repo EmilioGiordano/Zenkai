@@ -477,6 +477,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   default one, so a caller does not copy the index beside new styles (`src/import/worksheets.rs`,
   `src/import/mod.rs`). Test: `a_column_style_past_cell_xfs_is_not_copied_beside_new_styles` in
   `crates/engine/tests/no_styles_part.rs`.
+- The import decodes the `_xHHHH_` escapes in the name of a table column, such as the `_x000a_` of
+  a line break, which the header cell holds as the character. A formula may name the column either
+  way: `decode_xlsx_escapes` moved to `expressions::utils` of `ironcalc_base`, where the lookup of a
+  column and the formulas kept as text use it (`src/expressions/parser/mod.rs`, `src/line_edit/`).
+  Tests: `a_column_name_is_read_without_its_escapes` in `src/import/tables.rs`,
+  `a_name_the_formula_escapes_as_a_file_does_is_found` in `src/line_edit/renamed_columns.rs` and
+  `crates/engine/tests/escaped_table_columns.rs`.
 
 Zenkai-only, not for upstream:
 

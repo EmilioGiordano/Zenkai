@@ -85,6 +85,7 @@ pub use splice::{
     cannot_splice, is_cannot_splice, with_sheets_renamed_in_xml,
 };
 pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
+pub use text::decode_xlsx_escapes;
 pub use text::decoded_xlsx_chars;
 pub use verify::{PartDigest, Written, check_written, check_xml};
 
