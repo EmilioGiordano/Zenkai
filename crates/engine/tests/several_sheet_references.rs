@@ -5,8 +5,10 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use zenkai_engine::{Engine, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx};
-use zenkai_types::{CellPos, SheetId, ValueKind};
+use zenkai_engine::{
+    Engine, HeaderRow, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx,
+};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ValueKind};
 
 const READERS: [XlsxReader; 2] = [XlsxReader::Fast, XlsxReader::IronCalc];
 
@@ -16,10 +18,11 @@ const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const PART_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml";
 const DECLARATION: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
 
-// Each of the first three has one number, in A1.
-const SHEETS: [&str; 4] = ["Sheet1", "Sheet2", "My Sheet", "Total"];
+// Each of the first three has one number, in A1, and no formula reads the last one.
+const SHEETS: [&str; 5] = ["Sheet1", "Sheet2", "My Sheet", "Total", "Notes"];
 const NUMBERS: [u32; 3] = [1, 10, 100];
 const TOTAL: SheetId = SheetId(3);
+const NOTES: SheetId = SheetId(4);
 const TOTAL_PART: &str = "xl/worksheets/sheet4.xml";
 
 // The cells of Total with the formulas and the values Excel stored.
@@ -52,6 +55,15 @@ fn sheet_xml(dimension: &str, rows: &str) -> String {
 }
 
 fn write_totals(path: &Path) {
+    let totals: String = (1..)
+        .zip(TOTALS)
+        .map(|(row, total)| format!(r#"<row r="{row}">{}</row>"#, stored(total)))
+        .collect();
+    write_book(path, "A1:E20", &format!("{totals}{AREAS}"));
+}
+
+// With `rows` in the sheet Total.
+fn write_book(path: &Path, dimension: &str, rows: &str) {
     let parts = (1..=SHEETS.len()).map(|number| format!("worksheets/sheet{number}.xml"));
     let parts: Vec<String> = parts.collect();
     let relationships = |list: &str| {
@@ -77,10 +89,6 @@ fn write_totals(path: &Path) {
         .map(|(id, part)| relationship(id, "worksheet", part))
         .collect();
     let styles = relationship(SHEETS.len() + 1, "styles", "styles.xml");
-    let totals: String = (1..)
-        .zip(TOTALS)
-        .map(|(row, total)| format!(r#"<row r="{row}">{}</row>"#, stored(total)))
-        .collect();
     let names: String = NAMES
         .iter()
         .map(|(name, formula)| format!(r#"<definedName name="{name}">{formula}</definedName>"#))
@@ -117,8 +125,8 @@ fn write_totals(path: &Path) {
         let row = format!(r#"<row r="1"><c r="A1"><v>{number}</v></c></row>"#);
         sheet_xml("A1", &row)
     });
-    let totals = sheet_xml("A1:E20", &format!("{totals}{AREAS}"));
-    let sheets = numbers.into_iter().chain([totals]);
+    let others = [sheet_xml(dimension, rows), sheet_xml("A1", "")];
+    let sheets = numbers.into_iter().chain(others);
     package.extend(parts.iter().map(|part| format!("xl/{part}")).zip(sheets));
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, body) in package {
@@ -355,4 +363,144 @@ fn a_renamed_sheet_is_followed_in_every_way_of_saving() {
             assert!(names.contains(&format!(">{formula}<")), "{names}");
         }
     }
+}
+
+fn assert_total_shows(book: &Workbook, values: &[(&str, &str)], context: &str) {
+    for (cell, value) in values {
+        let shown = book.cell(TOTAL, at(cell)).text;
+        assert_eq!(shown, *value, "{context} {cell}");
+    }
+}
+
+#[test]
+fn deleting_what_they_do_not_read_keeps_their_values() {
+    type Deletion = fn(&mut Workbook);
+    let stay = TOTALS.map(|(cell, _, value)| (cell, value));
+    // Without the rows of A3 and A4.
+    let moved_up = [
+        ("A1", "11"),
+        ("A2", "22"),
+        ("A3", "22"),
+        ("A4", "111"),
+        ("A5", "8"),
+        ("A6", "8"),
+    ];
+    let deletions: [(&str, Deletion, &[(&str, &str)]); 3] = [
+        (
+            "rows",
+            |book| book.delete_rows(TOTAL, RowIdx::clamped(2), 2).unwrap(),
+            &moved_up,
+        ),
+        (
+            "a column",
+            |book| book.delete_columns(TOTAL, ColIdx::clamped(1), 1).unwrap(),
+            &stay,
+        ),
+        ("a sheet", |book| book.delete_sheet(NOTES).unwrap(), &stay),
+    ];
+    for reader in READERS {
+        for (deleted, delete, left) in deletions {
+            let context = format!("{reader:?}, without {deleted}:");
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("totals.xlsx");
+            write_totals(&path);
+            let mut book = open(&path, reader);
+            delete(&mut book);
+            assert_total_shows(&book, left, &context);
+            book.undo().unwrap();
+            assert_values_shown(&book, reader);
+            book.redo().unwrap();
+            assert_total_shows(&book, left, &context);
+            save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+            assert_total_shows(&open(&path, reader), left, &context);
+        }
+    }
+}
+
+// What the formulas that were on row `read` of the file hold on row `row`, with their values. Only
+// the last one is calculated here.
+fn sums_of(read: u32, row: u32) -> [(String, String, u32); 4] {
+    [
+        ("B", format!("SUM(Sheet1:Sheet2!A{read})"), read * 10),
+        (
+            "C",
+            format!("SUM('Sheet1:My Sheet'!A{read}:B$9)+A{row}"),
+            read * 10 + 1,
+        ),
+        ("D", "SUM(Span)".to_string(), read * 10 + 2),
+        ("E", format!("B{row}*2"), read * 20),
+    ]
+    .map(|(column, formula, value)| (format!("{column}{row}"), formula, value))
+}
+
+fn assert_sums_at(book: &Workbook, rows: &[(u32, u32)]) {
+    for (read, row) in rows {
+        for (cell, formula, value) in sums_of(*read, *row) {
+            assert_eq!(book.input(TOTAL, at(&cell)), format!("={formula}"));
+            assert_eq!(
+                book.cell(TOTAL, at(&cell)).text,
+                value.to_string(),
+                "{cell}"
+            );
+        }
+    }
+}
+
+// Each pair of `moved` is the row the formulas had in the file and the one `command` takes them to.
+fn assert_rows_move_with_their_sums(
+    keys: [u32; 3],
+    command: impl Fn(&mut Workbook),
+    moved: &[(u32, u32)],
+) {
+    let unmoved = [(2, 2), (3, 3), (4, 4)];
+    let rows: String = (2..)
+        .zip(keys)
+        .map(|(row, key)| {
+            let cells: String = sums_of(row, row)
+                .iter()
+                .map(|(cell, formula, value)| stored((cell, formula, &value.to_string())))
+                .collect();
+            format!(r#"<row r="{row}"><c r="A{row}"><v>{key}</v></c>{cells}</row>"#)
+        })
+        .collect();
+    for reader in READERS {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("sums.xlsx");
+        write_book(&path, "A2:E4", &rows);
+        let mut book = open(&path, reader);
+        assert_sums_at(&book, &unmoved);
+        command(&mut book);
+        assert_sums_at(&book, moved);
+        book.undo().unwrap();
+        assert_sums_at(&book, &unmoved);
+        book.redo().unwrap();
+        assert_sums_at(&book, moved);
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        assert_sums_at(&open(&path, reader), moved);
+    }
+}
+
+#[test]
+fn a_sort_moves_them_with_their_values() {
+    let range = Range::new(at("A2"), at("E4"));
+    assert_rows_move_with_their_sums(
+        [3, 2, 1],
+        |book| {
+            book.sort(TOTAL, range, ColIdx::clamped(0), false).unwrap();
+        },
+        &[(4, 2), (3, 3), (2, 4)],
+    );
+}
+
+#[test]
+fn removing_duplicates_moves_them_with_their_values() {
+    let range = Range::new(at("A2"), at("E4"));
+    assert_rows_move_with_their_sums(
+        [1, 1, 2],
+        |book| {
+            book.remove_duplicate_rows(TOTAL, range, HeaderRow::Absent, &[ColIdx::clamped(0)])
+                .unwrap();
+        },
+        &[(2, 2), (4, 3)],
+    );
 }

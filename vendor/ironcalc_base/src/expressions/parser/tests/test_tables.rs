@@ -433,8 +433,9 @@ fn a_table_whose_name_alone_reads_otherwise_keeps_its_brackets() {
 // As the sheet of a table is often called like the table.
 #[test]
 fn a_sheet_comes_before_a_name_or_a_table_in_a_reference_over_several_sheets() {
-    let worksheets = ["Sheet One", "Sales", "Rate", "Costs"].map(str::to_string);
-    let tables = create_test_table("Sales", &["Qty"], "A1", 3);
+    let worksheets = ["Sheet One", "Sales", "Empty", "Rate", "Costs"].map(str::to_string);
+    let mut tables = create_test_table("Sales", &["Qty"], "A1", 3);
+    tables.extend(create_test_table("Empty", &["Qty"], "C1", 1));
     let names = ["Rate", "last"]
         .map(|name| (name.to_string(), None, "Costs!$A$1".to_string()))
         .to_vec();
@@ -446,6 +447,7 @@ fn a_sheet_comes_before_a_name_or_a_table_in_a_reference_over_several_sheets() {
     };
     for (formula, over_sheets) in [
         ("Sales:Costs!A1", true),
+        ("Empty:Costs!A1", true),
         ("Rate:Costs!A1:B2", true),
         ("last:Costs!B2", false),
         ("Rate:B2", false),

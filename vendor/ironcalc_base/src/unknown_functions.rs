@@ -1,4 +1,7 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap, HashSet},
+};
 
 use crate::{
     expressions::{
@@ -26,6 +29,38 @@ pub(crate) enum UnknownFunctionOpen {
 }
 
 type ParsedNames = HashMap<NameKey, ParsedDefinedName>;
+
+// The names of a workbook for a walk over its formulas.
+struct Names<'m> {
+    parsed: &'m ParsedNames,
+    // What `reads_several_at_once` tells of each name without a formula that was asked for: many
+    // formulas can read one, whose text may be long.
+    reads_several: RefCell<HashMap<NameKey, bool>>,
+}
+
+impl<'m> Names<'m> {
+    fn new(parsed: &'m ParsedNames) -> Self {
+        Names {
+            parsed,
+            reads_several: RefCell::default(),
+        }
+    }
+
+    fn reads_several(&self, key: NameKey, formula: &str) -> bool {
+        let has_no_cells = matches!(
+            self.parsed.get(&key),
+            Some(
+                ParsedDefinedName::MissingReference | ParsedDefinedName::InvalidDefinedNameFormula
+            )
+        );
+        has_no_cells
+            && *self
+                .reads_several
+                .borrow_mut()
+                .entry(key)
+                .or_insert_with(|| reads_several_at_once(formula))
+    }
+}
 
 enum Step<'n> {
     Visit(&'n Node),
@@ -60,7 +95,7 @@ impl Calls {
 
 /// Whether a parse error stands anywhere in `root`: the formula is then only its raw text.
 pub fn has_parse_error(root: &Node) -> bool {
-    calls_in(root, &[], 0, &HashMap::new()).unparsed
+    calls_without_names(root).unparsed
 }
 
 /// Whether opening a file may keep the value it stores for the formula instead of evaluating it:
@@ -68,13 +103,13 @@ pub fn has_parse_error(root: &Node) -> bool {
 /// that is not known here.
 /// A LAMBDA name counts, as its body may call one.
 pub fn may_keep_stored_value(root: &Node) -> bool {
-    calls_in(root, &[], 0, &HashMap::new()).keeps_cached_value()
+    calls_without_names(root).keeps_cached_value()
 }
 
 /// Whether the formula reads another workbook, itself or through a name that is a link: what it
 /// evaluates to here is never its value. See also [reads_a_name_over_names].
 pub fn reads_a_link(root: &Node) -> bool {
-    calls_in(root, &[], 0, &HashMap::new()).reads_link
+    calls_without_names(root).reads_link
 }
 
 /// Whether the formula reads a name that may read other names. A formula holds the text of the
@@ -161,7 +196,11 @@ fn normalize_unknown_name(name: &str) -> String {
         .to_string()
 }
 
-fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNames) -> Calls {
+fn calls_without_names(root: &Node) -> Calls {
+    calls_in(root, &[], 0, &Names::new(&HashMap::new()))
+}
+
+fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &Names) -> Calls {
     let mut calls = Calls::default();
     let mut bound: Vec<&str> = params.iter().map(|param| param.name.as_str()).collect();
     let mut stack = vec![Step::Visit(root)];
@@ -173,7 +212,7 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
                 Node::NamedFunctionKind { name, args, id } => {
                     let is_bound = id.is_some() || bound.iter().any(|b| *b == name.as_str());
                     if !is_bound {
-                        match lambda_key(name, sheet, names) {
+                        match lambda_key(name, sheet, names.parsed) {
                             Some(key) => calls.names.push(key),
                             None => calls.unknown.push(normalize_unknown_name(name)),
                         }
@@ -265,20 +304,13 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
                 }
                 Node::DefinedNameKind((name, scope, formula)) => {
                     let key = (*scope, name.to_lowercase());
-                    if formula_of(names, &key).is_some() {
+                    if formula_of(names.parsed, &key).is_some() {
                         calls.names.push(key);
                     } else {
                         // A name that is a link has no formula: it reads a sheet that is missing,
                         // or does not parse.
                         calls.reads_link |= reads_another_workbook(formula);
-                        let has_no_cells = matches!(
-                            names.get(&key),
-                            Some(
-                                ParsedDefinedName::MissingReference
-                                    | ParsedDefinedName::InvalidDefinedNameFormula
-                            )
-                        );
-                        calls.reads_several |= has_no_cells && reads_several_at_once(formula);
+                        calls.reads_several |= names.reads_several(key, formula);
                     }
                 }
                 Node::WrongReferenceKind {
@@ -406,14 +438,14 @@ struct NameReach {
 }
 
 impl NameReach {
-    fn of<'k>(roots: impl Iterator<Item = &'k NameKey>, sheet: u32, names: &ParsedNames) -> Self {
+    fn of<'k>(roots: impl Iterator<Item = &'k NameKey>, sheet: u32, names: &Names) -> Self {
         let mut calls: HashMap<NameKey, Calls> = HashMap::new();
         let mut pending: Vec<NameKey> = roots.cloned().collect();
         while let Some(key) = pending.pop() {
             if calls.contains_key(&key) {
                 continue;
             }
-            let Some((params, body)) = formula_of(names, &key) else {
+            let Some((params, body)) = formula_of(names.parsed, &key) else {
                 continue;
             };
             let found = calls_in(body, params, sheet, names);
@@ -472,7 +504,7 @@ impl NameReach {
 fn calls_of_sheet(
     parsed: &[(Node, StaticResult)],
     sheet: u32,
-    names: &ParsedNames,
+    names: &Names,
 ) -> (Vec<Calls>, NameReach) {
     let per_formula: Vec<Calls> = parsed
         .iter()
@@ -491,7 +523,8 @@ impl Model<'_> {
         sheet: u32,
         formulas: &[(Node, StaticResult)],
     ) -> HashSet<i32> {
-        let (per_formula, reach) = calls_of_sheet(formulas, sheet, &self.parsed_defined_names);
+        let (per_formula, reach) =
+            calls_of_sheet(formulas, sheet, &Names::new(&self.parsed_defined_names));
         (0i32..)
             .zip(&per_formula)
             .filter(|(_, calls)| reach.keeps_value_of(calls))
@@ -528,6 +561,7 @@ impl Model<'_> {
     // The cells that keep a value of the file which their formula now gives by itself, as a name
     // no longer leads it to a function that is not known. With each array come the cells it fills.
     pub(crate) fn cells_with_outdated_values(&self) -> Vec<(u32, i32, i32)> {
+        let names = Names::new(&self.parsed_defined_names);
         let mut outdated = Vec::new();
         for ((sheet, worksheet), parsed) in (0u32..)
             .zip(&self.workbook.worksheets)
@@ -542,7 +576,7 @@ impl Model<'_> {
             if kept.is_empty() {
                 continue;
             }
-            let (per_formula, reach) = calls_of_sheet(parsed, sheet, &self.parsed_defined_names);
+            let (per_formula, reach) = calls_of_sheet(parsed, sheet, &names);
             let released: HashSet<(i32, i32)> = kept
                 .into_iter()
                 .filter(|(_, _, formula)| {
@@ -573,7 +607,7 @@ impl Model<'_> {
         let mut reported = BTreeSet::new();
         let mut unparsed_formulas = 0;
         let mut keeps_file_values = false;
-        let names = &self.parsed_defined_names;
+        let names = Names::new(&self.parsed_defined_names);
         for (sheet_index, (worksheet, parsed)) in self
             .workbook
             .worksheets
@@ -585,7 +619,7 @@ impl Model<'_> {
                 continue;
             }
             let sheet = sheet_index as u32;
-            let (per_formula, reach) = calls_of_sheet(parsed, sheet, names);
+            let (per_formula, reach) = calls_of_sheet(parsed, sheet, &names);
             if !per_formula.iter().any(|calls| reach.keeps_value_of(calls)) {
                 continue;
             }
