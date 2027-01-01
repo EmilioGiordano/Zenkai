@@ -389,7 +389,8 @@ fn whole_extension(extension: Node<'_, '_>, skippable: &[Declared<'_>]) -> Optio
     let is_main = extension.default_namespace() == Some(MAIN_NAMESPACE);
     let is_bound = |node: Node<'_, '_>| {
         let is_unnamed = node.is_element() && tag_prefix(&text[node.range()]).is_none();
-        points_elsewhere(node) || (is_unnamed && !is_main)
+        let takes_outer = node.default_namespace() == extension.default_namespace();
+        points_elsewhere(node) || (is_unnamed && takes_outer && !is_main)
     };
     if extension.attributes().len() > 1 || inside().any(is_bound) {
         return None;
@@ -455,6 +456,18 @@ mod tests {
         assert!(loses_workbook_extensions(
             &Document::parse(&source).unwrap()
         ));
+    }
+
+    #[test]
+    fn an_element_that_declares_its_own_namespace_is_kept_in_a_file_with_prefixes() {
+        let source = format!(
+            r#"<x:workbook xmlns:x="{MAIN_NAMESPACE}"><x:extLst><x:ext uri="1"><on xmlns="urn:n"><off/></on></x:ext></x:extLst></x:workbook>"#
+        );
+        let written = written_after_names(&source);
+        assert!(
+            written.contains(r#"<on xmlns="urn:n"><off/></on>"#),
+            "{written}"
+        );
     }
 
     #[test]
