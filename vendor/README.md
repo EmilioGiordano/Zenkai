@@ -2783,8 +2783,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   MIDB are known to spill. Tests: `src/test/test_functions_over_ranges.rs`.
 - A reference written for a cell from which it reads past the last row is `#REF!`, as one before the
   first row or past the last column was already, and not a row no sheet has, which was read again as
-  a name (`stringify_reference` in `src/expressions/parser/stringify.rs`). Stands on its own. Tests:
-  `src/expressions/parser/tests/test_general.rs`.
+  a name. A range with one corner off the sheet is `#REF!` whole, as in Excel, and not `#REF!:C3`
+  (`stringify_reference` and `range_of_corners` in `src/expressions/parser/stringify.rs`). Stands on
+  its own. Tests: `src/expressions/parser/tests/test_general.rs`.
 - `UserModel::push_empty_step` records an undo step with no cell changes, or marks an open edit
   group to record one even when no cell diff was added, without evaluating the model;
   `end_edit_group` no longer evaluates a group with no diffs and nothing pending

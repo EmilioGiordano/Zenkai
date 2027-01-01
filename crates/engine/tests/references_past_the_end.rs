@@ -118,16 +118,24 @@ fn a_copied_cell() {
     assert_edit(&LAST_COLUMN, paste("XFC1", "XFD1"), &PAST_COLUMN);
 }
 
+// As measured in Excel, which keeps no half of a range.
 #[test]
 fn a_copied_range() {
-    assert_edit(
-        &[("B1048574", "=SUM(Sheet1!C1048575:D1048576)")],
-        |book| {
-            let copied = book.copy(SHEET, range("B1048574"))?;
-            book.paste(SHEET, at("B1048575"), &copied, false)
-        },
-        &[("B1048575", "=SUM(Sheet1!C1048576:#REF!)")],
-    );
+    for (from, typed, to, lost) in [
+        ("B2", "=SUM(A$1:C1)", "B1", "=SUM(#REF!)"),
+        ("B2", "=SUM(Sheet1!A1:C2)+1", "B1", "=SUM(#REF!)+1"),
+        ("B1048575", "=SUM(A$1:C1048576)", "B1048576", "=SUM(#REF!)"),
+        ("XFC1", "=SUM(XFC2:XFD2)", "XFD1", "=SUM(#REF!)"),
+    ] {
+        assert_edit(
+            &[(from, typed)],
+            |book| {
+                let copied = book.copy(SHEET, range(from))?;
+                book.paste(SHEET, at(to), &copied, false)
+            },
+            &[(to, lost)],
+        );
+    }
 }
 
 #[test]
