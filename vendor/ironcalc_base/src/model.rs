@@ -2043,10 +2043,7 @@ impl<'a> Model<'a> {
             name_order: Vec::new(),
             cf_runs: Vec::new(),
             cf_sink: CfSink::default(),
-            cf_room: CfRoom::within(
-                open_allowance.left_bytes(),
-                open_allowance.least_bytes_for_rules(),
-            ),
+            cf_room: CfRoom::of_opened(open_allowance),
             dependencies: None,
             circular_hits: 0,
             circular_cells: HashSet::new(),

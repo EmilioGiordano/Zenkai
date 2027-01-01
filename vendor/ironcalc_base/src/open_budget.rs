@@ -51,8 +51,8 @@ const HELD_BYTES_PER_SHAPE: u64 = 550;
 pub const RAM_SHARE_PERCENT: u64 = 60;
 pub const FALLBACK_BUDGET_MB: u64 = 4096;
 // What the conditional formatting rules give may take this part of the budget whatever the file
-// took of it. The budget is a share of the memory, so a file that fills it still has room to be
-// shown with its colors, and one that opens does not lose them for its size alone.
+// keeps of it. The budget is a share of the memory, so a file that keeps almost all of it, as one
+// of long texts does, still has room to be shown with its colors.
 pub const LEAST_RULES_SHARE_PERCENT: u64 = 25;
 pub const BUDGET_VARIABLE: &str = "ZENKAI_MEMORY_BUDGET_MB";
 pub const BUDGET_REFUSAL_PREFIX: &str = "this file needs about ";
@@ -276,18 +276,23 @@ impl OpenAllowance {
     }
 
     // What the budget leaves once the workbook is charged, without the 1.2x margin.
-    pub(crate) fn left_bytes(self) -> u64 {
+    fn left_bytes(self) -> u64 {
         without_margin(self.budget_bytes.saturating_sub(needed_bytes(self.cost)))
     }
 
-    // Charged at the same margin as what is left.
-    pub(crate) fn least_bytes_for_rules(self) -> u64 {
-        without_margin(self.budget_bytes / 100 * LEAST_RULES_SHARE_PERCENT)
+    // What the conditional formatting rules may take when `result_text` is left for the results of
+    // the formulas. The budget covers the peak of reading a file, about twice what its cells keep
+    // and more of its strings, so the rules share it with what the workbook keeps afterwards.
+    pub(crate) fn bytes_for_rules(self, result_text: u64) -> u64 {
+        let grown = self.result_text_bytes().saturating_sub(result_text);
+        let held = self.held_bytes.saturating_add(grown);
+        let least = self.budget_bytes / 100 * LEAST_RULES_SHARE_PERCENT;
+        without_margin(self.budget_bytes.saturating_sub(held).max(least))
     }
 
     // Headroom buys text at the 1.2x margin; the text cells already hold used its share of
     // the formulas' allowance, so what is left plus what is held never exceeds the charge.
-    fn result_text_bytes(self) -> u64 {
+    pub(crate) fn result_text_bytes(self) -> u64 {
         self.cost
             .formulas
             .saturating_mul(TEXT_BYTES_PER_FORMULA)

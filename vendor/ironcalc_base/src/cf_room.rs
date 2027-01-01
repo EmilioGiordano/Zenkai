@@ -1,21 +1,22 @@
 use crate::cf_index::CfIndex;
 use crate::cf_results::{CfResults, Given};
+use crate::open_budget::OpenAllowance;
 
 /// How many bytes the rules of the workbook and what they give to its cells may take.
 #[derive(Default)]
 pub(crate) struct CfRoom {
     // None until the first rule of a workbook that was not opened with a budget.
     limit: Option<u64>,
-    // What an opened workbook leaves of its budget never lowers the limit below this.
-    least: u64,
+    // None in a workbook that was not opened with a budget.
+    allowance: Option<OpenAllowance>,
     used: u64,
 }
 
 impl CfRoom {
-    pub(crate) fn within(left: u64, least: u64) -> CfRoom {
+    pub(crate) fn of_opened(allowance: OpenAllowance) -> CfRoom {
         CfRoom {
-            limit: Some(left.max(least)),
-            least,
+            limit: Some(allowance.bytes_for_rules(allowance.result_text_bytes())),
+            allowance: Some(allowance),
             used: 0,
         }
     }
@@ -28,8 +29,11 @@ impl CfRoom {
         self.limit = Some(self.limit.map_or(limit, |held| held.min(limit)));
     }
 
-    pub(crate) fn lower_limit_to_what_is_left(&mut self, left: u64) {
-        self.lower_limit(left.max(self.least));
+    /// Counts what the results of the formulas took, by what is left for them.
+    pub(crate) fn lower_limit_by_result_text(&mut self, left: u64) {
+        if let Some(allowance) = self.allowance {
+            self.lower_limit(allowance.bytes_for_rules(left));
+        }
     }
 
     pub(crate) fn start(&mut self) {

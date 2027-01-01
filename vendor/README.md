@@ -1972,9 +1972,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `many_rules_over_the_same_cells_look_as_applying_every_one`,
   `results_of_every_kind_at_one_cell_look_as_applying_every_one` and
   `the_indexed_lookup_gives_what_looking_at_every_rule_gives` in `src/cf_runs.rs`.
-- What the conditional formatting rules give takes no more than what the workbook left of its open
-  budget, or `LEAST_RULES_SHARE_PERCENT` of that budget when it left less, or than the whole budget
-  in a new workbook (`src/cf_room.rs`). Each sheet is evaluated
+- What the conditional formatting rules give takes no more than what the open budget leaves beside
+  what the workbook keeps once it is open (`held_bytes` in `src/open_budget.rs`: the cells and
+  strings counted by their types and the room of their lists, the formulas estimated), or
+  `LEAST_RULES_SHARE_PERCENT` of that budget when that is more, or than the whole budget in a new
+  workbook (`src/cf_room.rs`). The budget itself covers the peak of reading the file, most of which
+  is free again when the rules are evaluated. Each sheet is evaluated
   from the rule that wins on, and the first one that does not fit is left out whole, with every rule
   it wins over, as soon as its results pass what is left. The count is the memory of the tables and
   lists that hold the results (`src/cf_results.rs`), of the index of their cells, once for all the
