@@ -1408,6 +1408,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   at their size (`Model::evaluate_range`, `src/arithmetic.rs`, `src/functions/macros.rs`), as
   one that grows reserves four elements for a single one. Stands on its own. Tests:
   `src/test/test_array_room.rs`.
+- PROB pairs its two ranges by position and leaves out a pair with a blank or a text on either side,
+  as Excel does; upstream dropped the blanks of each range on its own, so a value could take the
+  probability of another row (`PlacedNumbers` in `src/functions/statistical/prob.rs`, #1064). Ranges
+  with another number of cells are `#N/A`. Needs the patch above, whose sparse reading it uses
+  (`visit_numbers` in `src/functions/statistical/chisq.rs`). Tests:
+  `src/test/test_numbers_of_ranges.rs`.
 - The 1 GiB is for the arrays that a formula holds at once, and not for each one: `live_bytes` in
   `src/model.rs` counts them, the arrays of LET variables, waiting operands and the result being
   built included. `Model::evaluate_node_in_context` leaves only the value of a node counted once
