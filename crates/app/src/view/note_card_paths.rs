@@ -183,7 +183,9 @@ fn escape_hides_only_the_card_and_the_next_escape_does_its_usual_work(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn escape_during_the_hover_delay_leaves_the_pending_note_alone(cx: &mut TestAppContext) {
+fn escape_during_the_hover_delay_does_its_usual_work_and_the_note_shows_when_the_pointer_moves(
+    cx: &mut TestAppContext,
+) {
     let mut app = Harness::open(cx, noted_workbook());
     app.select("A1");
     app.dispatch(actions::Copy);
@@ -197,7 +199,9 @@ fn escape_during_the_hover_delay_leaves_the_pending_note_alone(cx: &mut TestAppC
     app.press("escape");
     assert!(marquee(&mut app).is_empty());
 
-    app.advance(Duration::from_millis(200));
+    // After a key the pointer counts as gone until it moves again.
+    app.move_mouse_to(b2 + point(px(1.0), px(0.0)));
+    app.advance(Duration::from_millis(350));
     assert!(app.drawn_bounds("note-card").is_some());
 }
 
