@@ -1309,6 +1309,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/functions/text/common.rs`). Stands on its own. Test:
   `a_long_text_repeated_past_the_limit_is_an_error_not_an_overflow` in
   `src/test/test_fn_rept.rs`.
+- REPT measures its text, and TEXTBEFORE and TEXTAFTER whether the delimiter is longer than the
+  text, with `text_length` and no longer in bytes, so `REPT("é",20000)` is not `#VALUE!`
+  (`src/functions/text/common.rs`). Needs the text limit patch. Tests:
+  `src/test/test_fn_rept.rs`, `src/test/text_functions/fn_textbefore.rs`.
+- TEXTBEFORE, TEXTAFTER and TEXTSPLIT without case, and SEARCH, keep as they are the letters that
+  take other bytes in lower case, as `Ⱥ` does, so a match has its place in the text
+  (`src/functions/text/util.rs`, `textsplit.rs`, `common.rs`). Stands on its own. Tests:
+  `src/test/text_functions/fn_textbefore.rs`, `src/test/text_functions/fn_textsplit.rs`.
 - BASE returns `#NUM!`, as Excel does, for a minimum length past 255 instead of padding its
   result to whatever length a file asks for
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Tests:
