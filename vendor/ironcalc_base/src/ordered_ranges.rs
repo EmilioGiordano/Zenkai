@@ -115,6 +115,11 @@ impl OrderedRanges {
     }
 
     #[cfg(test)]
+    pub(crate) fn holds(&self, area: &CellArea) -> bool {
+        self.kept.contains_key(area)
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
     }
@@ -474,6 +479,25 @@ mod tests {
         };
         assert_eq!(largest(), (88, false));
         assert_eq!(largest(), (91, true));
+    }
+
+    // C1 reads A50, which reads C1 while it is evaluated and takes the error of the circle for 5.
+    #[test]
+    fn a_range_read_through_a_circle_is_read_again() {
+        let mut model = numbered(KEPT_BYTES);
+        model._set("A50", "=IFERROR(C1,5)");
+        model._set("C1", "=MEDIAN(A1:A100)");
+        let noted = CellArea {
+            sheet: 0,
+            first: (1, 1),
+            last: (ROWS, 1),
+        };
+        assert!(!model.ordered_ranges.was_read(noted));
+        let hits = model.circular_hits;
+        model.evaluate_cell(at(1, 3));
+        assert!(model.circular_hits > hits);
+        assert!(!model.ordered_ranges.holds(&noted));
+        assert_eq!(largest_to(&mut model, 100), (100.0, true));
     }
 
     #[test]
