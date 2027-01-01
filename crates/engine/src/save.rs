@@ -683,8 +683,12 @@ fn choose(
         }
         let mut lost = &lost | &unwritable_restored(data, carried, tables);
         if let Some(file) = &source {
-            let mut written_with_notes = written.clone();
-            for (kinds, job) in written_with_notes.iter_mut().zip(sheets) {
+            let mut written = written.clone();
+            for (index, (kinds, job)) in written.iter_mut().zip(sheets).enumerate() {
+                let on_sheet = carried.sheet_tables(job.sheet.sheet_id);
+                if on_sheet.is_some_and(|on_sheet| tables.writes_all_of(index, on_sheet)) {
+                    kinds.insert(Unsupported::Tables);
+                }
                 let notes = job
                     .settings
                     .as_ref()
@@ -696,10 +700,7 @@ fn choose(
                     }
                 }
             }
-            lost.extend(
-                file.contents
-                    .lost_with_deletions(data, carried, &written_with_notes),
-            );
+            lost.extend(file.contents.lost_with_deletions(data, carried, &written));
         }
         let mut notes_lost = false;
         let mut drawings = BTreeSet::new();

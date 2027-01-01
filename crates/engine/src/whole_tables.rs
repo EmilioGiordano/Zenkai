@@ -134,8 +134,16 @@ impl WholeTables {
         }
     }
 
-    // Whether no sheet has a table that is left out or loses its style. `linked` are the sheets the file before
-    // this one links a table to, which the model may know nothing of.
+    // Whether the sheet has tables and each is written with its style.
+    pub(crate) fn writes_all_of(&self, index: usize, tables: &SheetTables) -> bool {
+        let written = self.on(index);
+        !written.is_empty()
+            && tables.list().len() == written.len()
+            && !written.iter().any(|table| table.loses_style)
+    }
+
+    // Whether no sheet has a table that is left out or loses its style. `linked` are the sheets
+    // the file before this one links a table to, which the model may know nothing of.
     pub(crate) fn hold_all(
         &self,
         book: &Workbook,
@@ -144,9 +152,8 @@ impl WholeTables {
     ) -> bool {
         book.worksheets.iter().enumerate().all(|(index, sheet)| {
             match carried.sheet_tables(sheet.sheet_id) {
-                Some(SheetTables::Tracked(tables)) => {
-                    let written = self.on(index);
-                    tables.len() == written.len() && !written.iter().any(|table| table.loses_style)
+                Some(tables @ SheetTables::Tracked(list)) => {
+                    list.is_empty() || self.writes_all_of(index, tables)
                 }
                 Some(SheetTables::Unmanaged { .. }) | None => {
                     !linked.contains(&sheet.sheet_id) && tables_on(book, sheet).is_empty()
