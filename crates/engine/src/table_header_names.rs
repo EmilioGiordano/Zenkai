@@ -45,25 +45,87 @@ impl Header {
     }
 }
 
+// The cells of a sheet an edit writes. A table among them that it leaves without any of its cells,
+// all in one of the areas `emptied`, gets no names: Excel drops one that is cleared and moves one
+// that is cut, and its blank headers keep the warning of the save.
+struct Written {
+    sheet: SheetId,
+    areas: Vec<Range>,
+    emptied: Vec<Range>,
+}
+
 impl Workbook {
-    // Runs `edit`, which writes the contents of the cells in `areas` and may take those of
-    // others that head no table, and names the columns of the headers among them. One written again
-    // with what it held is named too: that is how a header another command left without its name
-    // gets one.
+    // Runs `edit`, which writes the contents of the cells in `areas` and of no other, and moves
+    // none, and names the columns of the headers among them. One written again with what it held
+    // is named too: that is how a header another command left without its name gets one.
     pub fn naming_headers<T>(
         &mut self,
         sheet: SheetId,
         areas: &[Range],
         edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
-        if self.headers_in(sheet, areas).is_empty() {
+        let written = Written {
+            sheet,
+            areas: areas.to_vec(),
+            emptied: Vec::new(),
+        };
+        self.naming_written(&[written], edit)
+    }
+
+    pub(crate) fn naming_cleared_headers<T>(
+        &mut self,
+        sheet: SheetId,
+        areas: &[Range],
+        edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        let cleared = Written {
+            sheet,
+            areas: areas.to_vec(),
+            emptied: areas.to_vec(),
+        };
+        self.naming_written(&[cleared], edit)
+    }
+
+    pub(crate) fn naming_cut_headers<T>(
+        &mut self,
+        (from_sheet, from): (SheetId, Range),
+        (to_sheet, to): (SheetId, Range),
+        edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        let mut landed = Written {
+            sheet: to_sheet,
+            areas: vec![to],
+            emptied: Vec::new(),
+        };
+        if from_sheet == to_sheet {
+            landed.areas.push(from);
+            landed.emptied.push(from);
+            return self.naming_written(&[landed], edit);
+        }
+        let left = Written {
+            sheet: from_sheet,
+            areas: vec![from],
+            emptied: vec![from],
+        };
+        self.naming_written(&[left, landed], edit)
+    }
+
+    fn naming_written<T>(
+        &mut self,
+        written: &[Written],
+        edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        if written
+            .iter()
+            .all(|cells| self.headers_in(cells).is_empty())
+        {
             return edit(self);
         }
         self.as_one_undo_step_or_nothing(|book| {
             let edited = edit(book)?;
-            for header in book.headers_in(sheet, areas) {
-                if !book.is_cleared_whole(sheet, &header, areas) {
-                    book.name_written_headers(sheet, &header, areas)?;
+            for cells in written {
+                for header in book.headers_in(cells) {
+                    book.name_written_headers(cells.sheet, &header, &cells.areas)?;
                 }
             }
             Ok(edited)
@@ -83,38 +145,36 @@ impl Workbook {
                 Some(Cell::CellFormula { .. } | Cell::ArrayFormula(_))
             )
         });
-        if !holds_formula || self.headers_in(sheet, &[Range::single(pos)]).is_empty() {
+        let typed = Written {
+            sheet,
+            areas: vec![Range::single(pos)],
+            emptied: Vec::new(),
+        };
+        if !holds_formula || self.headers_in(&typed).is_empty() {
             return Ok(());
         }
         self.enter_in_cell(sheet, pos, "'0")
     }
 
-    pub(crate) fn has_header_in(&self, sheet: SheetId, area: Range) -> bool {
-        !self.headers_in(sheet, &[area]).is_empty()
-    }
-
-    // Excel drops such a table, and its blank headers keep the warning of the save.
-    fn is_cleared_whole(&self, sheet: SheetId, header: &Header, areas: &[Range]) -> bool {
-        let whole = Some(header.table_range);
-        areas
-            .iter()
-            .any(|area| header.table_range.intersection(area) == whole)
-            && (0..header.columns.len()).all(|column| self.is_blank(sheet, header.cell_of(column)))
-    }
-
-    // The tables with headers in `areas`.
-    fn headers_in(&self, sheet: SheetId, areas: &[Range]) -> Vec<Header> {
-        let Some(id) = self.sheet_key(sheet) else {
+    fn headers_in(&self, written: &Written) -> Vec<Header> {
+        let Some(id) = self.sheet_key(written.sheet) else {
             return Vec::new();
         };
         let mut headers: Vec<Header> = Vec::new();
-        for &area in areas {
+        for &area in &written.areas {
             for table in self.carried.tables_with_header_in(id, area) {
                 if headers.iter().all(|header| header.table != table.name) {
                     headers.push(Header::of(table));
                 }
             }
         }
+        headers.retain(|header| {
+            let whole = Some(header.table_range);
+            written
+                .emptied
+                .iter()
+                .all(|area| header.table_range.intersection(area) != whole)
+        });
         headers
     }
 

@@ -2738,7 +2738,7 @@ impl Workbook {
 
     // One undo step for every area, or nothing when one of them is refused.
     pub fn clear_all_areas(&mut self, sheet: SheetId, areas: &[Range]) -> Result<(), EngineError> {
-        self.naming_headers(sheet, areas, |book| {
+        self.naming_cleared_headers(sheet, areas, |book| {
             book.as_one_undo_step_or_nothing(|book| {
                 let mut skipped = HashSet::new();
                 for &range in areas {
@@ -3284,9 +3284,8 @@ impl Engine for Workbook {
             }
             Ok(())
         };
-        // A header that a cut takes away leaves its column without one, which the save warns about.
-        let pasted = if cut && self.has_header_in(SheetId(source_sheet), source) {
-            paste(self)
+        let pasted = if cut {
+            self.naming_cut_headers((SheetId(source_sheet), source), (sheet, target), paste)
         } else {
             self.naming_headers(sheet, &[target], paste)
         };
@@ -3461,7 +3460,7 @@ impl Engine for Workbook {
     }
 
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.naming_headers(sheet, &[range], |book| book.clear_contents(sheet, range))
+        self.naming_cleared_headers(sheet, &[range], |book| book.clear_contents(sheet, range))
     }
 
     fn apply_style(
