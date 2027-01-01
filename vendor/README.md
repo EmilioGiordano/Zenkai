@@ -1553,10 +1553,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   kin, AGGREGATE, BAHTTEXT, DBCS, HYPERLINK, PHONETIC or USDOLLAR, itself or through names. Not
   when another cell keeps the value of a function that Excel may not know (`called_functions` in
   `src/line_edit/name_text.rs` looks for them in what does not parse). `UserModel::has_cell_edits`
-  tells whether a step that is not undone may have changed a cell (`changes_cells` in
-  `src/user_model/recalculation.rs`). Zenkai asks for `fullCalcOnLoad` with both. Needs the patches
-  of the values kept for several sheets above. Tests: `formulas_left_to_excel_are_told` and
-  `formulas_excel_may_not_know_are_not_left_to_it` in `src/unknown_functions.rs`,
+  tells whether a step that is not undone may have changed a cell, here or in Excel, which hides a
+  row of height 0 (`changes_cells` in `src/user_model/recalculation.rs`). Zenkai asks for
+  `fullCalcOnLoad` with both. Needs the patches of the values kept for several sheets above.
+  Tests: `formulas_left_to_excel_are_told` and `formulas_excel_may_not_know_are_not_left_to_it` in
+  `src/unknown_functions.rs`,
   `the_functions_a_text_calls_are_found` in `src/line_edit/name_text.rs`,
   `src/test/user_model/test_cell_edits.rs` and `crates/engine/tests/calculation_requests.rs`.
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its

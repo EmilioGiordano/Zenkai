@@ -2,7 +2,7 @@ use crate::{
     cell_areas::{CellArea, MAX_AREAS, MIN_AREA_CELLS},
     expressions::types::Area,
     line_edit::LineEdit,
-    types::Cell,
+    types::{Cell, Row},
     user_model::{
         history::Diff,
         remove_duplicates::{changed_cells, reordered_changed_cells},
@@ -314,8 +314,29 @@ impl PendingRecalculation {
     }
 }
 
-/// Whether a step may change what some cell holds or gives. The edits of whole rows and columns
-/// are not told to [PendingRecalculation::add].
+// Excel hides a row of height 0, and its SUBTOTAL and AGGREGATE may then skip it. The evaluation
+// here does not.
+fn has_no_height(row: &Option<Row>) -> bool {
+    row.as_ref()
+        .is_some_and(|row| row.has_height && row.height == 0.0)
+}
+
+fn changes_a_height_of_zero(diff: &Diff) -> bool {
+    match diff {
+        Diff::SetRowHeight {
+            new_value,
+            old_value,
+            ..
+        } => (*new_value == 0.0) != has_no_height(old_value),
+        Diff::SetRowEntries { changes, .. } => changes
+            .iter()
+            .any(|change| has_no_height(&change.old) != has_no_height(&change.new)),
+        _ => false,
+    }
+}
+
+/// Whether a step may change what some cell holds or gives, here or in Excel. The edits of whole
+/// rows and columns are not told to [PendingRecalculation::add].
 pub(crate) fn changes_cells(diff_list: &[Diff]) -> bool {
     let moves_lines = diff_list.iter().any(|diff| {
         matches!(
@@ -332,7 +353,7 @@ pub(crate) fn changes_cells(diff_list: &[Diff]) -> bool {
     });
     let mut pending = PendingRecalculation::nothing();
     pending.add(diff_list);
-    moves_lines || !pending.changes_no_cell()
+    moves_lines || !pending.changes_no_cell() || diff_list.iter().any(changes_a_height_of_zero)
 }
 
 #[cfg(test)]

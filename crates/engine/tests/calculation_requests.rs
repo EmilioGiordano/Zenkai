@@ -245,7 +245,7 @@ fn an_undo_of_every_edit_takes_the_request_back() {
 #[test]
 fn an_edit_of_the_rows_or_of_the_order_of_the_sheets_asks_too() {
     type Edit = fn(&mut Workbook);
-    let edits: [(&str, Edit); 3] = [
+    let edits: [(&str, Edit); 4] = [
         ("rows", |book| {
             book.insert_rows(SHEET2, RowIdx::clamped(0), 1).unwrap();
         }),
@@ -253,6 +253,11 @@ fn an_edit_of_the_rows_or_of_the_order_of_the_sheets_asks_too() {
             book.delete_rows(SHEET2, RowIdx::clamped(0), 1).unwrap();
         }),
         ("sheets", |book| book.move_sheet(SheetId(2), 1).unwrap()),
+        // Excel takes the row as hidden, which AGGREGATE may skip.
+        ("row of height 0", |book| {
+            book.set_row_height(SHEET2, RowIdx::clamped(0), 0.0)
+                .unwrap();
+        }),
     ];
     for (name, edit) in edits {
         let dir = tempfile::tempdir().unwrap();
