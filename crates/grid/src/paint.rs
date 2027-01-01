@@ -433,6 +433,21 @@ fn paint_note_triangle(
     }
 }
 
+pub(crate) fn note_in_merge(merge: Range, marks: &HashSet<CellPos>) -> Option<CellPos> {
+    if marks.contains(&merge.start) {
+        return Some(merge.start);
+    }
+    if merge.cell_count() <= marks.len() as u64 {
+        merge.positions().find(|pos| marks.contains(pos))
+    } else {
+        marks
+            .iter()
+            .copied()
+            .filter(|pos| merge.contains(*pos))
+            .min_by_key(|pos| (pos.row, pos.col))
+    }
+}
+
 fn visible_note_marks(
     marks: &HashSet<CellPos>,
     columns: &Columns,
@@ -461,9 +476,9 @@ fn visible_note_marks(
         }
     }
     for merge in merges {
-        if !marks.contains(&merge.start) {
+        let Some(note_pos) = note_in_merge(*merge, marks) else {
             continue;
-        }
+        };
         let top_row = layout.row_from(merge.start.row);
         if top_row > merge.end.row || layout.row_height(top_row) <= 0.0 {
             continue;
@@ -500,7 +515,7 @@ fn visible_note_marks(
             })
             .map_or(y_top + h_top, |&(_, y, h)| y + h);
         drawn.push((
-            merge.start,
+            note_pos,
             PixelRect {
                 x: left_x,
                 y: y_top,
@@ -2476,6 +2491,38 @@ mod tests {
                     h: 40.0,
                 },
             )]
+        );
+    }
+
+    #[test]
+    fn note_mark_on_a_non_first_cell_of_a_merged_area_shows_on_the_whole_area() {
+        let layout = Layout::default();
+        let columns = Columns {
+            xs: vec![
+                (col(0), 48.0, 64.0),
+                (col(1), 112.0, 64.0),
+                (col(2), 176.0, 64.0),
+            ],
+        };
+        let rows = Rows {
+            ys: vec![(row(0), 22.0, 20.0), (row(1), 42.0, 20.0)],
+        };
+        let merge = Range::parse_a1("A1:C2").unwrap();
+        let area = PixelRect {
+            x: 48.0,
+            y: 22.0,
+            w: 192.0,
+            h: 40.0,
+        };
+        let inner_only: HashSet<CellPos> = [pos("B2")].into_iter().collect();
+        assert_eq!(
+            visible_note_marks(&inner_only, &columns, &rows, &[merge], &layout, 0, 0),
+            vec![(pos("B2"), area)]
+        );
+        let both: HashSet<CellPos> = [pos("A1"), pos("B2")].into_iter().collect();
+        assert_eq!(
+            visible_note_marks(&both, &columns, &rows, &[merge], &layout, 0, 0),
+            vec![(pos("A1"), area)]
         );
     }
 

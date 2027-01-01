@@ -369,6 +369,7 @@ pub struct Grid {
     last_paint: Rc<Cell<Duration>>,
     active_formula: SharedString,
     active_note_description: SharedString,
+    active_description: SharedString,
     edge_drag: Option<EdgeDrag>,
     resize_hover: Option<Edge>,
     size_tip: Option<SizeTip>,
@@ -453,6 +454,7 @@ impl Grid {
             last_paint: Rc::new(Cell::new(Duration::ZERO)),
             active_formula: SharedString::default(),
             active_note_description: SharedString::default(),
+            active_description: SharedString::default(),
             edge_drag: None,
             resize_hover: None,
             size_tip: None,
@@ -490,7 +492,11 @@ impl Grid {
     }
 
     pub fn set_active_formula(&mut self, formula: SharedString) {
-        self.active_formula = formula;
+        if self.active_formula != formula {
+            self.active_formula = formula;
+            self.active_description =
+                active_description(&self.active_formula, &self.active_note_description);
+        }
     }
 
     pub fn set_active_note_description(
@@ -500,8 +506,14 @@ impl Grid {
     ) {
         if self.active_note_description != description {
             self.active_note_description = description;
+            self.active_description =
+                active_description(&self.active_formula, &self.active_note_description);
             cx.notify();
         }
+    }
+
+    pub fn active_description(&self) -> &SharedString {
+        &self.active_description
     }
 
     pub fn last_paint(&self) -> Duration {
@@ -874,8 +886,10 @@ impl Grid {
         if self.layout.row_height(cell.row) <= 0.0 || self.layout.col_width(cell.col) <= 0.0 {
             return None;
         }
-        let anchor = self.merge_at(cell).map_or(cell, |merge| merge.start);
-        self.note_marks.contains(&anchor).then_some(anchor)
+        match self.merge_at(cell) {
+            Some(merge) => paint::note_in_merge(merge, &self.note_marks),
+            None => self.note_marks.contains(&cell).then_some(cell),
+        }
     }
 
     fn update_note_hover(&mut self, next: Option<CellPos>, cx: &mut Context<Self>) {
@@ -2488,11 +2502,11 @@ fn next_boundary(text: &str, caret: usize) -> usize {
         .map_or(caret, |c| caret + c.len_utf8())
 }
 
-fn active_description(formula: &str, note: &str) -> SharedString {
+fn active_description(formula: &SharedString, note: &SharedString) -> SharedString {
     match (formula.is_empty(), note.is_empty()) {
         (true, true) => SharedString::default(),
-        (false, true) => SharedString::from(formula.to_string()),
-        (true, false) => SharedString::from(note.to_string()),
+        (false, true) => formula.clone(),
+        (true, false) => note.clone(),
         (false, false) => SharedString::from(format!("{formula}, {note}")),
     }
 }
@@ -2554,8 +2568,6 @@ impl Render for Grid {
         } else {
             active_label
         };
-        let active_description =
-            active_description(&self.active_formula, &self.active_note_description);
         let mut key_context = KeyContext::default();
         key_context.add("Grid");
         if self.painter != PainterMode::Off {
@@ -2761,7 +2773,7 @@ impl Render for Grid {
                     ))
                     .role(Role::Cell)
                     .aria_label(active_label)
-                    .aria_description(active_description)
+                    .aria_description(self.active_description.clone())
                     .aria_selected(true)
                     .absolute()
                     .size_0(),
@@ -3111,6 +3123,8 @@ mod zoom_tests;
 
 #[cfg(test)]
 mod header_tests;
+#[cfg(test)]
+mod note_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3560,14 +3574,20 @@ mod tests {
 
     #[test]
     fn active_description_combines_formula_and_note() {
-        assert_eq!(active_description("", "").as_ref(), "");
-        assert_eq!(active_description("=A1+1", "").as_ref(), "=A1+1");
+        let empty = gpui_kit::SharedString::default();
+        let formula: gpui_kit::SharedString = "=A1+1".to_string().into();
+        let note: gpui_kit::SharedString = "Note: Check total".to_string().into();
+        assert_eq!(active_description(&empty, &empty).as_ref(), "");
+        let formula_only = active_description(&formula, &empty);
+        assert_eq!(formula_only.as_ref(), "=A1+1");
+        assert_eq!(formula_only.as_ptr(), formula.as_ptr());
+        let note_only = active_description(&empty, &note);
+        assert_eq!(note_only.as_ref(), "Note: Check total");
+        assert_eq!(note_only.as_ptr(), note.as_ptr());
+        let sum: gpui_kit::SharedString = "=SUM(A1:A5)".into();
+        let authored: gpui_kit::SharedString = "Note by Marta: Check total".into();
         assert_eq!(
-            active_description("", "Note: Check total").as_ref(),
-            "Note: Check total"
-        );
-        assert_eq!(
-            active_description("=SUM(A1:A5)", "Note by Marta: Check total").as_ref(),
+            active_description(&sum, &authored).as_ref(),
             "=SUM(A1:A5), Note by Marta: Check total"
         );
     }
