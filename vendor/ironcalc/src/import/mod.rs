@@ -3,6 +3,7 @@ mod conditional_formatting;
 mod metadata;
 mod part_names;
 mod rich_errors;
+mod rule_formats;
 pub(crate) mod shared_strings;
 mod styles;
 mod tables;
@@ -42,7 +43,8 @@ pub use part_names::{
 pub use rich_errors::{stored_error, ErrorOf, RichErrors};
 
 use metadata::load_metadata;
-use styles::load_styles;
+use rule_formats::RuleFormats;
+use styles::{load_styles, LoadedStyles};
 use util::get_attribute;
 use workbook::load_workbook;
 use worksheets::{load_sheets, LoadedSheets, Relationship};
@@ -173,7 +175,10 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     // Styles must be loaded before the worksheets: conditional-formatting rules
     // stored in x14 `extLst` extensions carry inline `<x14:dxf>` formats that we
     // append to `styles.dxfs`, referencing them back by index from the rule.
-    let mut styles = load_styles(&mut archive, &styles_path, &theme)?;
+    let LoadedStyles {
+        mut styles,
+        formats_as_written,
+    } = load_styles(&mut archive, &styles_path, &theme)?;
     for sheet in &workbook.worksheets {
         let rel = rels.get(&sheet.id).ok_or_else(|| {
             XlsxError::Workbook(format!("sheet {} has no relationship", sheet.name))
@@ -202,7 +207,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
         &mut tables,
         &mut shared_strings,
         &theme,
-        &mut styles.dxfs,
+        &mut RuleFormats::new(&mut styles.dxfs, formats_as_written),
         styles.cell_xfs.len(),
         rich_errors,
     )?;

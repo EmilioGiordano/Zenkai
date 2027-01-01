@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use zenkai_engine::{Engine, EngineError, Operand, Workbook};
 use zenkai_types::{CellPos, Range, SheetId, ValueKind};
@@ -154,9 +155,17 @@ pub fn operands(workbook: &Workbook, sheet: SheetId, shape: &CopyShape) -> Vec<V
         .collect()
 }
 
-pub fn shown_text(workbook: &Workbook, sheet: SheetId, shape: &CopyShape) -> String {
+pub fn shown_text(
+    workbook: &Workbook,
+    sheet: SheetId,
+    shape: &CopyShape,
+    cancel: &AtomicBool,
+) -> Result<String, EngineError> {
     let mut text = String::new();
     for (index, row) in shape.rows().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(EngineError::Cancelled);
+        }
         if index > 0 {
             text.push('\n');
         }
@@ -174,7 +183,7 @@ pub fn shown_text(workbook: &Workbook, sheet: SheetId, shape: &CopyShape) -> Str
             text.push_str("\"\"");
         }
     }
-    text
+    Ok(text)
 }
 
 // Quotes like the engine's own clipboard text, so `parse_tsv` reads it back.
@@ -265,6 +274,10 @@ mod tests {
         );
     }
 
+    fn text_of(book: &Workbook, shape: &CopyShape) -> String {
+        shown_text(book, SheetId(0), shape, &AtomicBool::new(false)).unwrap()
+    }
+
     #[test]
     fn shown_text_joins_the_cells_of_a_shape_with_tabs_and_lines() {
         let mut book = Workbook::new_empty().unwrap();
@@ -275,7 +288,7 @@ mod tests {
         book.set_inputs(SheetId(0), CellPos::default(), &rows)
             .unwrap();
         let shape = CopyShape::whole(Range::parse_a1("A1:B2").unwrap());
-        assert_eq!(shown_text(&book, SheetId(0), &shape), "1\ta\n2\tb");
+        assert_eq!(text_of(&book, &shape), "1\ta\n2\tb");
     }
 
     #[test]
@@ -306,7 +319,7 @@ mod tests {
         book.set_inputs(SheetId(0), CellPos::default(), &rows)
             .unwrap();
         let shape = CopyShape::whole(Range::parse_a1("A1:A3").unwrap());
-        let text = shown_text(&book, SheetId(0), &shape);
+        let text = text_of(&book, &shape);
         assert_eq!(text, "a\n\"\"\nb");
         assert_eq!(parse_tsv(&text), vec![vec!["a"], vec![""], vec!["b"]]);
     }

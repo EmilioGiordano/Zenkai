@@ -739,9 +739,10 @@ fn columns_cut_whole_onto_themselves_and_the_next_one_move_together() {
     assert_inputs(&book, SHEET, &after);
 }
 
-// The array and the rule are wholly in the column that is replaced, past what lands on it.
+// The array is wholly in the column that is replaced, and reaches past what lands on it. The rule
+// stays, as Excel keeps it under cut cells that bring none (#721).
 #[test]
-fn an_array_and_a_rule_of_the_column_a_cut_lands_on_are_gone() {
+fn an_array_of_the_column_a_cut_lands_on_is_gone_and_a_rule_stays() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("array.xlsx");
     let mut source = Source::new();
@@ -768,7 +769,7 @@ fn an_array_and_a_rule_of_the_column_a_cut_lands_on_are_gone() {
     let copy = dir.path().join("copy.xlsx");
     save_xlsx(book.save_snapshot(&copy, SaveTarget::Copy).unwrap()).unwrap();
     let saved = part(&copy, "xl/worksheets/sheet2.xml");
-    assert!(!saved.contains("conditionalFormatting"), "{saved}");
+    assert!(saved.contains("sqref=\"D2:D9\""), "{saved}");
 
     book.undo().unwrap();
     assert_eq!(book.input(other, at("D2")), array);

@@ -207,3 +207,55 @@ fn a_filter_whose_sheet_is_deleted_ends_and_filters_no_other(cx: &mut TestAppCon
     assert!(app.update(|workspace, _| workspace.filter_job.is_none()));
     assert!(app.notice_texts().contains(&gone_notice()));
 }
+
+fn sheets_and_shown(app: &mut Harness<'_>) -> (Vec<String>, String) {
+    app.update(|workspace, _| {
+        let document = workspace.documents.active().unwrap();
+        let names: Vec<_> = document
+            .sheets
+            .iter()
+            .map(|sheet| sheet.name.clone())
+            .collect();
+        let shown = names[document.sheet.0 as usize].clone();
+        (names, shown)
+    })
+}
+
+#[gpui_kit::test]
+fn the_copy_of_a_sheet_that_was_moving_is_shown(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    app.dispatch_unsettled(actions::MoveSheetRight);
+    app.dispatch_unsettled(actions::DuplicateSheet);
+    app.settle();
+    let (names, shown) = sheets_and_shown(&mut app);
+    assert_eq!(names[..2], ["Sheet2", "Sheet1"]);
+    assert_eq!(shown, names[2]);
+}
+
+#[gpui_kit::test]
+fn a_sheet_added_behind_another_change_is_shown(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    app.dispatch_unsettled(actions::DuplicateSheet);
+    app.dispatch_unsettled(actions::NewSheet);
+    app.settle();
+    let (names, shown) = sheets_and_shown(&mut app);
+    assert_eq!(names.len(), 4);
+    assert_eq!(names[2], "Sheet2");
+    assert_eq!(shown, names[3]);
+}
+
+#[gpui_kit::test]
+fn the_sheet_in_the_place_of_a_deleted_one_that_was_moving_is_shown(cx: &mut TestAppContext) {
+    let mut book = two_sheets();
+    book.add_sheet().unwrap();
+    let mut app = Harness::open(cx, book);
+    app.dispatch_unsettled(actions::MoveSheetRight);
+    app.update_in(|workspace, window, cx| {
+        let asked = workspace.documents.active_id().unwrap();
+        workspace.delete_confirmed_sheet(asked, "Sheet1".to_string(), window, cx);
+    });
+    app.settle();
+    let (names, shown) = sheets_and_shown(&mut app);
+    assert_eq!(names, ["Sheet2", "Sheet3"]);
+    assert_eq!(shown, "Sheet3");
+}

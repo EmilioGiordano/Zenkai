@@ -218,6 +218,23 @@ fn the_formulas_undo_keeps_of_a_removed_sheet_count() {
 }
 
 #[test]
+fn a_history_read_past_its_limit_drops_nothing_until_the_next_edit() {
+    let bytes = typed(&["1", "2", "3"]).to_bytes_with_history().unwrap();
+    let mut woken = UserModel::from_bytes_with_history(&bytes, "en").unwrap();
+    woken.limit_next_edits(1);
+    woken.evaluate();
+    assert_eq!((woken.history_limit(), woken.dropped_steps()), (1, 0));
+    for left in ["2", "1"] {
+        woken.undo().unwrap();
+        assert_eq!(a1(&woken), left);
+    }
+    woken.redo().unwrap();
+    assert_eq!((a1(&woken), woken.dropped_steps()), ("2".to_string(), 0));
+    woken.set_user_input(0, 1, 1, "4").unwrap();
+    assert_eq!(woken.dropped_steps(), 2);
+}
+
+#[test]
 fn a_dump_keeps_the_place_in_the_history_and_what_it_holds() {
     let mut model = typed(&["1", "2", "3", "4"]);
     model.limit_history(model.history_bytes() - 1);

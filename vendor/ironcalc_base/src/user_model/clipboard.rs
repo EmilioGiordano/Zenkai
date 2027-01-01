@@ -94,7 +94,7 @@ impl ClipboardCell {
 #[derive(Serialize, Deserialize)]
 pub struct Clipboard {
     pub(crate) csv: String,
-    pub(crate) data: ClipboardData,
+    pub data: ClipboardData,
     pub(crate) sheet: u32,
     pub(crate) range: (i32, i32, i32, i32),
     // Each conditional format over the copied area, with the part of its range inside it.
@@ -105,28 +105,39 @@ pub struct Clipboard {
 impl<'a> UserModel<'a> {
     /// Returns a copy of the selected area
     pub fn copy_to_clipboard(&self) -> Result<Clipboard, String> {
-        let sheet = self.get_selected_view().sheet;
-        let dimension = self.model.workbook.worksheet(sheet)?.dimension();
-        self.copy_to_clipboard_within(dimension.max_row, dimension.max_column)
+        let view = self.get_selected_view();
+        let dimension = self.model.workbook.worksheet(view.sheet)?.dimension();
+        self.copy_range_to_clipboard(
+            view.sheet,
+            view.range,
+            dimension.max_row,
+            dimension.max_column,
+            || Ok(()),
+        )
     }
 
-    /// Returns a copy of the selected area, cut at `last_row` and `last_column`, which must
-    /// be those of the selected sheet's dimension. A caller that keeps them up to date
-    /// copies without walking every cell of the sheet, as computing the dimension does.
-    pub fn copy_to_clipboard_within(
+    /// Returns a copy of `range`, its first row and column and its last ones, without
+    /// changing the selection. It is cut at `last_row` and `last_column`, which must be those
+    /// of the sheet's dimension: a caller that keeps them up to date copies without walking
+    /// every cell of the sheet, as computing the dimension does. `before_row` is called
+    /// before each row, and an error of it ends the copy.
+    pub fn copy_range_to_clipboard(
         &self,
+        sheet: u32,
+        range: [i32; 4],
         last_row: i32,
         last_column: i32,
+        before_row: impl Fn() -> Result<(), String>,
     ) -> Result<Clipboard, String> {
-        let selected_area = self.get_selected_view();
-        let sheet = selected_area.sheet;
+        self.model.workbook.worksheet(sheet)?;
         let mut wtr = WriterBuilder::new().delimiter(b'\t').from_writer(vec![]);
 
         let mut data = HashMap::new();
-        let [row_start, column_start, row_end, column_end] = selected_area.range;
+        let [row_start, column_start, row_end, column_end] = range;
         let row_end = row_end.min(last_row).max(row_start);
         let column_end = column_end.min(last_column).max(column_start);
         for row in row_start..=row_end {
+            before_row()?;
             let mut data_row = HashMap::new();
             let mut text_row = Vec::new();
             for column in column_start..=column_end {

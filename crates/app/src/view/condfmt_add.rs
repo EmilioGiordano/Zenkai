@@ -180,9 +180,8 @@ mod tests {
         waited
     }
 
-    // The checks: one before the write, one per rule compared, one once the rules are
-    // evaluated, and the last after the write returns. A cancel the engine sees keeps the
-    // redo list.
+    // The checks: one before the write, one per rule compared, and the last once the rules are
+    // evaluated. A cancel at any of them keeps the redo list; one after them comes too late.
     #[test]
     fn a_cancel_inside_the_real_add_keeps_the_rules_and_the_redo_waiting() {
         let mut book = two_rules_and_a_redo();
@@ -204,9 +203,13 @@ mod tests {
             assert_eq!(book.undo_depth(), depth, "cancel after {stop_at} checks");
             assert!(redo_waits(&mut book), "cancel after {stop_at} checks");
         }
+        let calls = Cell::new(0);
         let (outcome, _) = apply(
             &mut book,
-            || false,
+            || {
+                calls.set(calls.get() + 1);
+                calls.get() > 4
+            },
             add_rule_write(SHEET, rule_column(), rule, Preset::LightRedFill),
         );
         assert_eq!(outcome, Outcome::Written(Written::Rule(RuleAdded::Added)));

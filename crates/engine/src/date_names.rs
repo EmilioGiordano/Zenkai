@@ -37,6 +37,14 @@ pub(crate) fn spanish_names() -> &'static Locale {
     })
 }
 
+// The names a cell shows in place of the English ones, if any.
+pub(crate) fn names_of(language: Language) -> Option<&'static Locale> {
+    match language {
+        Language::English => None,
+        Language::Spanish => Some(spanish_names()),
+    }
+}
+
 impl Workbook {
     pub fn set_display_language(&mut self, language: Language) {
         self.display_language = language;

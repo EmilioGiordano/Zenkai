@@ -1013,15 +1013,7 @@ impl<'a> UserModel<'a> {
                         width: *width,
                         height: *height,
                     };
-                    let source = (*source_row, *source_column);
-                    if self.write_filled_formula(source, &area, *style)?.is_none() {
-                        // An evaluation between the edits of the step had moved a spill out of
-                        // the area.
-                        self.model.evaluate_indexed();
-                        if self.write_filled_formula(source, &area, *style)?.is_none() {
-                            return Err("Cannot fill the formula again".to_string());
-                        }
-                    }
+                    self.fill_formula_again((*source_row, *source_column), &area, *style)?;
                 }
                 Diff::RemoveCells {
                     sheet, old_cells, ..

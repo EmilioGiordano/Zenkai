@@ -163,7 +163,7 @@ impl GenerateDialog {
                                 .rounded_sm()
                                 .text_xs()
                                 .bg(calm.secondary_active)
-                                .text_color(calm.muted_text)
+                                .text_color(calm.muted_on_fill())
                                 .child(t!("gen.auto")),
                         )
                     }),

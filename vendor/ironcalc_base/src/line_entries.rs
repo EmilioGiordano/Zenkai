@@ -330,8 +330,8 @@ impl Worksheet {
     }
 
     /// The entries of the sheet's columns after each column of the runs
-    /// `(first, last, width)` takes its width (in the unit of
-    /// [crate::Model::set_column_width]), keeping its style and whether it is hidden.
+    /// `(first, last, width)` takes its width (as a file stores it), keeping its style and
+    /// whether it is hidden.
     /// `custom` marks the widths as set by hand. `None` when nothing changes.
     pub(crate) fn plan_column_widths(
         &self,
@@ -347,18 +347,17 @@ impl Worksheet {
         let last = runs.iter().map(|(_, last, _)| *last).max()?;
         let mut slots = self.column_slots(first, last);
         for (run_first, run_last, width) in &runs {
-            let width = width / constants::COLUMN_WIDTH_FACTOR;
             for at in *run_first..=*run_last {
                 match &mut slots[(at - first) as usize] {
                     Some(col) => {
-                        col.width = width;
+                        col.width = *width;
                         col.custom_width = custom;
                     }
                     slot => {
                         *slot = Some(Col {
                             min: at,
                             max: at,
-                            width,
+                            width: *width,
                             custom_width: custom,
                             hidden: false,
                             style: None,

@@ -3,19 +3,26 @@
 use ironcalc_base::expressions::parser::{
     new_parser_english, static_analysis::add_implicit_intersection,
 };
-use std::{collections::HashMap, io::Read, num::ParseIntError};
+use std::{
+    collections::{hash_map::RandomState, HashMap, HashSet},
+    hash::BuildHasher,
+    io::Read,
+    num::ParseIntError,
+};
 
 use ironcalc_base::{
     cell_store::CellStore,
     expressions::{
-        parser::{stringify::to_rc_format, DefinedNameS},
+        parser::{stringify::to_rc_format, DefinedNameS, Node as FormulaNode},
+        shifted_text::SharedTexts,
         token::Error,
         types::CellReferenceRC,
         utils::{column_to_number, is_valid_row, parse_reference_a1},
     },
+    has_parse_error,
     open_budget::{ArrayCells, ARRAY_CAP_REFUSAL_PREFIX, MAX_ARRAY_CELLS_PER_SHEET},
     types::{
-        ArrayKind, CalculationSettings, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf,
+        ArrayKind, CalculationSettings, Cell, Col, Color, Comment, DateSystem, DefinedName,
         FormulaValue, Row, SheetState, SpillValue, StoredKind, Table, Theme, Worksheet,
         WorksheetView,
     },
@@ -32,6 +39,7 @@ use super::{
     conditional_formatting::load_conditional_formatting,
     part_names::{is_external, relationship_part_name, relationships_part, PartEntries},
     rich_errors::{stored_error, ErrorOf, RichErrors},
+    rule_formats::RuleFormats,
     shared_strings::{decode_xlsx_escapes, is_phonetic_run_text, InlineText, SharedStrings},
     tables::load_table,
     util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
@@ -50,6 +58,8 @@ pub(crate) struct Sheet {
 
 pub(crate) struct WorkbookXML {
     pub(crate) worksheets: Vec<Sheet>,
+    /// The place among `worksheets` of the sheet the first window has in front, when there is one.
+    pub(crate) active_tab: Option<usize>,
     pub(crate) defined_names: Vec<DefinedName>,
     pub(crate) date_system: DateSystem,
     pub(crate) calculation: CalculationSettings,
@@ -343,24 +353,79 @@ fn from_a1_to_rc(
     defined_names: Vec<DefinedNameS>,
     is_array_formula: bool,
 ) -> Result<String, XlsxError> {
+    parse_at_cell(
+        &formula,
+        worksheets,
+        &context,
+        tables,
+        defined_names,
+        is_array_formula,
+    )
+    .map(|node| to_rc_format(&node))
+}
+
+fn parse_at_cell(
+    formula: &str,
+    worksheets: &[String],
+    context: &str,
+    tables: HashMap<String, Table>,
+    defined_names: Vec<DefinedNameS>,
+    is_array_formula: bool,
+) -> Result<FormulaNode, XlsxError> {
     let mut parser = new_parser_english(worksheets.to_owned(), defined_names, tables);
     let cell_reference =
-        parse_reference(&context).map_err(|error| XlsxError::Xml(error.to_string()))?;
-    let mut t = parser.parse(&formula, &cell_reference);
+        parse_reference(context).map_err(|error| XlsxError::Xml(error.to_string()))?;
+    let mut t = parser.parse(formula, &cell_reference);
     if !is_array_formula {
         add_implicit_intersection(&mut t, true);
     }
 
-    Ok(to_rc_format(&t))
+    Ok(t)
 }
 
-fn get_formula_index(formula: &str, shared_formulas: &[String]) -> Option<i32> {
-    for (index, f) in shared_formulas.iter().enumerate() {
-        if f == formula {
-            return Some(index as i32);
+/// The formulas of a sheet, each text once, except for the places kept for formulas read later.
+#[derive(Default)]
+struct StoredFormulas {
+    texts: Vec<String>,
+    // The first place of each text, but for the kept ones.
+    by_hash: HashMap<u64, Vec<i32>>,
+    hasher: RandomState,
+}
+
+impl StoredFormulas {
+    fn add(&mut self, formula: String) -> i32 {
+        let known = self.by_hash.get(&self.hasher.hash_one(&formula));
+        let place = known
+            .into_iter()
+            .flatten()
+            .find(|index| self.texts.get(**index as usize) == Some(&formula));
+        if let Some(index) = place {
+            return *index;
         }
+        let index = self.keep_place();
+        self.fill(index, formula);
+        index
     }
-    None
+
+    fn keep_place(&mut self) -> i32 {
+        self.texts.push(String::new());
+        self.texts.len() as i32 - 1
+    }
+
+    fn fill(&mut self, index: i32, formula: String) {
+        let places = self
+            .by_hash
+            .entry(self.hasher.hash_one(&formula))
+            .or_default();
+        let known = places
+            .iter_mut()
+            .find(|place| self.texts.get(**place as usize) == Some(&formula));
+        match known {
+            Some(place) => *place = index.min(*place),
+            None => places.push(index),
+        }
+        self.texts[index as usize] = formula;
+    }
 }
 
 enum CellArrayKind {
@@ -787,9 +852,10 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
     shared_strings: &mut SharedStrings,
     defined_names: Vec<DefinedNameS>,
     theme: &Theme,
-    dxfs: &mut Vec<Dxf>,
+    formats: &mut RuleFormats,
     style_count: usize,
     room_for_rules: &mut RuleRoom,
+    shared_texts: &mut SharedTexts,
     rich_errors: Option<&RichErrors>,
 ) -> Result<LoadedSheet, XlsxError> {
     let sheet_name = &settings.name;
@@ -804,7 +870,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         .root()
         .first_child()
         .ok_or_else(|| XlsxError::Xml("Corrupt XML structure".to_string()))?;
-    let mut shared_formulas = Vec::new();
+    let mut shared_formulas = StoredFormulas::default();
 
     let dimension = load_dimension(ws);
 
@@ -835,6 +901,10 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
 
     // Map from the formula index in Excel to the index in IronCalc
     let mut index_map = HashMap::new();
+    // The numbers of those whose anchor cell comes after a daughter cell and was not read yet.
+    let mut waiting = HashSet::new();
+    // By their number, the shared formulas that do not parse, with the cell that holds each.
+    let mut unparsed: HashMap<i32, (String, i32, i32)> = HashMap::new();
 
     // Cells part of an array formula
     let mut array_cell = HashMap::new();
@@ -1057,54 +1127,54 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                                 // It's the anchor cell. We do not use the ref attribute in IronCalc
                                 let formula = formula_node.text().unwrap_or("").to_string();
                                 let context = format!("{sheet_name}!{cell_ref}");
-                                let formula = from_a1_to_rc(
-                                    formula,
+                                let node = parse_at_cell(
+                                    &formula,
                                     worksheets,
-                                    context,
+                                    &context,
                                     tables.clone(),
                                     defined_names.clone(),
                                     false,
                                 )?;
-                                match index_map.get(&si) {
-                                    Some(index) => {
-                                        // The index for that formula already exists meaning we bumped into a daughter cell first
-                                        // TODO: Worth assert the content is a placeholder?
-                                        formula_index = *index;
-                                        shared_formulas.insert(formula_index as usize, formula);
-                                    }
-                                    None => {
-                                        // We haven't met any of the daughter cells
-                                        match get_formula_index(&formula, &shared_formulas) {
-                                            // The formula is already present, use that index
-                                            Some(index) => {
-                                                formula_index = index;
-                                            }
-                                            None => {
-                                                shared_formulas.push(formula);
-                                                formula_index = shared_formulas.len() as i32 - 1;
-                                            }
-                                        };
-                                        index_map.insert(si, formula_index);
-                                    }
+                                if has_parse_error(&node) {
+                                    unparsed.insert(si, (formula, r_index, column_index));
+                                } else {
+                                    unparsed.remove(&si);
                                 }
+                                let formula = to_rc_format(&node);
+                                formula_index = match index_map.get(&si) {
+                                    Some(index) if waiting.remove(&si) => {
+                                        shared_formulas.fill(*index, formula);
+                                        *index
+                                    }
+                                    _ => shared_formulas.add(formula),
+                                };
+                                index_map.insert(si, formula_index);
                             }
                             None => {
                                 // It's a daughter cell
-                                match index_map.get(&si) {
-                                    Some(index) => {
-                                        formula_index = *index;
+                                formula_index = match (index_map.get(&si), unparsed.get(&si)) {
+                                    (Some(_), Some((text, row, column))) => {
+                                        let text = shared_texts
+                                            .shifted(text, r_index - row, column_index - column)
+                                            .map_err(XlsxError::Xml)?;
+                                        shared_formulas.add(from_a1_to_rc(
+                                            text,
+                                            worksheets,
+                                            format!("{sheet_name}!{cell_ref}"),
+                                            tables.clone(),
+                                            defined_names.clone(),
+                                            false,
+                                        )?)
                                     }
-                                    None => {
-                                        // Haven't bumped into the anchor cell yet. We insert a placeholder.
-                                        // Note that it is perfectly possible that the formula of the anchor cell
-                                        // is already in the set of array formulas. This will lead to the above mention duplicity.
-                                        // This is not a problem
-                                        let placeholder = "".to_string();
-                                        shared_formulas.push(placeholder);
-                                        formula_index = shared_formulas.len() as i32 - 1;
-                                        index_map.insert(si, formula_index);
+                                    (Some(index), None) => *index,
+                                    (None, _) => {
+                                        // Haven't bumped into the anchor cell yet: keep its place.
+                                        let index = shared_formulas.keep_place();
+                                        index_map.insert(si, index);
+                                        waiting.insert(si);
+                                        index
                                     }
-                                }
+                                };
                             }
                         }
                     }
@@ -1173,13 +1243,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                             true,
                         )?;
 
-                        match get_formula_index(&formula, &shared_formulas) {
-                            Some(index) => formula_index = index,
-                            None => {
-                                shared_formulas.push(formula);
-                                formula_index = shared_formulas.len() as i32 - 1;
-                            }
-                        }
+                        formula_index = shared_formulas.add(formula);
                     }
                     "normal" => {
                         // Its a cell with a simple formula
@@ -1194,13 +1258,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                             false,
                         )?;
 
-                        match get_formula_index(&formula, &shared_formulas) {
-                            Some(index) => formula_index = index,
-                            None => {
-                                shared_formulas.push(formula);
-                                formula_index = shared_formulas.len() as i32 - 1;
-                            }
-                        }
+                        formula_index = shared_formulas.add(formula);
                     }
                     "hint-volatile" => {}
                     _ => {
@@ -1241,7 +1299,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
     let LoadedRules {
         rules: conditional_formatting,
         cut: rules_cut,
-    } = load_conditional_formatting(ws, theme, dxfs, room_for_rules)?;
+    } = load_conditional_formatting(ws, theme, formats, room_for_rules)?;
     // pageSetup
     // <pageSetup orientation="portrait" r:id="rId1"/>
 
@@ -1261,7 +1319,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         dimension,
         cols,
         rows,
-        shared_formulas,
+        shared_formulas: shared_formulas.texts,
         sheet_data,
         name: sheet_name.to_string(),
         sheet_id,
@@ -1307,7 +1365,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     tables: &mut HashMap<String, Table>,
     shared_strings: &mut SharedStrings,
     theme: &Theme,
-    dxfs: &mut Vec<Dxf>,
+    formats: &mut RuleFormats,
     style_count: usize,
     rich_errors: Option<&RichErrors>,
 ) -> Result<LoadedSheets, XlsxError> {
@@ -1329,12 +1387,15 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     let mut sheets: Vec<Worksheet> = Vec::new();
     let mut rules_cut = Vec::new();
     let mut room_for_rules = RuleRoom::workbook();
-    let mut selected_sheet = 0;
+    let mut shared_texts = SharedTexts::default();
+    let mut in_front = None;
+    let mut first_selected = None;
+    let mut first_visible = None;
     let mut sheet_index = 0;
 
     let defined_names = workbook.get_defined_names_with_scope();
 
-    for sheet in &workbook.worksheets {
+    for (place, sheet) in workbook.worksheets.iter().enumerate() {
         let sheet_name = &sheet.name;
         let rel_id = &sheet.id;
         let state = &sheet.state;
@@ -1359,13 +1420,21 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
                 shared_strings,
                 defined_names.clone(),
                 theme,
-                dxfs,
+                formats,
                 style_count,
                 &mut room_for_rules,
+                &mut shared_texts,
                 rich_errors,
             )?;
-            if loaded.is_selected {
-                selected_sheet = sheet_index;
+            // Grouped sheets all have their tab selected, and only one of them is in front.
+            if *state == SheetState::Visible {
+                first_visible.get_or_insert(sheet_index);
+                if loaded.is_selected {
+                    first_selected.get_or_insert(sheet_index);
+                }
+                if workbook.active_tab == Some(place) {
+                    in_front = Some(sheet_index);
+                }
             }
             if loaded.rules_cut {
                 rules_cut.push(sheets.len());
@@ -1376,7 +1445,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     }
     Ok(LoadedSheets {
         worksheets: sheets,
-        selected: selected_sheet,
+        selected: in_front.or(first_selected).or(first_visible).unwrap_or(0),
         rules_cut,
     })
 }

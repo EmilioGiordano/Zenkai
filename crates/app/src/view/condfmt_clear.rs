@@ -383,8 +383,8 @@ mod tests {
     }
 
     // One rule A1:A2 removes and one A1:A3 trims. The checks: one before the write, one per
-    // rule the plan reads, one per change, one once the rules are evaluated, and the last
-    // after the write returns. A cancel the engine sees keeps the redo list.
+    // rule the plan reads, one per change, and the last once the rules are evaluated. A cancel
+    // at any of them keeps the redo list; one after them comes too late.
     #[test]
     fn a_cancel_inside_the_real_clear_keeps_every_rule_and_the_redo_waiting() {
         let mut book = highlighted_column();
@@ -414,9 +414,13 @@ mod tests {
             assert_eq!(book.undo_depth(), depth, "cancel after {stop_at} checks");
             assert!(redo_waits(&mut book), "cancel after {stop_at} checks");
         }
+        let calls = Cell::new(0);
         let (outcome, _) = apply(
             &mut book,
-            || false,
+            || {
+                calls.set(calls.get() + 1);
+                calls.get() > 6
+            },
             clear_rules_write(SHEET, range("A1:A2")),
         );
         assert!(matches!(outcome, Outcome::Written(Written::Cleared(_))));

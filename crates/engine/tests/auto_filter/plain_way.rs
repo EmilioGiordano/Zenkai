@@ -320,6 +320,7 @@ fn assert_cut_list_counts_two_of_each(codes: &[u32]) {
     let expected: Vec<FilterItem> = (0..zenkai_types::MAX_FILTER_ITEMS)
         .map(|code| FilterItem {
             text: format!("c{code:05}"),
+            label: None,
             count: 2,
             shown: true,
         })

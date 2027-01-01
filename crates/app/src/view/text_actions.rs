@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use gpui_kit::*;
 use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
@@ -8,8 +10,6 @@ use crate::markdown_pane::folder_of;
 use crate::markdown_restricted::vetted_link;
 
 impl Workspace {
-    // A link in a document is untrusted: the web asks first, files open only if Zenkai
-    // opens them, and anything else is refused with a notice.
     pub(super) fn open_document_link(
         &mut self,
         id: WorkbookId,
@@ -21,7 +21,19 @@ impl Workspace {
             .documents
             .text(id)
             .and_then(|text| folder_of(text.path.as_deref()));
-        match classify_link(url, folder.as_deref()) {
+        self.open_untrusted_link(url, folder.as_deref(), window, cx);
+    }
+
+    // A link in a document or in an answer of the agent is untrusted: the web asks first, files
+    // open only if Zenkai opens them, and anything else is refused with a notice.
+    pub(super) fn open_untrusted_link(
+        &mut self,
+        url: &str,
+        folder: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match classify_link(url, folder) {
             LinkTarget::Anchor => {}
             LinkTarget::Web(url) => self.confirm_web_link(url, window, cx),
             LinkTarget::File(path) => self.open_path(path, window, cx),

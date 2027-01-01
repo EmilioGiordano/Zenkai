@@ -1052,6 +1052,10 @@ impl History {
         self.free_evicted();
     }
 
+    pub(crate) fn limit_next_edits(&mut self, limit: usize) {
+        self.limit = limit;
+    }
+
     pub(crate) fn limit(&self) -> usize {
         self.limit
     }

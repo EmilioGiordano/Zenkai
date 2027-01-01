@@ -17,6 +17,7 @@ pub struct SectionPlan {
 pub enum Line {
     Checking,
     CheckFailed,
+    UpToDate,
 }
 
 pub enum Body {
@@ -38,7 +39,7 @@ pub struct Plan {
 }
 
 pub fn plan(status: Status, notes: &Notes, installed: Version) -> Plan {
-    let mut sections: Vec<SectionPlan> = notes.newer_than(installed).map(section).collect();
+    let mut sections: Vec<SectionPlan> = notes.iter().map(section).collect();
     // The newest notes are drawn first, and the older ones give way when the list is too long.
     let mut remaining = MAX_BLOCKS_IN_ALL;
     for section in &mut sections {
@@ -49,15 +50,17 @@ pub fn plan(status: Status, notes: &Notes, installed: Version) -> Plan {
             remaining -= count;
         }
     }
+    let has_newer = notes.newer_than(installed).next().is_some();
     let banner = known_update(status, notes, installed);
     let line = match status {
         Status::Checking => Some(Line::Checking),
         Status::Failed if !sections.is_empty() => Some(Line::CheckFailed),
+        Status::UpToDate { .. } if !sections.is_empty() && !has_newer => Some(Line::UpToDate),
         _ => None,
     };
     let body = if !sections.is_empty() {
         Body::Sections {
-            older_exist: notes.truncated_above(installed),
+            older_exist: notes.is_truncated(),
             sections,
         }
     } else {
@@ -90,7 +93,7 @@ fn section(note: &Note) -> SectionPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::updates::MAX_NOTES;
+    use crate::updates::{MAX_NOTES, Record, Source, Updates, parse_releases};
 
     fn version(text: &str) -> Version {
         Version::parse_bare(text).unwrap()
@@ -121,8 +124,9 @@ mod tests {
     }
 
     #[test]
-    fn the_notes_above_the_installed_version_show_newest_first_with_a_banner() {
+    fn newer_notes_show_first_with_a_banner_and_installed_and_earlier_below() {
         let notes = Notes::from_releases(vec![
+            note("0.0.9", Some("earlier")),
             note("0.1.0", Some("installed")),
             note("0.1.1", Some("one")),
             note("0.1.2", Some("two")),
@@ -134,8 +138,64 @@ mod tests {
             .iter()
             .map(|section| section.version.to_string())
             .collect();
-        assert_eq!(listed, ["0.1.2", "0.1.1"]);
+        assert_eq!(listed, ["0.1.2", "0.1.1", "0.1.0", "0.0.9"]);
         assert_eq!(first_text(&sections(&plan)[0]), Some("two"));
+    }
+
+    #[test]
+    fn up_to_date_with_notes_shows_installed_and_earlier_under_an_up_to_date_line() {
+        let notes = Notes::from_releases(vec![
+            note("0.1.3", Some("three")),
+            note("0.1.4", Some("four")),
+            note("0.1.5", Some("five")),
+        ]);
+        let plan = plan(Status::UpToDate { at: 5 }, &notes, version("0.1.5"));
+        assert_eq!(plan.banner, None);
+        assert_eq!(plan.line, Some(Line::UpToDate));
+        let listed: Vec<String> = sections(&plan)
+            .iter()
+            .map(|section| section.version.to_string())
+            .collect();
+        assert_eq!(listed, ["0.1.5", "0.1.4", "0.1.3"]);
+        assert_eq!(first_text(&sections(&plan)[0]), Some("five"));
+    }
+
+    #[test]
+    fn just_updated_offline_shows_the_notes_saved_by_the_previous_version() {
+        let response = br#"[
+            {"tag_name":"v0.1.5","published_at":"2026-12-27T09:00:00Z","body":"five"},
+            {"tag_name":"v0.1.4","published_at":"2026-12-20T09:00:00Z","body":"four"},
+            {"tag_name":"v0.1.3","published_at":"2026-12-12T09:00:00Z","body":"three"}
+        ]"#;
+        let mut previous = Updates::default();
+        previous.load_record(Record::default(), version("0.1.4"));
+        assert!(previous.begin_check(Source::Startup));
+        previous.finish_ok(parse_releases(response).unwrap(), version("0.1.4"), 1_000);
+        let saved_record = Record::parse(previous.record.to_json().unwrap().as_bytes()).unwrap();
+        let saved_notes = Notes::parse(previous.notes().to_json().unwrap().as_bytes()).unwrap();
+
+        let mut updated = Updates::default();
+        updated.load_record(saved_record, version("0.1.5"));
+        updated.load_notes(saved_notes);
+        assert!(updated.begin_check(Source::Startup));
+        updated.finish_failed(90_000);
+
+        let after_update = plan(updated.status(), &updated.notes(), version("0.1.5"));
+        assert_eq!(after_update.banner, None);
+        assert_eq!(after_update.line, Some(Line::UpToDate));
+        let listed: Vec<String> = sections(&after_update)
+            .iter()
+            .map(|section| section.version.to_string())
+            .collect();
+        assert_eq!(listed, ["0.1.5", "0.1.4", "0.1.3"]);
+        assert_eq!(first_text(&sections(&after_update)[0]), Some("five"));
+
+        assert!(updated.begin_check(Source::Palette));
+        updated.finish_failed(90_001);
+        let after_manual_offline = plan(updated.status(), &updated.notes(), version("0.1.5"));
+        assert_eq!(after_manual_offline.banner, None);
+        assert_eq!(after_manual_offline.line, Some(Line::CheckFailed));
+        assert_eq!(sections(&after_manual_offline).len(), 3);
     }
 
     #[test]
@@ -184,12 +244,12 @@ mod tests {
     }
 
     #[test]
-    fn nothing_newer_is_up_to_date_and_no_cache_is_no_notes() {
+    fn no_notes_saved_keeps_the_empty_messages() {
         let empty = Notes::default();
-        assert!(matches!(
-            plan(Status::UpToDate { at: 5 }, &empty, installed()).body,
-            Body::UpToDate
-        ));
+        let up_to_date = plan(Status::UpToDate { at: 5 }, &empty, installed());
+        assert_eq!(up_to_date.banner, None);
+        assert_eq!(up_to_date.line, None);
+        assert!(matches!(up_to_date.body, Body::UpToDate));
         for status in [
             Status::Unchecked,
             Status::Failed,
@@ -210,12 +270,8 @@ mod tests {
                     .collect(),
             )
         };
-        let older = |count: usize, installed: Version| {
-            let plan = plan(
-                Status::Available(version("0.1.30")),
-                &made(count),
-                installed,
-            );
+        let older = |count: usize, status: Status, installed: Version| {
+            let plan = plan(status, &made(count), installed);
             matches!(
                 plan.body,
                 Body::Sections {
@@ -224,10 +280,22 @@ mod tests {
                 }
             )
         };
-        assert!(older(MAX_NOTES + 1, installed()));
-        assert!(!older(MAX_NOTES, installed()));
-        assert!(!older(1, installed()));
-        assert!(!older(MAX_NOTES + 1, version("0.1.2")));
+        assert!(older(
+            MAX_NOTES + 1,
+            Status::Available(version("0.1.30")),
+            installed()
+        ));
+        assert!(older(
+            MAX_NOTES + 1,
+            Status::UpToDate { at: 5 },
+            version("0.1.21")
+        ));
+        assert!(!older(
+            MAX_NOTES,
+            Status::Available(version("0.1.30")),
+            installed()
+        ));
+        assert!(!older(1, Status::UpToDate { at: 5 }, version("0.1.1")));
     }
 
     #[test]

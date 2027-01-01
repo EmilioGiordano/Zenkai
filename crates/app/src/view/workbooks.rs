@@ -13,7 +13,7 @@ use super::remove_duplicates::Duplicates;
 use super::{Severity, Workspace, file_label};
 use crate::agent_settings;
 use crate::csv_io;
-use crate::document;
+use crate::document::{self, Document};
 use crate::documents::{Installed, Intent, Loaded, Provenance, Step};
 use crate::entry::{CsvLoad, Entry, FileSeen, Link, LinkStatus};
 use crate::failure::open_failure;
@@ -194,10 +194,11 @@ fn load_link(link: &Link, reader: XlsxReader, cancel: &Arc<AtomicBool>) -> Optio
     let mut recovery_lost = link.recovery_lost;
     if let Some(copy) = link.recovery.as_ref().filter(|copy| copy.exists()) {
         match open_xlsx_cancellable(copy, XlsxReader::Fast, cancel) {
-            Ok(opened) => {
+            Ok(mut opened) => {
                 if cancelled() {
                     return None;
                 }
+                opened.workbook.read_links_of(link.path.as_deref());
                 return Some(LinkLoad::Loaded {
                     file: Box::new(FileLoad {
                         workbook: opened.workbook,
@@ -300,6 +301,9 @@ impl Workspace {
     ) -> WorkbookId {
         self.park_active(window, cx);
         let id = self.documents.open(workbook, path, unsupported);
+        if let Some(document) = self.documents.get_mut(id) {
+            document.show_selected_sheet();
+        }
         self.refuse_orphaned_agent_change(window, cx);
         self.present_active(window, cx);
         if self
@@ -440,7 +444,7 @@ impl Workspace {
         };
         self.filter_list = None;
         self.forget_find_results();
-        let sheet = self.shown_sheet_view();
+        let sheet = self.shown_sheet_view(cx);
         self.grid.update(cx, |grid, cx| {
             grid.reset(sheet, cx);
             grid.restore_view(view, cx);
@@ -662,16 +666,23 @@ impl Workspace {
         true
     }
 
-    fn unknown_functions_text(&self, opened: Opened) -> Option<String> {
+    fn kept_values_text(&self, opened: Opened) -> Option<String> {
         if opened == Opened::Woken {
             return None;
         }
         let workbook = self.documents.active()?.workbook()?;
-        document::unknown_functions_notice(workbook.unknown_functions())
+        let sentences = [
+            document::unknown_functions_notice(workbook.unknown_functions()),
+            document::unparsed_formulas_notice(workbook.unparsed_formulas()),
+        ];
+        sentences
+            .into_iter()
+            .flatten()
+            .reduce(|all, next| format!("{all} {next}"))
     }
 
-    fn announce_unknown_functions(&mut self, opened: Opened, cx: &mut Context<Self>) {
-        if let Some(text) = self.unknown_functions_text(opened) {
+    fn announce_kept_values(&mut self, opened: Opened, cx: &mut Context<Self>) {
+        if let Some(text) = self.kept_values_text(opened) {
             self.notify(Severity::Info, text, cx);
         }
     }
@@ -682,14 +693,16 @@ impl Workspace {
         opened: Opened,
         cx: &mut Context<Self>,
     ) {
-        let unknown = self.unknown_functions_text(opened);
-        let Some(document) = self.documents.active() else {
+        let kept = self.kept_values_text(opened);
+        let Some(document) = self.documents.active_mut() else {
             return;
         };
-        if document.read_only {
+        let announced = std::mem::replace(&mut document.announced, true);
+        let kept = kept.filter(|_| !announced);
+        if document.read_only && !announced {
             let text = with_time(t!("notice.opened_read_only").to_string(), started);
             self.notify_until_open(Severity::Warning, text, cx);
-        } else if !document.unsupported.is_empty() {
+        } else if !document.unsupported.is_empty() && !announced {
             let text = t!(
                 "notice.opened_unsupported",
                 list = document::labels(&document.unsupported)
@@ -698,11 +711,11 @@ impl Workspace {
         } else if document.origin == FileOrigin::Internet && opened == Opened::Requested {
             let text = with_time(t!("notice.protected_view").to_string(), started);
             self.notify_until_open(Severity::Warning, text, cx);
-        } else if let Some(started) = started.filter(|_| unknown.is_none()) {
+        } else if let Some(started) = started.filter(|_| kept.is_none()) {
             let text = t!("notice.opened_in", ms = started.elapsed().as_millis());
             self.notify(Severity::Info, text, cx);
         }
-        if let Some(text) = unknown {
+        if let Some(text) = kept {
             self.notify(Severity::Info, text, cx);
         }
     }
@@ -806,6 +819,13 @@ impl Workspace {
                     provenance,
                     csv: file.csv,
                 });
+                // What another program wrote has not been told yet.
+                if file_changed
+                    && provenance == Provenance::File
+                    && let Some(document) = self.documents.get_mut(id)
+                {
+                    document.announced = false;
+                }
                 self.refuse_orphaned_agent_change(window, cx);
                 if let Some(copy) = copy {
                     self.adopt_recovery(id, copy, cx);
@@ -867,17 +887,23 @@ impl Workspace {
 
     // The copy moves under this session's own name only once its workbook is in the list, and
     // the session file is rewritten right after, so no crash leaves the two disagreeing for long.
-    fn adopt_recovery(&mut self, id: WorkbookId, copy: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn adopt_recovery(&mut self, id: WorkbookId, copy: PathBuf, cx: &mut Context<Self>) {
         let Some(directory) = self.recovery_dir.clone() else {
             return;
         };
         let target = recovery::document_file(&directory, id);
+        let source = recovery::source_file(&directory, id);
+        let shared = self.documents.get(id).map(Document::shared_workbook);
         cx.spawn(async move |this, cx| {
             let moved = cx
                 .background_executor()
-                .spawn(
-                    async move { recovery::adopt(&copy, &target).map_err(|error| (copy, error)) },
-                )
+                .spawn(async move {
+                    match shared {
+                        Some(shared) => recovery::adopt_workbook(&copy, &target, &source, &shared),
+                        None => recovery::adopt(&copy, &target),
+                    }
+                    .map_err(|error| (copy, error))
+                })
                 .await;
             let adopted = moved.is_ok();
             if let Err((copy, error)) = moved {
@@ -888,7 +914,7 @@ impl Workspace {
                     // A save that ran meanwhile removed the copy and the document no longer
                     // stands on it; a copy moved after that is replaced or removed by the next
                     // autosave.
-                    if document.restored {
+                    if document.restored || document.path.is_none() {
                         document.mark_recovery_adopted();
                     }
                 }
@@ -917,13 +943,13 @@ impl Workspace {
         } else if recovery_lost {
             let text = t!("notice.recovery_lost", name = name);
             self.notify(Severity::Warning, text, cx);
-            self.announce_unknown_functions(opened, cx);
+            self.announce_kept_values(opened, cx);
         } else {
             match provenance {
                 Provenance::Recovery => {
                     let text = with_time(t!("notice.recovered", name = name).to_string(), started);
                     self.notify(Severity::Warning, text, cx);
-                    self.announce_unknown_functions(opened, cx);
+                    self.announce_kept_values(opened, cx);
                 }
                 Provenance::File | Provenance::Dump => self.announce_opened(started, opened, cx),
             }
@@ -1054,6 +1080,7 @@ mod tests {
                     restored: false,
                 }),
                 zooms: Vec::new(),
+                announced: false,
             })),
         };
         Setup {
@@ -1249,6 +1276,7 @@ mod tests {
             },
             hibernation,
             zooms: Vec::new(),
+            announced: false,
         }));
         let Some(LinkLoad::Loaded { file_changed, .. }) = read(&setup.link) else {
             panic!("the link did not load");
@@ -1266,6 +1294,7 @@ mod tests {
             },
             hibernation,
             zooms: Vec::new(),
+            announced: false,
         }));
         let Some(LinkLoad::Loaded {
             file_changed,
@@ -1296,6 +1325,37 @@ mod tests {
             assert!(dump_lost);
             assert_eq!(text(&file.workbook), "42");
         }
+    }
+
+    // The copy is in a folder of the app, where its relative links lead nowhere.
+    #[test]
+    fn the_links_of_a_recovery_copy_are_those_of_its_file() {
+        let mut setup = hibernated();
+        let folder = setup._dir.path().join("x");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        let file = folder.join("from.xlsx");
+        let mut book = rust_xlsxwriter::Workbook::new();
+        let url = rust_xlsxwriter::Url::new("file:///Book.xlsx");
+        book.add_worksheet().write_url(0, 0, url).unwrap();
+        book.save(&file).unwrap();
+        let book = zenkai_engine::open_xlsx(&file).unwrap().workbook;
+        recovery::write(book.save_snapshot(&setup.copy, SaveTarget::Copy).unwrap()).unwrap();
+        setup.link.path = Some(file);
+        setup.link.rested = None;
+
+        let (restored, provenance, _) = loaded(read(&setup.link));
+        assert_eq!(provenance, Provenance::Recovery);
+        let moved = folder.join("sub").join("to.xlsx");
+        let snapshot = restored
+            .workbook
+            .save_snapshot(&moved, SaveTarget::Document);
+        zenkai_engine::save_xlsx(snapshot.unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&moved).unwrap()).unwrap();
+        let mut links = archive
+            .by_name("xl/worksheets/_rels/sheet1.xml.rels")
+            .unwrap();
+        let links = std::io::read_to_string(&mut links).unwrap();
+        assert!(links.contains(r#"Target="../Book.xlsx""#), "{links}");
     }
 
     #[test]
@@ -1332,6 +1392,7 @@ mod tests {
             },
             hibernation: None,
             zooms: Vec::new(),
+            announced: false,
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::fs::write(&path, b"second, longer").unwrap();
@@ -1351,6 +1412,7 @@ mod tests {
             },
             hibernation: None,
             zooms: Vec::new(),
+            announced: false,
         }));
         assert!(!changed_while_out_of_memory(&setup.link, &path));
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1390,6 +1452,7 @@ mod tests {
             },
             hibernation,
             zooms: Vec::new(),
+            announced: false,
         }));
         setup.link.path = Some(file);
         setup.link.recovery = None;

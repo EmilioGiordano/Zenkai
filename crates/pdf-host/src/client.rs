@@ -11,7 +11,7 @@ use async_channel::{Receiver, Sender};
 
 use crate::codec::{Expect, decode_reply, encode_request, reply_id};
 use crate::frame::{read_frame, write_frame};
-use crate::process::{host_next_to_exe, kill_and_wait, spawn_piped};
+use crate::process::{MEMORY_CEILING_ENVIRONMENT, host_next_to_exe, kill_and_wait, spawn_piped};
 use crate::wire::{BrokenFile, DocId, Job, OpenError, PageContent, Reply, Request};
 
 const HOST_FILE: &str = "zenkai-pdf-host.exe";
@@ -118,15 +118,19 @@ impl Link {
 }
 
 impl PdfClient {
-    pub fn next_to_exe() -> PdfClient {
-        PdfClient::new(host_next_to_exe(HOST_FILE))
+    pub fn next_to_exe(memory_ceiling: u64) -> PdfClient {
+        PdfClient::new(host_next_to_exe(HOST_FILE), memory_ceiling)
     }
 
-    pub fn new(host: Option<PathBuf>) -> PdfClient {
+    // A host that comes to hold more than `memory_ceiling` bytes stops itself.
+    pub fn new(host: Option<PathBuf>, memory_ceiling: u64) -> PdfClient {
         PdfClient {
             host,
             arguments: Vec::new(),
-            environment: Vec::new(),
+            environment: vec![(
+                MEMORY_CEILING_ENVIRONMENT.to_string(),
+                memory_ceiling.to_string(),
+            )],
             deadlines: Deadlines::default(),
             running: Arc::new(Mutex::new(None)),
         }

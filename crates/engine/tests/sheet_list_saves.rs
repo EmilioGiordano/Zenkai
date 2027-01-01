@@ -838,7 +838,8 @@ fn a_hidden_sheet_keeps_every_part_and_opens_on_a_visible_one() {
 // Excel saves grouped sheets with several tabs selected, and other programs select none.
 #[test]
 fn hiding_a_sheet_never_leaves_one_grouped_that_was_not() {
-    let cases: [(&str, &[usize], usize, u32); 7] = [
+    let cases: [(&str, &[usize], usize, u32); 8] = [
+        ("0", &[0, 1], 1, 0),
         ("0", &[0, 1], 1, 2),
         ("0", &[0, 1], 0, 2),
         ("0", &[0, 1], 0, 1),
@@ -875,10 +876,7 @@ fn hiding_a_sheet_never_leaves_one_grouped_that_was_not() {
         assert_follows_with_titles(&held, &path);
         let (opens_on, tabs) = tabs(&path);
         let stayed = active.parse::<usize>().unwrap();
-        let expected = match stayed == hidden || stayed >= NAMES.len() {
-            true => front as usize,
-            false => stayed,
-        };
+        let expected = front as usize;
         assert_eq!(opens_on, expected, "{case}");
         let may_be_selected = |index: usize| {
             index == expected
@@ -942,6 +940,8 @@ fn an_undone_new_sheet_leaves_the_file_as_it_was() {
     let mut book = open(&path);
     book.add_sheet().unwrap();
     book.undo().unwrap();
+    // The undo leaves the last sheet on screen, which a save puts in front.
+    book.select_sheet(DATA);
     assert_eq!(save(&book, &path), []);
     let held = parts(&path);
     std::fs::write(&path, before).unwrap();
@@ -1155,7 +1155,15 @@ fn a_copied_sheet_goes_next_to_its_source() {
     ] {
         assert_eq!(saved[name], held[name], "{name}");
     }
-    let copy = roxmltree::Document::parse(&saved["xl/worksheets/sheet3.xml"]).unwrap();
+    // The copy takes the id of the sheet added before it but not its part, which goes.
+    let sheets: Vec<&String> = saved
+        .keys()
+        .filter(|name| name.starts_with("xl/worksheets/sheet"))
+        .collect();
+    let [_, _, copy] = sheets[..] else {
+        panic!("{sheets:?}");
+    };
+    let copy = roxmltree::Document::parse(&saved[copy]).unwrap();
     assert!(!copy.descendants().any(|node| node.has_tag_name("drawing")));
     assert_same_model(&book, &path);
 }
@@ -1635,6 +1643,200 @@ fn a_deletion_leaves_every_window_on_a_visible_sheet_that_is_not_grouped() {
         assert_eq!(save(&book, &path), [], "{active} {selected:?} {hidden:?}");
         assert_only_lost(&held, &path, &PARTS_OF_PLOTS);
         assert_same_model(&book, &path);
+    }
+}
+
+// The sheet each window of a file has active and those with their tab selected in it, by place.
+type Windows<'a> = [(usize, &'a [usize]); 2];
+
+fn sheet_parts(parts: &Parts) -> Vec<String> {
+    let workbook = roxmltree::Document::parse(&parts["xl/workbook.xml"]).unwrap();
+    let relationships = roxmltree::Document::parse(&parts["xl/_rels/workbook.xml.rels"]).unwrap();
+    let sheets = workbook
+        .descendants()
+        .filter(|node| node.has_tag_name((MAIN, "sheet")));
+    sheets
+        .map(|sheet| {
+            let id = sheet.attribute((RELATIONSHIPS, "id")).unwrap();
+            let relationship = relationships
+                .descendants()
+                .find(|node| node.attribute("Id") == Some(id));
+            format!("xl/{}", relationship.unwrap().attribute("Target").unwrap())
+        })
+        .collect()
+}
+
+fn give_windows(path: &Path, windows: Windows) {
+    let mut held = parts(path);
+    let between = |text: &str, list: &str, inside: &str| {
+        let (open, close) = (format!("<{list}>"), format!("</{list}>"));
+        let start = text.find(&open).unwrap() + open.len();
+        let end = text.find(&close).unwrap();
+        format!("{}{inside}{}", &text[..start], &text[end..])
+    };
+    for (place, part) in sheet_parts(&held).into_iter().enumerate() {
+        let views: String = (0..windows.len())
+            .map(|window| match windows[window].1.contains(&place) {
+                true => format!(r#"<sheetView tabSelected="1" workbookViewId="{window}"/>"#),
+                false => format!(r#"<sheetView workbookViewId="{window}"/>"#),
+            })
+            .collect();
+        let sheet = held.get_mut(&part).unwrap();
+        *sheet = between(sheet, "sheetViews", &views);
+    }
+    let views = windows.map(|(active, _)| format!(r#"<workbookView activeTab="{active}"/>"#));
+    let workbook = held.get_mut("xl/workbook.xml").unwrap();
+    *workbook = between(workbook, "bookViews", &views.concat());
+    write_parts(path, &held);
+}
+
+fn assert_windows(path: &Path, expected: Windows, case: &str) {
+    let held = parts(path);
+    let workbook = roxmltree::Document::parse(&held["xl/workbook.xml"]).unwrap();
+    let active: Vec<usize> = workbook
+        .descendants()
+        .filter(|node| node.has_tag_name((MAIN, "workbookView")))
+        .map(|view| view.attribute("activeTab").unwrap().parse().unwrap())
+        .collect();
+    let mut selected = [Vec::new(), Vec::new()];
+    for (place, part) in sheet_parts(&held).into_iter().enumerate() {
+        let sheet = roxmltree::Document::parse(&held[&part]).unwrap();
+        for view in sheet
+            .descendants()
+            .filter(|node| node.has_tag_name((MAIN, "sheetView")))
+        {
+            if view.attribute("tabSelected") == Some("1") {
+                let window = view.attribute("workbookViewId").unwrap();
+                selected[window.parse::<usize>().unwrap()].push(place);
+            }
+        }
+    }
+    for (window, (opens_on, tabs)) in expected.into_iter().enumerate() {
+        assert_eq!(active[window], opens_on, "{case}, window {window}");
+        assert_eq!(selected[window], tabs, "{case}, window {window}");
+    }
+}
+
+#[test]
+fn each_window_marks_the_tab_it_moves_to_when_a_sheet_is_hidden() {
+    let cases: [(&str, u32, Windows, Windows); 4] = [
+        (
+            "only the second window moves",
+            0,
+            [(0, &[0]), (1, &[1])],
+            [(0, &[0]), (0, &[0])],
+        ),
+        (
+            "the first moves to the sheet of the second",
+            2,
+            [(1, &[1]), (2, &[2])],
+            [(2, &[2]), (2, &[2])],
+        ),
+        (
+            "a group of the second stays",
+            2,
+            [(1, &[1]), (0, &[0, 2])],
+            [(2, &[2]), (0, &[0, 2])],
+        ),
+        (
+            "the hidden sheet leaves the group of the second",
+            0,
+            [(0, &[0]), (0, &[0, 1, 2])],
+            [(0, &[0]), (0, &[0, 2])],
+        ),
+    ];
+    for (case, front, before, after) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = source(dir.path());
+        give_windows(&path, before);
+        let mut book = open(&path);
+        book.hide_sheet(PLOTS).unwrap();
+        book.select_sheet(SheetId(front));
+        assert_eq!(save(&book, &path), [], "{case}");
+        assert_windows(&path, after, case);
+    }
+}
+
+#[test]
+fn a_deletion_in_front_of_one_window_leaves_the_tabs_of_the_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path());
+    give_windows(&path, [(1, &[1]), (0, &[0])]);
+    let mut book = open(&path);
+    book.delete_sheet(PLOTS).unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_windows(&path, [(1, &[1]), (0, &[0])], "deleted");
+}
+
+fn chart_sheet_between_two(dir: &Path) -> PathBuf {
+    let path = dir.join("chart_sheet.xlsx");
+    let mut source = Source::new();
+    source.add_worksheet().set_name("Data").unwrap();
+    let mut chart = Chart::new(ChartType::Line);
+    chart.add_series().set_values("Data!$A$1:$A$3");
+    let shown = source.add_chartsheet().set_name("Chart1").unwrap();
+    shown.insert_chart(0, 0, &chart).unwrap();
+    source.add_worksheet().set_name("Other").unwrap();
+    source.save(&path).unwrap();
+    path
+}
+
+#[test]
+fn a_chart_sheet_does_not_stay_grouped_with_a_sheet_a_window_moves_to() {
+    let cases: [(&str, Windows, Windows); 2] = [
+        (
+            "grouped in both windows",
+            [(0, &[0, 1]), (0, &[0, 1])],
+            [(2, &[2]), (2, &[2])],
+        ),
+        (
+            "the second window is on it",
+            [(0, &[0, 1]), (1, &[1])],
+            [(2, &[2]), (1, &[1])],
+        ),
+    ];
+    for (case, before, after) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = chart_sheet_between_two(dir.path());
+        give_windows(&path, before);
+        let held = parts(&path);
+
+        let mut book = open(&path);
+        assert_eq!(names_of(&book), ["Data", "Other"]);
+        book.hide_sheet(DATA).unwrap();
+        book.select_sheet(SheetId(1));
+        assert_eq!(save(&book, &path), [], "{case}");
+        assert_windows(&path, after, case);
+        let chart_sheet = "xl/chartsheets/sheet1.xml";
+        let written = parts(&path);
+        assert_eq!(
+            around_rows(&written[chart_sheet]),
+            around_rows(&held[chart_sheet])
+        );
+        assert_relationships_resolve(&written);
+    }
+}
+
+#[test]
+fn a_chart_sheet_whose_tab_cannot_be_changed_is_copied_as_it_is() {
+    let chart_sheet = "xl/chartsheets/sheet1.xml";
+    for (from, to) in [
+        ("<sheetViews>", "<sheetViews><!DOCTYPE x>"),
+        ("chartsheet", "dialogsheet"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = chart_sheet_between_two(dir.path());
+        give_windows(&path, [(0, &[0, 1]), (0, &[0, 1])]);
+        let mut held = parts(&path);
+        let part = held.get_mut(chart_sheet).unwrap();
+        *part = part.replace(from, to);
+        write_parts(&path, &held);
+        let mut book = open(&path);
+        book.hide_sheet(DATA).unwrap();
+        assert_eq!(save(&book, &path), [], "{to}");
+        let written = parts(&path);
+        assert_eq!(written[chart_sheet], held[chart_sheet]);
+        assert!(written.contains_key("xl/charts/chart1.xml"));
     }
 }
 

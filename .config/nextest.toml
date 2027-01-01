@@ -7,6 +7,7 @@ fail-fast = false
 [[profile.default.overrides]]
 filter = """
     binary(hostile_files) |
+    test(~a_quadratic_scan_is_told_from_a_linear_one) |
     test(~long_hostile_input_is_scanned_in_linear_time) |
     test(~a_sheet_ending_at_the_last_row_exports_every_row_quickly) |
     test(~adversarial_notes_of_the_size_limit_are_parsed_in_reasonable_time) |

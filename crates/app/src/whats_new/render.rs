@@ -47,7 +47,7 @@ impl NotesView {
         let update = shortcut_button(
             "whats-new-update",
             t!("update.now"),
-            ButtonLook::CompactPrimary,
+            ButtonLook::CompactPrimaryOnWash,
             window,
             cx,
             || Box::new(UpdateNow),
@@ -77,14 +77,15 @@ impl NotesView {
     fn render_line(&self, line: Line, cx: &mut Context<Self>) -> impl IntoElement {
         let calm = Calm::of(cx);
         let (mark, text) = match line {
-            Line::Checking => ("", t!("whats_new.checking")),
-            Line::CheckFailed => ("\u{26a0}", t!("whats_new.check_failed")),
+            Line::Checking => (None, t!("whats_new.checking")),
+            Line::CheckFailed => (Some("\u{26a0}"), t!("whats_new.check_failed")),
+            Line::UpToDate => (None, t!("whats_new.up_to_date")),
         };
         h_flex()
             .gap_2()
             .items_start()
             .text_color(calm.muted_text)
-            .child(div().flex_none().text_color(calm.ink).child(mark))
+            .children(mark.map(|mark| div().flex_none().text_color(calm.ink).child(mark)))
             .child(div().min_w_0().child(text))
     }
 
@@ -236,6 +237,7 @@ fn link_button(
     activate: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let id: ElementId = id.into();
+    let selector = id.clone();
     let focus = stop_of(id.clone(), window, cx);
     let calm = Calm::of(cx);
     let label: SharedString = label.into();
@@ -258,7 +260,7 @@ fn link_button(
     } else {
         link
     };
-    pressable(link, &focus, activate)
+    in_place(pressable(link, &focus, activate)).debug_selector(move || selector.to_string())
 }
 
 fn label_of(link: &NoteLink) -> String {

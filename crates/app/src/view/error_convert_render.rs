@@ -22,6 +22,7 @@ use crate::keymap;
 const TAG_SIZE: f32 = 14.0;
 const MENU_RADIUS: f32 = 8.0;
 const MENU_PADDING: f32 = 4.0;
+const MENU_WIDTH: f32 = 236.0;
 const ROW_HEIGHT: f32 = 26.0;
 
 // The cell the error tag sits on: the flagged active cell, else the first flagged
@@ -299,7 +300,7 @@ impl Workspace {
                 .absolute()
                 .left(left)
                 .top(top)
-                .w(px(236.0))
+                .w(rem_px(MENU_WIDTH))
                 .p(rem_px(MENU_PADDING))
                 .child(
                     div()
