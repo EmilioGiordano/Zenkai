@@ -13,6 +13,8 @@ mod cell_moves;
 mod cell_notes_tests;
 mod circular_errors;
 mod column_units;
+#[cfg(test)]
+mod comment_threads_tests;
 mod conditional_format;
 #[cfg(test)]
 mod content_cells_property;
