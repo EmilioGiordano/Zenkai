@@ -136,10 +136,46 @@ pub(crate) fn read_xlsx_file(
             true => CarriedLinks::read(Cursor::new(bytes)),
             false => CarriedLinks::default(),
         };
+        let mut settings = read_settings(bytes)?;
+        let has_comments = read.unsupported.contains(&Unsupported::Comments);
+        if has_comments
+            || settings
+                .iter()
+                .any(|sheet| sheet.elements.has_legacy_drawing())
+        {
+            let names: Vec<&str> = read
+                .book
+                .worksheets
+                .iter()
+                .map(|ws| ws.name.as_str())
+                .collect();
+            match zenkai_xlsx_reader::sheet_notes_from_bytes(bytes, &names) {
+                Ok(Some(notes)) if settings.len() == notes.len() => {
+                    for (sheet, notes) in settings.iter_mut().zip(&notes) {
+                        sheet.elements.notes_read_if_understood(notes);
+                    }
+                }
+                Ok(_) => {
+                    if has_comments {
+                        for sheet in &mut settings {
+                            sheet.elements.mark_notes_unread();
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "notes could not be read from the archive");
+                    if has_comments {
+                        for sheet in &mut settings {
+                            sheet.elements.mark_notes_unread();
+                        }
+                    }
+                }
+            }
+        }
         Ok(FileRead {
             read,
             beside: ReadBeside {
-                settings: read_settings(bytes)?,
+                settings,
                 tables: Vec::new(),
                 links,
                 details: read_details(Cursor::new(bytes)),
@@ -303,7 +339,9 @@ fn read_streaming(
         .enumerate()
         .map(|(index, ((config, links), notes))| {
             if config.is_empty() {
-                return Ok(SheetSettings::default());
+                let mut settings = SheetSettings::default();
+                settings.elements.notes_read(notes);
+                return Ok(settings);
             }
             let mut settings = sheet_settings::read_checked(config, &mut budget)?;
             settings.elements.links_read(links);

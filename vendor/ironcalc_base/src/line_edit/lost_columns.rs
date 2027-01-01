@@ -57,6 +57,22 @@ impl LostColumns {
         own_table: Option<&str>,
         write: &mut dyn FnMut(&str) -> String,
     ) -> Option<String> {
+        self.rewritten(formula, own_table, &mut |reference, after_sheet| {
+            if after_sheet {
+                LOST.to_string()
+            } else {
+                write(reference)
+            }
+        })
+    }
+
+    // `write` is also told whether the formula names a sheet before the reference.
+    pub(super) fn rewritten(
+        &self,
+        formula: &str,
+        own_table: Option<&str>,
+        write: &mut dyn FnMut(&str, bool) -> String,
+    ) -> Option<String> {
         if self.is_empty() || self.gone.is_empty() && !formula.contains('[') {
             return None;
         }
@@ -102,10 +118,7 @@ impl LostColumns {
             };
             if is_lost {
                 left.push_str(&formula[copied..at]);
-                match formula[..at].ends_with('!') {
-                    true => left.push_str(LOST),
-                    false => left.push_str(&write(&formula[at..end])),
-                }
+                left.push_str(&write(&formula[at..end], formula[..at].ends_with('!')));
                 copied = end;
             }
             in_other_book = match c {

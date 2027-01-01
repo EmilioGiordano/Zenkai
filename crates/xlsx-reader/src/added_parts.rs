@@ -1,4 +1,5 @@
-// The shared strings part a save adds to a package that keeps its texts in the cells.
+// The parts a save adds to a package without them: the shared strings of one that keeps its texts
+// in the cells, and the styles.
 
 use std::collections::HashSet;
 use std::io;
@@ -10,9 +11,30 @@ use crate::external_links::{
 use crate::links::resolve;
 use crate::shared_strings::SHARED_STRINGS_PART;
 use crate::splice::cannot_splice;
+use crate::styles_part::STYLES_PART;
 
-const STRINGS_CONTENT_TYPE: &str =
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml";
+struct AddedPart {
+    name: &'static str,
+    // The last step of its relationship's type.
+    kind: &'static str,
+    content_type: &'static str,
+    // What the id of its relationship starts with.
+    id: &'static str,
+}
+
+const STRINGS: AddedPart = AddedPart {
+    name: SHARED_STRINGS_PART,
+    kind: "sharedStrings",
+    content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml",
+    id: "rIdStrings",
+};
+
+const STYLES: AddedPart = AddedPart {
+    name: STYLES_PART,
+    kind: "styles",
+    content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
+    id: "rIdStyles",
+};
 
 // The whole part, with `items`, its <si> elements.
 pub fn shared_strings_part(items: &str) -> String {
@@ -21,43 +43,51 @@ pub fn shared_strings_part(items: &str) -> String {
     )
 }
 
-fn names_the_part(source: &str, name: &str) -> bool {
-    resolve(source, name).is_some_and(|part| part.eq_ignore_ascii_case(SHARED_STRINGS_PART))
-}
+impl AddedPart {
+    fn is_named(&self, source: &str, name: &str) -> bool {
+        resolve(source, name).is_some_and(|part| part.eq_ignore_ascii_case(self.name))
+    }
 
-// The types may list a part the package does not hold.
-fn is_typed(types: &roxmltree::Document) -> io::Result<bool> {
-    let mut kinds = types
-        .descendants()
-        .filter(|node| {
-            let part = node.attribute("PartName");
-            part.is_some_and(|part| names_the_part("", part))
-        })
-        .map(|node| node.attribute("ContentType"));
-    match (kinds.next(), kinds.next()) {
-        (None, _) => Ok(false),
-        (Some(Some(STRINGS_CONTENT_TYPE)), None) => Ok(true),
-        _ => Err(cannot_splice(
-            "the shared strings have the type of another part",
-        )),
+    // The types may list a part the package does not hold.
+    fn is_typed(&self, types: &roxmltree::Document) -> io::Result<bool> {
+        let mut kinds = types
+            .descendants()
+            .filter(|node| {
+                let part = node.attribute("PartName");
+                part.is_some_and(|part| self.is_named("", part))
+            })
+            .map(|node| node.attribute("ContentType"));
+        match (kinds.next(), kinds.next()) {
+            (None, _) => Ok(false),
+            (Some(Some(kind)), None) if kind == self.content_type => Ok(true),
+            _ => Err(cannot_splice("a new part has the type of another one")),
+        }
     }
 }
 
-fn free_id(relationships: &roxmltree::Document) -> String {
+fn free_id(relationships: &roxmltree::Document, prefix: &str) -> String {
     let taken: HashSet<&str> = relationships
         .descendants()
         .filter_map(|node| node.attribute("Id"))
         .collect();
     let mut number = 1;
-    while taken.contains(format!("rIdStrings{number}").as_str()) {
+    while taken.contains(format!("{prefix}{number}").as_str()) {
         number += 1;
     }
-    format!("rIdStrings{number}")
+    format!("{prefix}{number}")
 }
 
 impl PackageLists {
-    // For a package that neither holds the part nor has a relationship of its kind.
     pub fn add_shared_strings(&mut self) -> io::Result<()> {
+        self.add(&STRINGS)
+    }
+
+    pub fn add_styles(&mut self) -> io::Result<()> {
+        self.add(&STYLES)
+    }
+
+    // For a package that neither holds the part nor has a relationship of its kind.
+    fn add(&mut self, part: &AddedPart) -> io::Result<()> {
         let workbook = roxmltree::Document::parse(&self.workbook).map_err(cannot_splice)?;
         // The part and its relationship are of the transitional kind, as this workbook must be.
         main_child(&workbook, "sheets")
@@ -68,22 +98,26 @@ impl PackageLists {
         let mut targets = relationships
             .descendants()
             .filter_map(|node| node.attribute("Target"));
-        if targets.any(|target| names_the_part(WORKBOOK_PART, target)) {
-            return Err(cannot_splice(
-                "the shared strings are related as another part",
-            ));
+        if targets.any(|target| part.is_named(WORKBOOK_PART, target)) {
+            return Err(cannot_splice("a new part is related as another one"));
         }
-        let id = free_id(&relationships);
+        let id = free_id(&relationships, part.id);
+        let AddedPart {
+            name,
+            kind,
+            content_type,
+            ..
+        } = part;
         let types = roxmltree::Document::parse(&self.content_types).map_err(cannot_splice)?;
-        if !is_typed(&types)? {
-            let kind = format!(
-                r#"<Override xmlns="{CONTENT_TYPES}" PartName="/{SHARED_STRINGS_PART}" ContentType="{STRINGS_CONTENT_TYPE}"/>"#
+        if !part.is_typed(&types)? {
+            let listed = format!(
+                r#"<Override xmlns="{CONTENT_TYPES}" PartName="/{name}" ContentType="{content_type}"/>"#
             );
             self.content_types =
-                before_the_end(&self.content_types, kind).map_err(cannot_splice)?;
+                before_the_end(&self.content_types, listed).map_err(cannot_splice)?;
         }
         let relationship = format!(
-            r#"<Relationship xmlns="{PACKAGE_RELATIONSHIPS}" Id="{id}" Type="{OFFICE_RELATIONSHIPS}/sharedStrings" Target="/{SHARED_STRINGS_PART}"/>"#
+            r#"<Relationship xmlns="{PACKAGE_RELATIONSHIPS}" Id="{id}" Type="{OFFICE_RELATIONSHIPS}/{kind}" Target="/{name}"/>"#
         );
         self.relationships =
             before_the_end(&self.relationships, relationship).map_err(cannot_splice)?;
@@ -112,15 +146,31 @@ mod tests {
     }
 
     #[test]
+    fn strings_and_styles_are_listed_each_as_its_kind() {
+        let mut added = lists(MAIN_NAMESPACE, SHEET, "");
+        added.add_shared_strings().unwrap();
+        added.add_styles().unwrap();
+        for (part, kind) in [(&STRINGS, "sharedStrings"), (&STYLES, "styles")] {
+            let relationship = format!(r#"/relationships/{kind}" Target="/{}""#, part.name);
+            let listed = format!(
+                r#"PartName="/{}" ContentType="{}""#,
+                part.name, part.content_type
+            );
+            assert_eq!(added.relationships.matches(&relationship).count(), 1);
+            assert_eq!(added.content_types.matches(&listed).count(), 1);
+        }
+    }
+
+    #[test]
     fn the_part_is_listed_once_under_an_id_that_is_free() {
-        for types in [String::new(), typed(STRINGS_CONTENT_TYPE)] {
+        for types in [String::new(), typed(STRINGS.content_type)] {
             let mut added = lists(MAIN_NAMESPACE, SHEET, &types);
             added.add_shared_strings().unwrap();
             for list in [&added.relationships, &added.content_types] {
                 let document = roxmltree::Document::parse(list).unwrap();
                 let listed = document.descendants().filter(|node| {
                     let part = node.attribute("Target").or(node.attribute("PartName"));
-                    part.is_some_and(|part| names_the_part("", part))
+                    part.is_some_and(|part| STRINGS.is_named("", part))
                 });
                 assert_eq!(listed.count(), 1, "{list}");
             }

@@ -75,11 +75,11 @@ impl Blocker {
     }
 
     fn refuses_with(self, error: &EngineError) -> bool {
-        let text = error.to_string();
         match self {
-            Blocker::Merge => text.contains("are merged"),
-            Blocker::Array | Blocker::Spill => text.contains("part of an array"),
-            Blocker::KeptArray => text.contains("an array with saved values"),
+            Blocker::Merge => matches!(error, EngineError::MergedCells(_)),
+            Blocker::Array | Blocker::KeptArray | Blocker::Spill => {
+                matches!(error, EngineError::ArrayCellsKept)
+            }
             Blocker::Link => matches!(error, EngineError::LinkWouldSplit(_)),
         }
     }

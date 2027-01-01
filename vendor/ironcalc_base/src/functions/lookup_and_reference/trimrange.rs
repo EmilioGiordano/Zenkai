@@ -1,6 +1,7 @@
 use crate::{
     calc_result::CalcResult,
     expressions::{parser::ArrayNode, parser::Node, token::Error, types::CellReferenceIndex},
+    functions::spill_functions::keep_part,
     model::Model,
 };
 
@@ -125,11 +126,6 @@ impl<'a> Model<'a> {
             );
         }
 
-        let result: Vec<Vec<ArrayNode>> = data[row_start..row_end]
-            .iter()
-            .map(|row| row[col_start..col_end].to_vec())
-            .collect();
-
-        CalcResult::Array(result)
+        CalcResult::Array(keep_part(data, row_start..row_end, col_start..col_end))
     }
 }

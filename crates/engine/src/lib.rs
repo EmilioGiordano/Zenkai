@@ -5,6 +5,8 @@ mod auto_filter;
 mod carried_moves;
 mod cell_entry;
 mod cell_moves;
+#[cfg(test)]
+mod cell_notes_tests;
 mod circular_errors;
 mod column_units;
 mod conditional_format;
@@ -18,6 +20,8 @@ mod date_names;
 mod date_system;
 mod date_time_text;
 mod day_first_date;
+#[cfg(test)]
+mod delete_notes_tests;
 #[cfg(test)]
 mod deleted_table_columns_tests;
 mod duplicates;
@@ -107,6 +111,7 @@ mod table_columns;
 mod table_fill;
 mod table_formula;
 mod table_formula_scan;
+mod table_header_names;
 mod table_headers;
 mod table_range;
 mod table_references;
@@ -190,3 +195,4 @@ pub use xlsx_read::{
     sheet_names_of,
 };
 pub use yearless_date::YearlessDates;
+pub use zenkai_xlsx_reader::limits::FormulaTooBig;

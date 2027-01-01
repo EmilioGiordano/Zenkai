@@ -275,3 +275,29 @@ fn test_formula_always_false_no_highlight() {
         );
     }
 }
+
+// COUNT gives 0 for an error, which would make the first rule true.
+#[test]
+fn test_formula_with_a_refused_array_does_not_highlight() {
+    let rules = [
+        ("A1:A3", "=COUNT(SEQUENCE(99))=0"),
+        ("B1:B3", "=ISERROR(SUM(SEQUENCE(99)))"),
+        ("C1:C3", "=COUNT(SEQUENCE(IF(ROW()=2,99,1)))<9"),
+    ];
+    let mut model = new_empty_model();
+    model.max_array_bytes = 1000;
+    for (range, formula) in rules {
+        let rule = CfRuleInput::Formula {
+            formula: formula.to_string(),
+            format: super::red_fill(),
+            stop_if_true: false,
+        };
+        model.add_conditional_formatting(0, range, rule).unwrap();
+    }
+    model.evaluate();
+    for row in 1..=3 {
+        assert!(!is_red(&model, row, 1), "row {row}");
+        assert!(is_red(&model, row, 2), "row {row}");
+        assert_eq!(is_red(&model, row, 3), row != 2, "row {row}");
+    }
+}

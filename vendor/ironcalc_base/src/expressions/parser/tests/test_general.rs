@@ -426,13 +426,13 @@ fn references_past_an_edge_of_the_sheet_are_lost() {
     let node = parser.parse("Sheet1!C4+SUM(A1:C4)+$A$1048576", &cell(2, 2));
     for (landed, expected) in [
         ((3, 3), "Sheet1!D5+SUM(B2:D5)+$A$1048576"),
-        ((1, 2), "Sheet1!C3+SUM(#REF!:C3)+$A$1048576"),
+        ((1, 2), "Sheet1!C3+SUM(#REF!)+$A$1048576"),
         (
             (LAST_ROW - 2, 2),
             "Sheet1!C1048576+SUM(A1048573:C1048576)+$A$1048576",
         ),
-        ((LAST_ROW - 1, 2), "#REF!+SUM(A1048574:#REF!)+$A$1048576"),
-        ((2, LAST_COLUMN), "#REF!+SUM(XFC1:#REF!)+$A$1048576"),
+        ((LAST_ROW - 1, 2), "#REF!+SUM(#REF!)+$A$1048576"),
+        ((2, LAST_COLUMN), "#REF!+SUM(#REF!)+$A$1048576"),
     ] {
         let context = cell(landed.0, landed.1);
         assert_eq!(to_english_string(&node, &context), expected, "{landed:?}");

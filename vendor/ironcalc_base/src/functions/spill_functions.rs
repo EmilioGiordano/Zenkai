@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use crate::{
     calc_result::CalcResult,
@@ -142,6 +143,46 @@ fn extract_key_column(data: &[Vec<ArrayNode>], expected_len: usize) -> Option<Ve
     }
 }
 
+/// The rows and the columns kept, in the order given and each at most once. Moved, as a copy would
+/// hold the array twice.
+fn keep_rows(data: &mut [Vec<ArrayNode>], rows: &[usize]) -> Vec<Vec<ArrayNode>> {
+    rows.iter()
+        .map(|&row| std::mem::take(&mut data[row]))
+        .collect()
+}
+
+fn keep_columns(data: Vec<Vec<ArrayNode>>, columns: &[usize]) -> Vec<Vec<ArrayNode>> {
+    data.into_iter()
+        .map(|mut row| {
+            columns
+                .iter()
+                .map(|&column| std::mem::replace(&mut row[column], ArrayNode::Empty))
+                .collect()
+        })
+        .collect()
+}
+
+/// Collecting moved rows can keep the room of the ones left out, which nobody counts.
+fn without_spare_room(mut rows: Vec<Vec<ArrayNode>>) -> Vec<Vec<ArrayNode>> {
+    rows.shrink_to_fit();
+    rows
+}
+
+/// The part of an array between these rows and columns, moved too.
+pub(super) fn keep_part(
+    data: Vec<Vec<ArrayNode>>,
+    rows: Range<usize>,
+    columns: Range<usize>,
+) -> Vec<Vec<ArrayNode>> {
+    without_spare_room(
+        data.into_iter()
+            .skip(rows.start)
+            .take(rows.len())
+            .map(|mut row| row.drain(columns.clone()).collect())
+            .collect(),
+    )
+}
+
 impl<'a> Model<'a> {
     /// Evaluate a node and convert the result to a 2-D array of ArrayNodes.
     /// Handles Range references, inline Arrays, and scalar values.
@@ -180,7 +221,7 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
 
-        let data = match self.eval_to_array(&args[0], cell) {
+        let mut data = match self.eval_to_array(&args[0], cell) {
             Ok(d) => d,
             Err(e) => return e,
         };
@@ -255,7 +296,7 @@ impl<'a> Model<'a> {
                 sort_key_cmp(&data[a][key_col], &data[b][key_col], ascending, cell)
             });
 
-            CalcResult::Array(row_indices.iter().map(|&r| data[r].clone()).collect())
+            CalcResult::Array(keep_rows(&mut data, &row_indices))
         } else {
             // Sort columns by row sort_index
             if sort_index > num_rows {
@@ -272,11 +313,7 @@ impl<'a> Model<'a> {
                 sort_key_cmp(&data[key_row][a], &data[key_row][b], ascending, cell)
             });
 
-            CalcResult::Array(
-                data.iter()
-                    .map(|row| col_indices.iter().map(|&c| row[c].clone()).collect())
-                    .collect(),
-            )
+            CalcResult::Array(keep_columns(data, &col_indices))
         }
     }
 
@@ -295,7 +332,7 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
 
-        let data = match self.eval_to_array(&args[0], cell) {
+        let mut data = match self.eval_to_array(&args[0], cell) {
             Ok(d) => d,
             Err(e) => return e,
         };
@@ -394,7 +431,7 @@ impl<'a> Model<'a> {
             Ordering::Equal
         });
 
-        CalcResult::Array(row_indices.iter().map(|&r| data[r].clone()).collect())
+        CalcResult::Array(keep_rows(&mut data, &row_indices))
     }
 
     // ── UNIQUE ────────────────────────────────────────────────────────────────
@@ -466,7 +503,7 @@ impl<'a> Model<'a> {
                 );
             }
 
-            CalcResult::Array(result)
+            CalcResult::Array(without_spare_room(result))
         } else {
             let num_cols = data[0].len();
 
@@ -496,11 +533,7 @@ impl<'a> Model<'a> {
                 );
             }
 
-            CalcResult::Array(
-                data.iter()
-                    .map(|row| result_cols.iter().map(|&c| row[c].clone()).collect())
-                    .collect(),
-            )
+            CalcResult::Array(keep_columns(data, &result_cols))
         }
     }
 
@@ -596,19 +629,19 @@ impl<'a> Model<'a> {
         }
 
         let filtered: Vec<Vec<ArrayNode>> = if filter_rows {
-            data.into_iter()
-                .enumerate()
-                .filter_map(|(i, row)| if include_flat[i] { Some(row) } else { None })
-                .collect()
+            without_spare_room(
+                data.into_iter()
+                    .enumerate()
+                    .filter_map(|(i, row)| if include_flat[i] { Some(row) } else { None })
+                    .collect(),
+            )
         } else {
             let col_indices: Vec<usize> = include_flat
                 .iter()
                 .enumerate()
                 .filter_map(|(i, &keep)| if keep { Some(i) } else { None })
                 .collect();
-            data.iter()
-                .map(|row| col_indices.iter().map(|&c| row[c].clone()).collect())
-                .collect()
+            keep_columns(data, &col_indices)
         };
 
         let is_empty_result = filtered.is_empty() || filtered.first().is_none_or(|r| r.is_empty());

@@ -100,6 +100,7 @@ mod tests {
                     pdf: position,
                     text_zoom: Default::default(),
                     unsupported: Vec::new(),
+                    copy_lacks: None,
                     active,
                     sheet: 0,
                     view: ViewRecord {

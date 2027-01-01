@@ -857,11 +857,7 @@ impl Workspace {
                 zenkai_i18n::active().language(),
             )
         {
-            self.notify(
-                Severity::Warning,
-                t!("notice.invalid_number_format", error = error),
-                cx,
-            );
+            self.notify_edit_error(&error, cx);
             return;
         }
         let name = dialog.font.name.read(cx).value().to_string();

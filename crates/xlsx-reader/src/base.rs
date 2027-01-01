@@ -26,7 +26,9 @@ use crate::splice::{
     names_renamed_sheet, splice_rows, tab_by_window,
 };
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
-use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts};
+use crate::styles_part::{
+    STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts, styles_text,
+};
 
 pub(crate) const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
 pub(crate) const WORKBOOK_RELS_PART: &str = "xl/_rels/workbook.xml.rels";
@@ -937,7 +939,8 @@ impl BasePackage {
         copy_changed(&mut guard, expected, changes, spaces, out)
     }
 
-    // The styles part with the elements of `appendix` added to the lists they belong to.
+    // The styles part with the elements of `appendix` added to the lists they belong to, or the
+    // one to add to a file without it.
     // `expected` is what the part held when it was read; a part that changed since, or
     // cannot take the elements, is refused.
     pub fn copy_styles(
@@ -947,7 +950,8 @@ impl BasePackage {
         out: &mut impl Write,
     ) -> io::Result<()> {
         let name = self.entry_name(STYLES_PART).map_err(io::Error::other)?;
-        let text = self.read_text(&name).map_err(io::Error::other)?;
+        let text = styles_text(&mut self.archive, &name, &self.meter, &self.budgets)
+            .map_err(io::Error::other)?;
         out.write_all(appended(&text, expected, appendix)?.as_bytes())
     }
 

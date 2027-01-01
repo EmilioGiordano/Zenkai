@@ -38,7 +38,7 @@ macro_rules! single_number_fn {
                 // element-by-element.
                 // -----------------------------------------
                 Ok(NumberOrArray::Array(a)) => {
-                    let mut array = Vec::new();
+                    let mut array = Vec::with_capacity(a.len());
                     for row in a {
                         let mut data_row = Vec::with_capacity(row.len());
                         for value in row {

@@ -253,6 +253,14 @@ pub fn to_string_displaced(
     stringify(node, Some(context), displace_data, false, locale, language)
 }
 
+// Excel keeps no half of a range that loses one of its corners.
+fn range_of_corners(first: &str, last: &str) -> String {
+    if first == "#REF!" || last == "#REF!" {
+        return "#REF!".to_string();
+    }
+    format!("{first}:{last}")
+}
+
 /// Converts a local reference to a string applying some displacement if needed.
 /// It uses A1 style if context is not None. If context is None it uses R1C1 style
 /// If full_row is true then the row details will be omitted in the A1 case
@@ -715,7 +723,7 @@ fn stringify(
                     full_row,
                     full_column,
                 );
-                format!("{s1}:{s2}")
+                range_of_corners(&s1, &s2)
             })
         }
         WrongRangeKind {
@@ -769,7 +777,7 @@ fn stringify(
                 full_row,
                 full_column,
             );
-            format!("{s1}:{s2}")
+            range_of_corners(&s1, &s2)
         }
         OpRangeKind { left, right } => {
             let write = |node: &Node| {

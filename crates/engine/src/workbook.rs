@@ -46,7 +46,7 @@ use crate::row_moves::RowMoves;
 use crate::save::{Asked, History, ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::shared_copies::FilledFormat;
-use crate::sheet_elements::{Followed, Relationships};
+use crate::sheet_elements::{Followed, NotesState, Relationships};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
@@ -59,11 +59,11 @@ use crate::unused_texts::TextLimits;
 use crate::watch::Watch;
 use crate::xlsx_read::ReadBeside;
 use zenkai_types::{
-    BorderColors, BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan,
-    Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, Language, LineAxis,
-    LineChange, LineOp, LineSize, MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange,
-    SheetId, SheetInfo, SheetSizes, SheetVisibility, SheetZoom, ShownValues, StyleChange, VAlign,
-    ValueKind,
+    BorderColors, BorderPreset, CellNote, CellPos, CellStyle, CellView, ColIdx, ColumnSpan,
+    ContentSpan, Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, Language,
+    LineAxis, LineChange, LineOp, LineSize, MAX_ROW_POINTS, NotesDeleted, Range, Rgb, Rotation,
+    RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes, SheetVisibility, SheetZoom, ShownValues,
+    StyleChange, VAlign, ValueKind,
 };
 
 const LOCALE: &str = "en";
@@ -81,7 +81,7 @@ const COLUMN_WIDTH_FACTOR: f64 = 9.0;
 // And its row height setter takes points times this factor.
 const ROW_HEIGHT_FACTOR: f64 = 1.5625;
 // Excel's own limit for a number format code.
-const MAX_FORMAT_CODE: usize = 255;
+pub(crate) const MAX_FORMAT_CODE: usize = 255;
 
 fn whole_lines(range: Range) -> bool {
     (range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST)
@@ -92,19 +92,14 @@ fn whole_lines(range: Range) -> bool {
 // cell by cell; a huge partial range would run for minutes.
 fn check_border_range(range: Range) -> Result<(), EngineError> {
     if !whole_lines(range) && range.cell_count() > MAX_FILL_CELLS {
-        return Err(rejected(format!(
-            "borders on {} cells at once are not supported; select whole rows or columns",
-            range.cell_count()
-        )));
+        return Err(EngineError::StyleTooManyCells);
     }
     Ok(())
 }
 
 fn check_format_code(code: &str) -> Result<(), EngineError> {
     if code.chars().count() > MAX_FORMAT_CODE {
-        return Err(rejected(format!(
-            "a number format is limited to {MAX_FORMAT_CODE} characters"
-        )));
+        return Err(EngineError::FormatCodeTooLong);
     }
     Ok(())
 }
@@ -364,6 +359,12 @@ pub trait Engine: Send {
     fn delete_columns(&mut self, sheet: SheetId, at: ColIdx, count: u16)
     -> Result<(), EngineError>;
     fn merged(&self, sheet: SheetId) -> Vec<Range>;
+    fn cell_notes(&self, sheet: SheetId) -> Result<Arc<[CellNote]>, EngineError>;
+    fn delete_notes(
+        &mut self,
+        sheet: SheetId,
+        areas: &[Range],
+    ) -> Result<NotesDeleted, EngineError>;
     fn used_end(&self, sheet: SheetId) -> CellPos;
     fn defined_names(&self) -> Vec<DefinedName>;
     fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)>;
@@ -454,6 +455,12 @@ pub struct Copied {
     pub text: String,
     pub(crate) payload: serde_json::Value,
     pub(crate) styled: bool,
+    // The whole rows or columns asked for, of which the payload holds the used part.
+    pub(crate) lines: Option<Range>,
+}
+
+pub(crate) fn is_whole_lines(range: Range) -> bool {
+    range.rows() == zenkai_types::MAX_ROWS || range.cols() == zenkai_types::MAX_COLS
 }
 
 pub(crate) fn select(
@@ -480,7 +487,7 @@ pub(crate) fn select(
 pub(crate) fn check_input(text: &str) -> Result<(), EngineError> {
     // The engine, like Excel, turns "+1+2" and "-1+2" into formulas too.
     if text.starts_with(['=', '+', '-']) {
-        zenkai_xlsx_reader::limits::check_formula_text(text).map_err(EngineError::Rejected)?;
+        zenkai_xlsx_reader::limits::check_formula_text(text)?;
     }
     Ok(())
 }
@@ -583,7 +590,7 @@ fn profiled(
 }
 
 pub(crate) fn rejected(message: impl ToString) -> EngineError {
-    EngineError::Rejected(message.to_string())
+    EngineError::of_model(message.to_string())
 }
 
 // The heights IronCalc (16) and the reader (14.5, a row the file gives no height) store for
@@ -992,6 +999,9 @@ impl Workbook {
         if self.model.is_edit_group_open() {
             return;
         }
+        if !self.model.can_redo() {
+            self.carried.redo_emptied();
+        }
         for id in Arc::make_mut(&mut self.ignored).settle(self.model.undo_depth()) {
             self.write_ignored_xml(id);
         }
@@ -1017,7 +1027,7 @@ impl Workbook {
         }
     }
 
-    fn cell_text(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
+    pub(crate) fn cell_text(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
         let model = self.model.get_model();
         let cell = model
             .workbook
@@ -1478,21 +1488,14 @@ impl Workbook {
             return Ok(None);
         };
         if used.cell_count() > MAX_STYLED_CELLS {
-            return Err(rejected(format!(
-                "formatting {} cells at once is not supported; select whole rows or columns",
-                used.cell_count()
-            )));
+            return Err(EngineError::StyleTooManyCells);
         }
         Ok(Some(used))
     }
 
     fn formattable(&self, sheet: SheetId, range: Range) -> Result<Range, EngineError> {
-        self.style_target(sheet, range)?.ok_or_else(|| {
-            rejected(format!(
-                "formatting {} empty cells at once is not supported; select whole rows or columns",
-                range.cell_count()
-            ))
-        })
+        self.style_target(sheet, range)?
+            .ok_or(EngineError::StyleTooManyCells)
     }
 
     fn apply_borders(
@@ -1665,9 +1668,7 @@ impl Workbook {
             return Ok(None);
         }
         if holds_cached_array(sheet_data, range) {
-            return Err(rejected(
-                "the range holds an array with saved values that cannot be split".to_string(),
-            ));
+            return Err(EngineError::ArrayCellsKept);
         }
         let moves = order
             .into_iter()
@@ -2309,6 +2310,20 @@ impl Workbook {
             .map_err(rejected)
     }
 
+    // Enters `text` in the cell alone, whatever the cell is for the sheet.
+    pub(crate) fn enter_in_cell(
+        &mut self,
+        sheet: SheetId,
+        pos: CellPos,
+        text: &str,
+    ) -> Result<(), EngineError> {
+        self.log_content(sheet, Range::single(pos));
+        let written = self.write_cell(sheet, pos, text, |model, row, col| {
+            model.set_user_input(sheet.0, row, col, text)
+        });
+        self.settled(written)
+    }
+
     // `set_input` with the edit, the recalculation and the refresh of the used areas timed
     // apart, for the edit benchmark.
     pub fn set_input_profiled(
@@ -2391,7 +2406,14 @@ impl Workbook {
                 .edit_keeping_cells(|model| model.end_edit_group())
         }
         .map_err(rejected);
-        self.carried.close_move_step();
+        if taken_back {
+            self.carried
+                .sheet_changes_taken_back(self.model.undo_depth());
+            self.carried.abandon_move_step();
+            self.sync_parser_tables(DroppedTables::Unresolved);
+        } else {
+            self.carried.close_move_step();
+        }
         self.settle_step();
         if taken_back {
             ended?;
@@ -2597,6 +2619,103 @@ impl Workbook {
         }
     }
 
+    // One undo step for every area, or nothing when one of them is refused.
+    pub fn clear_all_areas(&mut self, sheet: SheetId, areas: &[Range]) -> Result<(), EngineError> {
+        self.as_one_undo_step_or_nothing(|book| {
+            let mut skipped = HashSet::new();
+            for &range in areas {
+                let here = book.skipped_rows(sheet, range)?;
+                book.clear_all_cells(sheet, range, &here)?;
+                skipped.extend(here);
+            }
+            book.clear_notes(sheet, areas, &skipped)
+        })
+    }
+
+    // As `clear`, the rows a filter hides keep what they hold.
+    fn clear_all_cells(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+        skipped: &HashSet<u32>,
+    ) -> Result<(), EngineError> {
+        if whole_lines(range) {
+            self.log_bookkeeping(sheet, range);
+            if !skipped.is_empty() {
+                return self.clear_filtered_lines(sheet, range, skipped);
+            }
+            self.clear(sheet, range)?;
+            return self.clear_formats(sheet, range);
+        }
+        let Some(clipped) = range.clip_to(self.used_end(sheet)) else {
+            return Ok(());
+        };
+        let Some(used) = self.style_target(sheet, clipped)? else {
+            return Ok(());
+        };
+        self.log_bookkeeping(sheet, range);
+        self.forget_shown_ignores(sheet, used, skipped);
+        if skipped.is_empty() {
+            return self
+                .model
+                .range_clear_all(&area(sheet, used))
+                .map_err(rejected);
+        }
+        for (first, last) in crate::auto_filter::rows_around(used, skipped) {
+            let run = Range::new(
+                CellPos::new(first, used.start.col),
+                CellPos::new(last, used.end.col),
+            );
+            self.model
+                .range_clear_all(&area(sheet, run))
+                .map_err(rejected)?;
+        }
+        Ok(())
+    }
+
+    fn delete_notes_matching(
+        &mut self,
+        sheet: SheetId,
+        areas: &[Range],
+        skipped: Option<&HashSet<u32>>,
+    ) -> Result<NotesDeleted, EngineError> {
+        let id = self
+            .sheet_key(sheet)
+            .ok_or(EngineError::UnknownSheet(sheet))?;
+        match self.carried.notes_state(id) {
+            NotesState::None => return Ok(NotesDeleted::default()),
+            NotesState::Unreadable => return Err(EngineError::NotesUnreadable),
+            NotesState::Readable => {}
+        }
+        if areas.is_empty() {
+            return Ok(NotesDeleted::default());
+        }
+        let merges = self.merged(sheet);
+        let (outcome, taken) = self.carried.delete_notes(id, areas, &merges, skipped)?;
+        if let Some(taken) = taken {
+            self.model
+                .edit_keeping_cells(|model| model.push_empty_step());
+            let depth = self.depth_before_last_edit();
+            self.carried.record_notes_deleted(id, taken, depth);
+            self.settle_step();
+        }
+        Ok(outcome)
+    }
+
+    // Notes that could not be read stay as the file has them, and the cells are cleared.
+    fn clear_notes(
+        &mut self,
+        sheet: SheetId,
+        areas: &[Range],
+        skipped: &HashSet<u32>,
+    ) -> Result<(), EngineError> {
+        let skipped = (!skipped.is_empty()).then_some(skipped);
+        match self.delete_notes_matching(sheet, areas, skipped) {
+            Ok(_) | Err(EngineError::NotesUnreadable) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     fn apply_style_path(
         &mut self,
         sheet: SheetId,
@@ -2725,11 +2844,7 @@ impl Engine for Workbook {
     }
 
     fn set_input(&mut self, sheet: SheetId, pos: CellPos, text: &str) -> Result<(), EngineError> {
-        self.log_content(sheet, Range::single(pos));
-        let written = self.write_cell(sheet, pos, text, |model, row, col| {
-            model.set_user_input(sheet.0, row, col, text)
-        });
-        self.settled(written)
+        self.enter_input(sheet, pos, text)
     }
 
     // One engine paste, so a whole paste, import or fill is a single undo step.
@@ -2986,29 +3101,36 @@ impl Engine for Workbook {
         let conditional_formats: Vec<(String, CfRule)> =
             serde_json::from_value(field("conditional_formats")?).map_err(parse)?;
         let (first_row, first_col, last_row, last_col) = source_range;
-        let (height, width) = (
-            i64::from(last_row) - i64::from(first_row),
-            i64::from(last_col) - i64::from(first_col),
-        );
-        let target = Range::new(
-            at,
-            CellPos::new(at.row.offset(height), at.col.offset(width)),
-        );
-        self.check_paste_rows(sheet, target)?;
-        self.model
-            .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;
-        self.log_content(sheet, target);
         let corner = |row: i32, col: i32| {
             CellPos::new(
                 RowIdx::clamped(i64::from(row) - 1),
                 ColIdx::clamped(i64::from(col) - 1),
             )
         };
-        let source = Range::new(corner(first_row, first_col), corner(last_row, last_col));
+        let copied_part = Range::new(corner(first_row, first_col), corner(last_row, last_col));
+        let lines = copied.lines.filter(|_| cut);
+        let source = lines.unwrap_or(copied_part);
+        let target = Range::new(
+            at,
+            CellPos::new(
+                at.row.offset(i64::from(source.rows()) - 1),
+                at.col.offset(i64::from(source.cols()) - 1),
+            ),
+        );
+        self.check_paste_rows(sheet, target)?;
+        self.model
+            .edit_keeping_cells(|model| select(model, sheet, Range::single(at)))?;
+        self.log_content(sheet, target);
         if cut {
             self.log_content(SheetId(source_sheet), source);
         }
         let write = |model: &mut UserModel<'static>| {
+            if let Some(lines) = lines {
+                let first = (row_i32(lines.start.row), col_i32(lines.start.col));
+                let last = (row_i32(lines.end.row), col_i32(lines.end.col));
+                let lines = (first.0, first.1, last.0, last.1);
+                return model.paste_cut_lines(source_sheet, source_range, &data, lines);
+            }
             model.paste_from_clipboard_with_conditional_formats(
                 source_sheet,
                 source_range,
@@ -3025,6 +3147,10 @@ impl Engine for Workbook {
         let pasted = pasted.map_err(rejected).inspect(|()| {
             if copied.styled {
                 self.model.count_copy_edit();
+            }
+            // The formats and sizes of the lines moved too.
+            if lines.is_some() {
+                self.model.count_style_edit();
             }
             // Other cells' formulas that pointed into the cut range were rewritten too,
             // and none of them is logged.
@@ -3200,46 +3326,7 @@ impl Engine for Workbook {
     }
 
     fn clear_all(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.log_bookkeeping(sheet, range);
-        // Whole rows or columns can carry row or column styles, which are not cells, so
-        // they need the formatting pass too (a second undo step). Otherwise one call on
-        // the used part clears everything there is, in one step.
-        if whole_lines(range) {
-            let skipped = self.skipped_rows(sheet, range)?;
-            if skipped.is_empty() {
-                self.clear_formats(sheet, range)?;
-                return self.clear(sheet, range);
-            }
-            return self.clear_filtered_lines(sheet, range, &skipped);
-        }
-        let Some(used) = range.clip_to(self.used_end(sheet)) else {
-            return Ok(());
-        };
-        let Some(used) = self.style_target(sheet, used)? else {
-            return Ok(());
-        };
-        // As `clear`, the rows a filter hides keep what they hold.
-        let skipped = self.skipped_rows(sheet, used)?;
-        self.forget_shown_ignores(sheet, used, &skipped);
-        let cleared = if skipped.is_empty() {
-            self.model
-                .range_clear_all(&area(sheet, used))
-                .map_err(rejected)
-        } else {
-            let runs = crate::auto_filter::rows_around(used, &skipped);
-            self.as_one_undo_step(|book| {
-                runs.iter().try_for_each(|(first, last)| {
-                    let run = Range::new(
-                        CellPos::new(*first, used.start.col),
-                        CellPos::new(*last, used.end.col),
-                    );
-                    book.model
-                        .range_clear_all(&area(sheet, run))
-                        .map_err(rejected)
-                })
-            })
-        };
-        self.settled(cleared)
+        self.clear_all_areas(sheet, &[range])
     }
 
     // IronCalc visits every cell of an area it clears, so only the cells holding contents
@@ -3940,6 +4027,21 @@ impl Engine for Workbook {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn cell_notes(&self, sheet: SheetId) -> Result<Arc<[CellNote]>, EngineError> {
+        let id = self
+            .sheet_key(sheet)
+            .ok_or(EngineError::UnknownSheet(sheet))?;
+        Ok(self.carried.cell_notes(id))
+    }
+
+    fn delete_notes(
+        &mut self,
+        sheet: SheetId,
+        areas: &[Range],
+    ) -> Result<NotesDeleted, EngineError> {
+        self.delete_notes_matching(sheet, areas, None)
     }
 
     fn number_text_flag(&self, sheet: SheetId, pos: CellPos) -> bool {
@@ -4681,7 +4783,7 @@ pub fn format_preview(
         date_system.into(),
     );
     match formatted.error {
-        Some(error) => Err(rejected(error)),
+        Some(error) => Err(EngineError::BadFormatCode(error)),
         None => Ok(formatted.text),
     }
 }

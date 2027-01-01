@@ -172,7 +172,7 @@ fn the_tables_a_save_leaves_out_are_written_as_their_cells_in_another_sheet() {
     let path = dir.path().join("book.xlsx");
     let mut book = opened(&path, "SUM(Second[Q2])");
     let header = CellPos::parse_a1("B10").unwrap();
-    book.set_input(DRAWN, header, "Other").unwrap();
+    book.set_input(DRAWN, header, "=\"Other\"").unwrap();
     assert_eq!(save(&book, &path), [Unsupported::Tables]);
     assert_formulas(&path, STAY_PART, "SUM(Drawn!$B$11:$B$13)");
 }

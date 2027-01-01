@@ -127,11 +127,12 @@ impl Model<'_> {
         let outer = std::mem::replace(&mut self.name_use.is_repeating, is_repeated);
         let value = self.evaluate_name_formula(formula, reading, cell);
         self.name_use.is_repeating = outer;
-        // A LAMBDA lasts until the call that defined it ends, and a refused call is tried again
-        // once there is room for it.
+        // A LAMBDA lasts until the call that defined it ends, and a refused call or array is tried
+        // again once there is room for it.
         let may_be_kept = !formula.is_random()
             && !matches!(value, CalcResult::Lambda(_))
-            && self.refused_lambda_call(cell).is_none();
+            && self.refused_lambda_call(cell).is_none()
+            && !self.is_array_refused;
         if may_be_kept {
             let bytes = value_bytes(&value);
             if self.name_use.kept_bytes.saturating_add(bytes) <= MAX_KEPT_BYTES {
@@ -181,7 +182,9 @@ impl Model<'_> {
         node: &Node,
         cell: CellReferenceIndex,
     ) -> CalcResult {
-        let value = self.evaluate_node_uncounted(node, cell);
+        let held = self.live_bytes;
+        let mut value = self.evaluate_node_uncounted(node, cell);
+        self.leave_only(held, &mut value, cell);
         self.count_work_of(&value);
         value
     }

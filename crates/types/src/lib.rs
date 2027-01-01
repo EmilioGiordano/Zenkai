@@ -4,6 +4,7 @@ pub mod aside;
 mod filter;
 mod font;
 mod go_to;
+mod note_selection;
 mod sheet_zoom;
 
 pub use filter::{
@@ -11,9 +12,11 @@ pub use filter::{
 };
 pub use font::{FontName, FontSize, FontSummary, MAX_FONT_NAME_CHARS, Underline, Uniform};
 pub use go_to::{DefinedName, GoToTarget, parse_go_to};
+pub use note_selection::{selected_notes, selects_deletable_note};
 pub use sheet_zoom::SheetZoom;
 
 use std::fmt;
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -361,6 +364,26 @@ pub struct CellView {
     pub kind: ValueKind,
     pub number: Option<f64>,
     pub style: CellStyle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteKind {
+    Note,
+    Threaded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellNote {
+    pub at: CellPos,
+    pub author: Option<Arc<str>>,
+    pub text: Arc<str>,
+    pub kind: NoteKind,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotesDeleted {
+    pub deleted: Vec<CellPos>,
+    pub threads_kept: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

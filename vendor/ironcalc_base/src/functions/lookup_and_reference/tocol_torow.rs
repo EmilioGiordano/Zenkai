@@ -17,10 +17,19 @@ impl<'a> Model<'a> {
     ///   * ignore: 0=keep all (default), 1=ignore blanks, 2=ignore errors, 3=ignore both
     ///   * scan_by_col: FALSE=row-by-row (default), TRUE=column-by-column
     pub(crate) fn fn_tocol(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        match self.flatten_array_impl(args, cell) {
-            Ok(flat) => CalcResult::Array(flat.into_iter().map(|v| vec![v]).collect()),
-            Err(e) => e,
+        let flat = match self.flatten_array_impl(args, cell) {
+            Ok(flat) => flat,
+            Err(e) => return e,
+        };
+        // A row for each element takes more than the elements.
+        let mut room = match self.room_for_array(flat.len(), 1, cell) {
+            Ok(room) => room,
+            Err(error) => return error,
+        };
+        if !flat.iter().all(|value| room.fits(value)) {
+            return self.array_too_large(cell);
         }
+        CalcResult::Array(flat.into_iter().map(|v| vec![v]).collect())
     }
 
     // ── TOROW ─────────────────────────────────────────────────────────────────

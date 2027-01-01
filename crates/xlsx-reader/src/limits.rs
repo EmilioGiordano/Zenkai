@@ -233,7 +233,7 @@ pub fn check_formula(formula: &str, area: Option<&str>, shared: bool) -> Result<
             ));
         }
     }
-    check_formula_text(formula)
+    check_formula_text(formula).map_err(|too_big| too_big.to_string())
 }
 
 fn check_range_bounds(range: &str) -> Result<(), String> {
@@ -251,18 +251,22 @@ fn check_range_bounds(range: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn check_formula_text(formula: &str) -> Result<(), String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FormulaTooBig {
+    #[error("a formula has {0} characters, more than the {max} Excel allows", max = MAX_FORMULA_CHARS)]
+    Long(usize),
+    #[error("a formula is nested {0} levels deep, more than the {max} supported", max = MAX_FORMULA_DEPTH)]
+    Deep(usize),
+}
+
+pub fn check_formula_text(formula: &str) -> Result<(), FormulaTooBig> {
     let chars = formula.chars().count();
     if chars > MAX_FORMULA_CHARS {
-        return Err(format!(
-            "a formula has {chars} characters, more than the {MAX_FORMULA_CHARS} Excel allows"
-        ));
+        return Err(FormulaTooBig::Long(chars));
     }
     let depth = max_depth(formula);
     if depth > MAX_FORMULA_DEPTH {
-        return Err(format!(
-            "a formula is nested {depth} levels deep, more than the {MAX_FORMULA_DEPTH} supported"
-        ));
+        return Err(FormulaTooBig::Deep(depth));
     }
     Ok(())
 }

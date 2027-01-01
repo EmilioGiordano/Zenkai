@@ -8,7 +8,7 @@ use zenkai_types::{CellPos, ColIdx, Range, SheetId};
 use crate::auto_filter::worksheet;
 use crate::error::EngineError;
 use crate::model::{for_each_within, position, walk_within};
-use crate::workbook::{Engine, Workbook, rejected};
+use crate::workbook::{Engine, Workbook};
 
 // The cells a sort may hold, formatted blanks included. Each takes 104 bytes while its row moves,
 // 40 of them kept for the undo: about 104 MB at most.
@@ -28,14 +28,12 @@ impl Workbook {
             return Err(EngineError::KeyColumnOutside(key));
         }
         // Excel refuses too: merged areas would stay put while their contents move.
-        if self
+        if let Some(merge) = self
             .merged(sheet)
-            .iter()
-            .any(|merge| merge.intersects(&range))
+            .into_iter()
+            .find(|merge| merge.intersects(&range))
         {
-            return Err(rejected(
-                "cells in the range are merged; unmerge them before sorting".to_string(),
-            ));
+            return Err(EngineError::MergedCells(merge));
         }
         let sheet_data = &worksheet(self.model.get_model(), sheet)?.sheet_data;
         let mut last_row = None;

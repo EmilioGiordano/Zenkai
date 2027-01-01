@@ -87,6 +87,7 @@ actions!(
         NoFill,
         ClearFormats,
         ClearAll,
+        DeleteNote,
         OpenRecent1,
         OpenRecent2,
         OpenRecent3,

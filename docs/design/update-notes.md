@@ -26,7 +26,9 @@ As in the mockup, inside the normal workbook area (sidebar and status bar unchan
    notes kept before): "Zenkai 0.1.3 is available. You have 0.1.0.",
    a "View on GitHub" link button (the Releases page, through the same prompt as any link) and the primary "Update now" button (the existing `UpdateNow` action; in this
    branch it opens Releases, the install comes in a later branch). Both are Tab stops.
-2. A 640 px column, centred, scrolling inside the tab. A "What's new" title, then one section
+2. A centred column, scrolling inside the tab: as wide as the tab up to 860 px, the reading
+   width of a Markdown preview, times the interface size and the zoom, as the text is (it was
+   640 px until 0.1.5, #1113). A "What's new" title, then one section
    per version, newest first, up to 20. Each section is:
    - a heading the tab draws itself: the version at 15 px semibold and the date beside it,
      lighter and in the muted colour;
