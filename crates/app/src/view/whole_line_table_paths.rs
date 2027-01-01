@@ -481,3 +481,31 @@ fn cells_cut_or_copied_onto_the_headers_name_their_columns(cx: &mut TestAppConte
     assert_eq!(shown(&mut app, "F1"), "8");
     assert_eq!(written(&mut app), ["Quantity", "Tax", "Rate", "Price"]);
 }
+
+#[gpui_kit::test]
+fn what_is_split_or_entered_over_the_headers_names_their_columns(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sales_with_a_span(cx, &dir.path().join("sales.xlsx"), |_| {});
+    let written = |app: &mut Harness<'_>| {
+        let saved = save(app, &dir.path().join("check.xlsx"), SaveTarget::Copy);
+        assert_eq!(saved.dropped, []);
+        let table = part(&saved.bytes, TABLE_PART).expect("the table is written");
+        attributes(&table, "tableColumn", "name")
+    };
+    app.select("C1:D1");
+    app.commit_to_selection("=1+1");
+    assert_eq!(app.input("F1"), SPAN.replace("Price", "02"));
+    assert_eq!(written(&mut app), ["Quantity", "Tax", "0", "02"]);
+    app.undo();
+    assert_eq!(app.input("F1"), SPAN);
+
+    app.select("D1");
+    app.commit_to_selection("Net;Gross");
+    app.select("D1");
+    app.dispatch(actions::TextToColumns);
+    app.dispatch(actions::TextToColumnsSemicolon);
+    app.dispatch(actions::TextToColumnsFinish);
+    assert_eq!(app.input("E1"), "Gross");
+    assert_eq!(app.input("F1"), SPAN.replace("Price", "Net"));
+    assert_eq!(written(&mut app), ["Quantity", "Tax", "Rate", "Net"]);
+}

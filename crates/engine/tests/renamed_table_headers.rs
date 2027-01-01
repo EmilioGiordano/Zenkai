@@ -7,18 +7,23 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 
 use rust_xlsxwriter::{Formula, Note, Table, TableColumn, Workbook as Source, Worksheet};
 use zenkai_engine::{
-    Blanks, Engine, EngineError, FillMode, GoalSeek, Orientation, PasteContent, SaveTarget,
-    Unsupported, Workbook, YearlessDates, open_xlsx, save_xlsx,
+    Blanks, Engine, EngineError, FillMode, GoalSeek, MathPaste, Operand, Operation, Orientation,
+    PasteContent, SaveTarget, TextToColumns, Unsupported, Workbook, YearlessDates, open_xlsx,
+    save_xlsx,
 };
 use zenkai_types::{CellPos, Language, Range, SheetId};
 
 const DATA: SheetId = SheetId(0);
 const OTHER: SheetId = SheetId(1);
 const TABLE_PART: &str = "xl/tables/table1.xml";
+const TYPED_IN_2026: YearlessDates = YearlessDates {
+    language: Language::English,
+    this_year: 2026,
+};
 
 fn at(text: &str) -> CellPos {
     CellPos::parse_a1(text).unwrap()
@@ -472,16 +477,13 @@ fn a_table_cleared_whole_still_warns() {
 // The app types through `enter_typed`, which gives a percent or a date its format first.
 #[test]
 fn what_the_app_types_over_a_header_names_the_column() {
-    let dates = YearlessDates {
-        language: Language::English,
-        this_year: 2026,
-    };
     for typed in ["Amount", "50%", "3/15/2021", "7"] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("book.xlsx");
         let mut book = opened(&path);
         let depth = book.undo_depth();
-        book.enter_typed(DATA, at("B1"), typed, dates).unwrap();
+        book.enter_typed(DATA, at("B1"), typed, TYPED_IN_2026)
+            .unwrap();
         assert_eq!(book.undo_depth(), depth + 1, "{typed}");
         assert_reads(&book, typed, &format!("[{typed}]"));
         assert_eq!(save(&book, &path), [], "{typed}");
@@ -802,6 +804,119 @@ fn a_table_cut_whole_onto_the_headers_of_another_names_only_those() {
     assert_eq!(book.cell(DATA, at("H1")).text, "Two");
 }
 
+// Runs `edit`, which leaves `names` in the headers, and checks them in the file, and then without
+// them once it is undone in one step.
+#[track_caller]
+fn assert_names(names: [&str; 3], edit: impl FnOnce(&mut Workbook)) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_input(DATA, at("F1"), "Uno\tDos").unwrap();
+    let depth = book.undo_depth();
+    edit(&mut book);
+    assert_eq!(book.undo_depth(), depth + 1);
+    for _ in 0..2 {
+        assert_reads(&book, names[1], &format!("[{}]", names[1]));
+        for (cell, name) in ["A1", "B1", "C1"].into_iter().zip(names) {
+            assert_eq!(book.cell(DATA, at(cell)).text, name, "{cell}");
+        }
+        assert_eq!(save(&book, &path), []);
+        assert_eq!(columns(&path), names);
+        book.undo().unwrap();
+        assert_reads(&book, "Qty", "[Qty]");
+        assert_eq!(save(&book, &path), []);
+        assert_eq!(columns(&path), ["Name", "Qty", "Twice"]);
+        book.redo().unwrap();
+    }
+}
+
+fn split_over_the_headers() -> TextToColumns {
+    TextToColumns {
+        destination: at("A1"),
+        ..TextToColumns::new(range("F1"), TYPED_IN_2026)
+    }
+}
+
+// Measured in Excel.
+#[test]
+fn a_formula_entered_in_several_headers_numbers_the_later_ones() {
+    assert_names(["0", "02", "Twice"], |book| {
+        book.fill_typed(DATA, at("A1"), "=1+1", range("A1:B1"), TYPED_IN_2026)
+            .unwrap();
+        assert_eq!(book.input(DATA, at("A1")), "'0");
+        assert_eq!(book.input(DATA, at("B1")), "'02");
+    });
+}
+
+#[test]
+fn a_formula_entered_in_a_header_and_below_stays_a_formula_below() {
+    assert_names(["0", "Qty", "Twice"], |book| {
+        book.fill_typed(DATA, at("A1"), "=1+1", range("A1:A3"), TYPED_IN_2026)
+            .unwrap();
+        assert_eq!(book.input(DATA, at("A1")), "'0");
+        for below in ["A2", "A3"] {
+            assert_eq!(book.input(DATA, at(below)), "=1+1");
+        }
+    });
+}
+
+#[test]
+fn a_formula_entered_in_headers_formatted_as_text_is_their_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut book = opened(&path);
+    book.set_number_format(DATA, range("A1:B1"), "@").unwrap();
+    book.fill_typed(DATA, at("A1"), "=1+1", range("A1:B1"), TYPED_IN_2026)
+        .unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(columns(&path), ["=1+1", "=1+12", "Twice"]);
+}
+
+#[test]
+fn a_text_split_over_the_headers_names_their_columns() {
+    let job = split_over_the_headers();
+    assert_names(["Uno", "Dos", "Twice"], |book| {
+        book.text_to_columns(DATA, &job, &AtomicBool::new(false), &AtomicU32::new(0))
+            .unwrap();
+    });
+}
+
+#[test]
+fn a_cancelled_split_leaves_the_names_of_the_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = opened(&dir.path().join("book.xlsx"));
+    book.set_input(DATA, at("F1"), "Uno\tDos").unwrap();
+    let depth = book.undo_depth();
+    let job = split_over_the_headers();
+    let cancelled = book.text_to_columns(DATA, &job, &AtomicBool::new(true), &AtomicU32::new(0));
+    assert!(cancelled.is_err());
+    assert_eq!(book.undo_depth(), depth);
+    assert_reads(&book, "Qty", "[Qty]");
+}
+
+#[test]
+fn a_value_pasted_without_the_blanks_names_its_column() {
+    let source = [vec![Operand::Blank, Operand::Text("Amount".to_string())]];
+    let math = MathPaste {
+        source: &source,
+        orientation: Orientation::AsCopied,
+        operation: Operation::None,
+        blanks: Blanks::Skip,
+    };
+    assert_names(["Name", "Amount", "Twice"], |book| {
+        book.paste_math(DATA, range("A1:B1"), &math, &[], &AtomicBool::new(false))
+            .unwrap();
+    });
+}
+
+#[test]
+fn a_block_entered_over_the_headers_names_their_columns() {
+    let rows = [["a", "b"], ["x", "2"]].map(|row| row.map(String::from).to_vec());
+    assert_names(["a", "b", "Twice"], |book| {
+        book.enter_block(DATA, at("A1"), &rows).unwrap();
+    });
+}
+
 // Measured in Excel, which drops the table only when it is cleared.
 #[test]
 fn blank_cells_pasted_over_a_whole_table_give_its_columns_names() {
@@ -869,12 +984,8 @@ fn a_fill_over_a_header_names_its_column() {
 fn a_value_entered_in_several_headers_names_their_columns() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("book.xlsx");
-    let dates = YearlessDates {
-        language: Language::English,
-        this_year: 2026,
-    };
     assert_written(&path, ["", ""], ["50%", "50%2"], |book| {
-        book.fill_typed(DATA, at("A1"), "50%", range("A1:B1"), dates)
+        book.fill_typed(DATA, at("A1"), "50%", range("A1:B1"), TYPED_IN_2026)
     });
     assert_written(&path, ["", ""], ["Same", "Same2"], |book| {
         book.fill_with_text(DATA, "Same", range("A1:B1"))

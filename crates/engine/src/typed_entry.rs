@@ -212,6 +212,50 @@ impl Workbook {
     ) -> Result<(), EngineError> {
         // Before anything parses it: a formula far past the limit would exhaust the stack.
         check_input(text)?;
+        let headers = match self.is_formula(text) {
+            true => self.header_cells_for_a_formula(sheet, range)?,
+            false => Vec::new(),
+        };
+        if headers.is_empty() {
+            return self.fill_each(sheet, from, text, range, dates);
+        }
+        self.as_one_undo_step_or_nothing(|book| {
+            book.fill_each(sheet, from, text, range, dates)?;
+            headers
+                .iter()
+                .try_for_each(|&pos| book.set_input(sheet, pos, FORMULA_OVER_HEADER))
+        })
+    }
+
+    // The headers in `range` where a formula typed stays one. A cell formatted as text takes it
+    // as a text.
+    fn header_cells_for_a_formula(
+        &self,
+        sheet: SheetId,
+        range: Range,
+    ) -> Result<Vec<CellPos>, EngineError> {
+        let skipped = self.skipped_rows(sheet, range)?;
+        Ok(self
+            .header_rows(sheet)
+            .into_iter()
+            .filter_map(|row| row.intersection(&range))
+            .flat_map(|cells| cells.positions().collect::<Vec<_>>())
+            .filter(|pos| !skipped.contains(&pos.row.get()))
+            .filter(|pos| {
+                let format = self.cell(sheet, *pos).style.num_fmt;
+                TargetFormat::of_code(&format) != TargetFormat::Text
+            })
+            .collect())
+    }
+
+    fn fill_each(
+        &mut self,
+        sheet: SheetId,
+        from: CellPos,
+        text: &str,
+        range: Range,
+        dates: YearlessDates,
+    ) -> Result<(), EngineError> {
         let days = self.date_system();
         let cut = self.cut_typed_digits(text, TargetFormat::General);
         if let Some(cut) = cut.as_deref().filter(|_| self.is_formula(text)) {
