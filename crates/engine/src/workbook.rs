@@ -1186,35 +1186,45 @@ impl Workbook {
         watch: &mut Watch,
     ) -> Result<Vec<PreparedLine>, EngineError> {
         let _span = tracing::info_span!("fill_prepare").entered();
-        let prepared = lines
-            .into_iter()
-            .map(|(source, line)| {
-                let shared = match source {
-                    Some(source) => self
-                        .model
-                        .can_fill_formula(
-                            (row_i32(source.row), col_i32(source.col)),
-                            &area(sheet, line),
-                        )
-                        .map_err(rejected)?
-                        .then_some(source),
-                    None => None,
-                };
-                match shared {
-                    Some(source) => {
-                        watch.tick(line.cell_count())?;
-                        Ok(PreparedLine::Shared { source, line })
-                    }
-                    None => {
-                        let model = self.model.get_model();
-                        let rows = line_rows(model, line, text_at, || watch.tick(1))?;
-                        Ok(PreparedLine::Texts { source, line, rows })
-                    }
+        let mut prepared = PreparedLines::default();
+        for (source, line) in lines {
+            let shared = match source {
+                Some(source) => self
+                    .model
+                    .can_fill_formula(
+                        (row_i32(source.row), col_i32(source.col)),
+                        &area(sheet, line),
+                    )
+                    .map_err(rejected)?
+                    .then_some(source),
+                None => None,
+            };
+            match shared {
+                Some(source) => {
+                    watch.tick(line.cell_count())?;
+                    let held = self.held_formula(sheet, source);
+                    prepared.push(PreparedLine::Shared { source, line }, held);
                 }
-            })
-            .collect::<Result<Vec<_>, EngineError>>()?;
+                None => {
+                    let model = self.model.get_model();
+                    let rows = line_rows(model, line, text_at, || watch.tick(1))?;
+                    prepared.push(PreparedLine::Texts { source, line, rows }, None);
+                }
+            }
+        }
         watch.flush()?;
-        Ok(prepared)
+        Ok(prepared.lines)
+    }
+
+    fn held_formula(&self, sheet: SheetId, pos: CellPos) -> Option<HeldFormula> {
+        let worksheet = self.model.get_model().workbook.worksheet(sheet.0).ok()?;
+        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
+        let cell = worksheet.cell(row, col)?;
+        Some(HeldFormula {
+            index: cell.get_formula()?,
+            is_dynamic: matches!(cell, Cell::ArrayFormula(_)),
+            style: cell.get_style(),
+        })
     }
 
     fn check_lines(&self, sheet: SheetId, lines: &[PreparedLine]) -> Result<(), EngineError> {
@@ -4708,6 +4718,7 @@ impl Trend {
 type TextAt<'a> = dyn Fn(&Model, CellPos) -> Result<String, EngineError> + 'a;
 
 enum PreparedLine {
+    // The formula of a cell, over one line or over consecutive rows whose cells get the same.
     Shared {
         source: CellPos,
         line: Range,
@@ -4717,6 +4728,40 @@ enum PreparedLine {
         line: Range,
         rows: Vec<Vec<String>>,
     },
+}
+
+// What the cells filled from a cell with a formula are written with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HeldFormula {
+    index: i32,
+    is_dynamic: bool,
+    style: i32,
+}
+
+// The lines of a fill in order, the consecutive rows that get the same as one area: a fill of
+// each would take an undo entry and an area to recalculate for every row.
+#[derive(Default)]
+struct PreparedLines {
+    lines: Vec<PreparedLine>,
+    last: Option<HeldFormula>,
+}
+
+impl PreparedLines {
+    fn push(&mut self, next: PreparedLine, held: Option<HeldFormula>) {
+        let is_same = held.is_some() && held == self.last;
+        if is_same
+            && let PreparedLine::Shared { line: below, .. } = &next
+            && let Some(PreparedLine::Shared { line, .. }) = self.lines.last_mut()
+            && (line.start.col, line.end.col) == (below.start.col, below.end.col)
+            && line.end.row < below.start.row
+            && line.end.row.offset(1) == below.start.row
+        {
+            line.end = below.end;
+            return;
+        }
+        self.last = held;
+        self.lines.push(next);
+    }
 }
 
 // The texts of the cells of `line`, laid out as rows for `set_inputs`; `each_cell` runs
