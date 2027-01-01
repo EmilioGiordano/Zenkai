@@ -13,6 +13,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Files and saving
 
+- A sheet with printer settings from Excel saves in place after an edit and keeps them. Before, Zenkai offered only Save As.
+  ([#1221](https://github.com/EmilioGiordano/Zenkai/issues/1221))
+- Color scales with limits read from cells are painted as in Excel, and saving keeps the references of color scales, data bars and icon sets. Before, a save wrote those limits as 0.
+  ([#1212](https://github.com/EmilioGiordano/Zenkai/issues/1212))
+- A workbook with a what-if data table opens for editing. The table keeps its last saved values until Excel calculates it again, and is saved as it was.
+  ([#766](https://github.com/EmilioGiordano/Zenkai/issues/766))
+- Saving a file made in Excel keeps the values of the formulas that read several sheets at once, and Excel calculates again, when it opens the file, the formulas that Zenkai cannot calculate.
+  ([#1158](https://github.com/EmilioGiordano/Zenkai/issues/1158)), ([#1161](https://github.com/EmilioGiordano/Zenkai/issues/1161))
+- Saving a workbook as another kind of file keeps its tables instead of turning them into plain cells, its hidden names hidden, the comments of its names, and the settings that Zenkai does not use itself.
+  ([#1186](https://github.com/EmilioGiordano/Zenkai/issues/1186)), ([#1172](https://github.com/EmilioGiordano/Zenkai/issues/1172)), ([#1169](https://github.com/EmilioGiordano/Zenkai/issues/1169))
+- A CSV or TSV with more than one sheet stays unsaved after a save, so closing asks before the other sheets are lost, and they come back after a crash.
+  ([#1187](https://github.com/EmilioGiordano/Zenkai/issues/1187))
+- Saving a CSV tells that notes and comments are lost, and counts pasted conditional formatting as formatting.
+  ([#1189](https://github.com/EmilioGiordano/Zenkai/issues/1189))
+- The question before saving an `.xlsm` lists only what the save would really drop, the same as the notice after it.
+  ([#1194](https://github.com/EmilioGiordano/Zenkai/issues/1194))
+- Workbooks with Excel 4 macro sheets or dialog sheets say so when they open, and before a save that cannot keep those sheets.
+  ([#1184](https://github.com/EmilioGiordano/Zenkai/issues/1184))
+- A formula with a text such as `_x0041_` keeps it as it was typed after each save and open.
+  ([#1174](https://github.com/EmilioGiordano/Zenkai/issues/1174))
+- The formulas of color scales, data bars and icon sets have the same limits of length and nesting as the others, and brackets inside a quoted text no longer count as nesting.
+  ([#1210](https://github.com/EmilioGiordano/Zenkai/pull/1210)), ([#1214](https://github.com/EmilioGiordano/Zenkai/pull/1214))
+- The first save after renaming a long sheet is faster.
+  ([#1152](https://github.com/EmilioGiordano/Zenkai/pull/1152))
 - After a restart with unsaved work, saving over the file asks only about what the recovered copy really lacks. Before, it said that charts, images and links would be lost although they were kept.
   ([#1122](https://github.com/EmilioGiordano/Zenkai/issues/1122))
 - An `.xlsx` without a styles part, as some programs write it, opens for editing instead of read-only.
