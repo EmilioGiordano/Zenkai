@@ -5,6 +5,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use proptest::prelude::*;
 use zenkai_engine::{
     Engine, EngineError, HeaderRow, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx,
 };
@@ -950,5 +951,90 @@ fn the_names_of_the_ends_take_quotes_together() {
             assert_eq!(input(&reopened, "A2"), left, "{context}");
             assert_eq!(reopened.cell(total_in(&reopened), at("A2")).text, "1");
         }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum SheetEdit {
+    Move(usize, usize),
+    Delete(usize),
+    Rename(usize, &'static str),
+    Duplicate(usize),
+    Edit(usize),
+}
+
+fn sheet_edit() -> impl Strategy<Value = SheetEdit> {
+    let sheet = 0..8usize;
+    prop_oneof![
+        4 => (sheet.clone(), sheet.clone()).prop_map(|(from, to)| SheetEdit::Move(from, to)),
+        2 => sheet.clone().prop_map(SheetEdit::Delete),
+        1 => (sheet.clone(), prop::sample::select(vec!["Jan", "R1", "Two words", "Sheet1"]))
+            .prop_map(|(sheet, name)| SheetEdit::Rename(sheet, name)),
+        1 => sheet.clone().prop_map(SheetEdit::Duplicate),
+        1 => sheet.prop_map(SheetEdit::Edit),
+    ]
+}
+
+fn apply(book: &mut Workbook, edit: &SheetEdit) -> Result<(), EngineError> {
+    let sheets = book.sheets();
+    let at_place = |place: usize| sheets[place % sheets.len()].id;
+    match *edit {
+        SheetEdit::Move(from, to) => book.move_sheet(at_place(from), at_place(to).0),
+        SheetEdit::Delete(sheet) if at_place(sheet) != total_in(book) => {
+            book.delete_sheet(at_place(sheet))
+        }
+        SheetEdit::Rename(sheet, name) if at_place(sheet) != total_in(book) => {
+            book.rename_sheet(at_place(sheet), name)
+        }
+        SheetEdit::Duplicate(sheet) => book.duplicate_sheet(at_place(sheet)),
+        SheetEdit::Edit(sheet) => book.set_input(at_place(sheet), at("Z9"), "5"),
+        SheetEdit::Delete(_) | SheetEdit::Rename(..) => Ok(()),
+    }
+}
+
+fn total_cells(book: &Workbook) -> Vec<(String, String)> {
+    let total = total_in(book);
+    let cells = TOTALS[..6].iter().map(|(cell, ..)| at(cell));
+    cells
+        .map(|cell| (book.input(total, cell), book.cell(total, cell).text))
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn any_order_of_sheets_is_undone_done_again_and_saved(
+        edits in prop::collection::vec(sheet_edit(), 1..8),
+    ) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("totals.xlsx");
+        write_totals(&path);
+        let mut book = open(&path, READERS[0]);
+        let mut shown = vec![total_cells(&book)];
+        for edit in &edits {
+            // A name that is taken is refused, and makes no step.
+            if let Err(refused) = apply(&mut book, edit) {
+                prop_assert!(matches!(edit, SheetEdit::Rename(..)), "{}", refused);
+            }
+            shown.push(total_cells(&book));
+        }
+        let last = total_cells(&book);
+        let whole = folder.path().join("whole.xlsx");
+        std::fs::write(&whole, book.to_xlsx().unwrap()).unwrap();
+        prop_assert_eq!(&total_cells(&open(&whole, READERS[0])), &last);
+        let copy = folder.path().join("copy.xlsx");
+        save_xlsx(book.save_snapshot(&copy, SaveTarget::Copy).unwrap()).unwrap();
+        prop_assert_eq!(&total_cells(&open(&copy, READERS[0])), &last);
+        // One that changed nothing made no step, and there is nothing more to undo then.
+        for _ in &edits {
+            book.undo().unwrap();
+            prop_assert!(shown.contains(&total_cells(&book)));
+        }
+        prop_assert_eq!(&total_cells(&book), &shown[0]);
+        for _ in &edits {
+            book.redo().unwrap();
+        }
+        prop_assert_eq!(&total_cells(&book), &last);
     }
 }
