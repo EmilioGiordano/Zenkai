@@ -1,5 +1,3 @@
-use std::cmp::Ordering;
-
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
@@ -678,15 +676,35 @@ impl<'a> Model<'a> {
         CalcResult::Number(sum_abs_dev / n)
     }
 
+    fn median_numbers(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+    ) -> Result<RangeNumbers, CalcResult> {
+        let mut values: Vec<f64> = Vec::new();
+        if let [arg] = args {
+            let value = self.evaluate_node_in_context(arg, cell);
+            if let CalcResult::Range { left, right } = value {
+                if let Some(numbers) = self.numbers_read_before(left, right, cell) {
+                    return numbers;
+                }
+            }
+            self.for_each_value_of_argument(value, arg, cell, &mut |f| values.push(f))?;
+        } else {
+            self.for_each_value(args, cell, |f| values.push(f))?;
+        }
+        Ok(RangeNumbers::AsRead(values))
+    }
+
     pub(crate) fn fn_median(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
         }
 
-        let mut values: Vec<f64> = Vec::new();
-        if let Err(e) = self.for_each_value(args, cell, |f| values.push(f)) {
-            return e;
-        }
+        let values = match self.median_numbers(args, cell) {
+            Ok(numbers) => numbers.in_ascending_order(),
+            Err(e) => return e,
+        };
 
         if values.is_empty() {
             return CalcResult::Error {
@@ -695,8 +713,6 @@ impl<'a> Model<'a> {
                 message: "No numeric values for MEDIAN".to_string(),
             };
         }
-
-        values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
 
         let n = values.len();
         let median = if n % 2 == 1 {
