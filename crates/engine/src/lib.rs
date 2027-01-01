@@ -13,6 +13,8 @@ mod cell_moves;
 mod cell_notes_tests;
 mod circular_errors;
 mod column_units;
+#[cfg(test)]
+mod comment_threads_tests;
 mod conditional_format;
 #[cfg(test)]
 mod content_cells_property;
@@ -121,6 +123,7 @@ mod table_formula;
 mod table_formula_scan;
 mod table_header_names;
 mod table_headers;
+mod table_links;
 mod table_range;
 mod table_references;
 mod table_shift;

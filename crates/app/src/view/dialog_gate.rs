@@ -96,13 +96,15 @@ impl Workspace {
         self.csv_preview.is_some() || self.a_note_waits(action, window, cx)
     }
 
-    // An open note is written before a command acts on the cells under it.
+    // An open note is written before a command acts on the cells under it, and a comment that is
+    // being read gives way to the command.
     fn a_note_waits(
         &mut self,
         action: &dyn Action,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.close_keyboard_note_card(window, cx);
         if self.note_editor.is_none() {
             return false;
         }

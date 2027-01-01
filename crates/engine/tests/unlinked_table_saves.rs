@@ -14,6 +14,8 @@ use zenkai_engine::{
 };
 use zenkai_types::{CellPos, SheetId};
 
+mod support;
+
 const TABLE_SHEET: &str = "xl/worksheets/sheet1.xml";
 const READER_SHEET: &str = "xl/worksheets/sheet2.xml";
 const READER_TABLE: &str = "xl/tables/table2.xml";
@@ -97,10 +99,23 @@ impl Saved {
     }
 }
 
-// Saves after typing `text` in a cell of Sheet1; A1 is a header of Table1.
+// Saves after typing `text` in a cell of Sheet1; `saved_after_losing_a_header` loses A1, one of
+// Table1.
 fn saved_after_typing(source: &Path, cell: &str, text: &str) -> Saved {
+    saved_after(source, |book| {
+        book.set_input(SheetId(0), at(cell), text).unwrap();
+    })
+}
+
+fn saved_after_losing_a_header(source: &Path) -> Saved {
+    saved_after(source, |book| {
+        support::lose_header(book, SheetId(0), at("A1"))
+    })
+}
+
+fn saved_after(source: &Path, edit: impl FnOnce(&mut Workbook)) -> Saved {
     let mut book = open(source);
-    book.set_input(SheetId(0), at(cell), text).unwrap();
+    edit(&mut book);
     let path = source.with_file_name("saved.xlsx");
     let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
     let dropped = snapshot.dropped().to_vec();
@@ -125,7 +140,7 @@ fn a_table_unlinked_by_the_unlinking_of_another_leaves_no_name_behind() {
     let dir = tempfile::tempdir().unwrap();
     let stale = (READER_TABLE, r#"name="Name""#, r#"name="Stale""#);
     let source = source(dir.path(), |_| {}, &[stale]);
-    let saved = saved_after_typing(&source, "A1", "=\"Renamed\"");
+    let saved = saved_after_losing_a_header(&source);
     for sheet in [TABLE_SHEET, READER_SHEET] {
         assert!(!saved.part(sheet).contains("tableParts"), "{sheet}");
     }
@@ -159,7 +174,7 @@ fn a_sheet_nobody_edited_with_a_dynamic_array_over_the_table_is_saved_in_full() 
     for copied in [READER_SHEET, PLAIN_SHEET] {
         assert_eq!(body.part(copied), part(&source, copied).unwrap());
     }
-    let saved = saved_after_typing(&source, "A1", "=\"Renamed\"");
+    let saved = saved_after_losing_a_header(&source);
     // Only a full save writes a sheet that did not change and names nothing.
     assert_ne!(saved.part(PLAIN_SHEET), part(&source, PLAIN_SHEET).unwrap());
     let sheet = saved.part(READER_SHEET);
@@ -188,7 +203,7 @@ fn a_sheet_rewritten_for_its_references_tells_what_it_loses() {
         part(&source, READER_SHEET).unwrap()
     );
 
-    let header = saved_after_typing(&source, "A1", "=\"Renamed\"");
+    let header = saved_after_losing_a_header(&source);
     assert_eq!(
         header.dropped,
         [Unsupported::Tables, Unsupported::CellWatches]
@@ -208,7 +223,7 @@ fn a_column_formula_of_another_table_names_the_cells_of_the_unlinked_one() {
         ),
     );
     let source = source(dir.path(), |_| {}, &[calculated]);
-    let saved = saved_after_typing(&source, "A1", "=\"Renamed\"");
+    let saved = saved_after_losing_a_header(&source);
     let table = saved.part(READER_TABLE);
     assert!(
         table.contains("<calculatedColumnFormula>SUM(Sheet1!$B$2:$B$4)</calculatedColumnFormula>"),
