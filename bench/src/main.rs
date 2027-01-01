@@ -24,6 +24,7 @@ mod scale_replace;
 mod scale_rows;
 mod scale_sort;
 mod scale_spans;
+mod scale_spills;
 mod scale_stage;
 mod scale_totals;
 

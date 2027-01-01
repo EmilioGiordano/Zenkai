@@ -5,6 +5,7 @@ use crate::column_units;
 use crate::date_time_text::Moment;
 use crate::error::EngineError;
 use crate::model::{FormatEdits, content_cells_within, for_each_within, position};
+use crate::sheet_elements::NotesState;
 use crate::workbook::{Engine, Workbook, col_i32, is_date_format, row_i32};
 
 pub(crate) const UNREADABLE_CELL: &str = "#ERROR";
@@ -71,6 +72,8 @@ pub struct FileCells {
     // Columns outside `text_columns` holding a cell whose own style is `@`, sorted.
     pub stray_text_columns: Vec<ColIdx>,
     pub edits: FormatEdits,
+    // Comments of Excel 365 and notes that cannot be read count too.
+    pub has_notes: bool,
     // The identity of the sheet, which its changes are logged under.
     pub sheet_key: u32,
     // The changes logged after the one numbered `seen_change`; `None` when the engine dropped
@@ -209,6 +212,7 @@ impl Workbook {
             text_columns,
             stray_text_columns,
             edits: self.model.format_edits(),
+            has_notes: self.carried.notes_state(sheet_key) != NotesState::None,
             sheet_key,
             changes: self.model.changes_since(seen_change),
         };
@@ -352,6 +356,32 @@ mod tests {
         assert_eq!(file.cells[0].input(), "=SEQUENCE(3)");
         assert_eq!(file.cells[1].number, Some(4.0));
         assert!(file.changes.is_some_and(|changes| changes.len() == 3));
+    }
+
+    #[test]
+    fn a_file_tells_whether_its_own_sheet_has_notes() {
+        let has_notes = |workbook: &Workbook, sheet: u32| {
+            workbook.file_cells(SheetId(sheet), 0).unwrap().has_notes
+        };
+        let mut workbook = Workbook::new_empty().unwrap();
+        workbook.add_sheet().unwrap();
+        assert!(!has_notes(&workbook, 0));
+
+        workbook
+            .add_note(SheetId(0), pos(2, 1), None, "Check this")
+            .unwrap();
+        assert!(has_notes(&workbook, 0));
+        assert!(!has_notes(&workbook, 1));
+
+        workbook.undo().unwrap();
+        assert!(!has_notes(&workbook, 0));
+        workbook.redo().unwrap();
+        assert!(has_notes(&workbook, 0));
+
+        workbook
+            .delete_notes(SheetId(0), &[Range::single(pos(2, 1))])
+            .unwrap();
+        assert!(!has_notes(&workbook, 0));
     }
 
     #[test]

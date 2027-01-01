@@ -781,7 +781,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - VLOOKUP, HLOOKUP, MATCH (match type 0) and XLOOKUP (exact match, first or last item)
   search a row or column of cells without formulas through an index from each value to its
   first and last position, built the second time an evaluation searches it and dropped when
-  the evaluation ends or a spill writes cells (`src/lookup_indexes.rs`, the hooks in
+  the evaluation ends or a spill writes cells of it (`src/lookup_indexes.rs`, the hooks in
   `src/model.rs`, `src/incremental.rs` and `src/new_empty.rs`). Each index keys values as
   the exact lookup rule below compares them; text with wildcards (in VLOOKUP, HLOOKUP and
   MATCH), infinite numbers, blank lookup values and sorted searches are still searched
@@ -1301,7 +1301,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   wildcards, a number, a date) and its area was read whole: from the second such
   criterion on an area in one evaluation, an index from each value to its cells, in the
   order of a full read, answers it. The index is dropped when the evaluation ends or a
-  spill writes cells, and its bytes come from the kept values' budget (`src/criteria_ranges.rs`,
+  spill writes cells of the area, and its bytes come from the kept values' budget (`src/criteria_ranges.rs`,
   `criterion_keys` and `value_keys` in `src/functions/util.rs`,
   `src/functions/statistical/if_ifs.rs`). Needs the per-evaluation criteria ranges. Tests:
   `src/test/test_criteria_index.rs` (each formula through the index against the same one
@@ -2082,6 +2082,27 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `many_rules_over_the_same_cells_look_as_applying_every_one`,
   `results_of_every_kind_at_one_cell_look_as_applying_every_one` and
   `the_indexed_lookup_gives_what_looking_at_every_rule_gives` in `src/cf_runs.rs`.
+- What the conditional formatting rules give takes no more than what the open budget leaves beside
+  what the workbook keeps, or `LEAST_RULES_SHARE_PERCENT` of that budget when that is more
+  (`src/cf_room.rs`). The budget covers the peak of reading a file, most of which is free again when
+  the rules are evaluated. What the workbook keeps is counted by the types and the room of the lists
+  that hold it, with its formulas and names estimated and the undo history added
+  (`src/kept_bytes.rs`): at every full evaluation, and once an eighth of the cells was written since
+  the last count. Each sheet is evaluated
+  from the rule that wins on, and the first one that does not fit is left out whole, with every rule
+  it wins over, as soon as its results pass what is left. The count is the memory of the tables and
+  lists that hold the results (`src/cf_results.rs`), of the index of their cells, once for all the
+  rules of a sheet, and of the areas of the rules that format blanks, and what is known of each rule,
+  which is never refused, as the file bounds it. Results go to their place as they are found, so
+  evaluating a rule keeps no second copy of them, and a table or list that lost many gives its room
+  back. An edit that passes the limit evaluates every
+  rule again to tell which to leave out, as does one after which a rule of an earlier sheet fits
+  only in the place of those of a later one, and one that gives room back tries the first rule left out
+  again: at once for a short rule, after more changed cells or at the next whole pass for a long one.
+  The rules stay in the workbook. `Model::conditional_formatting_rules_left_out` tells how many are
+  left out and `Model::limit_conditional_formatting` lowers the limit. Needs the two patches above
+  and the open budget. Tests: `result_limit.rs` and `memory_share.rs` in
+  `src/test/conditional_formatting`, and `src/kept_bytes.rs`.
 - `Model::is_conditionally_formatted` tells whether a rule gave something to a cell, so a
   caller that already read the cell's own style reads no other for a cell no rule formats
   (`src/conditional_formatting.rs`). Needs the rule index above to be cheap. Test:
@@ -2615,6 +2636,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - Functions over whole columns take the last used row from the rows of the sheet, once per
   evaluation, instead of walking every cell (`Model::last_used_row` in `src/range_totals.rs`).
   Needs the patch above.
+- A spill drops only the lookup indexes and the kept criteria ranges, with their indexes and totals,
+  that hold a cell it writes or clears besides its anchor, instead of all of them, and an array of one
+  cell drops none (`src/spill_writes.rs`, `src/lookup_indexes.rs`, `src/criteria_ranges.rs`,
+  `src/criteria_totals.rs`, the hooks in `src/model.rs`). Past 4,096 lookup indexes, or totals when
+  it drops a range, it drops them all, which bounds the work of each spill. What a call still holds
+  of a dropped range makes no index and no total. The totals of SUM and the functions like it are
+  still all dropped, and no total passes to the next evaluation after a spill. Needs the lookup index, criteria ranges, criteria totals,
+  criteria index and range totals patches above. Tests: `src/test/test_indexes_over_spills.rs` (every
+  answer against a model that keeps nothing, and how many indexes are built), `src/spill_writes.rs`,
+  `src/lookup_indexes.rs` and `src/criteria_ranges.rs`.
 - The functions that take one value answer once per element of a range or an array, so
   `SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds instead of giving `#N/IMPL!`. One table says which
   arguments of which functions (`src/functions/one_value.rs`), used by `Model::evaluate_function`
@@ -2886,6 +2917,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - A time held as text, or a date with a time, is a number where one is needed, as in Excel:
   `="12:30"*24` gives 12.5 and gave `#VALUE!` (`cast_number` in `src/cast.rs`). It is read as a
   criterion reads it, but with no space other than after it. Needs the times of a criterion. Tests:
+  `src/test/test_time_text.rs`.
+- VALUE reads the times, the dates with a time and the currency of the locale that arithmetic reads
+  (`value_of_text` in `src/cast.rs`, `fn_value` in `src/functions/text/common.rs`), so
+  `VALUE("12:30")` is no longer `#VALUE!`. It takes the spaces before them too, which arithmetic
+  does not. Needs the patch above. Tests: `src/test/test_time_text.rs`.
+- NUMBERVALUE reads a date or a time where the text is no number (`fn_numbervalue` in
+  `src/functions/text/string_format.rs`). Needs the patch above. Tests:
   `src/test/test_time_text.rs`.
 - IMSUM and IMPRODUCT take any number of values, ranges and arrays, as Excel does, and not exactly
   two (`combine_complex` in `src/functions/engineering/complex.rs`; their arguments are vectors in
