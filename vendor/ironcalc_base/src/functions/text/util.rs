@@ -39,6 +39,10 @@ pub(crate) fn substitute(text: &str, old_text: &str, new_text: &str, instance_nu
 // case, as `Ⱥ` does, stays as it is.
 pub(crate) fn lowered_in_place(text: &str) -> String {
     let lowered = |letter: char| {
+        // `Σ` is written `ς` at the end of a word.
+        if letter == 'ς' {
+            return 'σ';
+        }
         let mut lower = letter.to_lowercase();
         match (lower.next(), lower.next()) {
             (Some(lower), None) if lower.len_utf8() == letter.len_utf8() => lower,

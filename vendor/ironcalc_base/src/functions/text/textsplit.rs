@@ -255,8 +255,8 @@ impl<'a> Model<'a> {
 /// in `cmp_delims`, using `cmp` (a parallel comparison string, e.g. lowercased) to
 /// locate match positions. The same byte offsets are applied to `original`.
 ///
-/// This works correctly as long as `cmp` and `original` share the same byte layout
-/// for non-delimiter characters — true for ASCII case-insensitive comparisons.
+/// This works correctly as long as `cmp` and `original` share the same byte layout,
+/// as a text and its `lowered_in_place` do.
 fn split_by_any(original: &str, cmp: &str, cmp_delims: &[String]) -> Vec<String> {
     let delims: Vec<&str> = cmp_delims
         .iter()

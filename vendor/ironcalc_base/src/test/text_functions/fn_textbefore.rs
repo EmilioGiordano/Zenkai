@@ -58,6 +58,8 @@ fn a_letter_that_takes_other_bytes_in_lower_case_moves_no_match() {
         ("A2", "=TEXTBEFORE(\"ȺaXbX\",\"x\",1,1)", "Ⱥa"),
         ("A3", "=TEXTAFTER(\"İİİ\",\"İ\",3,1)", ""),
         ("A4", "=TEXTBEFORE(\"İİİ\",\"İ\",-1,1)", "İİ"),
+        ("B1", "=TEXTBEFORE(\"1 ΟΔΟΣ\",\"οδος\",1,1)", "1 "),
+        ("B2", "=TEXTAFTER(\"οδος 1\",\"ΟΔΟΣ\",1,1)", " 1"),
         (
             "A5",
             "=TEXTAFTER(\"aXb\",\"x\",-10000000000,1,0,\"none\")",
