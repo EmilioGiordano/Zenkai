@@ -569,3 +569,20 @@ fn a_kept_value_that_excel_would_lose_goes_before_a_data_table() {
         }
     }
 }
+
+#[test]
+fn a_name_called_as_the_function_of_a_data_table_changes_nothing() {
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file_with(dir.path(), &[], OPTIONS);
+        add_data_table(&path, SHEET2, "");
+        edit_part(&path, WORKBOOK_PART, &[], |part| {
+            let name = r#"<definedName name="TABLE">_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b)</definedName>"#;
+            part.replace("</definedNames>", &format!("{name}</definedNames>"))
+        });
+        let mut book = open(&path, reader);
+        type_in(&mut book, TOTAL, "J1", "4");
+        assert_data_table(&book, SHEET2);
+        assert!(asks_every_way(&book, &path), "{reader:?}");
+    }
+}
