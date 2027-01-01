@@ -14,7 +14,8 @@ use gpui_kit::*;
 
 use zenkai_agent::settings::SettingsError;
 use zenkai_engine::{
-    Engine, EngineError, FillDirection, ShownCells, Unsupported, Workbook, YearlessDates, save_xlsx,
+    Engine, EngineError, FillDirection, Orientation, ShownCells, Unsupported, Workbook,
+    YearlessDates, save_xlsx,
 };
 use zenkai_grid::{
     CycleReference, Direction, EditCell, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden,
@@ -3465,11 +3466,14 @@ impl Workspace {
         }
         let covered = vec![Range::new(origin, end)];
         let written = self.edit_over(sheet, window, cx, move |wb, sheet| {
-            let rows = match source {
-                Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
-                None => external,
-            };
-            clipboard::enter_values(wb, sheet, origin, rows).map(|()| covered)
+            let mut written = covered;
+            match source {
+                Some(clip) => {
+                    written.extend(clip.paste_values(wb, sheet, origin, Orientation::AsCopied)?);
+                }
+                None => clipboard::enter_values(wb, sheet, origin, external)?,
+            }
+            Ok(written)
         });
         if !written {
             return;

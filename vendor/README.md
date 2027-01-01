@@ -1936,13 +1936,18 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
   `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
   Tests: `src/test/user_model/test_cached_arrays.rs`.
-- `UserModel::paste_cut_lines` pastes a cut of whole rows or columns: the clipboard holds their
-  used part, but the references to all of them follow, their sizes and formats move, and nothing
-  stays of the lines they land on (`Diff::RemoveCells`). A name of whole rows or columns is
+- `UserModel::paste_cut_area` pastes a cut of which the clipboard holds only the used part: the
+  references to all of it follow. The sizes and formats of whole rows or columns move too, and
+  nothing stays of the lines they land on (`Diff::RemoveCells`). A name of whole rows or columns is
   written as `$D:$D` after a cut, and `arrays_inside` reads only the cells there are
   (`src/user_model/clipboard.rs`, `src/user_model/cut_lines.rs`, `src/line_entries.rs`,
   `src/cut_paste.rs`, `src/model.rs`). Needs the cut patches above. Tests:
   `crates/engine/tests/cut_formulas.rs`.
+- `UserModel::paint_styles` gives each cell of an area one of the formats it is given, in one
+  `Diff::PaintFormat` step, and can leave the quote of a text: the blank cells of a copy land with
+  the formats of their rows and columns. `paint_format_keeping_quotes` does as `paint_format` and
+  leaves the quotes of the texts it paints (`src/user_model/paint_format.rs`). Needs the
+  `paint_format` patch. Test: `src/test/user_model/test_paint_format.rs`.
 - A paste refuses a formula that would be longer than the 8,192 characters Excel takes, before
   it writes any cell: references grow as a copy moves, and a cut to another sheet adds the name
   of the old one. A cut that makes a formula reading the moved cells, a name or a rule of a

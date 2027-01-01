@@ -6,6 +6,7 @@ mod add_notes_loss_tests;
 mod add_notes_tests;
 mod alignment;
 mod auto_filter;
+mod blank_formats;
 mod blank_stretch;
 mod carried_moves;
 mod cell_entry;
@@ -78,6 +79,7 @@ mod number_text;
 mod old_parts;
 #[cfg(test)]
 mod paint_format_tests;
+mod paste_block;
 #[cfg(test)]
 mod paste_conditional_format_tests;
 mod paste_operation;
@@ -187,6 +189,7 @@ pub use hibernation::{Kept, MAX_DUMP_BYTES};
 pub use ironcalc::base::implemented_function_names as function_names;
 pub use model::FormatEdits;
 pub use number_text::{ENGLISH, SPANISH, Separators};
+pub use paste_block::past_part;
 pub use paste_operation::{Loss, MathPaste, MathPasted, NAMED_CELLS, Operand, Operation};
 pub use paste_special::{Blanks, Orientation, PasteContent};
 pub use preflight::run_with_engine_stack;
