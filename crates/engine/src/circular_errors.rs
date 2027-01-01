@@ -27,7 +27,9 @@ impl CircularErrors {
     }
 }
 
+// `asked` is what the file asks for whatever its sheets show.
 pub(crate) fn load_calculation(
+    asked: LoadCalculation,
     sheets: impl IntoIterator<Item = CircularErrors>,
 ) -> LoadCalculation {
     match sheets
@@ -35,7 +37,7 @@ pub(crate) fn load_calculation(
         .any(|errors| errors == CircularErrors::Present)
     {
         true => LoadCalculation::Full,
-        false => LoadCalculation::AsSet,
+        false => asked,
     }
 }
 

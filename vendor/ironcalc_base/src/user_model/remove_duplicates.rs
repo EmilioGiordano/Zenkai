@@ -487,8 +487,8 @@ impl UserModel<'_> {
         Ok(ids)
     }
 
-    // The anchor and size of the first array of more than one cell with a cell in `block`,
-    // as (row, column, width, height). Moving part of one would split it.
+    // The anchor and size of the first array of more than one cell, or data table, with a cell in
+    // `block`, as (row, column, width, height). Moving part of one would split it.
     fn array_in(&self, block: &Area) -> Result<Option<(i32, i32, i32, i32)>, String> {
         let data = &self.model.workbook.worksheet(block.sheet)?.sheet_data;
         let columns = block.column..block.column + block.width;
@@ -498,7 +498,11 @@ impl UserModel<'_> {
                     continue;
                 }
                 let array = match cell {
-                    Cell::ArrayFormula(array) if array.r != (1, 1) => Some((row, column, array.r)),
+                    Cell::ArrayFormula(array)
+                        if array.r != (1, 1) || cell.data_table().is_some() =>
+                    {
+                        Some((row, column, array.r))
+                    }
                     Cell::SpillCell(spill) => {
                         let (anchor_row, anchor_column) = spill.a;
                         let size = match data.get(anchor_row, anchor_column) {
@@ -534,7 +538,9 @@ impl UserModel<'_> {
                     continue;
                 }
                 let splits = match cell {
-                    Cell::ArrayFormula(array) => array.r != (1, 1) && !spills_again(cell),
+                    Cell::ArrayFormula(array) => {
+                        (array.r != (1, 1) || cell.data_table().is_some()) && !spills_again(cell)
+                    }
                     Cell::SpillCell(spill) => {
                         let (anchor_row, anchor_column) = spill.a;
                         let anchored_in_rows = columns.contains(&anchor_column)

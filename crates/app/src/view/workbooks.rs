@@ -701,6 +701,7 @@ impl Workspace {
         let sentences = [
             document::unknown_functions_notice(workbook.unknown_functions()),
             document::unparsed_formulas_notice(workbook.unparsed_formulas()),
+            document::data_tables_notice(workbook.data_tables()),
         ];
         sentences
             .into_iter()

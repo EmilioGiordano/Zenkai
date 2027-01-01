@@ -120,6 +120,15 @@ impl Cell {
         }
     }
 
+    /// Whether the cell holds a text that is not the result of its own formula.
+    pub(crate) fn is_entered_or_spilled_text(&self) -> bool {
+        match self {
+            Cell::SharedString { .. } => true,
+            Cell::SpillCell(spill) => matches!(spill.v, SpillValue::Text(_)),
+            _ => false,
+        }
+    }
+
     /// The anchor of the array formula a spill cell belongs to.
     pub fn spill_anchor(&self) -> Option<(i32, i32)> {
         match self {

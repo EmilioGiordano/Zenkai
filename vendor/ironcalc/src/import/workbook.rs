@@ -2,7 +2,8 @@ use std::io::Read;
 
 use ironcalc_base::expressions::utils::decode_formula_escapes;
 use ironcalc_base::types::{
-    CalculationMode, CalculationSettings, DateSystem, DefinedName, ReferenceStyle, SheetState,
+    CalculationMode, CalculationSettings, CompatibilityVersion, DateSystem, DefinedName,
+    ReferenceStyle, SheetState,
 };
 use roxmltree::Node;
 
@@ -107,6 +108,7 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
         defined_names,
         date_system,
         calculation: load_calculation(&doc),
+        compatibility_version: load_compatibility_version(&doc),
     })
 }
 
@@ -122,6 +124,25 @@ fn load_date_system(doc: &roxmltree::Document) -> Result<DateSystem, XlsxError> 
         None | Some("0") | Some("false") => Ok(DateSystem::Date1900),
         Some("1") | Some("true") => Ok(DateSystem::Date1904),
         Some(value) => Err(XlsxError::Xml(format!("Unknown date1904 value: {value}"))),
+    }
+}
+
+const COMPATIBILITY_VERSION: &str =
+    "http://schemas.microsoft.com/office/spreadsheetml/2024/workbookCompatibilityVersion";
+
+// A later version is taken to count as the second does.
+fn load_compatibility_version(doc: &roxmltree::Document) -> CompatibilityVersion {
+    let version = doc
+        .root_element()
+        .children()
+        .filter(|node| node.has_tag_name("extLst"))
+        .flat_map(|list| list.children())
+        .flat_map(|extension| extension.children())
+        .find(|node| node.has_tag_name((COMPATIBILITY_VERSION, "version")))
+        .and_then(|node| node.attribute("setVersion")?.trim().parse::<u32>().ok());
+    match version {
+        Some(2..) => CompatibilityVersion::Version2,
+        _ => CompatibilityVersion::Version1,
     }
 }
 
@@ -222,9 +243,9 @@ fn load_calculation(doc: &roxmltree::Document) -> CalculationSettings {
 mod tests {
     use std::io::{Cursor, Write};
 
-    use ironcalc_base::types::DateSystem;
+    use ironcalc_base::types::{CompatibilityVersion, DateSystem};
 
-    use super::load_workbook;
+    use super::{load_workbook, COMPATIBILITY_VERSION};
 
     fn archive_with_workbook(workbook: &str) -> zip::ZipArchive<Cursor<Vec<u8>>> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -241,6 +262,31 @@ mod tests {
         assert!(load_workbook(&mut archive_with_workbook(workbook), "xl/workbook.xml").is_err());
         let inside = workbook.replace("localSheetId=\"1\"", "localSheetId=\"0\"");
         assert!(load_workbook(&mut archive_with_workbook(&inside), "xl/workbook.xml").is_ok());
+    }
+
+    #[test]
+    fn the_extension_of_excel_sets_the_compatibility_version() {
+        let version = |inside: &str| {
+            let workbook = format!("<workbook><sheets/><extLst><ext xmlns:v=\"{COMPATIBILITY_VERSION}\" uri=\"{{D14903EA-33C4-47F7-8F05-3474C54BE107}}\">{inside}</ext></extLst></workbook>");
+            load_workbook(&mut archive_with_workbook(&workbook), "xl/workbook.xml")
+                .unwrap()
+                .compatibility_version
+        };
+        for first in [
+            "",
+            "<v:version/>",
+            "<v:version setVersion=\"1\"/>",
+            "<v:version setVersion=\"0\"/>",
+            "<v:version setVersion=\"two\"/>",
+            "<v:version setVersion=\"99999999999\"/>",
+            "<version setVersion=\"2\"/>",
+        ] {
+            assert_eq!(version(first), CompatibilityVersion::Version1, "{first}");
+        }
+        for second in ["2", "3"] {
+            let inside = format!("<v:version warnBelowVersion=\"2\" setVersion=\"{second}\"/>");
+            assert_eq!(version(&inside), CompatibilityVersion::Version2);
+        }
     }
 
     #[test]

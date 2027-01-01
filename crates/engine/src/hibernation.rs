@@ -26,7 +26,7 @@ use crate::workbook::{DroppedTables, LANGUAGE, Workbook, evaluated_user_model};
 // `find/replace.rs`). A dump past this is refused and the workbook stays in memory.
 pub const MAX_DUMP_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
-const MAGIC: [u8; 8] = *b"ZKHIB\0\0\x0c";
+const MAGIC: [u8; 8] = *b"ZKHIB\0\0\x0f";
 const LENGTH_BYTES: usize = 8;
 const CHECKSUM_BYTES: usize = 4;
 const HEADER_BYTES: usize = MAGIC.len() + LENGTH_BYTES + CHECKSUM_BYTES;
@@ -313,8 +313,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dump_in(dir.path(), b"some cells");
         let mut bytes = fs::read(&path).unwrap();
-        assert_eq!(bytes[MAGIC.len() - 1], 12);
-        for other in [7, 8, 11] {
+        assert_eq!(bytes[MAGIC.len() - 1], 15);
+        for other in [7, 8, 11, 13, 14] {
             bytes[MAGIC.len() - 1] = other;
             fs::write(&path, &bytes).unwrap();
             assert!(matches!(

@@ -6,6 +6,7 @@ use crate::{
     cf_runs::threshold_formulas,
     cf_types::CfRule,
     constants::{LAST_COLUMN, LAST_ROW},
+    data_table::INPUT_LOST,
     expressions::{
         parser::{
             cut_range::{after_cut, AfterCut},
@@ -247,6 +248,9 @@ impl<'a> Model<'a> {
             let Some(node) = moved_node(node, &context) else {
                 continue;
             };
+            if cell.loses_data_table_input(row, column, &node) {
+                return Err(INPUT_LOST.to_string());
+            }
             let text = to_rc_format(&node);
             // The text shown is never four times as long as this one, so most need no second one.
             if text.len() > MAX_FORMULA_CHARS / 4 {

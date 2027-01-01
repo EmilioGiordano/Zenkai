@@ -13,12 +13,14 @@ use ironcalc::base::types::{
     HorizontalAlignment, SpillValue, Style, Styles, VerticalAlignment,
 };
 use ironcalc::base::{
-    BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, SheetTaken, UserModel,
+    BorderArea, ClipboardData, LeftToExcel, Model, PaintFormatError, Recalculation, SheetTaken,
+    UserModel,
 };
 use ironcalc::import::{LoadedWorkbook, load_from_xlsx_bytes_reporting};
 
 use crate::cell_moves::CellMove;
 use crate::column_units;
+use crate::data_table_formula::calls_table;
 use crate::data_validations::SheetEdit;
 use crate::date_system::DateSystem;
 use crate::duplicates::{HeaderRow, RemovedRows, engine_error};
@@ -383,6 +385,7 @@ pub trait Engine: Send {
     fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> DirectDependents;
     fn unknown_functions(&self) -> &[String];
     fn unparsed_formulas(&self) -> usize;
+    fn data_tables(&self) -> usize;
     // The rules of lowest priority, whose formats would take too much memory to show.
     fn conditional_formatting_rules_left_out(&self) -> usize;
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos>;
@@ -499,6 +502,16 @@ pub(crate) fn select(
 // Typed, pasted and imported text reaches the engine parser without going through
 // the file preflight, so formulas get the same limits here.
 pub(crate) fn check_input(text: &str) -> Result<(), EngineError> {
+    check_formula_size(text)?;
+    // As Excel: entered, the formula of a data table would take the place of the table.
+    if text.starts_with('=') && calls_table(text) {
+        return Err(EngineError::DataTableFunction);
+    }
+    Ok(())
+}
+
+// For a formula that is already in a file or in a cell, which can have any function.
+pub(crate) fn check_formula_size(text: &str) -> Result<(), EngineError> {
     // The engine, like Excel, turns "+1+2" and "-1+2" into formulas too.
     if text.starts_with(['=', '+', '-']) {
         zenkai_xlsx_reader::limits::check_formula_text(text)?;
@@ -1190,6 +1203,14 @@ impl Workbook {
             .any(|&style| style_is_beyond_text_format(styles, style))
     }
 
+    // What a fill takes of a cell: as `input`, but the value of a cell of a data table.
+    pub(crate) fn copied_input(&self, sheet: SheetId, pos: CellPos) -> String {
+        self.model
+            .get_model()
+            .get_copied_cell_content(sheet.0, row_i32(pos.row), col_i32(pos.col))
+            .unwrap_or_default()
+    }
+
     // Whether each line shares its source formula is settled here and every other line's
     // texts are built, all before a fill opens its undo step, so a cancel seen by `watch`
     // leaves nothing written.
@@ -1285,7 +1306,7 @@ impl Workbook {
                         col_i32(line.end.col),
                     )
                     .map_err(rejected)?;
-                check_input(&longest)
+                check_formula_size(&longest)
             }
             PreparedLine::Repeated { source, line } => {
                 let model = self.model.get_model();
@@ -1642,7 +1663,7 @@ impl Workbook {
             return None;
         }
         let cells: Vec<(String, CellView)> = line
-            .map(|pos| (self.input(sheet, pos), self.cell(sheet, pos)))
+            .map(|pos| (self.copied_input(sheet, pos), self.cell(sheet, pos)))
             .collect();
         if cells.iter().any(|(input, _)| input.starts_with('=')) {
             return None;
@@ -1871,7 +1892,7 @@ impl Workbook {
         for row in rows {
             for (col_index, field) in row.iter().enumerate() {
                 if !text_cols.get(col_index).copied().unwrap_or(false) {
-                    check_input(field)?;
+                    check_formula_size(field)?;
                 }
             }
         }
@@ -2384,6 +2405,13 @@ impl Workbook {
         self.save_snapshot_within(path, target, TextLimits::OF_AN_OPEN)
     }
 
+    fn left_to_excel(&self) -> LeftToExcel {
+        match self.model.has_cell_edits() {
+            true => self.model.get_model().left_to_excel(),
+            false => LeftToExcel::Nothing,
+        }
+    }
+
     pub(crate) fn save_snapshot_within(
         &self,
         path: &std::path::Path,
@@ -2401,6 +2429,7 @@ impl Workbook {
                 target,
                 history,
                 text_limits,
+                left: self.left_to_excel(),
             },
             model,
             &self.carried,
@@ -3170,6 +3199,7 @@ impl Engine for Workbook {
         text: &str,
         range: Range,
     ) -> Result<(), EngineError> {
+        check_input(text)?;
         // Refused before anything is written, so a huge selection leaves no partial edit.
         if range.cell_count() > MAX_FILL_CELLS {
             return Err(EngineError::FillTooManyCells);
@@ -4469,6 +4499,10 @@ impl Engine for Workbook {
         self.model.unparsed_formulas()
     }
 
+    fn data_tables(&self) -> usize {
+        self.model.data_tables()
+    }
+
     fn conditional_formatting_rules_left_out(&self) -> usize {
         self.model.conditional_formatting_rules_left_out()
     }
@@ -4671,7 +4705,8 @@ impl Engine for Workbook {
     }
 
     fn to_xlsx(&self) -> Result<Vec<u8>, EngineError> {
-        let plan = crate::save::full_plan(self.model.get_model(), &self.carried)?;
+        let left = self.left_to_excel();
+        let plan = crate::save::full_plan(self.model.get_model(), left, &self.carried)?;
         let (xlsx, _) = crate::save::write_full(plan, Cursor::new(Vec::new()))?;
         Ok(xlsx.into_inner())
     }

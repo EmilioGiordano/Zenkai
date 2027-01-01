@@ -25,8 +25,8 @@ use crate::{
     locale::{get_default_locale, get_locale},
     model::{get_milliseconds_since_epoch, Model, ParsedDefinedName},
     types::{
-        CalculationSettings, DateSystem, DefinedName, Metadata, SheetState, Workbook,
-        WorkbookSettings, WorkbookView, Worksheet, WorksheetView,
+        CalculationSettings, CompatibilityVersion, DateSystem, DefinedName, Metadata, SheetState,
+        Workbook, WorkbookSettings, WorkbookView, Worksheet, WorksheetView,
     },
     utils::ParsedReference,
 };
@@ -790,6 +790,7 @@ impl<'a> Model<'a> {
                 locale: locale_id.to_string(),
                 date_system: DateSystem::Date1900,
                 calculation: CalculationSettings::default(),
+                compatibility_version: CompatibilityVersion::default(),
             },
             metadata: Metadata {
                 application: APPLICATION.to_string(),
@@ -860,6 +861,7 @@ impl<'a> Model<'a> {
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
             unparsed_formulas: 0,
+            data_tables: 0,
             keeps_file_values: false,
             table_moves: None,
         };

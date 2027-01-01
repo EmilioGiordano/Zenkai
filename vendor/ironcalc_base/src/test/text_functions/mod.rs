@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod byte_variants;
+mod compatibility_version;
 mod fn_arraytotext;
 mod fn_char_code;
 mod fn_clean;

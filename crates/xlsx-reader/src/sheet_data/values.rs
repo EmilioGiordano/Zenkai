@@ -156,6 +156,9 @@ pub(super) fn formula_cell(f: i32, s: i32, array: CellArray, v: FormulaValue) ->
         CellArray::Cse(width, height) => {
             Cell::new_array_formula(f, s, (width, height), ArrayKind::Cse, v)
         }
+        CellArray::DataTable(table, size) => {
+            Cell::new_array_formula(f, s, size, ArrayKind::DataTable(table), v)
+        }
     }
 }
 
