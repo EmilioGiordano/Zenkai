@@ -12,7 +12,9 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use roxmltree::Node;
-use zenkai_types::{CellNote, GoToTarget, LineAxis, LineOp, NotesDeleted, Range, parse_go_to};
+use zenkai_types::{
+    CellNote, CellPos, GoToTarget, LineAxis, LineOp, NoteEdit, NotesDeleted, Range, parse_go_to,
+};
 use zenkai_xlsx_reader::{
     BesideNotes, NoteParts, SheetLink, SheetLinks, SheetNotes, with_sheets_renamed_in_xml,
 };
@@ -25,7 +27,7 @@ use crate::preflight::element_kind;
 use crate::row_moves::{Landing, RowMoves};
 use crate::saved::Remains;
 use crate::sheet_notes::{
-    Notes, delete_shown, empty_notes, ref_value, reorder_shown, shift_shown, spliced,
+    Notes, delete_shown, edit_shown, empty_notes, ref_value, reorder_shown, shift_shown, spliced,
     still_held_shown, weigh_shown,
 };
 
@@ -1154,6 +1156,37 @@ impl Elements {
             return Ok((outcome, None, taken));
         }
         Ok((NotesDeleted::default(), None, None))
+    }
+
+    pub(crate) fn set_note_text(
+        &mut self,
+        at: CellPos,
+        text: &str,
+    ) -> Result<(NoteEdit, Option<Elements>, ShownBefore), EngineError> {
+        if self.notes_unread {
+            return Err(EngineError::NotesUnreadable);
+        }
+        if let Some(notes) = &self.notes {
+            let author_utf16 = notes.author_utf16_at(at);
+            let (edit, next) = edit_shown(notes.shown_slice(), at, text, author_utf16)?;
+            let Some(next) = next else {
+                return Ok((edit, None, None));
+            };
+            let before = self.snapshot_without_display();
+            if let Some(notes) = &mut self.notes {
+                notes.apply_edited(at, next);
+            }
+            return Ok((edit, Some(before), None));
+        }
+        if let Some(shown) = self.display_notes.as_deref() {
+            let (edit, next) = edit_shown(shown, at, text, None)?;
+            let taken = next.map(|next| {
+                let replacement = (!next.is_empty()).then_some(next);
+                std::mem::replace(&mut self.display_notes, replacement)
+            });
+            return Ok((edit, None, taken));
+        }
+        Err(EngineError::NoteGone)
     }
 
     pub(crate) fn has_legacy_drawing(&self) -> bool {

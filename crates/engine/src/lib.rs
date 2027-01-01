@@ -56,6 +56,8 @@ mod name_fill_tests;
 mod name_recalculation_tests;
 mod new_columns;
 mod note_drawing;
+#[cfg(test)]
+mod notes_test_fixture;
 mod number_text;
 #[cfg(test)]
 mod paint_format_tests;

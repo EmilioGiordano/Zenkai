@@ -60,9 +60,9 @@ use crate::xlsx_read::ReadBeside;
 use zenkai_types::{
     BorderColors, BorderPreset, CellNote, CellPos, CellStyle, CellView, ColIdx, ColumnSpan,
     ContentSpan, Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, Language,
-    LineAxis, LineChange, LineOp, LineSize, MAX_ROW_POINTS, NotesDeleted, Range, Rgb, Rotation,
-    RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes, SheetVisibility, SheetZoom, ShownValues,
-    StyleChange, VAlign, ValueKind,
+    LineAxis, LineChange, LineOp, LineSize, MAX_ROW_POINTS, NoteEdit, NotesDeleted, Range, Rgb,
+    Rotation, RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes, SheetVisibility, SheetZoom,
+    ShownValues, StyleChange, VAlign, ValueKind,
 };
 
 const LOCALE: &str = "en";
@@ -369,6 +369,12 @@ pub trait Engine: Send {
         sheet: SheetId,
         areas: &[Range],
     ) -> Result<NotesDeleted, EngineError>;
+    fn set_note_text(
+        &mut self,
+        sheet: SheetId,
+        at: CellPos,
+        text: &str,
+    ) -> Result<NoteEdit, EngineError>;
     fn used_end(&self, sheet: SheetId) -> CellPos;
     fn defined_names(&self) -> Vec<DefinedName>;
     fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)>;
@@ -2698,7 +2704,7 @@ impl Workbook {
             self.model
                 .edit_keeping_cells(|model| model.push_empty_step());
             let depth = self.depth_before_last_edit();
-            self.carried.record_notes_deleted(id, taken, depth);
+            self.carried.record_notes_change(id, taken, depth);
             self.settle_step();
         }
         Ok(outcome)
@@ -4035,6 +4041,31 @@ impl Engine for Workbook {
         areas: &[Range],
     ) -> Result<NotesDeleted, EngineError> {
         self.delete_notes_matching(sheet, areas, None)
+    }
+
+    fn set_note_text(
+        &mut self,
+        sheet: SheetId,
+        at: CellPos,
+        text: &str,
+    ) -> Result<NoteEdit, EngineError> {
+        let id = self
+            .sheet_key(sheet)
+            .ok_or(EngineError::UnknownSheet(sheet))?;
+        match self.carried.notes_state(id) {
+            NotesState::None => return Err(EngineError::NoteGone),
+            NotesState::Unreadable => return Err(EngineError::NotesUnreadable),
+            NotesState::Readable => {}
+        }
+        let (edit, taken) = self.carried.set_note_text(id, at, text)?;
+        if let Some(taken) = taken {
+            self.model
+                .edit_keeping_cells(|model| model.push_empty_step());
+            let depth = self.depth_before_last_edit();
+            self.carried.record_notes_change(id, taken, depth);
+            self.settle_step();
+        }
+        Ok(edit)
     }
 
     fn number_text_flag(&self, sheet: SheetId, pos: CellPos) -> bool {

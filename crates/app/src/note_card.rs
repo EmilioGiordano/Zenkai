@@ -681,24 +681,28 @@ mod tests {
             author: None,
             text: Arc::from("Missing PO"),
             kind: NoteKind::Note,
+            styled: false,
         };
         let authored = CellNote {
             at: pos("B4"),
             author: Some(Arc::from("Marta")),
             text: Arc::from("Confirm by phone"),
             kind: NoteKind::Note,
+            styled: false,
         };
         let threaded = CellNote {
             at: pos("C16"),
             author: None,
             text: Arc::from(""),
             kind: NoteKind::Threaded,
+            styled: false,
         };
         let long = CellNote {
             at: pos("D2"),
             author: None,
             text: Arc::from("ñ".repeat(2_000)),
             kind: NoteKind::Note,
+            styled: false,
         };
         assert_eq!(note_description(&plain), "Note: Missing PO");
         assert_eq!(
