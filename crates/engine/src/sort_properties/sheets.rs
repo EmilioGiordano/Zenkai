@@ -104,7 +104,7 @@ pub(super) struct Case {
 fn content(column: u16) -> BoxedStrategy<Content> {
     let value = prop_oneof![
         3 => Just(Content::Blank),
-        6 => prop::sample::select(vec![-3.0, 0.0, 1.0, 1.5, 2.0, 10.0]).prop_map(Content::Number),
+        6 => prop::sample::select(vec![-3.0, -0.0, 0.0, 1.0, 1.5, 2.0, 10.0]).prop_map(Content::Number),
         6 => prop::sample::select(TEXTS.to_vec()).prop_map(Content::Text),
         1 => Just(Content::WithFonts("two fonts")),
         1 => any::<bool>().prop_map(Content::Bool),
