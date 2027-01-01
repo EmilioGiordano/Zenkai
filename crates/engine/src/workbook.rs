@@ -2775,7 +2775,7 @@ impl Workbook {
 
     // One undo step for every area, or nothing when one of them is refused.
     pub fn clear_all_areas(&mut self, sheet: SheetId, areas: &[Range]) -> Result<(), EngineError> {
-        self.naming_headers(sheet, areas, |book| {
+        self.naming_cleared_headers(sheet, areas, |book| {
             book.as_one_undo_step_or_nothing(|book| {
                 let mut skipped = HashSet::new();
                 for &range in areas {
@@ -3299,32 +3299,35 @@ impl Engine for Workbook {
                 cut,
             )
         };
-        let pasted = if cut {
-            write(&mut self.model).map_err(rejected)
-        } else {
-            self.naming_headers(sheet, &[target], |book| {
-                book.model
-                    .write_within(sheet, target, write)
-                    .map_err(rejected)
-            })
-        };
-        let pasted = pasted.inspect(|()| {
+        let paste = |book: &mut Workbook| -> Result<(), EngineError> {
+            let pasted = if cut {
+                write(&mut book.model)
+            } else {
+                book.model.write_within(sheet, target, write)
+            };
+            pasted.map_err(rejected)?;
             if copied.styled {
-                self.model.count_copy_edit();
+                book.model.count_copy_edit();
             }
             // The formats and sizes of whole lines, and the rules over the cells, came too.
             if lines.is_some() || brings_rules {
-                self.model.count_style_edit();
+                book.model.count_style_edit();
             }
             // Other cells' formulas that pointed into the cut range were rewritten too,
             // and none of them is logged.
             if cut {
-                self.model.record_unknown();
-                self.log_move(SheetId(source_sheet), CellMove::Mixed(source));
-                self.log_overwritten(sheet, [target]);
-                self.log_move(sheet, CellMove::Cut);
+                book.model.record_unknown();
+                book.log_move(SheetId(source_sheet), CellMove::Mixed(source));
+                book.log_overwritten(sheet, [target]);
+                book.log_move(sheet, CellMove::Cut);
             }
-        });
+            Ok(())
+        };
+        let pasted = if cut {
+            self.naming_cut_headers((SheetId(source_sheet), source), (sheet, target), paste)
+        } else {
+            self.naming_headers(sheet, &[target], paste)
+        };
         self.settled(pasted)
     }
 
@@ -3493,7 +3496,7 @@ impl Engine for Workbook {
     }
 
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.naming_headers(sheet, &[range], |book| book.clear_contents(sheet, range))
+        self.naming_cleared_headers(sheet, &[range], |book| book.clear_contents(sheet, range))
     }
 
     fn apply_style(
