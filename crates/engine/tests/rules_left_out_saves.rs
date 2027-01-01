@@ -11,9 +11,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ironcalc::base::open_budget::BUDGET_VARIABLE;
-use rust_xlsxwriter::{Chart, ChartType, ConditionalFormatFormula, Format, Workbook as Source};
+use rust_xlsxwriter::{ConditionalFormatFormula, Format, Image, Workbook as Source};
 use zenkai_engine::{Engine, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx};
 use zenkai_types::{CellPos, RowIdx, SheetId};
+
+mod support;
+use support::pixel_png::PIXEL_PNG;
 
 const READERS: [XlsxReader; 2] = [XlsxReader::Fast, XlsxReader::IronCalc];
 const SHEET: SheetId = SheetId(0);
@@ -31,7 +34,7 @@ enum Shown {
     SomeRules,
 }
 
-// Every rule formats all of A1:A2000. The chart is lost when a save writes every part.
+// Every rule formats all of A1:A2000. The picture is lost when a save writes every part.
 fn source(path: &Path) {
     let mut book = Source::new();
     let sheet = book.add_worksheet();
@@ -46,11 +49,8 @@ fn source(path: &Path) {
             .add_conditional_format(0, 0, ROWS - 1, 0, &rule)
             .unwrap();
     }
-    let charts = book.add_worksheet().set_name("Charts").unwrap();
-    charts.write_number(0, 0, 1).unwrap();
-    let mut chart = Chart::new(ChartType::Column);
-    chart.add_series().set_values(("Charts", 0, 0, 0, 0));
-    charts.insert_chart(5, 5, &chart).unwrap();
+    let picture = Image::new_from_buffer(&PIXEL_PNG).unwrap();
+    book.add_worksheet().insert_image(5, 5, &picture).unwrap();
     book.save(path).unwrap();
 }
 
@@ -158,7 +158,7 @@ fn a_file_opened_without_some_rules_is_edited_and_saved_with_all_of_them() {
             assert_eq!(sheet.matches("<cfRule").count(), RULES as usize, "{what}");
             let area = format!(r#"sqref="A1:A{}""#, ROWS as usize + 1 + step);
             assert!(sheet.contains(&area), "{what}: {area}");
-            assert!(some.contains_key("xl/charts/chart1.xml"), "{what}");
+            assert!(some.contains_key("xl/media/image1.png"), "{what}");
             assert!(some == every, "{what}: the files differ");
         }
     }
