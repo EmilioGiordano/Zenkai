@@ -222,6 +222,11 @@ fn copies_of_its_cells_are_values() {
     assert!(is_text(&model, 14, 3));
     assert_eq!(model.get_formatted_cell_value(0, 14, 3).unwrap(), "007");
 
+    for (at, copied) in [((5, 3), "10"), ((6, 4), "40"), ((4, 2), "=B1*B2")] {
+        let content = model.get_model().get_copied_cell_content(0, at.0, at.1);
+        assert_eq!(content.unwrap(), copied);
+    }
+
     let extended = |model: &UserModel, row, column, to: (i32, i32)| {
         model
             .get_model()

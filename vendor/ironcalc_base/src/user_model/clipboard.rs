@@ -143,10 +143,7 @@ impl<'a> UserModel<'a> {
             for column in column_start..=column_end {
                 let text = self.get_formatted_cell_value(sheet, row, column)?;
                 let of_data_table = self.model.data_table_value(sheet, row, column)?;
-                let content = match &of_data_table {
-                    Some(cell) => self.model.localized_value_content(cell)?,
-                    None => self.get_cell_content(sheet, row, column)?,
-                };
+                let content = self.model.get_copied_cell_content(sheet, row, column)?;
                 let style = self.model.get_style_for_cell(sheet, row, column)?;
                 let is_spill = of_data_table.is_none()
                     && matches!(

@@ -2832,9 +2832,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `an_edit_that_would_break_a_data_table_changes_nothing` and
   `a_data_table_and_its_inputs_move_with_their_lines` in the same file.
 - A copy or a fill of cells of a data table takes their values, as its formula is only for the
-  cell it is in (`src/data_table.rs`, `src/cell.rs`, `src/model.rs`,
-  `src/user_model/clipboard.rs`). Needs the first of these patches. Test:
-  `copies_of_its_cells_are_values` in the same file.
+  cell it is in, and `Model::get_copied_cell_content` gives the content of one
+  (`src/data_table.rs`, `src/cell.rs`, `src/model.rs`, `src/user_model/clipboard.rs`). Needs the
+  first of these patches. Test: `copies_of_its_cells_are_values` in the same file.
 
 Zenkai-only, not for upstream:
 

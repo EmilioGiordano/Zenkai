@@ -243,6 +243,20 @@ impl Model<'_> {
         })
     }
 
+    /// The content a copy of the cell takes: as [Model::get_localized_cell_content], with the
+    /// value of a cell of a data table in place of its formula.
+    pub fn get_copied_cell_content(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+    ) -> Result<String, String> {
+        match self.data_table_value(sheet, row, column)? {
+            Some(cell) => self.localized_value_content(&cell),
+            None => self.get_localized_cell_content(sheet, row, column),
+        }
+    }
+
     pub(crate) fn has_data_table_in(&self, area: &Area) -> Result<bool, String> {
         let cells = &self.workbook.worksheet(area.sheet)?.sheet_data;
         let last = (area.row + area.height - 1, area.column + area.width - 1);
