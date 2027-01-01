@@ -202,6 +202,7 @@ fn the_three_kinds_of_table_open_with_the_values_of_the_file() {
         assert_cells(&book, SHEET, &[("R1", "30"), ("A20", "135")]);
         assert!(book.unknown_functions().is_empty());
         assert_eq!(book.unparsed_formulas(), 0);
+        assert_eq!(book.data_tables(), 3);
     }
 }
 
@@ -308,7 +309,6 @@ fn a_table_in_another_form_does_not_open() {
         ("ref=\"C2:C3\"", "ref=\"C3:C4\""),
         ("ref=\"C2:C3\"", "ref=\"C2:C4\""),
         ("ref=\"C2:C3\"", ""),
-        ("ref=\"C2:C3\"", "ref=\"C2\""),
         ("ref=\"C2:C3\"", "ref=\"C2:C2\""),
         ("/><v>", ">A1</f><v>"),
         ("<v>1</v>", ""),
@@ -340,7 +340,7 @@ fn a_table_in_another_form_does_not_open() {
 
 #[test]
 fn an_edit_of_part_of_a_table_is_refused_and_changes_nothing() {
-    let edits: [(&str, Edit); 17] = [
+    let edits: [(&str, Edit); 22] = [
         ("type over a result", |book| {
             book.set_input(SHEET, pos("S3"), "1")
         }),
@@ -387,16 +387,29 @@ fn an_edit_of_part_of_a_table_is_refused_and_changes_nothing() {
         ("delete a column of it", |book| {
             book.delete_columns(SHEET, col("T"), 1)
         }),
+        ("insert a row below its header", |book| {
+            book.insert_rows(SHEET, row(2), 1)
+        }),
+        ("insert a column after its header", |book| {
+            book.insert_columns(SHEET, col("S"), 1)
+        }),
+        ("delete the column of its header", |book| {
+            book.delete_columns(SHEET, col("R"), 1)
+        }),
         ("cut a part of it", |book| cut(book, "S2:T3", SHEET, "V2")),
+        ("cut it whole", |book| cut(book, "S2:T4", SHEET, "V2")),
+        ("cut it with its inputs", |book| {
+            cut(book, "Q1:T4", SheetId(1), "A1")
+        }),
     ];
     refuse_each(&edits);
 }
 
-// For now: Excel shows #REF! in the formula of the table.
+// For now: Excel does them, with #REF! in the results and `del1` in the file.
 #[test]
 fn an_edit_that_leaves_a_table_without_an_input_is_refused() {
-    let edits: [(&str, Edit); 7] = [
-        ("delete the row of two inputs", |book| {
+    let edits: [(&str, Edit); 5] = [
+        ("delete the row of an input", |book| {
             book.delete_rows(SHEET, row(1), 1)
         }),
         ("delete the column of two inputs", |book| {
@@ -409,12 +422,6 @@ fn an_edit_that_leaves_a_table_without_an_input_is_refused() {
             cut(book, "Q1", SheetId(1), "A1")
         }),
         ("cut over an input", |book| cut(book, "R3", SHEET, "Q2")),
-        ("cut the table away from its inputs", |book| {
-            cut(book, "S2:T4", SheetId(1), "S2")
-        }),
-        ("cut a table and one of its two inputs", |book| {
-            cut(book, "Q2:T4", SheetId(1), "A1")
-        }),
     ];
     refuse_each(&edits);
 }
@@ -513,22 +520,17 @@ fn a_table_and_its_inputs_follow_the_lines_inserted_and_deleted_elsewhere() {
 }
 
 #[test]
-fn a_cut_input_and_a_cut_table_stay_together() {
-    let edits: [(&str, &str, &str); 3] = [
+fn a_table_follows_its_inputs_when_they_are_cut() {
+    let edits = [
         (
             "Q1",
             "P12",
             r#"<c r="S2"><f t="dataTable" ref="S2:T4" dt2D="1" dtr="1" r1="P12" r2="Q2"/><v>14</v></c>"#,
         ),
         (
-            "S2:T4",
+            "A1:B2",
             "G12",
-            r#"<c r="G12"><f t="dataTable" ref="G12:H14" dt2D="1" dtr="1" r1="Q1" r2="Q2"/><v>14</v></c>"#,
-        ),
-        (
-            "Q1:T4",
-            "G12",
-            r#"<c r="I13"><f t="dataTable" ref="I13:J15" dt2D="1" dtr="1" r1="G12" r2="G13"/><v>14</v></c>"#,
+            r#"<c r="C4"><f t="dataTable" ref="C4:D4" dt2D="0" dtr="1" r1="G12"/><v>14</v></c>"#,
         ),
     ];
     for reader in READERS {
@@ -542,16 +544,40 @@ fn a_cut_input_and_a_cut_table_stay_together() {
             book.redo().unwrap();
             assert_written(&saved(&book), &[expected]);
         }
+    }
+}
 
-        let mut book = opened(reader);
-        let other = book.add_sheet().unwrap();
-        cut(&mut book, "Q1:T4", other, "A1").unwrap();
-        assert_inputs(&book, other, &[("C2", "=TABLE(A1,A2)")]);
-        assert_cells(&book, other, &[("C2", "14"), ("D4", "32")]);
-        assert_cells(&book, SHEET, &[("S2", ""), ("A20", "135")]);
-        saved(&book);
-        book.undo().unwrap();
-        assert_tables(&book);
+#[test]
+fn a_whole_table_is_written_over_or_deleted_with_its_header() {
+    let edits: [(&str, Edit, &[(&str, &str)]); 3] = [
+        (
+            "one value over it",
+            |book| book.fill_with(SHEET, pos("S2"), "1", range("S2:T4")),
+            &[("S2", "1"), ("T4", "1"), ("A20", "6")],
+        ),
+        (
+            "a paste over it",
+            |book| copy(book, "A1:D4", "Q1"),
+            &[("S2", ""), ("S3", "7"), ("T4", "16")],
+        ),
+        (
+            "its rows and its header",
+            |book| book.delete_rows(SHEET, row(8), 3),
+            &[("C9", ""), ("S2", "14"), ("A17", "135")],
+        ),
+    ];
+    for reader in READERS {
+        for (label, edit, expected) in edits {
+            let mut book = opened(reader);
+            edit(&mut book).unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert_cells(&book, SHEET, expected);
+            assert!(try_open(&saved(&book), reader).is_ok(), "{label}");
+            book.undo().unwrap();
+            assert_tables(&book);
+            assert_tables_written(&saved(&book));
+            book.redo().unwrap();
+            assert_cells(&book, SHEET, expected);
+        }
     }
 }
 
@@ -616,6 +642,38 @@ fn a_table_goes_with_its_sheet() {
             book.redo().unwrap();
         }
         assert_inputs(&book, second, &[("C8", "=TABLE(,A1)")]);
+    }
+}
+
+// As in Excel, a number goes over the result of a table of one cell. Its rows stay where they
+// are, as its formula would read other inputs from another row.
+#[test]
+fn a_table_of_one_cell_is_written_over_and_never_moved() {
+    let cell = r#"<c r="C5"><f t="dataTable" ref="C5" dt2D="0" dtr="0" r1="B2"/><v>6</v></c>"#;
+    let sheet = worksheet(&format!(
+        r#"<row r="2"><c r="B2"><v>5</v></c></row><row r="4"><c r="C4"><f>B2*2</f><v>10</v></c></row><row r="5"><c r="B5"><v>3</v></c>{cell}</row><row r="6"><c r="C6"><v>3</v></c></row>"#
+    ));
+    for reader in READERS {
+        let mut book = try_open(&sheet, reader).unwrap();
+        for refused in [
+            book.set_input(SHEET, pos("C5"), "=TABLE(,B2)"),
+            book.sort(SHEET, range("C5:C6"), col("C"), false),
+            cut(&mut book, "C5", SHEET, "E5"),
+            book.insert_rows(SHEET, row(5), 1),
+        ] {
+            assert!(
+                matches!(refused, Err(EngineError::ArrayCellsKept)),
+                "{refused:?}"
+            );
+        }
+        book.set_input(SHEET, pos("E1"), "1").unwrap();
+        assert_written(&saved(&book), &[cell]);
+        for input in ["7", ""] {
+            book.set_input(SHEET, pos("C5"), input).unwrap();
+            assert_cells(&book, SHEET, &[("C5", input)]);
+            book.undo().unwrap();
+            assert_written(&saved(&book), &[cell]);
+        }
     }
 }
 
