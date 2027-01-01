@@ -454,6 +454,33 @@ fn a_rule_over_many_areas_formats_no_blank() {
 }
 
 #[test]
+fn a_bound_that_is_a_one_cell_reference_compares_as_its_cell() {
+    let mut model = model_with_cores();
+    model.set_user_input(0, 1, 3, "8".to_string()).unwrap();
+    model
+        .add_conditional_formatting(
+            0,
+            "A1:A7",
+            cell_is(ValueOperator::GreaterThan, "=OFFSET($C$1,0,0)", None),
+        )
+        .unwrap();
+    model.evaluate();
+
+    for row in [5, 6, 7] {
+        assert!(
+            is_red(&model, row),
+            "row {row} should match GreaterThan OFFSET($C$1) = 8"
+        );
+    }
+    for row in [1, 2, 3, 4] {
+        assert!(
+            !is_red(&model, row),
+            "row {row} should not match GreaterThan OFFSET($C$1) = 8"
+        );
+    }
+}
+
+#[test]
 fn a_cell_kept_only_for_its_style_is_a_blank_after_an_incremental_update() {
     let mut model = new_empty_model();
     model
