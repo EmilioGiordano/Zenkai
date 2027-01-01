@@ -176,6 +176,11 @@ impl<'a> Model<'a> {
             return CalcResult::new_error(Error::VALUE, cell, "Invalid separators".to_string());
         }
 
+        // The documented result of an empty text, which VALUE does not share.
+        if text.is_empty() {
+            return CalcResult::Number(0.0);
+        }
+
         let trimmed = text.trim();
 
         // Handle percentage suffix
@@ -213,7 +218,12 @@ impl<'a> Model<'a> {
                 }
                 CalcResult::Number(v)
             }
-            Err(_) => CalcResult::new_error(Error::VALUE, cell, "Cannot parse number".to_string()),
+            Err(_) => match self.time_or_date(text.trim_matches(' ')) {
+                Some(value) => CalcResult::Number(value),
+                None => {
+                    CalcResult::new_error(Error::VALUE, cell, "Cannot parse number".to_string())
+                }
+            },
         }
     }
 

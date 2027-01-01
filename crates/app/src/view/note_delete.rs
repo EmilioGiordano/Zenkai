@@ -155,6 +155,7 @@ mod tests {
             text: Arc::from("text"),
             kind,
             styled: false,
+            thread: Arc::default(),
         }
     }
 

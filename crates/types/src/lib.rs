@@ -373,12 +373,20 @@ pub enum NoteKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadComment {
+    pub author: Option<Arc<str>>,
+    pub text: Arc<str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CellNote {
     pub at: CellPos,
     pub author: Option<Arc<str>>,
     pub text: Arc<str>,
     pub kind: NoteKind,
     pub styled: bool,
+    // The comment and its replies in the order Excel shows them; empty but for a thread.
+    pub thread: Arc<[ThreadComment]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

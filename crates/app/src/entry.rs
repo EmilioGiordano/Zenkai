@@ -126,8 +126,9 @@ pub struct Rested {
     pub hibernation: Option<Hibernation>,
     // By sheet position; empty in a link restored from a session, whose file has the say.
     pub zooms: Vec<SheetZoom>,
-    // `Document::announced` when it went to rest.
+    // `Document::announced` and `Document::rules_left_out_told` when it went to rest.
     pub announced: bool,
+    pub rules_left_out_told: bool,
 }
 
 pub fn display_name(path: Option<&Path>, untitled: u32) -> String {
@@ -345,14 +346,17 @@ impl Document {
                 hibernation: None,
                 zooms: self.zooms().all(),
                 announced: self.announced,
+                rules_left_out_told: self.rules_left_out_told,
             })),
         }
     }
 
     // A restored workbook stands on a recovery copy, whose own stamp says nothing about the
-    // file, so the guard it was restored with is what carries on.
+    // file, so the guard it was restored with is what carries on. A copy older than the last save
+    // goes with the file before it.
     fn file_seen(&self) -> FileSeen {
-        self.file_guard().unwrap_or_else(|| {
+        let known = self.file_before_save().or(self.file_guard());
+        known.unwrap_or_else(|| {
             FileSeen::from_stamp(self.workbook().and_then(|workbook| workbook.file_stamp()))
         })
     }
@@ -373,6 +377,7 @@ impl Document {
                 }),
                 zooms: self.zooms().all(),
                 announced: self.announced,
+                rules_left_out_told: self.rules_left_out_told,
             })),
             ..self.to_link()
         }

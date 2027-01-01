@@ -32,17 +32,19 @@ use crate::{
 };
 
 use crate::array_room::MAX_ARRAY_BYTES;
+use crate::cf_room::{CfRoom, CfSink};
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::Recalculation;
 use crate::lambda_use::{Lambda, LambdaUse};
-use crate::line_edit::{reads_lost_cells, with_sheet_renamed, LostName};
+use crate::line_edit::{reads_lost_cells, with_sheet_renamed_among, LostName};
 use crate::lookup_indexes::LookupIndexes;
 use crate::name_cuts::NameCuts;
 use crate::name_formulas::refuse_endless_names;
 use crate::name_use::NameUse;
 use crate::open_budget::ResultText;
+use crate::ordered_ranges::OrderedRanges;
 use crate::range_totals::RangeTotals;
-use crate::sheet_references::SheetLosses;
+use crate::sheet_references::{rename_sheet_at_ends, SheetLosses};
 use crate::spill_reads::SpillReads;
 use crate::tz::Tz;
 
@@ -629,6 +631,7 @@ impl<'a> Model<'a> {
 
         let formulas = self.rename_sheet_in_formulas(sheet_index, new_name);
 
+        let sheets = self.workbook.get_worksheet_names();
         // We reparse all the defined names formulas
         let mut defined_names = Vec::new();
         let mut names = Vec::new();
@@ -640,10 +643,11 @@ impl<'a> Model<'a> {
         };
         for (place, defined_name) in (0u32..).zip(&self.workbook.defined_names) {
             let mut t = self.parser.parse(&defined_name.formula, cell_reference);
+            rename_sheet_at_ends(&mut t, &old_name, new_name);
             rename_sheet_in_node(&mut t, sheet_index, new_name);
             let formula = match t {
                 Node::ParseErrorKind { .. } => {
-                    with_sheet_renamed(&defined_name.formula, &old_name, new_name)
+                    with_sheet_renamed_among(&defined_name.formula, &old_name, new_name, &sheets)
                         .unwrap_or_else(|| defined_name.formula.clone())
                 }
                 _ => to_localized_string(&t, cell_reference, self.locale, self.language),
@@ -846,7 +850,8 @@ impl<'a> Model<'a> {
             name_use: NameUse::default(),
             name_order: Vec::new(),
             cf_runs: Vec::new(),
-            cf_sink: Vec::new(),
+            cf_sink: CfSink::default(),
+            cf_room: CfRoom::default(),
             dependencies: None,
             circular_hits: 0,
             circular_cells: HashSet::new(),
@@ -857,6 +862,7 @@ impl<'a> Model<'a> {
             criteria_ranges: CriteriaRanges::new(),
             lookup_indexes: LookupIndexes::new(),
             range_totals: RangeTotals::new(),
+            ordered_ranges: OrderedRanges::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
             formula_evaluations: 0,

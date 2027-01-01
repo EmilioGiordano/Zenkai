@@ -37,6 +37,7 @@ pub mod colors;
 pub mod expressions;
 pub mod formatter;
 pub mod language;
+mod kept_bytes;
 mod line_edit;
 mod line_entries;
 mod line_plan;
@@ -60,6 +61,9 @@ mod cast;
 mod cell_areas;
 mod cell_hash;
 mod cf_index;
+mod cf_parts;
+mod cf_results;
+mod cf_room;
 mod cf_runs;
 mod circles;
 mod conditional_formatting;
@@ -84,11 +88,14 @@ mod name_formulas;
 mod name_rename;
 mod name_use;
 pub mod open_budget;
+mod ordered_ranges;
 mod range_cells;
 mod range_totals;
 mod reference_operand;
 mod sheet_references;
+mod sorted_formulas;
 mod spill_reads;
+mod spill_writes;
 mod styles;
 mod table_names;
 mod text_limit;
@@ -109,7 +116,8 @@ pub mod mock_time;
 pub use functions::{implemented_function_names, Function};
 pub use incremental::Recalculation;
 pub use line_edit::{
-    with_sheet_lost, with_sheet_renamed, with_sheets_renamed, ColumnRenames, LostColumns, RowInsert,
+    with_sheet_lost, with_sheet_renamed, with_sheets_renamed, with_sheets_renamed_among,
+    ColumnRenames, LostColumns, RowInsert,
 };
 pub use locale::get_supported_locales;
 pub use model::get_milliseconds_since_epoch;

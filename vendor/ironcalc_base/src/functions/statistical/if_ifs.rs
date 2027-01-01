@@ -246,7 +246,7 @@ impl<'a> Model<'a> {
                 if let Some(key) = key {
                     let mut sum = ExactSum::default();
                     sum.add(count);
-                    self.keep_total(key, sum, misses, cell);
+                    self.keep_total(key, values, None, sum, misses, cell);
                 }
                 count
             }
@@ -396,7 +396,7 @@ impl<'a> Model<'a> {
         }
         let value = total.value();
         if let Some(key) = key {
-            self.keep_total(key, total, misses, cell);
+            self.keep_total(key, &areas.values, Some(&areas.sums), total, misses, cell);
         }
         CalcResult::Number(value)
     }

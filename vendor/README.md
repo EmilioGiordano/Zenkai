@@ -483,6 +483,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   default one, so a caller does not copy the index beside new styles (`src/import/worksheets.rs`,
   `src/import/mod.rs`). Test: `a_column_style_past_cell_xfs_is_not_copied_beside_new_styles` in
   `crates/engine/tests/no_styles_part.rs`.
+- The import decodes the `_xHHHH_` escapes in the name of a table column, such as the `_x000a_` of
+  a line break, which the header cell holds as the character. A formula may name the column either
+  way: `decode_xlsx_escapes` moved to `expressions::utils` of `ironcalc_base`, where the lookup of a
+  column and the formulas kept as text use it (`src/expressions/parser/mod.rs`, `src/line_edit/`).
+  Tests: `a_column_name_is_read_without_its_escapes` in `src/import/tables.rs`,
+  `a_name_the_formula_escapes_as_a_file_does_is_found` in `src/line_edit/renamed_columns.rs` and
+  `crates/engine/tests/escaped_table_columns.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -566,6 +573,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formula (`src/line_edit/renamed_columns.rs`, `src/line_edit/lost_columns.rs`) (#1075). Needs
   the structured references patch above. Tests: `src/line_edit/renamed_columns.rs` and
   `crates/engine/tests/renamed_table_headers.rs`.
+- In the formulas kept as text, `Sales[@x]` also names the column called `@x`, as Excel writes it in
+  a file, when a column is renamed or deleted (`src/line_edit/renamed_columns.rs`,
+  `src/line_edit/lost_columns.rs`). Needs the patch above. Test:
+  `a_name_with_an_at_sign_is_told_from_the_row_of_the_formula`.
 - Table names, column names and the special items of a structured reference match ignoring
   case, as in Excel, and the reference keeps the table's and column's own case
   (`src/expressions/parser/mod.rs`, `src/expressions/lexer/structured_references.rs`)
@@ -776,7 +787,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - VLOOKUP, HLOOKUP, MATCH (match type 0) and XLOOKUP (exact match, first or last item)
   search a row or column of cells without formulas through an index from each value to its
   first and last position, built the second time an evaluation searches it and dropped when
-  the evaluation ends or a spill writes cells (`src/lookup_indexes.rs`, the hooks in
+  the evaluation ends or a spill writes cells of it (`src/lookup_indexes.rs`, the hooks in
   `src/model.rs`, `src/incremental.rs` and `src/new_empty.rs`). Each index keys values as
   the exact lookup rule below compares them; text with wildcards (in VLOOKUP, HLOOKUP and
   MATCH), infinite numbers, blank lookup values and sorted searches are still searched
@@ -805,10 +816,27 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its data gave its last blank (`SearchedVector` in `src/functions/binary_search.rs`). Needs the exact
   match patch above. Tests in
   `src/test/lookup_and_reference/test_sorted_lookups.rs`.
+- MATCH, VLOOKUP, HLOOKUP and LOOKUP with sorted values look first at the lower of the two cells in
+  the middle, as Excel does, which gives its answer when the values are out of order
+  (`SearchedVector::find_sorted` in `src/functions/binary_search.rs`, #1093). Needs the patch above.
+  Tests: `src/test/lookup_and_reference/test_sorted_lookups.rs`.
 - The binary searches of XLOOKUP and XMATCH for an equal or the next smaller item in values that
   ascend keep an equal value they have seen, as Excel does; upstream went on to its left and lost
   it when a blank, larger than anything else, was there (`binary_search_or_smaller` in
   `src/functions/binary_search.rs`, #1093). Stands on its own. Tests:
+  `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- The binary searches of XLOOKUP and XMATCH for the next larger item in values that ascend halve the
+  values as the one for the next smaller does, so both find the same of several equal values, as
+  Excel does (`binary_search_ascending` in `src/functions/binary_search.rs`, #1093). Upstream walked
+  back from the first one it met and stopped at the second cell. Needs the patch above. Tests:
+  `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- A number, a text or a boolean is smaller than an empty argument, as it is than a blank cell; upstream
+  took each as larger than the other (`Ord for CalcResult` in `src/calc_result.rs`, #1093). Stands on
+  its own. Tests: `src/test/lookup_and_reference/test_binary_lookups.rs`.
+- XLOOKUP and XMATCH look for an empty argument as for a blank cell, and a search for a blank in a
+  whole column or row finds those after its data (`Model::evaluate_sought_value` in
+  `src/functions/lookup_and_reference/mod.rs`, `src/functions/xlookup.rs` and `xmatch.rs`, #1093).
+  Needs the patch of `neighbour_in_whole`. Tests:
   `src/test/lookup_and_reference/test_binary_lookups.rs`.
 - XLOOKUP refuses wildcards in a binary search always, as XMATCH does; upstream refused them only
   when it found something (`Model::xlookup_position` in `src/functions/xlookup.rs`, #1093). Stands
@@ -843,6 +871,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `CellStore::append` moves the rows of another store into the first, so a caller that
   reads a sheet in pieces can build each piece in its own store and join them
   (`src/cell_store.rs`). Stands on its own. Test in the module.
+- `CellStore::row_cells_between` gives the cells of one row between two columns, from either end,
+  without reading the others (`src/cell_store.rs`). Needs the `CellStore` patch. Test:
+  `the_cells_between_two_columns_of_a_row_are_read_from_either_end` in the module.
 - `Model::delete_columns` removes the `CellStore` rows it leaves without cells, so the used
   range matches the cells; rows that were already empty and row height, style and hidden
   state (kept in `Worksheet::rows`) stay. Needs the `CellStore` patch. IronCalc's own
@@ -924,6 +955,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `UnquotedStyles` in `src/formula_styles.rs`, `src/user_model/fill_formula.rs`). Depends on the
   `fill_formula` and `fill_formula_and_style` patches above. Test:
   `a_fill_that_keeps_the_formats_matches_giving_each_cell_its_own_back` in
+  `src/test/user_model/test_fill_formula_random.rs`.
+- `UserModel::repeat_formulas` fills a block of a column with the formulas and whole cell formats
+  of several cells of it, one under the other again and again, as the fill handle does from
+  several rows, as one edit and one diff that keeps nothing per cell over an empty area (new
+  `Diff::RepeatFormulas`). `can_repeat_formulas` says, changing nothing, whether it would; it is
+  refused for what `fill_formula` is in any of its sources (`src/user_model/repeat_formulas.rs`).
+  Depends on the `fill_formula`, `fill_formula_and_style` and redo patches around this one.
+  Tests: `formulas_repeated_from_a_block_match_each_cell_filled_on_its_own` and
+  `a_block_that_cannot_be_repeated_as_formulas_changes_nothing` in
   `src/test/user_model/test_fill_formula_random.rs`.
 - Redoing a fill never fails for what an array covers or a formula gives at that moment, as
   neither is part of the step: an array in the area gives up its cells as when something is typed
@@ -1294,7 +1334,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   wildcards, a number, a date) and its area was read whole: from the second such
   criterion on an area in one evaluation, an index from each value to its cells, in the
   order of a full read, answers it. The index is dropped when the evaluation ends or a
-  spill writes cells, and its bytes come from the kept values' budget (`src/criteria_ranges.rs`,
+  spill writes cells of the area, and its bytes come from the kept values' budget (`src/criteria_ranges.rs`,
   `criterion_keys` and `value_keys` in `src/functions/util.rs`,
   `src/functions/statistical/if_ifs.rs`). Needs the per-evaluation criteria ranges. Tests:
   `src/test/test_criteria_index.rs` (each formula through the index against the same one
@@ -1317,6 +1357,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   take other bytes in lower case, as `Ⱥ` does, so a match has its place in the text
   (`src/functions/text/util.rs`, `textsplit.rs`, `common.rs`). Stands on its own. Tests:
   `src/test/text_functions/fn_textbefore.rs`, `src/test/text_functions/fn_textsplit.rs`.
+- TEXTBEFORE and TEXTAFTER with a negative instance look at the first letter of the text too, so
+  `TEXTAFTER("aXb","a",-1)` is `Xb` and not `#N/A` (`text_sensitive_reverse` in
+  `src/functions/text/util.rs`). Stands on its own. Tests: the same file and
+  `src/test/text_functions/fn_textbefore.rs`.
 - BASE returns `#NUM!`, as Excel does, for a minimum length past 255 instead of padding its
   result to whatever length a file asks for
   (`src/functions/math_and_trigonometry/mathematical.rs`). Stands on its own. Tests:
@@ -1401,6 +1445,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   at their size (`Model::evaluate_range`, `src/arithmetic.rs`, `src/functions/macros.rs`), as
   one that grows reserves four elements for a single one. Stands on its own. Tests:
   `src/test/test_array_room.rs`.
+- PROB pairs its two ranges by position and leaves out a pair with a blank or a text on either side,
+  as Excel does; upstream dropped the blanks of each range on its own, so a value could take the
+  probability of another row (`PlacedNumbers` in `src/functions/statistical/prob.rs`, #1064). Ranges
+  with another number of cells are `#N/A`. Needs the patch above, whose sparse reading it uses
+  (`visit_numbers` in `src/functions/statistical/chisq.rs`). Tests:
+  `src/test/test_numbers_of_ranges.rs`.
 - The 1 GiB is for the arrays that a formula holds at once, and not for each one: `live_bytes` in
   `src/model.rs` counts them, the arrays of LET variables, waiting operands and the result being
   built included. `Model::evaluate_node_in_context` leaves only the value of a node counted once
@@ -1549,6 +1599,44 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/lib.rs`). Needs the unknown function cached values patch. Tests:
   `formulas_that_read_another_workbook_keep_their_cached_values` in `src/unknown_functions.rs`
   and `a_name_reads_another_workbook_only_through_a_link` in `src/line_edit/name_text.rs`.
+- A sheet comes before a name or a table called like it as the first one of a reference over
+  several sheets: `Sales:Costs!A1` is no range from the table Sales. It gives `#NAME?`, as any
+  other reference over several sheets without quotes (`src/expressions/parser/mod.rs`). Depends
+  on no other patch. Test:
+  `a_sheet_comes_before_a_name_or_a_table_in_a_reference_over_several_sheets` in
+  `src/expressions/parser/tests/test_tables.rs`.
+- A formula from an opened file with a reference over several sheets, `Sheet1:Sheet3!A1` or
+  `'Sheet1:My Sheet'!A1`, or with a name of several sheets or areas, keeps its cached value like an
+  unknown function instead of evaluating to `#NAME?` or `#REF!`, and dependents read the kept
+  value. `Model::unparsed_formulas` counts it, also when a name leads there. A reference over
+  several sheets keeps naming its cells when Remove Duplicates moves the value
+  (`src/unknown_functions.rs`, `reads_several_at_once` in `src/line_edit/name_text.rs`). Needs the
+  unknown function cached values patch, the two above, and the one that keeps the links of a
+  moved value. Tests:
+  `formulas_that_read_several_sheets_or_areas_at_once_keep_their_cached_values` in
+  `src/unknown_functions.rs`, `a_name_of_several_sheets_or_areas_is_told_from_one_that_is_broken`
+  in `src/line_edit/name_text.rs` and `crates/engine/tests/several_sheet_references.rs`.
+- Deleting rows, columns or a sheet leaves to the evaluation the values kept for a name that lost
+  an area, which then give `#REF!`; undo gives them back (`src/user_model/common.rs`). What a name
+  reads is told by the text it has in the workbook and not by the one in the parsed formulas, which
+  a line edit does not change (`Names` in `src/unknown_functions.rs`). Needs the patch above.
+  Tests: `a_kept_value_goes_when_an_area_of_its_name_is_deleted` and
+  `a_kept_value_goes_by_the_text_its_name_has_now` in `src/unknown_functions.rs`.
+- A reference over several sheets, `Sheet1:Sheet3!A1`, keeps its text when rows, columns or cells
+  move on one of the sheets, as the one with quotes already did: the parser holds its cells as those
+  of a sheet that is missing (`held_over_several_sheets` in `src/expressions/parser/mod.rs`). Needs
+  the two patches above that read a sheet first and keep the values. Tests:
+  `a_reference_over_several_sheets_stays_when_cells_of_one_of_them_move` in
+  `src/unknown_functions.rs` and `crates/engine/tests/several_sheet_references.rs`.
+- Renaming a sheet follows in the references over several sheets that start or end at it, in the
+  formulas of cells and names, with quotes around both sheets when one needs them
+  (`rename_sheet_at_ends` in `src/sheet_references.rs`, `with_sheets_renamed_among` in
+  `src/line_edit/name_text.rs`, `quote_sheets` in `src/expressions/utils/mod.rs`). Rules and data
+  validations, which cannot hold them, stay. Needs the patch above. Tests:
+  `a_renamed_sheet_is_followed_by_the_references_over_several_sheets` in
+  `src/unknown_functions.rs`,
+  `the_ends_of_a_reference_over_several_sheets_take_their_new_names` in
+  `src/line_edit/name_text.rs` and `crates/engine/tests/several_sheet_references.rs`.
 - `Cell::shows_circular_error` tells whether a cell shows `#CIRC!` as the result of a formula, its
   own or of the array that fills it (`src/cell.rs`). Needs `FormulaValue::Circular` and
   `CachedValue`. Test: `crates/engine/tests/circular_saves.rs`.
@@ -1735,6 +1823,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   split out of `get_workbook_xml` (`src/export/workbook.rs`), so a caller that keeps the
   workbook part can write the names that moved. Stands on its own. Test:
   `crates/engine/tests/line_names.rs`.
+- `ironcalc::export::get_package_parts` takes `keeps_table`, so a caller that writes the part of a
+  table gets the defined names that read it by its name (`src/export/mod.rs`,
+  `src/export/workbook.rs`). Needs the patch above. Test: `crates/engine/tests/whole_save_tables.rs`.
 - Redo makes a new or duplicated sheet again with the shared formulas it held when undo
   removed it (`formulas` in `Diff::NewSheet` and `Diff::DuplicateSheet`,
   `Model::number_formulas_as` in `src/new_empty.rs`). Undo steps keep cells with their
@@ -1997,6 +2088,40 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formats blanks, against 16 for the area (`src/cf_index.rs`, `src/cf_runs.rs`). Needs the
   conditional formatting runs patch and the cellIs comparison patch (blank results). Tests:
   the end of `src/cf_runs.rs`.
+- A cell that many rules over one area reach takes only the results that tell how it looks: the
+  last one to change each part of a format, from the last rule that stops the others on
+  (`src/cf_parts.rs`, `Model::cf_results` in `src/cf_runs.rs`). A blank looks at few of the rules.
+  A cell with a value goes back from the last rule with a result for it until all that the rules of
+  the sheet may change is decided, which may take every one of them. The tree of the areas that format
+  blanks keeps, for each node with halves, the last rule below it to change each part, so a blank
+  finds those without listing the rest, and equal areas end up together in it
+  (`src/cf_index.rs`). It adds at most 14 bytes per area and 4 per rule. The same results as
+  applying every rule. Needs the rule index above. Tests:
+  `a_blank_that_many_rules_format_looks_at_few_of_them`,
+  `many_rules_over_the_same_cells_look_as_applying_every_one`,
+  `results_of_every_kind_at_one_cell_look_as_applying_every_one` and
+  `the_indexed_lookup_gives_what_looking_at_every_rule_gives` in `src/cf_runs.rs`.
+- What the conditional formatting rules give takes no more than what the open budget leaves beside
+  what the workbook keeps, or `LEAST_RULES_SHARE_PERCENT` of that budget when that is more
+  (`src/cf_room.rs`). The budget covers the peak of reading a file, most of which is free again when
+  the rules are evaluated. What the workbook keeps is counted by the types and the room of the lists
+  that hold it, with its formulas and names estimated and the undo history added
+  (`src/kept_bytes.rs`): at every full evaluation, and once an eighth of the cells was written since
+  the last count. Each sheet is evaluated
+  from the rule that wins on, and the first one that does not fit is left out whole, with every rule
+  it wins over, as soon as its results pass what is left. The count is the memory of the tables and
+  lists that hold the results (`src/cf_results.rs`), of the index of their cells, once for all the
+  rules of a sheet, and of the areas of the rules that format blanks, and what is known of each rule,
+  which is never refused, as the file bounds it. Results go to their place as they are found, so
+  evaluating a rule keeps no second copy of them, and a table or list that lost many gives its room
+  back. An edit that passes the limit evaluates every
+  rule again to tell which to leave out, as does one after which a rule of an earlier sheet fits
+  only in the place of those of a later one, and one that gives room back tries the first rule left out
+  again: at once for a short rule, after more changed cells or at the next whole pass for a long one.
+  The rules stay in the workbook. `Model::conditional_formatting_rules_left_out` tells how many are
+  left out and `Model::limit_conditional_formatting` lowers the limit. Needs the two patches above
+  and the open budget. Tests: `result_limit.rs` and `memory_share.rs` in
+  `src/test/conditional_formatting`, and `src/kept_bytes.rs`.
 - `Model::is_conditionally_formatted` tells whether a rule gave something to a cell, so a
   caller that already read the cell's own style reads no other for a cell no rule formats
   (`src/conditional_formatting.rs`). Needs the rule index above to be cheap. Test:
@@ -2530,6 +2655,28 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - Functions over whole columns take the last used row from the rows of the sheet, once per
   evaluation, instead of walking every cell (`Model::last_used_row` in `src/range_totals.rs`).
   Needs the patch above.
+- A spill drops only the lookup indexes and the kept criteria ranges, with their indexes and totals,
+  that hold a cell it writes or clears besides its anchor, instead of all of them, and an array of one
+  cell drops none (`src/spill_writes.rs`, `src/lookup_indexes.rs`, `src/criteria_ranges.rs`,
+  `src/criteria_totals.rs`, the hooks in `src/model.rs`). Past 4,096 lookup indexes, or totals when
+  it drops a range, it drops them all, which bounds the work of each spill. What a call still holds
+  of a dropped range makes no index and no total. The totals of SUM and the functions like it are
+  still all dropped, and no total passes to the next evaluation after a spill. Needs the lookup index, criteria ranges, criteria totals,
+  criteria index and range totals patches above. Tests: `src/test/test_indexes_over_spills.rs` (every
+  answer against a model that keeps nothing, and how many indexes are built), `src/spill_writes.rs`,
+  `src/lookup_indexes.rs` and `src/criteria_ranges.rs`.
+- RANK, RANK.EQ, RANK.AVG, LARGE, SMALL, PERCENTILE, QUARTILE and PERCENTRANK (each with its .INC and
+  .EXC), and MEDIAN of one argument, share the numbers of a range of 64 cells or more in order during
+  one evaluation, or one run of the conditional formatting rules (`src/ordered_ranges.rs`, the hooks
+  in `src/model.rs`, `src/incremental.rs`, `src/cf_runs.rs`, `src/new_empty.rs` and
+  `src/spill_writes.rs`). The first formula over a range reads it as before and the second keeps it,
+  within 64 MB, or keeps where its first error is. It is kept only when every number was finite, no
+  circular reference was met and no spill wrote while it was read. The numbers still count for the
+  bytes that a formula holds, and a name evaluated again still reads each cell, so the limits refuse
+  the same formulas. Needs the patches above on the numbers of a range, the bytes of a formula, the
+  work of names, the range totals, for the places of its hooks, and what a spill drops. Tests:
+  `src/ordered_ranges.rs` and `src/test/test_ordered_ranges.rs` (against a model that keeps nothing,
+  and how many times a range is ordered).
 - The functions that take one value answer once per element of a range or an array, so
   `SUMPRODUCT((MOD(ROW(A1:A9),2)=0)*B1:B9)` adds instead of giving `#N/IMPL!`. One table says which
   arguments of which functions (`src/functions/one_value.rs`), used by `Model::evaluate_function`
@@ -2802,6 +2949,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `="12:30"*24` gives 12.5 and gave `#VALUE!` (`cast_number` in `src/cast.rs`). It is read as a
   criterion reads it, but with no space other than after it. Needs the times of a criterion. Tests:
   `src/test/test_time_text.rs`.
+- VALUE reads the times, the dates with a time and the currency of the locale that arithmetic reads
+  (`value_of_text` in `src/cast.rs`, `fn_value` in `src/functions/text/common.rs`), so
+  `VALUE("12:30")` is no longer `#VALUE!`. It takes the spaces before them too, which arithmetic
+  does not. Needs the patch above. Tests: `src/test/test_time_text.rs`.
+- NUMBERVALUE reads a date or a time where the text is no number (`fn_numbervalue` in
+  `src/functions/text/string_format.rs`). Needs the patch above. Tests:
+  `src/test/test_time_text.rs`.
 - IMSUM and IMPRODUCT take any number of values, ranges and arrays, as Excel does, and not exactly
   two (`combine_complex` in `src/functions/engineering/complex.rs`; their arguments are vectors in
   `src/expressions/parser/static_analysis.rs`). A blank cell is zero and a real number goes with
@@ -2824,6 +2978,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   a name. A range with one corner off the sheet is `#REF!` whole, as in Excel, and not `#REF!:C3`
   (`stringify_reference` and `range_of_corners` in `src/expressions/parser/stringify.rs`). Stands on
   its own. Tests: `src/expressions/parser/tests/test_general.rs`.
+- A formula that `UserModel::reorder_rows` moves is written as a sort of Excel writes it, and no
+  longer as a copy: a reference with the name of a sheet, its own one too, goes on reading the
+  cells it read, and a range that is partly off the sheet where the formula lands keeps the part
+  that is on it (`Model::sorted_formula` in `src/sorted_formulas.rs`, `MovedBy` in
+  `src/user_model/remove_duplicates.rs`). Needs the `reorder_rows` patch. Tests:
+  `src/test/user_model/test_reorder_rows.rs`.
 - `UserModel::push_empty_step` records an undo step with no cell changes, or marks an open edit
   group to record one even when no cell diff was added, without evaluating the model;
   `end_edit_group` no longer evaluates a group with no diffs and nothing pending

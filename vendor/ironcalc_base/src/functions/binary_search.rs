@@ -21,17 +21,8 @@ impl<T: Ord> SearchedCells<'_, T> {
         self.read.get(index).unwrap_or(&self.blank)
     }
 
-    // The first of the equal cells next to the one at `index`, which is equal to `target`. The
+    // The last of the equal cells next to the one at `index`, which is equal to `target`. The
     // cells after those read are all the same, so none of them is visited.
-    fn first_equal(&self, target: &T, index: usize) -> usize {
-        let mut first = index.min(self.read.len());
-        while first > 1 && self.at(first - 1) == target {
-            first -= 1;
-        }
-        first
-    }
-
-    // As `first_equal`, for the last one.
     fn last_equal(&self, target: &T, index: usize) -> usize {
         let after = self.read.iter().skip(index);
         let end = index + after.take_while(|value| *value == target).count();
@@ -43,12 +34,9 @@ impl<T: Ord> SearchedCells<'_, T> {
     }
 }
 
-// Assumes values are in ascending order, returns matching index or the largest value smaller than target.
-// Returns None if target is smaller than the smaller value.
-pub(crate) fn binary_search_or_smaller<T: Ord>(
-    target: &T,
-    cells: &SearchedCells<T>,
-) -> Option<i32> {
+// Assumes values are in ascending order, returns the matching index, if any, and the index of the first
+// value that is not smaller than target, which is `whole` when all are.
+fn binary_search_ascending<T: Ord>(target: &T, cells: &SearchedCells<T>) -> (Option<i32>, usize) {
     let mut l = 0;
     let mut r = cells.whole;
     // Deliberate: Excel keeps an equal value it has seen when a blank to its left, larger than
@@ -69,11 +57,18 @@ pub(crate) fn binary_search_or_smaller<T: Ord>(
             }
         }
     }
+    (equal, l)
+}
+
+// Assumes values are in ascending order, returns matching index or the largest value smaller than target.
+// Returns None if target is smaller than the smaller value.
+pub(crate) fn binary_search_or_smaller<T: Ord>(
+    target: &T,
+    cells: &SearchedCells<T>,
+) -> Option<i32> {
+    let (equal, next) = binary_search_ascending(target, cells);
     // If target is less than the minimum return None
-    if equal.is_some() || l == 0 {
-        return equal;
-    }
-    Some((l - 1) as i32)
+    equal.or_else(|| next.checked_sub(1).map(|index| index as i32))
 }
 
 // Assumes values are in ascending order, returns matching index or the smaller value larger than target.
@@ -82,28 +77,9 @@ pub(crate) fn binary_search_or_greater<T: Ord>(
     target: &T,
     cells: &SearchedCells<T>,
 ) -> Option<i32> {
-    let mut l = 0;
-    let mut r = cells.whole;
-    while l < r {
-        let m = (l + r) / 2;
-        match cells.at(m).cmp(target) {
-            Ordering::Less => {
-                l = m + 1;
-            }
-            Ordering::Greater => {
-                r = m;
-            }
-            Ordering::Equal => {
-                return Some(cells.first_equal(target, m) as i32);
-            }
-        }
-    }
+    let (equal, next) = binary_search_ascending(target, cells);
     // If target is larger than the maximum return None
-    if r == cells.whole {
-        return None;
-    }
-    // Now r points to the rightmost element
-    Some(r as i32)
+    equal.or_else(|| (next < cells.whole).then_some(next as i32))
 }
 
 // Assumes values are in descending order
@@ -270,7 +246,8 @@ impl SearchedVector {
         let mut l = 0;
         let mut r = self.values.len();
         while l < r {
-            let m = (l + r) / 2;
+            // The lower of the two in the middle, as Excel takes: it shows when they are out of order.
+            let m = (l + r - 1) / 2;
             let next = same_type.partition_point(|&position| position < m);
             let Some(&probed) = same_type.get(next).filter(|&&position| position < r) else {
                 r = m;

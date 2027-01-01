@@ -303,6 +303,17 @@ pub fn quote_name(name: &str) -> String {
     name.to_string()
 }
 
+/// The sheets of a reference over several, `Sheet1:Sheet3`, with quotes around both when one needs
+/// them. A first sheet called as a column is, as in `Jan:Dec!A1`, is read here only with them.
+pub fn quote_sheets(first: &str, last: &str) -> String {
+    let sheets = format!("{first}:{last}");
+    let reads_as_column = is_valid_column(&first.to_uppercase());
+    if reads_as_column || name_needs_quoting(first) || name_needs_quoting(last) {
+        return format!("'{}'", sheets.replace('\'', "''"));
+    }
+    sheets
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,4 +358,57 @@ mod tests {
         assert_eq!(quote_name("B1048576"), "'B1048576'");
         assert_eq!(quote_name("B1048577"), "B1048577");
     }
+
+    #[test]
+    fn the_sheets_of_a_reference_over_several_take_quotes_together() {
+        for (first, last, quoted) in [
+            ("Sheet1", "Sheet3", "Sheet1:Sheet3"),
+            ("Sheet1", "My Sheet", "'Sheet1:My Sheet'"),
+            ("Bob's", "Sheet3", "'Bob''s:Sheet3'"),
+            ("Q1", "Q4", "'Q1:Q4'"),
+            ("Jan", "Total", "'Jan:Total'"),
+            ("Total", "Jan", "Total:Jan"),
+        ] {
+            assert_eq!(quote_sheets(first, last), quoted);
+        }
+    }
+}
+
+/// Decodes Excel's `_xXXXX_` escape sequences for characters that are invalid in XML 1.0.
+/// For example, `_x0001_` → U+0001 (SOH).
+pub fn decode_xlsx_escapes(s: &str) -> String {
+    if !s.contains("_x") {
+        return s.to_string();
+    }
+
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut result = String::with_capacity(len);
+    let mut i = 0;
+
+    while i < len {
+        // Look for _xHHHH_ pattern (7 bytes: '_', 'x', 4 hex digits, '_')
+        if i + 6 < len && bytes[i] == b'_' && bytes[i + 1] == b'x' && bytes[i + 6] == b'_' {
+            let hex = &s[i + 2..i + 6];
+
+            if hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                if let Ok(code) = u32::from_str_radix(hex, 16) {
+                    if let Some(c) = char::from_u32(code) {
+                        result.push(c);
+                        i += 7;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        if let Some(c) = s[i..].chars().next() {
+            result.push(c);
+            i += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    result
 }

@@ -117,6 +117,7 @@ mod tests {
             columns: Vec::new(),
             xml: Arc::from(""),
             digest: 0,
+            behind: false,
         }
     }
 

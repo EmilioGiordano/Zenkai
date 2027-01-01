@@ -47,6 +47,7 @@ impl Workspace {
 
     pub(super) fn present_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_stats();
+        self.withdraw_rules_off_screen(cx);
         self.forget_find_results();
         window.set_window_title(&self.window_title());
         let target = self

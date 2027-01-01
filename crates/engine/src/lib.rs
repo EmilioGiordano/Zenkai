@@ -6,6 +6,7 @@ mod add_notes_loss_tests;
 mod add_notes_tests;
 mod alignment;
 mod auto_filter;
+mod blank_stretch;
 mod carried_moves;
 mod cell_entry;
 mod cell_moves;
@@ -13,6 +14,8 @@ mod cell_moves;
 mod cell_notes_tests;
 mod circular_errors;
 mod column_units;
+#[cfg(test)]
+mod comment_threads_tests;
 mod conditional_format;
 #[cfg(test)]
 mod content_cells_property;
@@ -40,6 +43,8 @@ mod fill;
 mod fill_formats;
 mod fill_moments;
 #[cfg(test)]
+mod filled_blocks_property;
+#[cfg(test)]
 mod filled_table_columns_tests;
 mod filter_criteria;
 mod filtered_clear;
@@ -66,6 +71,7 @@ mod note_drawing;
 #[cfg(test)]
 mod notes_test_fixture;
 mod number_text;
+mod old_parts;
 #[cfg(test)]
 mod paint_format_tests;
 #[cfg(test)]
@@ -121,6 +127,7 @@ mod table_formula;
 mod table_formula_scan;
 mod table_header_names;
 mod table_headers;
+mod table_links;
 mod table_range;
 mod table_references;
 mod table_shift;
@@ -150,6 +157,7 @@ mod unused_texts;
 #[cfg(test)]
 mod used_end_property;
 mod watch;
+mod whole_tables;
 mod workbook;
 mod xlsx_read;
 mod yearless_date;

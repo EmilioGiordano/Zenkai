@@ -21,7 +21,7 @@ use crate::theme;
 
 pub(super) const CONTEXT: &str = "TitleBar";
 
-const BAR_HEIGHT: f32 = 34.0;
+pub(super) const BAR_HEIGHT: f32 = 34.0;
 const BUTTON_WIDTH: f32 = 32.0;
 const BUTTON_HEIGHT: f32 = 28.0;
 const FIELD_HEIGHT: f32 = 25.0;
