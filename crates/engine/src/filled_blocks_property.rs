@@ -635,6 +635,34 @@ fn formulas_repeated_up_keep_their_places_in_the_block() {
     assert_fills_as_one(&mut book, &fill, &cells);
 }
 
+// A cell in the way keeps in the undo step a place for each cell of its row, not of the others.
+#[test]
+fn a_cell_in_the_way_of_rows_filled_sideways_takes_undo_memory_only_for_its_row() {
+    let mut book = numbered();
+    book.fill_with(SHEET, at("B1"), "=A1*2", range("B1:B2000"))
+        .unwrap();
+    for a1 in ["C1000", "E1500"] {
+        book.set_input(SHEET, at(a1), "kept").unwrap();
+    }
+    let (depth, bytes) = (book.undo_depth(), book.undo_history_bytes());
+    book.fill(SHEET, range("B1:F2000"), false).unwrap();
+    let step = book.undo_history_bytes() - bytes;
+    assert!(step < 8 * FILLED_ROWS, "{step} bytes");
+    assert_eq!(book.undo_depth(), depth + 1);
+    for a1 in ["C999", "C1000", "C1001", "E1500"] {
+        assert!(book.input(SHEET, at(a1)).starts_with('='), "{a1}");
+    }
+    book.undo().unwrap();
+    for (a1, input) in [
+        ("C999", ""),
+        ("C1000", "kept"),
+        ("D1000", ""),
+        ("E1500", "kept"),
+    ] {
+        assert_eq!(book.input(SHEET, at(a1)), input, "{a1}");
+    }
+}
+
 // Entering a text of two lines makes its row taller, and so does a drag that repeats it.
 #[test]
 fn a_formula_with_a_line_break_dragged_down_in_a_block_makes_its_rows_taller() {

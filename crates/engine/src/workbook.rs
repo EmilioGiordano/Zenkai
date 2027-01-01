@@ -1195,11 +1195,13 @@ impl Workbook {
             match shared {
                 Some(shared) => {
                     watch.tick(line.cell_count())?;
-                    let held = match &shared {
-                        PreparedLine::Shared { source, .. } => self.held_formula(sheet, *source),
-                        PreparedLine::Repeated { .. } | PreparedLine::Texts { .. } => None,
+                    let with = match &shared {
+                        PreparedLine::Shared { source, line } if line.rows() == 1 => {
+                            self.filled_with(sheet, *source, *line)
+                        }
+                        _ => None,
                     };
-                    prepared.push(shared, held);
+                    prepared.push(shared, with);
                 }
                 None => {
                     let model = self.model.get_model();
@@ -1235,14 +1237,17 @@ impl Workbook {
         shared.map_err(rejected)
     }
 
-    fn held_formula(&self, sheet: SheetId, pos: CellPos) -> Option<HeldFormula> {
+    fn filled_with(&self, sheet: SheetId, source: CellPos, line: Range) -> Option<FilledWith> {
         let worksheet = self.model.get_model().workbook.worksheet(sheet.0).ok()?;
-        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
+        let (row, col) = (row_i32(source.row), col_i32(source.col));
         let cell = worksheet.cell(row, col)?;
-        Some(HeldFormula {
+        let mut is_over_cells = false;
+        for_each_within(&worksheet.sheet_data, line, |_, _, _| is_over_cells = true);
+        Some(FilledWith {
             index: cell.get_formula()?,
             is_dynamic: matches!(cell, Cell::ArrayFormula(_)),
             style: cell.get_style(),
+            is_over_cells,
         })
     }
 
@@ -4757,12 +4762,15 @@ enum PreparedLine {
     },
 }
 
-// What the cells filled from a cell with a formula are written with.
+// What a line filled from a cell with a formula is written with.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct HeldFormula {
+struct FilledWith {
     index: i32,
     is_dynamic: bool,
     style: i32,
+    // Undo keeps a place for every cell of an area that had any, so an empty line joined to one
+    // with cells would take memory it does not take alone.
+    is_over_cells: bool,
 }
 
 // The lines of a fill in order, the consecutive rows that get the same as one area: a fill of
@@ -4770,12 +4778,12 @@ struct HeldFormula {
 #[derive(Default)]
 struct PreparedLines {
     lines: Vec<PreparedLine>,
-    last: Option<HeldFormula>,
+    last: Option<FilledWith>,
 }
 
 impl PreparedLines {
-    fn push(&mut self, next: PreparedLine, held: Option<HeldFormula>) {
-        let is_same = held.is_some() && held == self.last;
+    fn push(&mut self, next: PreparedLine, with: Option<FilledWith>) {
+        let is_same = with.is_some() && with == self.last;
         if is_same
             && let PreparedLine::Shared { line: below, .. } = &next
             && let Some(PreparedLine::Shared { line, .. }) = self.lines.last_mut()
@@ -4786,7 +4794,7 @@ impl PreparedLines {
             line.end = below.end;
             return;
         }
-        self.last = held;
+        self.last = with;
         self.lines.push(next);
     }
 }
