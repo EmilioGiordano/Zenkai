@@ -139,7 +139,9 @@ const PAGE_MARGINS: &[(&str, Value)] = &[
     ("header", Value::Real(0.0, 100.0)),
     ("footer", Value::Real(0.0, 100.0)),
 ];
-// r:id is left out on purpose: it points at a printer settings part IronCalc does not write.
+const PAGE_SETUP_START: &str = "<pageSetup";
+// r:id is left out on purpose: only a save that keeps the printer settings it points at writes
+// it (`write_trailing_elements`).
 const PAGE_SETUP: &[(&str, Value)] = &[
     ("paperSize", Value::Int(1, 118)),
     ("paperHeight", Value::Measure),
@@ -416,7 +418,13 @@ impl SheetSettings {
     // CT_Worksheet requires.
     pub fn write_trailing_elements(&self, out: &mut impl Write) -> io::Result<()> {
         self.elements.write_at(out, Place::BeforePrint)?;
-        out.write_all(self.print.as_bytes())?;
+        let setup = self.elements.printer_settings_attribute();
+        match setup.zip(self.print.split_once(PAGE_SETUP_START)) {
+            Some((attribute, (before, after))) => {
+                write!(out, "{before}{PAGE_SETUP_START}{attribute}{after}")?;
+            }
+            None => out.write_all(self.print.as_bytes())?,
+        }
         out.write_all(self.rows.breaks_element("rowBreaks").as_bytes())?;
         out.write_all(self.columns.breaks_element("colBreaks").as_bytes())?;
         self.elements.write_at(out, Place::AfterBreaks)
@@ -1764,6 +1772,10 @@ fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'inp
         .find(|n| n.is_element() && n.tag_name().name() == name)
 }
 
+pub(crate) fn page_setup<'a, 'input>(after_rules: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
+    child(after_rules, "pageSetup")
+}
+
 fn escape_text(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -1880,7 +1892,7 @@ fn print(sheet: Node) -> String {
             tracing::warn!("page margins with missing or invalid values are not kept");
         }
     }
-    if let Some(setup) = child(sheet, "pageSetup") {
+    if let Some(setup) = page_setup(sheet) {
         out.push_str(&element(setup, "pageSetup", PAGE_SETUP));
     }
     if let Some(header_footer) = child(sheet, "headerFooter") {
@@ -2326,6 +2338,29 @@ mod tests {
             assert!(lost(&format!("{open}<dataValidations/>{close}")), "{open}");
             assert!(!lost(&format!("{open}<sheetData/>{close}")), "{open}");
         }
+    }
+
+    #[test]
+    fn page_setup_is_written_with_the_id_of_printer_settings_the_file_holds() {
+        let part = sheet(
+            r#"<sheetData/><pageSetup paperSize="9" r:id="a&amp;b"/><headerFooter><oddHeader>&lt;pageSetup</oddHeader></headerFooter>"#,
+        );
+        let written = |ids: &[&str]| {
+            let mut settings = read(&part, &mut ElementBudget::workbook());
+            let ids = ids.iter().map(ToString::to_string).collect();
+            settings.elements.printer_settings_read(&ids);
+            let mut out = Vec::new();
+            settings.write_trailing_elements(&mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let text = "<headerFooter><oddHeader>&lt;pageSetup</oddHeader></headerFooter>";
+        for ids in [&[][..], &["a", "a&amp;b"]] {
+            assert_eq!(written(ids), format!(r#"<pageSetup paperSize="9"/>{text}"#));
+        }
+        assert_eq!(
+            written(&["a", "a&b"]),
+            format!(r#"<pageSetup r:id="a&amp;b" paperSize="9"/>{text}"#)
+        );
     }
 
     #[test]

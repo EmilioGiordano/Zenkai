@@ -43,17 +43,18 @@ impl Owned {
     }
 
     fn rewritten(&self, written: BTreeSet<Unsupported>, relationships: Relationships) -> Owned {
+        let printer_settings = written.contains(&Unsupported::PrinterSettings);
         Owned {
             elements: written,
             images_beside_notes: self.images_beside_notes && relationships == Relationships::Kept,
             linked: match relationships {
-                // The page setup is written without the id of its printer settings part
-                // (`sheet_settings`), so that link goes even while the part stays.
+                // A page setup written without the id of its printer settings loses them even
+                // while the part stays.
                 Relationships::Kept => self
                     .linked
                     .iter()
                     .copied()
-                    .filter(|kind| *kind != Unsupported::PrinterSettings)
+                    .filter(|kind| *kind != Unsupported::PrinterSettings || printer_settings)
                     .collect(),
                 Relationships::TablesOnly => self
                     .linked
@@ -507,24 +508,33 @@ mod tests {
     }
 
     #[test]
-    fn a_rewritten_sheet_loses_its_printer_settings_even_with_its_relationships() {
+    fn a_rewritten_sheet_keeps_its_printer_settings_while_its_page_setup_does() {
         let found = [(
             "xl/printerSettings/printerSettings1.bin".to_string(),
             Unsupported::PrinterSettings,
         )];
         let printer = SheetLinks::Known(set_of_links(&[SheetLink::PrinterSettings]));
-        let mut held = Held::of(&found, &layout(vec![printer]));
-        assert_eq!(
-            held.rewrite(0, BTreeSet::new(), Relationships::Kept)
-                .unwrap(),
-            set(&[Unsupported::PrinterSettings])
-        );
-        assert!(
-            held.rewrite(0, BTreeSet::new(), Relationships::Kept)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(held.all(), set(&[Unsupported::PrinterSettings]));
+        let read = Held::of(&found, &layout(vec![printer]));
+        let settings = set(&[Unsupported::PrinterSettings]);
+        let none = BTreeSet::new();
+
+        let mut held = read.clone();
+        for (written, lost) in [
+            (&settings, &none),
+            (&settings, &none),
+            (&none, &settings),
+            (&none, &none),
+        ] {
+            let told = held.rewrite(0, written.clone(), Relationships::Kept);
+            assert_eq!(told.unwrap(), *lost);
+            assert_eq!(held.all(), settings);
+        }
+
+        let mut held = read;
+        held.rewrite(0, settings.clone(), Relationships::Kept)
+            .unwrap();
+        let told = held.rewrite(0, none, Relationships::Dropped);
+        assert_eq!(told.unwrap(), settings);
     }
 
     #[test]

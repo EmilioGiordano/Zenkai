@@ -31,6 +31,7 @@ use crate::sheet_notes::{
     Notes, delete_shown, edit_shown, empty_notes, ref_value, reorder_shown, shift_shown, spliced,
     still_held_shown, weigh_shown,
 };
+use crate::sheet_settings;
 
 pub(crate) const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 pub(crate) const RELATIONSHIPS: &str =
@@ -245,6 +246,29 @@ enum Pointed {
     OwnSheet,
 }
 
+// Where the page setup points into the relationships.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+enum PrinterLink {
+    #[default]
+    Nowhere,
+    // At this id, not known to lead to printer settings, so a save leaves it out: Excel repairs
+    // a file whose id leads nowhere.
+    Unchecked(Arc<str>),
+    // At printer settings of the file, by this attribute as a save writes it.
+    PrinterSettings {
+        attribute: Arc<str>,
+    },
+}
+
+impl PrinterLink {
+    // `after_rules` is the `holder_after_rules` of the sheet.
+    fn read(after_rules: Node) -> PrinterLink {
+        sheet_settings::page_setup(after_rules)
+            .and_then(|setup| setup.attribute((RELATIONSHIPS, "id")))
+            .map_or(PrinterLink::Nowhere, |id| PrinterLink::Unchecked(id.into()))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 enum Linked {
     // The relationships part goes with the rewritten sheet, and these elements point
@@ -255,6 +279,7 @@ enum Linked {
         // What a save without the part loses and no element names: charts, images, pivot
         // tables and comments.
         kinds: BTreeSet<Unsupported>,
+        printer: PrinterLink,
     },
     // Only <tableParts> stays linked; the relationships part is rewritten to keep its tables.
     TablesOnly {
@@ -500,6 +525,7 @@ impl Elements {
                 kinds: drawn_kinds(&elements),
                 elements,
                 pointed: Pointed::AnySheet,
+                printer: PrinterLink::read(after_rules),
             }),
             standalone,
             notes: None,
@@ -533,7 +559,18 @@ impl Elements {
 
     pub(crate) fn texts(&self) -> impl Iterator<Item = &Arc<str>> {
         let notes = self.notes.iter().flat_map(Notes::texts);
-        self.all().map(|element| &element.xml).chain(notes)
+        let printer = match &self.linked {
+            Linked::Kept {
+                printer:
+                    PrinterLink::Unchecked(text) | PrinterLink::PrinterSettings { attribute: text },
+                ..
+            } => Some(text),
+            _ => None,
+        };
+        self.all()
+            .map(|element| &element.xml)
+            .chain(printer)
+            .chain(notes)
     }
 
     pub(crate) fn still_held(&self, weight: &mut Weight) {
@@ -570,7 +607,22 @@ impl Elements {
     }
 
     pub fn kinds(&self) -> BTreeSet<Unsupported> {
-        self.all().filter_map(|e| element_kind(e.name)).collect()
+        let printer = self.printer_settings_attribute();
+        self.all()
+            .filter_map(|e| element_kind(e.name))
+            .chain(printer.map(|_| Unsupported::PrinterSettings))
+            .collect()
+    }
+
+    // What the page setup is written with while the relationships that hold it are kept.
+    pub(crate) fn printer_settings_attribute(&self) -> Option<&str> {
+        match &self.linked {
+            Linked::Kept {
+                printer: PrinterLink::PrinterSettings { attribute },
+                ..
+            } => Some(attribute),
+            _ => None,
+        }
     }
 
     // What an undo that brings these elements back must report when a save cannot write
@@ -1097,8 +1149,29 @@ impl Elements {
         }
     }
 
+    // `ids` are those that lead to printer settings the file holds.
+    pub(crate) fn printer_settings_read(&mut self, ids: &BTreeSet<String>) {
+        let Linked::Kept { printer, .. } = &mut self.linked else {
+            return;
+        };
+        let PrinterLink::Unchecked(id) = printer else {
+            return;
+        };
+        if !ids.contains(&**id) {
+            tracing::debug!("a page setup points at no printer settings of the file");
+            return;
+        }
+        let mut attribute = String::from(" r:id=\"");
+        if push_escaped(&mut attribute, id, attribute_entity, MAX_ELEMENT_BYTES).is_ok() {
+            attribute.push('"');
+            *printer = PrinterLink::PrinterSettings {
+                attribute: attribute.into(),
+            };
+        }
+    }
+
     // What the relationships may point at, as the first save that leaves them out tells it.
-    // `Carried` follows the tables on their own, and an undo brings no printer settings back.
+    // `Carried` follows the tables on their own, and the page setup tells its printer settings.
     pub(crate) fn linked_kinds_read(&mut self, held: &BTreeSet<Unsupported>) {
         if let Linked::Kept { kinds, .. } = &mut self.linked {
             kinds.extend(held.iter().copied().filter(|kind| {
