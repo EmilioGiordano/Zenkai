@@ -404,6 +404,9 @@ mod tests {
             tabs(r#"<sheetView/><sheetView tabSelected="0"/>"#),
             [(0, false)]
         );
+        // Such a sheet can have no views.
+        let dialog = "<dialogsheet><sheetFormatPr/></dialogsheet>";
+        assert_eq!(tab_by_window(dialog.as_bytes()).unwrap().len(), 0);
         let error = tab_by_window(ROOT.as_bytes()).unwrap_err();
         assert!(is_cannot_splice(&error), "{error}");
     }

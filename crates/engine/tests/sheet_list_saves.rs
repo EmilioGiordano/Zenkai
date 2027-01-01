@@ -1825,7 +1825,7 @@ fn a_chart_sheet_whose_tab_cannot_be_changed_is_copied_as_it_is() {
     let chart_sheet = "xl/chartsheets/sheet1.xml";
     for (from, to) in [
         ("<sheetViews>", "<sheetViews><!DOCTYPE x>"),
-        ("chartsheet", "dialogsheet"),
+        ("chartsheet", "unknownsheet"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = chart_sheet_between_two(dir.path());
@@ -1858,21 +1858,21 @@ const FOREIGN_SHEETS: [ForeignSheet; 3] = [
         part: "macrosheets/sheet1.xml",
         relationship: "http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet",
         content_type: "application/vnd.ms-excel.macrosheet+xml",
-        content: r#"<xm:macrosheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><sheetData><row r="1"><c r="A1" t="b"><f>HALT()</f><v>0</v></c></row></sheetData></xm:macrosheet>"#,
+        content: r#"<xm:macrosheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetData><row r="1"><c r="A1"><f>Data!A1</f><v>1</v></c></row></sheetData></xm:macrosheet>"#,
     },
     ForeignSheet {
         label: "macros",
         part: "macrosheets/intlsheet1.xml",
         relationship: "http://schemas.microsoft.com/office/2006/relationships/xlIntlMacrosheet",
         content_type: "application/vnd.ms-excel.intlmacrosheet+xml",
-        content: r#"<xm:macrosheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><sheetData/></xm:macrosheet>"#,
+        content: r#"<xm:macrosheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetData/></xm:macrosheet>"#,
     },
     ForeignSheet {
         label: "dialog sheets",
         part: "dialogsheets/sheet1.xml",
         relationship: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/dialogsheet",
         content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.dialogsheet+xml",
-        content: r#"<dialogsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr defaultRowHeight="15"/></dialogsheet>"#,
+        content: r#"<dialogsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/></dialogsheet>"#,
     },
 ];
 
@@ -1989,6 +1989,126 @@ fn a_moved_sheet_beside_a_macro_or_dialog_sheet_is_left_to_a_whole_save_that_tel
         assert_eq!(listed_sheets(&parts(&path)), ["Other", "Data"]);
         assert_eq!(save(&book, &path), []);
     }
+}
+
+#[test]
+fn a_macro_or_dialog_sheet_in_front_gives_its_tab_up_to_the_sheet_chosen() {
+    for sheet in &FOREIGN_SHEETS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sheet.between_two(dir.path());
+        give_windows(&path, [(1, &[1]), (1, &[1])]);
+        let held = parts(&path);
+        let mut book = open(&path);
+        book.select_sheet(DATA);
+        book.set_input(DATA, pos("A2"), "8").unwrap();
+        assert_eq!(save(&book, &path), []);
+        assert_windows(&path, [(1, &[1]), (1, &[1])], sheet.part);
+
+        book.select_sheet(SheetId(1));
+        assert_eq!(save(&book, &path), []);
+        assert_windows(&path, [(2, &[2]), (1, &[1])], sheet.part);
+        let written = parts(&path);
+        let on = |part: &str| part.replace("tabSelected=\"0\"", "tabSelected=\"1\"");
+        assert_eq!(on(&written[&sheet.entry()]), held[&sheet.entry()]);
+        assert_relationships_resolve(&written);
+    }
+}
+
+#[test]
+fn a_macro_or_dialog_sheet_does_not_stay_grouped_when_the_sheet_in_front_goes() {
+    type Edit = fn(&mut Workbook);
+    let cases: [(Edit, u32, Windows); 2] = [
+        (
+            |book| book.hide_sheet(DATA).unwrap(),
+            1,
+            [(2, &[2]), (2, &[2])],
+        ),
+        // The second window moves to the next sheet, which is this one.
+        (
+            |book| book.delete_sheet(DATA).unwrap(),
+            0,
+            [(1, &[1]), (0, &[0])],
+        ),
+    ];
+    // The first one reads `Data`, so its deletion is left to a whole save.
+    for sheet in &FOREIGN_SHEETS[1..] {
+        for (edit, other, after) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = sheet.between_two(dir.path());
+            give_windows(&path, [(0, &[0, 1]), (0, &[0, 1])]);
+            let mut book = open(&path);
+            edit(&mut book);
+            book.select_sheet(SheetId(other));
+            assert_eq!(save(&book, &path), []);
+            assert_windows(&path, after, sheet.part);
+        }
+    }
+}
+
+#[test]
+fn a_macro_sheet_follows_a_renamed_sheet_as_its_tab_changes() {
+    let sheet = &FOREIGN_SHEETS[0];
+    let dir = tempfile::tempdir().unwrap();
+    let path = sheet.between_two(dir.path());
+    give_windows(&path, [(0, &[0, 1]), (0, &[0, 1])]);
+    let mut book = open(&path);
+    book.rename_sheet(DATA, "Sales").unwrap();
+    book.select_sheet(SheetId(1));
+    assert_eq!(save(&book, &path), []);
+    assert_windows(&path, [(2, &[2]), (0, &[0, 1])], sheet.part);
+    let written = &parts(&path)[&sheet.entry()];
+    assert!(written.contains("<f>Sales!A1</f>"), "{written}");
+}
+
+fn written_names(parts: &Parts) -> Vec<(String, String)> {
+    let workbook = roxmltree::Document::parse(&parts["xl/workbook.xml"]).unwrap();
+    workbook
+        .descendants()
+        .filter(|node| node.has_tag_name((MAIN, "definedName")))
+        .map(|node| {
+            let name = node.attribute("name").unwrap().to_string();
+            (name, node.text().unwrap().to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn a_name_that_reads_a_macro_sheet_loses_it_only_when_the_sheet_is_not_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = FOREIGN_SHEETS[0].between_two(dir.path());
+    let names = [
+        ("_xlnm.Auto_Open", "", "Foreign!$A$1"),
+        ("Both", "", "Data!$A$1+Foreign!$A$1"),
+        ("Local", r#" localSheetId="1""#, "Data!$A$1"),
+        ("MyMacro", r#" function="1" xlm="1""#, "foreign!$A$1"),
+        ("Stays", "", "Data!$A$1"),
+    ];
+    let elements: String = names
+        .iter()
+        .map(|(name, attributes, formula)| {
+            format!(r#"<definedName name="{name}"{attributes}>{formula}</definedName>"#)
+        })
+        .collect();
+    let listed = format!("</sheets><definedNames>{elements}</definedNames>");
+    edit_part(&path, "xl/workbook.xml", "</sheets>", &listed);
+    let held = written_names(&parts(&path));
+
+    let mut book = open(&path);
+    book.set_input(DATA, pos("A2"), "8").unwrap();
+    assert_eq!(save(&book, &path), []);
+    assert_eq!(written_names(&parts(&path)), held);
+
+    let whole = dir.path().join("whole.xlsm");
+    assert_eq!(labels(&save(&book, &whole)), ["macros"]);
+    let left = [
+        ("_xlnm.Auto_Open", "#REF!"),
+        ("Both", "Data!$A$1+#REF!"),
+        ("MyMacro", "#REF!"),
+        ("Stays", "Data!$A$1"),
+    ];
+    let left = left.map(|(name, formula)| (name.to_string(), formula.to_string()));
+    assert_eq!(written_names(&parts(&whole)), left);
+    open(&whole);
 }
 
 // `Charted` has a chart and a text box that read `Gone`, and `Other` a chart that does not.
