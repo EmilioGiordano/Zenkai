@@ -2,13 +2,13 @@ use std::collections::HashMap;
 
 use zenkai_engine::Workbook;
 use zenkai_grid::{GridCell, RunCell, RunsWindow, StartedRun, window_runs};
-use zenkai_types::{CellPos, HAlign, Range, SheetId};
+use zenkai_types::{CellPos, ColIdx, HAlign, Range, SheetId};
 
 use crate::document::{contents_of, read_cell};
 
 // The runs that reach into `window`. `cells` is what `read_cells` read over `ranges`, so a
-// probe inside them never reads the workbook again; outside them an empty cell costs only
-// its alignment, and only a filled one is read in full.
+// probe inside them never reads the workbook again; outside them the workbook tells how far the
+// empty cells go, and only a filled one is read in full.
 pub fn center_runs_for(
     workbook: &Workbook,
     sheet: SheetId,
@@ -29,9 +29,10 @@ pub fn center_runs_for(
         return Vec::new();
     };
     let filled = |pos: CellPos| contents(pos).is_filled();
+    let is_read = |pos: CellPos| ranges.iter().any(|range| range.contains(pos));
     let probe = |pos: CellPos| {
         let filled = filled(pos);
-        if ranges.iter().any(|range| range.contains(pos)) {
+        if is_read(pos) {
             run_cell(cells.get(&pos), filled)
         } else if filled {
             run_cell(read_cell(workbook, sheet, pos, formulas).as_ref(), filled)
@@ -42,7 +43,25 @@ pub fn center_runs_for(
             }
         }
     };
-    window_runs(window, &filled, &probe)
+    let blanks = |from: CellPos, to: ColIdx| {
+        let mut reached = None;
+        let mut next = from;
+        loop {
+            let (stretch, edge) = if is_read(next) {
+                (probe(next).follows().then_some(next.col), next.col)
+            } else {
+                let edge = unread_edge(ranges, next, to);
+                let align = HAlign::CenterContinuous;
+                (workbook.last_blank_aligned(sheet, next, edge, align), edge)
+            };
+            reached = stretch.or(reached);
+            if stretch != Some(edge) || edge == to {
+                return reached;
+            }
+            next.col = edge.offset(if to > edge { 1 } else { -1 });
+        }
+    };
+    window_runs(window, &filled, &probe, &blanks)
         .into_iter()
         .filter_map(|run| {
             let start = CellPos::new(run.row, run.start);
@@ -53,6 +72,24 @@ pub fn center_runs_for(
             Some(StartedRun { run, starter })
         })
         .collect()
+}
+
+// The last column from `from` towards `to` that is in none of the `ranges`. The cells read show
+// what the rules give them, which the workbook does not tell of an empty cell.
+fn unread_edge(ranges: &[Range], from: CellPos, to: ColIdx) -> ColIdx {
+    let on_row = ranges
+        .iter()
+        .filter(|range| (range.start.row..=range.end.row).contains(&from.row));
+    match to >= from.col {
+        true => on_row
+            .filter(|range| range.start.col > from.col)
+            .map(|range| range.start.col.offset(-1))
+            .fold(to, Ord::min),
+        false => on_row
+            .filter(|range| range.end.col < from.col)
+            .map(|range| range.end.col.offset(1))
+            .fold(to, Ord::max),
+    }
 }
 
 fn run_cell(cell: Option<&GridCell>, filled: bool) -> RunCell {
@@ -249,7 +286,10 @@ mod tests {
         let mut runs = BTreeSet::new();
         for col in shown.0..=shown.1 {
             let mut before = (floor.max(col - LONGEST + 1)..=col).rev();
-            let Some(start) = before.find(|&col| !joins(col)).filter(|&start| starts(start)) else {
+            let Some(start) = before
+                .find(|&col| !joins(col))
+                .filter(|&start| starts(start))
+            else {
                 continue;
             };
             let limit = ceiling.min(start + LONGEST - 1);

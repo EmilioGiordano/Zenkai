@@ -24,6 +24,11 @@ impl RunCell {
         filled: false,
         shows: false,
     };
+
+    // Whether a run of a cell before this one goes on through it.
+    pub fn follows(self) -> bool {
+        self.align == HAlign::CenterContinuous && !self.filled
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,30 +100,30 @@ fn col_of(index: u32) -> ColIdx {
     ColIdx::clamped(i64::from(index))
 }
 
-fn follower(cell: &RunCell) -> bool {
-    cell.align == HAlign::CenterContinuous && !cell.filled
-}
-
 fn starter(cell: &RunCell) -> bool {
     cell.align == HAlign::CenterContinuous && cell.filled && cell.shows && !cell.wrap
 }
 
 // Every run of the window's rows that reaches into view, with its full extent. `filled` is
 // the cheap probe and is always asked first; `cell` is asked only when the answer needs
-// the alignment. Each pane is scanned on its own, so the work follows the screen plus at
-// most `MAX_RUN_COLS` columns on each side.
+// the alignment. `blanks` tells the last column, from a cell towards another column of its
+// row, up to which every cell is empty and has the alignment. It is asked once for each run and
+// once for what reaches the pane from before the screen, up to `MAX_RUN_COLS` columns away, so
+// cells are read one by one only on screen.
 pub fn window_runs(
     window: &RunsWindow,
     filled: &impl Fn(CellPos) -> bool,
     cell: &impl Fn(CellPos) -> RunCell,
+    blanks: &impl Fn(CellPos, ColIdx) -> Option<ColIdx>,
 ) -> Vec<CenterRun> {
     let panes = window.panes();
     let mut runs = Vec::new();
     for row in &window.rows {
         let row_filled = |col: ColIdx| filled(CellPos::new(*row, col));
         let row_cell = |col: ColIdx| cell(CellPos::new(*row, col));
+        let row_blanks = |from: ColIdx, to: ColIdx| blanks(CellPos::new(*row, from), to);
         for pane in &panes {
-            runs.extend(pane_runs(*row, *pane, &row_filled, &row_cell));
+            runs.extend(pane_runs(*row, *pane, &row_filled, &row_cell, &row_blanks));
         }
     }
     runs
@@ -129,11 +134,12 @@ fn pane_runs(
     pane: Pane,
     filled: &impl Fn(ColIdx) -> bool,
     cell: &impl Fn(ColIdx) -> RunCell,
+    blanks: &impl Fn(ColIdx, ColIdx) -> Option<ColIdx>,
 ) -> Vec<CenterRun> {
     let mut runs = Vec::new();
     let mut next = pane.first;
-    if let Some(start) = reaching_start(pane, filled, cell) {
-        let end = run_end(start, pane.first, pane.ceiling, filled, cell);
+    if let Some(start) = reaching_start(pane, filled, cell, blanks) {
+        let end = run_end(start, pane.first, pane.ceiling, blanks);
         runs.push(CenterRun {
             row,
             start: col_of(start),
@@ -143,7 +149,7 @@ fn pane_runs(
     }
     while next <= pane.last {
         if filled(col_of(next)) && starter(&cell(col_of(next))) {
-            let end = run_end(next, next, pane.ceiling, filled, cell);
+            let end = run_end(next, next, pane.ceiling, blanks);
             runs.push(CenterRun {
                 row,
                 start: col_of(next),
@@ -163,21 +169,19 @@ fn reaching_start(
     pane: Pane,
     filled: &impl Fn(ColIdx) -> bool,
     cell: &impl Fn(ColIdx) -> RunCell,
+    blanks: &impl Fn(ColIdx, ColIdx) -> Option<ColIdx>,
 ) -> Option<u32> {
-    let first = col_of(pane.first);
-    if pane.first <= pane.floor || filled(first) || !follower(&cell(first)) {
+    if pane.first <= pane.floor {
         return None;
     }
     let reach = pane
         .first
         .saturating_sub(u32::from(MAX_RUN_COLS) - 1)
         .max(pane.floor);
-    let start = (reach..pane.first).rev().find(|col| filled(col_of(*col)))?;
-    let joined = starter(&cell(col_of(start)))
-        && (start + 1..pane.first)
-            .rev()
-            .all(|col| follower(&cell(col_of(col))));
-    joined.then_some(start)
+    let farthest = u32::from(blanks(col_of(pane.first), col_of(reach))?.get());
+    let start = farthest.checked_sub(1).filter(|start| *start >= reach)?;
+    let col = col_of(start);
+    (filled(col) && starter(&cell(col))).then_some(start)
 }
 
 // The last column of the run starting at `start`, given that `start..=known` belong to it.
@@ -185,19 +189,13 @@ fn run_end(
     start: u32,
     known: u32,
     ceiling: u32,
-    filled: &impl Fn(ColIdx) -> bool,
-    cell: &impl Fn(ColIdx) -> RunCell,
+    blanks: &impl Fn(ColIdx, ColIdx) -> Option<ColIdx>,
 ) -> u32 {
     let limit = (start + u32::from(MAX_RUN_COLS) - 1).min(ceiling);
-    let mut end = known;
-    while end < limit {
-        let next = col_of(end + 1);
-        if filled(next) || !follower(&cell(next)) {
-            break;
-        }
-        end += 1;
+    if known >= limit {
+        return known;
     }
-    end
+    blanks(col_of(known + 1), col_of(limit)).map_or(known, |end| u32::from(end.get()))
 }
 
 // What paint reads of a run: its first cell and the widths of its columns, laid out when
@@ -353,6 +351,20 @@ mod tests {
         all
     }
 
+    fn one_by_one(cell: &impl Fn(ColIdx) -> RunCell, from: ColIdx, to: ColIdx) -> Option<ColIdx> {
+        let step = if to >= from { 1 } else { -1 };
+        let mut reached = None;
+        let mut next = from;
+        while cell(next).follows() {
+            reached = Some(next);
+            if next == to {
+                break;
+            }
+            next = next.offset(step);
+        }
+        reached
+    }
+
     fn whole_row(first: u16, last: u16) -> Pane {
         Pane {
             floor: 0,
@@ -365,7 +377,8 @@ mod tests {
     fn runs(slots: &[RunCell], lo: u16, hi: u16) -> Vec<(u16, u16)> {
         let all = cells(slots);
         let at = |c: ColIdx| all[usize::from(c.get())];
-        pane_runs(row(), whole_row(lo, hi), &|c| at(c).filled, &at)
+        let blanks = |from, to| one_by_one(&at, from, to);
+        pane_runs(row(), whole_row(lo, hi), &|c| at(c).filled, &at, &blanks)
             .iter()
             .map(|run| (run.start.get(), run.end.get()))
             .collect()
@@ -389,6 +402,12 @@ mod tests {
                 empty()
             }
         }
+    }
+
+    fn blanks_of(
+        cell: &impl Fn(CellPos) -> RunCell,
+    ) -> impl Fn(CellPos, ColIdx) -> Option<ColIdx> + '_ {
+        move |from, to| one_by_one(&|col| cell(CellPos::new(from.row, col)), from.col, to)
     }
 
     #[test]
@@ -474,7 +493,8 @@ mod tests {
     fn a_run_does_not_cross_the_freeze_line() {
         let cell = hostile(&[1]);
         let filled = |pos: CellPos| cell(pos).filled;
-        let found = window_runs(&window(3, 10, 12), &filled, &cell);
+        let blanks = blanks_of(&cell);
+        let found = window_runs(&window(3, 10, 12), &filled, &cell, &blanks);
         assert_eq!(
             found,
             [CenterRun {
@@ -489,8 +509,9 @@ mod tests {
     fn a_row_styled_across_every_column_gives_a_run_cut_at_the_cap() {
         let cell = hostile(&[0, 8_000]);
         let filled = |pos: CellPos| cell(pos).filled;
+        let blanks = blanks_of(&cell);
         let ends = |left: u16, right: u16| -> Vec<(u16, u16)> {
-            window_runs(&window(0, left, right), &filled, &cell)
+            window_runs(&window(0, left, right), &filled, &cell, &blanks)
                 .iter()
                 .map(|run| (run.start.get(), run.end.get()))
                 .collect()
@@ -502,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn probes_stay_within_the_screen_and_the_cap_on_a_fully_styled_row() {
+    fn cells_off_screen_are_asked_for_all_at_once_on_a_fully_styled_row() {
         let texts = [8_000];
         let styled = hostile(&texts);
         let probes = Cell::new(0usize);
@@ -514,14 +535,17 @@ mod tests {
             probes.set(probes.get() + 1);
             styled(pos)
         };
-        window_runs(&window(0, 8_200, 8_240), &filled, &cell);
+        let asked = Cell::new(0usize);
+        let stretch = blanks_of(&styled);
+        let blanks = |from: CellPos, to: ColIdx| {
+            asked.set(asked.get() + 1);
+            assert!(from.col.get().abs_diff(to.get()) < MAX_RUN_COLS);
+            stretch(from, to)
+        };
+        window_runs(&window(0, 8_200, 8_240), &filled, &cell, &blanks);
         let shown = 41;
-        let cap = usize::from(MAX_RUN_COLS);
-        assert!(
-            probes.get() <= shown * 2 + cap * 4,
-            "{} probes",
-            probes.get()
-        );
+        assert!(probes.get() <= shown * 2, "{} probes", probes.get());
+        assert_eq!(asked.get(), 2);
     }
 
     #[test]
@@ -542,7 +566,8 @@ mod tests {
             note(pos);
             styled(pos)
         };
-        let found = window_runs(&window(2, 10_000, 10_030), &filled, &cell);
+        let blanks = blanks_of(&cell);
+        let found = window_runs(&window(2, 10_000, 10_030), &filled, &cell, &blanks);
         assert!(found.is_empty());
         let (low, high, count) = probed.get();
         assert!(low > 10_000 - MAX_RUN_COLS, "probed column {low}");
