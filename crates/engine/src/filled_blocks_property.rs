@@ -635,6 +635,32 @@ fn formulas_repeated_up_keep_their_places_in_the_block() {
     assert_fills_as_one(&mut book, &fill, &cells);
 }
 
+// Entering a text of two lines makes its row taller, and so does a drag that repeats it.
+#[test]
+fn a_formula_with_a_line_break_dragged_down_in_a_block_makes_its_rows_taller() {
+    let setups = [
+        Setup::Set(SHEET, at("B5"), "=A5&\"a\nb\"".to_string()),
+        Setup::Set(SHEET, at("B6"), "=A6*2".to_string()),
+    ];
+    let fill = Fill::Handle {
+        source: range("B5:B6"),
+        target: range("B5:B10"),
+        mode: FillMode::Auto,
+    };
+    let height = |book: &Workbook, row: i32| book.model.get_row_height(0, row).unwrap();
+    let mut book = book_of(&setups, None);
+    let plain = height(&book, 8);
+    fill.write(&mut book).unwrap();
+    for (row, is_taller) in [(7, true), (8, false), (9, true), (10, false), (11, false)] {
+        assert_eq!(height(&book, row) > plain, is_taller, "row {row}");
+    }
+    assert_eq!(height(&book, 7), height(&book, 5));
+    book.undo().unwrap();
+    assert_eq!(height(&book, 7), plain);
+    let contents = Contents::Each(vec!["=A5&\"a\nb\"".to_string(), "=A6*2".to_string()]);
+    check(&[], None, &[(fill, contents)], &Counts::default()).unwrap();
+}
+
 #[test]
 fn a_block_dragged_over_a_part_of_an_array_is_refused_and_changes_nothing() {
     let mut book = numbered();
