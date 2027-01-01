@@ -393,7 +393,7 @@ fn a_time_written_in_a_block_is_text_that_arithmetic_reads() {
     .collect();
     book.set_inputs(SHEET, at("A1"), &rows).unwrap();
     let shown = ["A1", "A2", "A3", "A4", "A5"].map(|a1| book.cell(SHEET, at(a1)).text);
-    assert_eq!(shown, ["10:30", "0.4375", "#VALUE!", "0.4375", "TRUE"]);
+    assert_eq!(shown, ["10:30", "0.4375", "0.4375", "0.4375", "TRUE"]);
     assert_eq!(book.cell(SHEET, at("A1")).kind, ValueKind::Text);
 }
 
@@ -471,5 +471,26 @@ proptest! {
         let cell = typed(&text, Language::English).cell(SHEET, at("A1"));
         prop_assert_eq!(cell.number, Some(f64::from(second) / 86_400.0));
         prop_assert_eq!(cell.text, text);
+    }
+}
+
+#[test]
+fn value_and_numbervalue_read_the_times_that_excel_reads() {
+    for (formula, shown) in [
+        ("=VALUE(\"12:30\")*24", "12.5"),
+        ("=VALUE(\"12:30  \")*24", "12.5"),
+        ("=VALUE(\" 12:30\")*24", "12.5"),
+        ("=\" 12:30\"*24", "#VALUE!"),
+        ("=VALUE(\"36:00\")", "1.5"),
+        ("=VALUE(\"1/1/2020 6:00\")", "43831.25"),
+        ("=VALUE(\"-12:30\")", "#VALUE!"),
+        ("=SUM(\"12:30\")*24", "12.5"),
+        ("=COUNT(\"12:30\")", "1"),
+        ("=AVERAGE(\"12:30\",\"6:00\")*24", "9.25"),
+        ("=NUMBERVALUE(\"12:30\")*24", "12.5"),
+        ("=NUMBERVALUE(\"1/1/2020\")", "43831"),
+    ] {
+        let book = typed(formula, Language::English);
+        assert_eq!(book.cell(SHEET, at("A1")).text, shown, "{formula}");
     }
 }
