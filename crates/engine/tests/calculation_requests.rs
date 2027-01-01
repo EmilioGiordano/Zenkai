@@ -59,8 +59,17 @@ fn edit_part(path: &Path, edited: &str, added: &[(&str, &str)], edit: impl Fn(&s
     std::fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
 }
 
-// The names go in by hand, as `rust_xlsxwriter` checks them.
 fn file_with(dir: &Path, formulas: &[(&str, &str)], options: &str) -> PathBuf {
+    let names: String = NAMES
+        .iter()
+        .map(|(name, text)| format!(r#"<definedName name="{name}">{text}</definedName>"#))
+        .collect();
+    let names = format!("<definedNames>{names}</definedNames>");
+    file_without_names(dir, formulas, &format!("{names}{options}"))
+}
+
+// `after_sheets` goes in by hand, as `rust_xlsxwriter` checks the names.
+fn file_without_names(dir: &Path, formulas: &[(&str, &str)], after_sheets: &str) -> PathBuf {
     let path = dir.join("book.xlsx");
     let mut source = rust_xlsxwriter::Workbook::new();
     for (name, number) in SHEETS.iter().zip([1, 10, 100, 0]) {
@@ -77,19 +86,11 @@ fn file_with(dir: &Path, formulas: &[(&str, &str)], options: &str) -> PathBuf {
         }
     }
     source.save(&path).unwrap();
-    let names: String = NAMES
-        .iter()
-        .map(|(name, text)| format!(r#"<definedName name="{name}">{text}</definedName>"#))
-        .collect();
     edit_part(&path, WORKBOOK_PART, &[], |part| {
         let start = part.find("<calcPr").unwrap();
         let end = start + part[start..].find("/>").unwrap() + "/>".len();
         assert!(part.contains(COPIED) && !part.contains("<definedNames>"));
-        format!(
-            "{}<definedNames>{names}</definedNames>{options}{}",
-            &part[..start],
-            &part[end..]
-        )
+        format!("{}{after_sheets}{}", &part[..start], &part[end..])
     });
     path
 }
@@ -346,6 +347,51 @@ fn an_edit_of_the_rows_or_of_the_order_of_the_sheets_asks_too() {
         let mut book = open(&path, XlsxReader::Fast);
         edit(&mut book);
         assert!(asks_every_way(&book, &path), "{name}");
+    }
+}
+
+// Excel would show the old value, or the #NAME? of a formula that is left without an end. No name
+// reads the sheets, as a save of its parts may refuse one that loses an end.
+#[test]
+fn a_change_of_the_sheets_alone_asks_for_what_reads_several() {
+    type Edit = fn(&mut Workbook);
+    const THREE: (&str, &str) = ("SUM('Sheet1:My Sheet'!A1)", "111");
+    let edits: [(&str, Edit); 9] = [
+        ("first deleted", |book| {
+            book.delete_sheet(SheetId(0)).unwrap()
+        }),
+        ("middle deleted", |book| book.delete_sheet(SHEET2).unwrap()),
+        ("last deleted", |book| {
+            book.delete_sheet(SheetId(2)).unwrap()
+        }),
+        ("first moved", |book| {
+            book.move_sheet(SheetId(0), 3).unwrap()
+        }),
+        ("middle moved", |book| book.move_sheet(SHEET2, 3).unwrap()),
+        ("last moved", |book| book.move_sheet(SheetId(2), 0).unwrap()),
+        ("renamed", |book| book.rename_sheet(SHEET2, "Two").unwrap()),
+        ("added", |book| {
+            book.add_sheet().unwrap();
+        }),
+        ("duplicated", |book| book.duplicate_sheet(SHEET2).unwrap()),
+    ];
+    for reader in READERS {
+        for (name, edit) in edits {
+            for (formulas, asked) in [(&[THREE][..], true), (&[THREE, ADD_IN][..], false)] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = file_without_names(dir.path(), formulas, OPTIONS);
+                let mut book = open(&path, reader);
+                assert!(!asks_every_way(&book, &path), "{reader:?} {name}");
+                let part = workbook_part(&path);
+                let copied = matches!(reader, XlsxReader::Fast);
+                assert_eq!(part.contains(OPTIONS), copied, "{reader:?} {part}");
+                edit(&mut book);
+                let asks = asks_every_way(&book, &path);
+                assert_eq!(asks, asked, "{reader:?} {name} {formulas:?}");
+                book.undo().unwrap();
+                assert!(!asks_every_way(&book, &path), "{reader:?} {name} undone");
+            }
+        }
     }
 }
 
