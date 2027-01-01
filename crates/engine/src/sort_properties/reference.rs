@@ -47,25 +47,13 @@ fn in_order(one: &Value, two: &Value, descending: bool) -> Ordering {
     }
 }
 
-// The rows the sort may move: not the header, nor what a filter that hides rows leaves hidden.
+// The rows the sort may move: not the header, nor one that does not show, whatever hid it.
 fn movable(case: &Case, before: &SheetState) -> Vec<i32> {
     let (rows, _) = case.lines();
     let first = *rows.start();
-    let filters = before
-        .around
-        .auto_filter
-        .as_ref()
-        .is_some_and(|filter| !filter.filtered_rows.is_empty());
-    let hidden_stay = filters || case.command == Command::OfFilter;
     let header = case.header == Header::Titles || case.command == Command::OfFilter;
-    rows.filter(|row| {
-        if *row == first {
-            !header
-        } else {
-            !(hidden_stay && before.hidden(*row))
-        }
-    })
-    .collect()
+    rows.filter(|row| !(header && *row == first) && !before.hidden(*row))
+        .collect()
 }
 
 // The row each movable row lands on.
