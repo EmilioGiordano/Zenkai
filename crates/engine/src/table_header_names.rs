@@ -3,6 +3,7 @@
 // step of the edit. A header that gets no name here keeps the table out of the next save, which
 // warns (see `table_headers`).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use ironcalc::base::ColumnRenames;
@@ -15,7 +16,7 @@ use crate::table_columns::{new_names, with_column_formulas};
 use crate::table_shift::CarriedTable;
 use crate::table_xml::column_name;
 use crate::table_xml_edit::{escape_xml_text, find_attribute_value_range, is_main, splice_edits};
-use crate::workbook::{DroppedTables, Workbook, col_i32, row_i32};
+use crate::workbook::{DroppedTables, Engine, Workbook, col_i32, row_i32};
 
 // In the characters Excel counts, which are UTF-16 units.
 const MAX_NAME_UNITS: usize = 255;
@@ -151,8 +152,18 @@ impl Workbook {
             origin.row.offset(last(rows.len())),
             origin.col.offset(last(cols)),
         );
-        self.naming_headers(sheet, &[Range::new(origin, end)], |book| {
-            book.set_inputs(sheet, origin, rows)
+        let range = Range::new(origin, end);
+        let mut rows = Cow::Borrowed(rows);
+        for pos in self.header_cells_for_a_formula(sheet, range)? {
+            let row = (pos.row.get() - origin.row.get()) as usize;
+            let col = usize::from(pos.col.get() - origin.col.get());
+            let text = rows.get(row).and_then(|row| row.get(col));
+            if text.is_some_and(|text| self.is_formula(text)) {
+                rows.to_mut()[row][col] = FORMULA_OVER_HEADER.to_string();
+            }
+        }
+        self.naming_headers(sheet, &[range], |book| {
+            book.set_inputs(sheet, origin, &rows)
         })
     }
 
