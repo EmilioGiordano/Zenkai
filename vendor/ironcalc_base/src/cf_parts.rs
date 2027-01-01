@@ -83,7 +83,7 @@ fn parts_of_font(font: &DxfFont) -> Parts {
         color,
     } = font;
     parts_changed(&[
-        (*color != Font::default().color, FONT_COLOR),
+        (*color != Font::DEFAULT_COLOR, FONT_COLOR),
         (b.is_some(), BOLD),
         (i.is_some(), ITALIC),
         (u.is_some(), UNDERLINE),
