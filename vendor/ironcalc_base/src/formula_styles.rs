@@ -69,6 +69,35 @@ impl FormulaStyles {
     }
 }
 
+/// The styles the cells of a fill have, without the quote prefix that only a text keeps.
+#[derive(Default)]
+pub(crate) struct UnquotedStyles {
+    by_style: HashMap<i32, i32>,
+}
+
+impl UnquotedStyles {
+    /// The style of the cell at (`row`, `column`) once it holds no text.
+    pub(crate) fn style_at(
+        &mut self,
+        model: &mut Model,
+        sheet: u32,
+        row: i32,
+        column: i32,
+    ) -> Result<i32, String> {
+        let own = model.get_cell_style_index(sheet, row, column)?;
+        let styles = &mut model.workbook.styles;
+        if !styles.style_is_quote_prefix(own) {
+            return Ok(own);
+        }
+        if let Some(style) = self.by_style.get(&own) {
+            return Ok(*style);
+        }
+        let style = styles.get_style_without_quote_prefix(own)?;
+        self.by_style.insert(own, style);
+        Ok(style)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

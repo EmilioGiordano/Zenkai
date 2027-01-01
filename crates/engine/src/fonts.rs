@@ -8,8 +8,7 @@ use crate::error::EngineError;
 use crate::model::walk_within;
 use crate::workbook::{Workbook, col_i32, row_i32};
 
-// As many cells as the status bar reads from a selection (`MAX_SCANNED` in the app). One
-// step is one stored cell, row record, column or run of columns weighed.
+// One step is one stored cell, row record, column or run of columns weighed.
 pub(crate) const MAX_SUMMARY_STEPS: u64 = 500_000;
 
 pub(crate) fn underline_of(kind: FontUnderline) -> Underline {

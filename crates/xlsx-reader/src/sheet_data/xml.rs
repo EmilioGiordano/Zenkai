@@ -9,7 +9,7 @@ use super::{
 };
 use crate::ReadError;
 use crate::limits;
-use crate::text::with_line_feeds;
+use crate::text::{decode_xlsx_escapes, with_line_feeds};
 
 impl<'a> Scanner<'a, '_> {
     pub(super) fn next(&mut self) -> Result<Event<'a>, ReadError> {
@@ -246,6 +246,7 @@ impl<'a> Scanner<'a, '_> {
                     self.check_element(&start)?;
                     if start.local_name().as_ref() == b"t" {
                         let text = self.text()?.unwrap_or_default();
+                        let text = decode_xlsx_escapes(&text);
                         joined.push_str(&text);
                         runs = runs.and_then(|runs| runs.text(&text));
                     } else {

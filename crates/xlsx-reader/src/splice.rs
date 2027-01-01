@@ -243,7 +243,7 @@ impl<R: Read> Scanner<R> {
     }
 }
 
-fn tag_name(tag: &[u8]) -> &[u8] {
+pub(crate) fn tag_name(tag: &[u8]) -> &[u8] {
     let inner = tag
         .strip_prefix(b"</")
         .or_else(|| tag.strip_prefix(b"<"))
@@ -263,7 +263,7 @@ fn skip_space(tag: &[u8], mut at: usize) -> usize {
 }
 
 // Where the raw value of attribute `name` lies in `tag`.
-fn attribute_span(tag: &[u8], name: &[u8]) -> Option<(usize, usize)> {
+pub(crate) fn attribute_span(tag: &[u8], name: &[u8]) -> Option<(usize, usize)> {
     let opener = if tag.starts_with(b"</") { 2 } else { 1 };
     let mut at = opener + tag_name(tag).len();
     loop {

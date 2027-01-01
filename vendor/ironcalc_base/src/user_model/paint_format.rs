@@ -690,7 +690,12 @@ impl UserModel<'_> {
             match target {
                 Some(style_index) => ws.set_cell_style(change.row, change.column, style_index)?,
                 None => match ws.cell(change.row, change.column) {
-                    Some(Cell::EmptyCell { .. }) => ws.remove_cell(change.row, change.column)?,
+                    Some(Cell::EmptyCell { .. }) if undo => {
+                        ws.remove_cell(change.row, change.column)?;
+                    }
+                    Some(Cell::EmptyCell { .. }) => {
+                        ws.sheet_data.remove(change.row, change.column);
+                    }
                     Some(_) => ws.set_cell_style(change.row, change.column, 0)?,
                     None => {}
                 },

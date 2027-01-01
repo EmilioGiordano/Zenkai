@@ -415,6 +415,12 @@ impl CachedModel {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    // `None` when `used_end` would have to walk the whole sheet.
+    pub fn used_end_if_known(&self, sheet: SheetId) -> Option<CellPos> {
+        let extent = self.cache().get(&sheet).copied()?;
+        Some(extent.last.unwrap_or_default())
+    }
+
     pub fn used_end(&self, sheet: SheetId) -> CellPos {
         if let Some(extent) = self.cache().get(&sheet) {
             return extent.last.unwrap_or_default();

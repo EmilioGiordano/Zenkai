@@ -12,11 +12,12 @@ use crate::document::{self, Document};
 use crate::job_pill::SHOW_AFTER;
 
 // Where the dialog was opened from. Anything that changed it since makes the choice stale.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Origin {
     pub(super) document: WorkbookId,
     pub(super) sheet: SheetId,
     generation: u64,
+    sheets_version: u64,
     edits: u64,
     pub(super) before: Selection,
 }
@@ -27,6 +28,7 @@ impl Origin {
             document: document.id,
             sheet: document.sheet,
             generation: document.generation(),
+            sheets_version: document.sheets_version(),
             edits: document.edit_count(),
             before,
         }
@@ -37,6 +39,11 @@ impl Origin {
             && document.sheet == self.sheet
             && document.generation() == self.generation
             && document.edit_count() == self.edits
+    }
+
+    // The sheets of its document are not those it had: `sheet` may name another one.
+    pub(super) fn sheets_changed(&self, generation: u64, version: u64) -> bool {
+        self.generation == generation && self.sheets_version != version
     }
 }
 
