@@ -82,6 +82,24 @@ fn only_sheets_that_went_past_each_other_keep_a_part_from_a_copy() {
 }
 
 #[test]
+fn of_two_sheets_alike_in_upper_case_the_one_spelled_so_is_meant() {
+    let in_file = [(1, "Straße"), (2, "Data"), (3, "STRASSE")];
+    // `Straße` went past `Data`, and `STRASSE` stayed.
+    let moved = SheetRenames::moved(in_file, &[2, 1, 3]);
+    for (formula, passed) in [
+        ("Straße:Data!A1", true),
+        ("strasse:Data!A1", true),
+        ("Data:STRASSE!A1", false),
+        ("'Straße':Data!A1&\"", true),
+        ("Data:'STRASSE'!A1&\"", false),
+    ] {
+        let part = format!("<c><f>{}</f></c>", super::escaped(formula));
+        let named = names_renamed_sheet(part.as_bytes(), &moved, RowFormulas::OfThePart);
+        assert_eq!(named.unwrap(), passed, "{formula}");
+    }
+}
+
+#[test]
 fn a_worksheet_tells_whether_it_reads_several_sheets_outside_its_rows() {
     for (held, several) in [
         (

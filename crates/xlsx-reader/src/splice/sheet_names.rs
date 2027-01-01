@@ -115,24 +115,29 @@ const LOST: &str = "#REF!";
 // Where the sheets of the file are in it and now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Moved {
-    // By the name in upper case.
+    by_name: HashMap<String, (usize, usize)>,
+    // By the name in upper case, which two sheets can share: the first has it.
     places: HashMap<String, (usize, usize)>,
-    // The bytes of the longest of those names.
+    // The characters of the longest of those in upper case, as long as any other spelling.
     longest: usize,
 }
 
 impl Moved {
     fn new<'a>(in_file: impl IntoIterator<Item = (u32, &'a str)>, now: &[u32]) -> Moved {
         let places_now: HashMap<u32, usize> = now.iter().copied().zip(0..).collect();
-        let places: HashMap<String, (usize, usize)> = in_file
-            .into_iter()
-            .enumerate()
-            .filter_map(|(place, (id, name))| {
-                Some((name.to_uppercase(), (place, *places_now.get(&id)?)))
-            })
-            .collect();
+        let mut by_name = HashMap::new();
+        let mut places = HashMap::new();
+        for (place, (id, name)) in in_file.into_iter().enumerate() {
+            let Some(now) = places_now.get(&id) else {
+                continue;
+            };
+            by_name.insert(name.to_string(), (place, *now));
+            places.entry(name.to_uppercase()).or_insert((place, *now));
+        }
+        let lengths = places.keys().map(|name: &String| name.chars().count());
         Moved {
-            longest: places.keys().map(String::len).max().unwrap_or(0),
+            longest: lengths.max().unwrap_or(0),
+            by_name,
             places,
         }
     }
@@ -140,16 +145,21 @@ impl Moved {
     // Whether `formula` reads several sheets whose first and last went past each other.
     fn passed_in(&self, formula: &str) -> bool {
         match ends_over_several_sheets(formula) {
-            Some(ends) => ends
-                .iter()
-                .any(|(first, last)| self.passed(&first.to_uppercase(), &last.to_uppercase())),
+            Some(ends) => ends.iter().any(|(first, last)| self.passed(first, last)),
             None => self.passed_in_unread(formula),
         }
     }
 
-    // Both names in upper case.
+    // As the parser finds a sheet: the one spelled so, else the first in any case.
+    fn place(&self, name: &str) -> Option<(usize, usize)> {
+        let exact = self.by_name.get(name);
+        exact
+            .or_else(|| self.places.get(&name.to_uppercase()))
+            .copied()
+    }
+
     fn passed(&self, first: &str, last: &str) -> bool {
-        let places = self.places.get(first).zip(self.places.get(last));
+        let places = self.place(first).zip(self.place(last));
         places.is_some_and(|(first, last)| (first.0 < last.0) != (first.1 < last.1))
     }
 
@@ -159,21 +169,21 @@ impl Moved {
         if !text.contains(':') {
             return false;
         }
-        let text = text.replace("''", "'").to_uppercase();
+        let text = text.replace("''", "'");
+        let longest_last = self.longest * char::MAX.len_utf8() + "':'".len();
         let mut colon = None;
         for (at, c) in text.char_indices() {
             match (c, colon) {
                 (':', _) => colon = Some(at),
-                ('!', Some(colon)) if at - colon <= self.longest + "':'".len() => {
+                ('!', Some(colon)) if at - colon <= longest_last => {
                     let last = text[colon + 1..at].trim_matches('\'');
                     let before = text[..colon].trim_end_matches('\'');
-                    let passed = self.places.contains_key(last)
+                    let passed = self.place(last).is_some()
                         && before
                             .char_indices()
                             .rev()
-                            .map(|(start, _)| &before[start..])
-                            .take_while(|first| first.len() <= self.longest)
-                            .any(|first| self.passed(first, last));
+                            .take(self.longest)
+                            .any(|(start, _)| self.passed(&before[start..], last));
                     if passed {
                         return true;
                     }
