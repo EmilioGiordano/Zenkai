@@ -18,6 +18,7 @@ mod test_cut_formulas;
 mod test_cut_n_paste;
 mod test_cut_over_cells;
 mod test_cut_rules;
+mod test_data_tables;
 mod test_default_sizes;
 mod test_defined_names;
 mod test_delete_row_column_formatting;
