@@ -137,6 +137,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Formulas
 
+- A formula that builds or holds more than 1 GB of arrays at the same time now gives `#VALUE!` instead of using up the memory of the computer. The limit is the same on every computer, about 40 whole columns of numbers.
+  ([#233](https://github.com/EmilioGiordano/Zenkai/issues/233)), ([#810](https://github.com/EmilioGiordano/Zenkai/issues/810))
+- Array formulas over whole columns are faster and use less memory: `SUMPRODUCT` takes a third less time, and `LARGE` over almost empty columns is instant.
+  ([#810](https://github.com/EmilioGiordano/Zenkai/issues/810))
 - MATCH, VLOOKUP and HLOOKUP with an exact match find the 0 when the value searched is blank or left out, as in Excel.
   ([#632](https://github.com/EmilioGiordano/Zenkai/issues/632))
 - An `@` inside a function reads one cell or one value, as in Excel, and FORMULATEXT, ISFORMULA and ISREF follow the cell that LET or an `@` gives.
