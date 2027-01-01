@@ -3,7 +3,7 @@
 // step of the edit. A header that gets no name here keeps the table out of the next save, which
 // warns (see `table_headers`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ironcalc::base::ColumnRenames;
 use ironcalc::base::types::{Cell, FormulaValue};
@@ -83,7 +83,7 @@ impl Workbook {
         if !holds_formula || self.headers_in(sheet, &[Range::single(pos)]).is_empty() {
             return Ok(());
         }
-        self.enter_in_cell(sheet, pos, "0")
+        self.enter_in_cell(sheet, pos, "'0")
     }
 
     // The tables with headers in `areas`. One that an area covers whole is left out: Excel drops
@@ -182,6 +182,9 @@ impl Workbook {
         names: &[String],
         written: &[usize],
     ) -> Result<(), EngineError> {
+        if may_be_confused(&header.columns) {
+            return Ok(());
+        }
         let renamed: Vec<usize> = (0..names.len())
             .filter(|&column| names[column] != header.columns[column])
             .collect();
@@ -319,9 +322,9 @@ pub(crate) fn with_columns_renamed(
         false => None,
     };
     let xml = named.as_deref().unwrap_or(&table.xml);
+    let in_part = renames.written_as(escaped_in_formula);
     let followed = with_column_formulas(xml, |_, formula| {
-        let renamed = renames.in_formula(&decode_xlsx_escapes(formula), Some(&table.name))?;
-        Some(escaped_in_formula(&renamed))
+        in_part.in_formula(formula, Some(&table.name))
     });
     let xml = followed.or(named)?;
     let columns = table.columns.iter().map(|column| {
@@ -334,7 +337,17 @@ pub(crate) fn with_columns_renamed(
     })
 }
 
-// The text of a formula as a file holds it: a line break stays as it is.
+// Whether a formula kept as text may read one of the columns where it names another: `[@x]` is the
+// row of the formula in the column `x`, or the column `@x`, and a name can spell the escape of one.
+fn may_be_confused(columns: &[String]) -> bool {
+    let mut seen = HashSet::new();
+    columns.iter().any(|name| {
+        let name = decode_xlsx_escapes(name).to_lowercase();
+        !seen.insert(name.strip_prefix('@').unwrap_or(&name).to_string())
+    })
+}
+
+// A name in a formula as a file holds it: a line break stays as it is.
 fn escaped_in_formula(text: &str) -> String {
     escaped(text, |c| match c {
         '_' => Some("_x005F_"),
@@ -403,7 +416,9 @@ mod tests {
 
     use zenkai_xlsx_reader::decode_xlsx_escapes;
 
-    use super::{can_be_a_name, cut, escaped_in_formula, escaped_in_name, names_with};
+    use super::{
+        can_be_a_name, cut, escaped_in_formula, escaped_in_name, may_be_confused, names_with,
+    };
 
     fn named(columns: &[&str], at: usize, typed: &str) -> Vec<String> {
         pasted(columns, &[(at, typed)])
@@ -468,6 +483,24 @@ mod tests {
         }
         for text in ["a\nb", "a\tb", "_x000a_", "@x", "a b"] {
             assert!(can_be_a_name(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn columns_a_formula_may_take_for_each_other_are_told() {
+        let confused = |columns: &[&str]| {
+            may_be_confused(
+                &columns
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        for columns in [["x", "@X"], ["a\nb", "a_x000a_b"]] {
+            assert!(confused(&columns), "{columns:?}");
+        }
+        for columns in [["x", "y"], ["@x", "a@b"], ["a@b", "ab"]] {
+            assert!(!confused(&columns), "{columns:?}");
         }
     }
 

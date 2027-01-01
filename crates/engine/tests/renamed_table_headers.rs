@@ -275,6 +275,37 @@ fn a_header_with_a_special_character_names_its_column() {
 
         book.undo().unwrap();
         assert_reads(&book, "Qty", "[Qty]");
+        book.redo().unwrap();
+        assert_reads(&book, typed, &column);
+    }
+}
+
+fn opened_with_columns(path: &Path, second: &str, third: &str) -> Workbook {
+    let mut source = Source::new();
+    let data = source.add_worksheet().set_name("Data").unwrap();
+    let columns = [
+        TableColumn::new().set_header("Name"),
+        TableColumn::new().set_header(second),
+        TableColumn::new().set_header(third),
+    ];
+    let table = Table::new().set_name("Ventas").set_columns(&columns);
+    data.add_table(0, 0, 3, 2, &table).unwrap();
+    source.save(path).unwrap();
+    open_xlsx(path).unwrap().workbook
+}
+
+// A formula kept as text could take one for the other.
+#[test]
+fn a_table_with_columns_that_read_alike_keeps_its_names_and_still_warns() {
+    for (second, third) in [("x", "@x"), ("@x", "x"), ("a_x000a_b", "a\nb")] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut book = opened_with_columns(&path, second, third);
+        book.set_input(DATA, at("B1"), "Plain").unwrap();
+        assert!(
+            save(&book, &path).contains(&Unsupported::Tables),
+            "{second:?}"
+        );
     }
 }
 
@@ -291,6 +322,11 @@ fn a_formula_over_a_header_leaves_a_text_that_names_its_column() {
     assert_eq!(columns(&path), ["Name", "0", "Twice"]);
     book.undo().unwrap();
     assert_reads(&book, "Qty", "[Qty]");
+
+    book.set_number_format(DATA, range("B1"), "0%").unwrap();
+    book.set_input(DATA, at("B1"), "=1+1").unwrap();
+    assert_reads(&book, "0", "[0]");
+    book.undo().unwrap();
 
     book.set_input(DATA, at("F1"), "=1+1").unwrap();
     let copied = book.copy(DATA, range("F1")).unwrap();
