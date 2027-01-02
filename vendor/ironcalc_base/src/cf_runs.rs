@@ -256,7 +256,7 @@ fn enough_to_try(not_enough: u64) -> u64 {
     not_enough.saturating_add(not_enough / 8)
 }
 
-fn formula_body(formula: &str) -> Option<&str> {
+pub(crate) fn formula_body(formula: &str) -> Option<&str> {
     let body = formula.trim().strip_prefix('=').unwrap_or(formula.trim());
     (!body.is_empty()).then_some(body)
 }
@@ -1045,7 +1045,7 @@ impl Model<'_> {
         every
     }
 
-    fn parse_cf_formula(
+    pub(crate) fn parse_cf_formula(
         &mut self,
         sheet: u32,
         body: &str,

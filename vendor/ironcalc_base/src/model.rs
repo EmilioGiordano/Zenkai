@@ -43,7 +43,7 @@ use crate::{
 use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
 use crate::array_room::MAX_ARRAY_BYTES;
 use crate::cf_room::{CfRoom, CfSink};
-use crate::cf_runs::CfSheet;
+use crate::cf_runs::{formula_body, CfSheet};
 use crate::circles::OpenedValues;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
@@ -658,17 +658,7 @@ impl<'a> Model<'a> {
         formula: &str,
         sheet: u32,
     ) -> Option<CalcResult> {
-        let body = formula.trim().strip_prefix('=').unwrap_or(formula.trim());
-        if body.is_empty() {
-            return None;
-        }
-        let sheet_name = self.workbook.worksheets.get(sheet as usize)?.get_name();
-        let context_rc = CellReferenceRC {
-            sheet: sheet_name,
-            row: 1,
-            column: 1,
-        };
-        let node = self.parse_internal_formula(body, &context_rc);
+        let node = self.parse_cf_formula(sheet, formula_body(formula)?, (1, 1))?;
         let context_index = CellReferenceIndex {
             sheet,
             row: 1,
