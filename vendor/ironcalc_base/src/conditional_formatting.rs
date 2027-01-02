@@ -753,12 +753,20 @@ impl<'a> Model<'a> {
         formula: &str,
         formula2: Option<&str>,
     ) -> Option<(CalcResult, CalcResult)> {
-        let first = scalar_bound(self.evaluate_formula_value(formula, sheet)?)?;
+        let first = scalar_bound(self.evaluate_cf_bound(formula, sheet)?)?;
         let second = match formula2 {
-            Some(formula2) => scalar_bound(self.evaluate_formula_value(formula2, sheet)?)?,
+            Some(formula2) => scalar_bound(self.evaluate_cf_bound(formula2, sheet)?)?,
             None => first.clone(),
         };
         Some((first, second))
+    }
+
+    // A one-cell reference, as OFFSET or INDIRECT give, is the value of that cell.
+    fn evaluate_cf_bound(&mut self, formula: &str, sheet: u32) -> Option<CalcResult> {
+        match self.evaluate_formula_value(formula, sheet)? {
+            CalcResult::Range { left, right } if left == right => Some(self.evaluate_cell(left)),
+            value => Some(value),
+        }
     }
 
     /// What a rule gives to the positions of its range that hold no cell, which it does
