@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used)]
-use crate::types::Color;
 
 use crate::{
     cf_types::{CfRuleInput, ValueOperator},
     test::util::{edits_of, new_empty_model},
 };
+
+use super::{is_red, red_at, red_rows};
 
 // Desktop CPU core counts across generations (powers of two):
 //   row 1 →  1  (Intel 4004, single-core)
@@ -35,16 +36,6 @@ fn cell_is(operator: ValueOperator, formula: &str, formula2: Option<&str>) -> Cf
         format: super::red_fill(),
         stop_if_true: false,
     }
-}
-
-fn is_red(model: &crate::Model<'static>, row: i32) -> bool {
-    model
-        .get_extended_style_for_cell(0, row, 1)
-        .unwrap()
-        .style
-        .fill
-        .color
-        == Color::Rgb("#FF0000".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -258,16 +249,6 @@ fn inverted_ranges() {
 // ---------------------------------------------------------------------------
 // Values other than numbers, compared as Excel's comparison operators compare them
 // ---------------------------------------------------------------------------
-
-fn red_at(model: &crate::Model<'static>, row: i32, column: i32) -> bool {
-    model
-        .get_extended_style_for_cell(0, row, column)
-        .unwrap()
-        .style
-        .fill
-        .color
-        == Color::Rgb("#FF0000".to_string())
-}
 
 #[test]
 fn text_is_greater_than_any_number() {
@@ -493,10 +474,6 @@ const ONE_CELL_CASES: [OneCellCase; 6] = [
     ("TRUE", &[], &[1, 2, 3, 4, 5, 6, 7, 8]),
 ];
 
-fn red_rows(model: &crate::Model<'static>) -> Vec<i32> {
-    (1..=8).filter(|&row| is_red(model, row)).collect()
-}
-
 #[test]
 fn a_one_cell_reference_bound_formats_what_excel_does_for_any_value_of_its_cell() {
     for bound in super::ONE_CELL_REFERENCES {
@@ -516,7 +493,7 @@ fn a_one_cell_reference_bound_formats_what_excel_does_for_any_value_of_its_cell(
                     .add_conditional_formatting(0, "A1:A8", cell_is(operator, bound, None))
                     .unwrap();
                 model.evaluate();
-                assert_eq!(red_rows(&model), expected, "{bound}, C1 = {value:?}");
+                assert_eq!(red_rows(&model, 8), expected, "{bound}, C1 = {value:?}");
             }
         }
     }
@@ -534,7 +511,7 @@ fn between_takes_two_one_cell_references_in_either_order() {
         let rule = cell_is(ValueOperator::Between, first, Some(second));
         model.add_conditional_formatting(0, "A1:A8", rule).unwrap();
         model.evaluate();
-        assert_eq!(red_rows(&model), [3, 4, 5], "{first}, {second}");
+        assert_eq!(red_rows(&model, 8), [3, 4, 5], "{first}, {second}");
     }
 }
 
@@ -546,7 +523,7 @@ fn editing_the_cell_of_a_one_cell_reference_bound_formats_again() {
         let rule = cell_is(ValueOperator::GreaterThan, bound, None);
         model.add_conditional_formatting(0, "A1:A8", rule).unwrap();
         model.evaluate_indexed();
-        assert_eq!(red_rows(&model), [1, 2, 3, 4, 5, 6, 7], "{bound}");
+        assert_eq!(red_rows(&model, 8), [1, 2, 3, 4, 5, 6, 7], "{bound}");
 
         for (value, expected) in [
             ("8", &[5, 6, 7][..]),
@@ -563,7 +540,7 @@ fn editing_the_cell_of_a_one_cell_reference_bound_formats_again() {
                 model.last_recalculation(),
                 crate::Recalculation::Incremental
             );
-            assert_eq!(red_rows(&model), expected, "{bound}, C1 = {value:?}");
+            assert_eq!(red_rows(&model, 8), expected, "{bound}, C1 = {value:?}");
         }
     }
 }

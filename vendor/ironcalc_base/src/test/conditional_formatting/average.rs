@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
-use crate::types::Color;
 use crate::{cf_types::CfRuleInput, test::util::new_empty_model};
+
+use super::is_red;
 
 // Ten evenly-spaced values: 10, 20, …, 100.
 // Mean = 55.  Values above the mean: 60–100 (rows 6–10).
@@ -31,16 +32,6 @@ fn below_average_rule() -> CfRuleInput {
         format: super::red_fill(),
         stop_if_true: false,
     }
-}
-
-fn is_red(model: &crate::Model<'static>, row: i32) -> bool {
-    model
-        .get_extended_style_for_cell(0, row, 1)
-        .unwrap()
-        .style
-        .fill
-        .color
-        == Color::Rgb("#FF0000".to_string())
 }
 
 // ---------------------------------------------------------------------------

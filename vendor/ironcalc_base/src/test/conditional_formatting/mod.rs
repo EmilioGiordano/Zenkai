@@ -73,6 +73,25 @@ fn cell_is_gt(threshold: &str) -> CfRuleInput {
     }
 }
 
+fn red_at(model: &crate::Model<'static>, row: i32, column: i32) -> bool {
+    model
+        .get_extended_style_for_cell(0, row, column)
+        .unwrap()
+        .style
+        .fill
+        .color
+        == Color::Rgb("#FF0000".to_string())
+}
+
+fn is_red(model: &crate::Model<'static>, row: i32) -> bool {
+    red_at(model, row, 1)
+}
+
+// The rows of column A with a red fill, up to `last_row`.
+fn red_rows(model: &crate::Model<'static>, last_row: i32) -> Vec<i32> {
+    (1..=last_row).filter(|&row| is_red(model, row)).collect()
+}
+
 // The last one is another cell, in a second sheet.
 const ONE_CELL_REFERENCES: [&str; 3] = [
     "=OFFSET($C$1,0,0)",

@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used)]
-use crate::types::Color;
 
 use crate::{
     cf_types::{CfRule, CfRuleInput},
     test::util::{edits_of, new_empty_model},
 };
+
+use super::{red_at, red_rows};
 
 // Periodic table of the first 10 elements (atomic number, symbol, atomic mass):
 //   row  1 → (1,  "H",  1.008)   Hydrogen
@@ -42,16 +43,6 @@ fn model_with_elements() -> crate::Model<'static> {
     }
     model.evaluate();
     model
-}
-
-fn is_red(model: &crate::Model<'static>, row: i32, col: i32) -> bool {
-    model
-        .get_extended_style_for_cell(0, row, col)
-        .unwrap()
-        .style
-        .fill
-        .color
-        == Color::Rgb("#FF0000".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -100,13 +91,13 @@ fn test_formula_absolute_column_highlights_correct_rows() {
 
     for row in 6..=10 {
         assert!(
-            is_red(&model, row, 1),
+            red_at(&model, row, 1),
             "row {row} (atomic# {row}) should be highlighted"
         );
     }
     for row in 1..=5 {
         assert!(
-            !is_red(&model, row, 1),
+            !red_at(&model, row, 1),
             "row {row} (atomic# {row}) should not be highlighted"
         );
     }
@@ -136,16 +127,16 @@ fn test_formula_relative_row_across_columns() {
 
     // Rows 6–10: both A and B columns should be red (formula checks $A of same row)
     for row in 6..=10 {
-        assert!(is_red(&model, row, 1), "A{row} should be highlighted");
+        assert!(red_at(&model, row, 1), "A{row} should be highlighted");
         assert!(
-            is_red(&model, row, 2),
+            red_at(&model, row, 2),
             "B{row} should be highlighted (same row check via $A)"
         );
     }
     // Rows 1–5: neither column
     for row in 1..=5 {
-        assert!(!is_red(&model, row, 1), "A{row} should not be highlighted");
-        assert!(!is_red(&model, row, 2), "B{row} should not be highlighted");
+        assert!(!red_at(&model, row, 1), "A{row} should not be highlighted");
+        assert!(!red_at(&model, row, 2), "B{row} should not be highlighted");
     }
 }
 
@@ -174,14 +165,14 @@ fn test_formula_cross_column_reference() {
     // Rows 5–10: atomic mass > 10
     for row in 5..=10 {
         assert!(
-            is_red(&model, row, 1),
+            red_at(&model, row, 1),
             "row {row} (mass > 10) should be highlighted"
         );
     }
     // Rows 1–4: atomic mass <= 10
     for row in 1..=4 {
         assert!(
-            !is_red(&model, row, 1),
+            !red_at(&model, row, 1),
             "row {row} (mass <= 10) should not be highlighted"
         );
     }
@@ -210,7 +201,7 @@ fn test_formula_fully_absolute_always_true() {
 
     for row in 1..=10 {
         assert!(
-            is_red(&model, row, 1),
+            red_at(&model, row, 1),
             "row {row} should be highlighted (A1=1>0 is always true)"
         );
     }
@@ -237,12 +228,12 @@ fn test_formula_string_equality() {
     model.evaluate();
 
     assert!(
-        is_red(&model, 6, 1),
+        red_at(&model, 6, 1),
         "row 6 (Carbon, symbol C) should be highlighted"
     );
     for row in [1, 2, 3, 4, 5, 7, 8, 9, 10] {
         assert!(
-            !is_red(&model, row, 1),
+            !red_at(&model, row, 1),
             "row {row} should not be highlighted"
         );
     }
@@ -270,7 +261,7 @@ fn test_formula_always_false_no_highlight() {
 
     for row in 1..=10 {
         assert!(
-            !is_red(&model, row, 1),
+            !red_at(&model, row, 1),
             "no row should be highlighted with FALSE formula"
         );
     }
@@ -296,14 +287,10 @@ fn test_formula_with_a_refused_array_does_not_highlight() {
     }
     model.evaluate();
     for row in 1..=3 {
-        assert!(!is_red(&model, row, 1), "row {row}");
-        assert!(is_red(&model, row, 2), "row {row}");
-        assert_eq!(is_red(&model, row, 3), row != 2, "row {row}");
+        assert!(!red_at(&model, row, 1), "row {row}");
+        assert!(red_at(&model, row, 2), "row {row}");
+        assert_eq!(red_at(&model, row, 3), row != 2, "row {row}");
     }
-}
-
-fn red_rows(model: &crate::Model<'static>) -> Vec<i32> {
-    (1..=3).filter(|&row| is_red(model, row, 1)).collect()
 }
 
 fn model_with_formula_rule(formula: &str) -> crate::Model<'static> {
@@ -323,7 +310,7 @@ fn a_formula_that_gives_a_one_cell_reference_is_as_true_as_its_cell() {
     for formula in super::ONE_CELL_REFERENCES {
         let mut model = model_with_formula_rule(formula);
         model.evaluate_indexed();
-        assert!(red_rows(&model).is_empty(), "{formula}, blank");
+        assert!(red_rows(&model, 3).is_empty(), "{formula}, blank");
 
         // What Excel formats, each after the one before.
         for (value, is_formatted) in [
@@ -349,10 +336,10 @@ fn a_formula_that_gives_a_one_cell_reference_is_as_true_as_its_cell() {
                 crate::Recalculation::Incremental
             );
             let expected: &[i32] = if is_formatted { &[1, 2, 3] } else { &[] };
-            assert_eq!(red_rows(&model), expected, "{formula}, {value:?}");
+            assert_eq!(red_rows(&model, 3), expected, "{formula}, {value:?}");
 
             model.evaluate_indexed();
-            assert_eq!(red_rows(&model), expected, "{formula}, {value:?}, whole");
+            assert_eq!(red_rows(&model, 3), expected, "{formula}, {value:?}, whole");
         }
     }
 }
@@ -363,5 +350,5 @@ fn a_one_cell_reference_of_a_formula_moves_with_each_row() {
     model.set_user_input(0, 1, 3, "1".to_string()).unwrap();
     model.set_user_input(0, 3, 3, "TRUE".to_string()).unwrap();
     model.evaluate();
-    assert_eq!(red_rows(&model), [1, 3]);
+    assert_eq!(red_rows(&model, 3), [1, 3]);
 }

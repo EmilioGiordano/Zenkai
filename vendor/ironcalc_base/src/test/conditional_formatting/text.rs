@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used)]
-use crate::types::Color;
 
 use crate::{
     cf_types::{CfRuleInput, TextOperator},
     test::util::new_empty_model,
 };
+
+use super::is_red;
 
 // Programming languages, chosen so that prefix / suffix / substring patterns
 // all have clean, easy-to-verify matches:
@@ -44,16 +45,6 @@ fn text_rule(operator: TextOperator, value: &str) -> CfRuleInput {
         format: super::red_fill(),
         stop_if_true: false,
     }
-}
-
-fn is_red(model: &crate::Model<'static>, row: i32) -> bool {
-    model
-        .get_extended_style_for_cell(0, row, 1)
-        .unwrap()
-        .style
-        .fill
-        .color
-        == Color::Rgb("#FF0000".to_string())
 }
 
 // ---------------------------------------------------------------------------

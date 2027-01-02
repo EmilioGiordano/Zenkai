@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used)]
-use crate::types::Color;
 
 use crate::{cf_types::CfRuleInput, test::util::new_empty_model};
+
+use super::is_red;
 
 // Ten distinct values in ascending order, one per row.
 // Sorted ascending:  10 20 30 40 50 60 70 80 90 100
@@ -36,16 +37,6 @@ fn bottom_n(rank: u32, percent: bool) -> CfRuleInput {
         format: super::red_fill(),
         stop_if_true: false,
     }
-}
-
-fn is_red(model: &crate::Model<'static>, row: i32) -> bool {
-    model
-        .get_extended_style_for_cell(0, row, 1)
-        .unwrap()
-        .style
-        .fill
-        .color
-        == Color::Rgb("#FF0000".to_string())
 }
 
 // ---------------------------------------------------------------------------
