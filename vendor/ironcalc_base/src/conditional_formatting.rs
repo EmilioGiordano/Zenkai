@@ -699,6 +699,14 @@ impl<'a> Model<'a> {
         }
     }
 
+    // `None` at a position without a value, which takes the result the whole rule keeps for blanks
+    // (`cf_blank_results`), so a rule over whole columns does not keep one per row.
+    fn cf_cell_value(&self, sheet: u32, row: i32, column: i32) -> Option<CalcResult> {
+        let worksheet = self.workbook.worksheets.get(sheet as usize)?;
+        let cell = cell_with_value(&worksheet.sheet_data, row, column)?;
+        Some(self.get_cell_value(cell, CellReferenceIndex { sheet, row, column }))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn apply_cf_cell_is(
         &mut self,
@@ -716,19 +724,8 @@ impl<'a> Model<'a> {
         for &(r1, c1, r2, c2) in ranges {
             for row in r1..=r2 {
                 for column in c1..=c2 {
-                    // A position without a value takes the result the whole rule keeps for
-                    // blanks (`cf_blank_results`), so a rule over whole columns does not
-                    // keep one per row.
-                    let value = match self
-                        .workbook
-                        .worksheets
-                        .get(sheet as usize)
-                        .and_then(|worksheet| cell_with_value(&worksheet.sheet_data, row, column))
-                    {
-                        Some(cell) => {
-                            self.get_cell_value(cell, CellReferenceIndex { sheet, row, column })
-                        }
-                        None => continue,
+                    let Some(value) = self.cf_cell_value(sheet, row, column) else {
+                        continue;
                     };
                     if cell_is_matches(operator, &value, &bounds)
                         && !self.record_cf_result(
@@ -906,17 +903,8 @@ impl<'a> Model<'a> {
         for &(r1, c1, r2, c2) in ranges {
             for row in r1..=r2 {
                 for column in c1..=c2 {
-                    // A position without a value takes the rule's result for blanks.
-                    let cell_value = match self
-                        .workbook
-                        .worksheets
-                        .get(sheet as usize)
-                        .and_then(|worksheet| cell_with_value(&worksheet.sheet_data, row, column))
-                    {
-                        Some(cell) => {
-                            self.get_cell_value(cell, CellReferenceIndex { sheet, row, column })
-                        }
-                        None => continue,
+                    let Some(cell_value) = self.cf_cell_value(sheet, row, column) else {
+                        continue;
                     };
                     if text_rule_matches(operator, &cell_value, &search)
                         && !self.record_cf_result(
