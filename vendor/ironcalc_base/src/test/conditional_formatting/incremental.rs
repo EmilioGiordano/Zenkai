@@ -141,6 +141,12 @@ pub(super) fn rules() -> Vec<(u32, &'static str, CfRuleInput)> {
             "E1:E20",
             cell_is(ValueOperator::LessThan, "=INDIRECT(\"K1\")", None),
         ),
+        (0, "F1:F20", formula("=CHOOSE($K$7,$A1,$B1)", 20)),
+        (
+            0,
+            "E1:E20",
+            cell_is(ValueOperator::Equal, "=CHOOSE($K$7,$K$1,$K$2)", None),
+        ),
         (
             0,
             "G1:H20",

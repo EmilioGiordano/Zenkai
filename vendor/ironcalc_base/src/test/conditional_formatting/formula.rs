@@ -352,3 +352,35 @@ fn a_one_cell_reference_of_a_formula_moves_with_each_row() {
     model.evaluate();
     assert_eq!(red_rows(&model, 3), [1, 3]);
 }
+
+#[test]
+fn a_one_cell_reference_follows_the_choice_and_the_cells_it_is_made_from() {
+    let mut model = model_with_formula_rule("=CHOOSE($D$1,$C1,$C$4)");
+    model.set_user_input(0, 1, 4, "1".to_string()).unwrap();
+    model.set_user_input(0, 2, 3, "TRUE".to_string()).unwrap();
+    model.evaluate_indexed();
+    assert_eq!(red_rows(&model, 3), [2]);
+
+    for (row, column, value, expected) in [
+        (3, 3, "7", &[2, 3][..]),
+        (4, 3, "TRUE", &[2, 3]),
+        (1, 4, "2", &[1, 2, 3]),
+        (4, 3, "0", &[]),
+        (1, 4, "1", &[2, 3]),
+        (2, 3, "", &[3]),
+    ] {
+        model
+            .set_user_input(0, row, column, value.to_string())
+            .unwrap();
+        model.evaluate_incremental(&edits_of(&[(0, row, column)]));
+        assert_eq!(
+            model.last_recalculation(),
+            crate::Recalculation::Incremental
+        );
+        assert_eq!(
+            red_rows(&model, 3),
+            expected,
+            "{value:?} in {row}, {column}"
+        );
+    }
+}

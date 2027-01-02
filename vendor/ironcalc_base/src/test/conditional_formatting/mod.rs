@@ -92,8 +92,9 @@ fn red_rows(model: &crate::Model<'static>, last_row: i32) -> Vec<i32> {
     (1..=last_row).filter(|&row| is_red(model, row)).collect()
 }
 
-// The last one is another cell, in a second sheet.
-const ONE_CELL_REFERENCES: [&str; 3] = [
+// CHOOSE is the one that is not volatile, and the last one is another cell, in a second sheet.
+const ONE_CELL_REFERENCES: [&str; 4] = [
+    "=CHOOSE(1,$C$1,$C$2)",
     "=OFFSET($C$1,0,0)",
     "=INDIRECT(\"C1\")",
     "=INDIRECT(\"Sheet2!C1\")",
