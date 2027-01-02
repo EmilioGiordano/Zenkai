@@ -1,5 +1,4 @@
 #![allow(clippy::unwrap_used)]
-use crate::types::Color;
 
 // All tests use Excel date-formula expressions (TODAY(), DATE(), YEAR()) so that
 // the cell values are always relative to "today" at evaluation time.  This makes
@@ -10,6 +9,8 @@ use crate::{
     test::util::new_empty_model,
 };
 
+use super::is_red;
+
 fn period_rule(period: PeriodType) -> CfRuleInput {
     CfRuleInput::TimePeriod {
         time_period: period,
@@ -18,16 +19,6 @@ fn period_rule(period: PeriodType) -> CfRuleInput {
         format: super::red_fill(),
         stop_if_true: false,
     }
-}
-
-fn is_red(model: &crate::Model<'static>, row: i32) -> bool {
-    model
-        .get_extended_style_for_cell(0, row, 1)
-        .unwrap()
-        .style
-        .fill
-        .color
-        == Color::Rgb("#FF0000".to_string())
 }
 
 // Sets a formula in A{row} and returns the model after evaluating it.

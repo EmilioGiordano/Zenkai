@@ -3019,6 +3019,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   rules (`check_rule_length` in `src/cut_paste.rs`). Needs the patch that refuses those. Test:
   `a_cut_that_lengthens_a_threshold_past_the_formula_limit_is_refused` in
   `src/test/user_model/test_cut_n_paste.rs`.
+- A formula or cellIs rule whose formula gives a reference to one cell, as `OFFSET`, `INDIRECT` and
+  `CHOOSE` do, takes the value of that cell, as a threshold does (`Model::value_of_one_cell` in
+  `src/model.rs`, `src/conditional_formatting.rs`). It formatted nothing. Needs the cellIs comparison
+  patch and the one of the thresholds. Tests: those with `one_cell_reference` in their name in
+  `src/test/conditional_formatting/cell_is.rs` and `src/test/conditional_formatting/formula.rs`.
 - The import reads a text rule without its `text` attribute from its formula instead of as one that
   looks for an empty text (`ironcalc`'s `src/import/conditional_formatting.rs`). Needs
   `decode_formula_escapes`.

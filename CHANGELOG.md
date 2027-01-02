@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Formatting
+
+- "Cell value" and "use a formula" rules whose formula gives a reference to one cell, such as `=OFFSET($C$1,0,0)` or `=INDIRECT("C1")`, format the cells as in Excel. Before, they formatted nothing.
+  ([#1223](https://github.com/EmilioGiordano/Zenkai/issues/1223)), ([#1237](https://github.com/EmilioGiordano/Zenkai/issues/1237))
+
 ## [0.1.6]
 
 ### Selection
