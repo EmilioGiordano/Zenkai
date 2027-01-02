@@ -10,7 +10,7 @@ use crate::{
     cf_results::{CfResults, Given},
     cf_room::CfSink,
     cf_types::{CfCellResult, CfRule, Cfvo},
-    conditional_formatting::parse_sqref,
+    conditional_formatting::{parse_sqref, top_left},
     dependency_index::{
         hidden_rows_read, precedent_rects, precedents_by_offset, OffsetPrecedent, PrecedentRect,
         SheetsRead,
@@ -1070,10 +1070,7 @@ impl Model<'_> {
         formula: &str,
         all_ranges: &[Rect],
     ) -> Option<(Node, (i32, i32))> {
-        let anchor = all_ranges
-            .iter()
-            .map(|&(row, column, _, _)| (row, column))
-            .reduce(|(top, left), (row, column)| (top.min(row), left.min(column)))?;
+        let anchor = top_left(all_ranges)?;
         let body = formula_body(formula)?;
         let node = self.parse_cf_formula(sheet, body, anchor)?;
         Some((node, anchor))
