@@ -642,12 +642,7 @@ impl<'a> Model<'a> {
     /// Assumes the workbook has already been evaluated (cell values are up-to-date).
     /// Returns `None` if the formula is invalid or gives no number.
     pub(crate) fn evaluate_formula(&mut self, formula: &str, sheet: u32) -> Option<f64> {
-        let value = match self.evaluate_formula_value(formula, sheet)? {
-            // What OFFSET and INDIRECT give for one cell.
-            CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
-            value => value,
-        };
-        match value {
+        match self.evaluate_formula_value(formula, sheet)? {
             CalcResult::Number(n) => Some(n),
             // Excel takes an empty cell as 0, and a text, a logical or an error as no number.
             CalcResult::EmptyCell | CalcResult::EmptyArg => Some(0.0),
@@ -679,7 +674,16 @@ impl<'a> Model<'a> {
             row: 1,
             column: 1,
         };
-        Some(self.evaluate_formula_node(&node, context_index))
+        let result = self.evaluate_formula_node(&node, context_index);
+        Some(self.value_of_one_cell(result))
+    }
+
+    /// What OFFSET and INDIRECT give for one cell, a range, becomes the value of that cell.
+    pub(crate) fn value_of_one_cell(&mut self, result: CalcResult) -> CalcResult {
+        match result {
+            CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+            result => result,
+        }
     }
 
     pub(crate) fn reference_range(
