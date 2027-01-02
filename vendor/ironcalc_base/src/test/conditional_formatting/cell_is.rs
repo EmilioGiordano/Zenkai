@@ -480,6 +480,94 @@ fn a_bound_that_is_a_one_cell_reference_compares_as_its_cell() {
     }
 }
 
+// What C1 and Sheet2!C1 hold, and the rows Excel formats as greater and as less than them. Row 8
+// is blank.
+type OneCellCase = (&'static str, &'static [i32], &'static [i32]);
+
+const ONE_CELL_CASES: [OneCellCase; 6] = [
+    ("5", &[4, 5, 6, 7], &[1, 2, 3, 8]),
+    ("0", &[1, 2, 3, 4, 5, 6, 7], &[]),
+    ("", &[1, 2, 3, 4, 5, 6, 7], &[]),
+    ("abc", &[], &[1, 2, 3, 4, 5, 6, 7, 8]),
+    ("FALSE", &[], &[1, 2, 3, 4, 5, 6, 7]),
+    ("TRUE", &[], &[1, 2, 3, 4, 5, 6, 7, 8]),
+];
+
+fn red_rows(model: &crate::Model<'static>) -> Vec<i32> {
+    (1..=8).filter(|&row| is_red(model, row)).collect()
+}
+
+#[test]
+fn a_one_cell_reference_bound_formats_what_excel_does_for_any_value_of_its_cell() {
+    for bound in super::ONE_CELL_REFERENCES {
+        for (value, greater, less) in ONE_CELL_CASES {
+            for (operator, expected) in [
+                (ValueOperator::GreaterThan, greater),
+                (ValueOperator::LessThan, less),
+            ] {
+                let mut model = model_with_cores();
+                model.new_sheet();
+                for sheet in [0, 1] {
+                    model
+                        .set_user_input(sheet, 1, 3, value.to_string())
+                        .unwrap();
+                }
+                model
+                    .add_conditional_formatting(0, "A1:A8", cell_is(operator, bound, None))
+                    .unwrap();
+                model.evaluate();
+                assert_eq!(red_rows(&model), expected, "{bound}, C1 = {value:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn between_takes_two_one_cell_references_in_either_order() {
+    for (first, second) in [
+        ("=OFFSET($C$1,0,0)", "=OFFSET($C$1,1,0)"),
+        ("=INDIRECT(\"C2\")", "=INDIRECT(\"C1\")"),
+    ] {
+        let mut model = model_with_cores();
+        model.set_user_input(0, 1, 3, "4".to_string()).unwrap();
+        model.set_user_input(0, 2, 3, "16".to_string()).unwrap();
+        let rule = cell_is(ValueOperator::Between, first, Some(second));
+        model.add_conditional_formatting(0, "A1:A8", rule).unwrap();
+        model.evaluate();
+        assert_eq!(red_rows(&model), [3, 4, 5], "{first}, {second}");
+    }
+}
+
+#[test]
+fn editing_the_cell_of_a_one_cell_reference_bound_formats_again() {
+    for bound in super::ONE_CELL_REFERENCES {
+        let mut model = model_with_cores();
+        model.new_sheet();
+        let rule = cell_is(ValueOperator::GreaterThan, bound, None);
+        model.add_conditional_formatting(0, "A1:A8", rule).unwrap();
+        model.evaluate_indexed();
+        assert_eq!(red_rows(&model), [1, 2, 3, 4, 5, 6, 7], "{bound}");
+
+        for (value, expected) in [
+            ("8", &[5, 6, 7][..]),
+            ("32", &[7]),
+            ("", &[1, 2, 3, 4, 5, 6, 7]),
+        ] {
+            for sheet in [0, 1] {
+                model
+                    .set_user_input(sheet, 1, 3, value.to_string())
+                    .unwrap();
+            }
+            model.evaluate_incremental(&edits_of(&[(0, 1, 3), (1, 1, 3)]));
+            assert_eq!(
+                model.last_recalculation(),
+                crate::Recalculation::Incremental
+            );
+            assert_eq!(red_rows(&model), expected, "{bound}, C1 = {value:?}");
+        }
+    }
+}
+
 #[test]
 fn a_cell_kept_only_for_its_style_is_a_blank_after_an_incremental_update() {
     let mut model = new_empty_model();

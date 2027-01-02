@@ -73,6 +73,13 @@ fn cell_is_gt(threshold: &str) -> CfRuleInput {
     }
 }
 
+// The last one is another cell, in a second sheet.
+const ONE_CELL_REFERENCES: [&str; 3] = [
+    "=OFFSET($C$1,0,0)",
+    "=INDIRECT(\"C1\")",
+    "=INDIRECT(\"Sheet2!C1\")",
+];
+
 fn red_fill() -> Dxf {
     Dxf {
         fill: Some(Fill {
