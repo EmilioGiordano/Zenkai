@@ -956,7 +956,8 @@ impl<'a> Model<'a> {
                 for row in r1..=r2 {
                     for column in c1..=c2 {
                         let ctx = CellReferenceIndex { sheet, row, column };
-                        let matches = match model.evaluate_formula_node(&node, ctx) {
+                        let result = model.evaluate_formula_node(&node, ctx);
+                        let matches = match model.value_of_one_cell(result) {
                             CalcResult::Number(n) => n != 0.0,
                             CalcResult::Boolean(b) => b,
                             _ => false,

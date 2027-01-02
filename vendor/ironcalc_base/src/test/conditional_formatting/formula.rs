@@ -3,7 +3,7 @@ use crate::types::Color;
 
 use crate::{
     cf_types::{CfRule, CfRuleInput},
-    test::util::new_empty_model,
+    test::util::{edits_of, new_empty_model},
 };
 
 // Periodic table of the first 10 elements (atomic number, symbol, atomic mass):
@@ -300,4 +300,68 @@ fn test_formula_with_a_refused_array_does_not_highlight() {
         assert!(is_red(&model, row, 2), "row {row}");
         assert_eq!(is_red(&model, row, 3), row != 2, "row {row}");
     }
+}
+
+fn red_rows(model: &crate::Model<'static>) -> Vec<i32> {
+    (1..=3).filter(|&row| is_red(model, row, 1)).collect()
+}
+
+fn model_with_formula_rule(formula: &str) -> crate::Model<'static> {
+    let mut model = new_empty_model();
+    model.new_sheet();
+    let rule = CfRuleInput::Formula {
+        formula: formula.to_string(),
+        format: super::red_fill(),
+        stop_if_true: false,
+    };
+    model.add_conditional_formatting(0, "A1:A3", rule).unwrap();
+    model
+}
+
+#[test]
+fn a_formula_that_gives_a_one_cell_reference_is_as_true_as_its_cell() {
+    for formula in super::ONE_CELL_REFERENCES {
+        let mut model = model_with_formula_rule(formula);
+        model.evaluate_indexed();
+        assert!(red_rows(&model).is_empty(), "{formula}, blank");
+
+        // What Excel formats, each after the one before.
+        for (value, is_formatted) in [
+            ("TRUE", true),
+            ("FALSE", false),
+            ("5", true),
+            ("0", false),
+            ("-1", true),
+            ("abc", false),
+            ("1", true),
+            ("=1/0", false),
+            ("TRUE", true),
+            ("", false),
+        ] {
+            for sheet in [0, 1] {
+                model
+                    .set_user_input(sheet, 1, 3, value.to_string())
+                    .unwrap();
+            }
+            model.evaluate_incremental(&edits_of(&[(0, 1, 3), (1, 1, 3)]));
+            assert_eq!(
+                model.last_recalculation(),
+                crate::Recalculation::Incremental
+            );
+            let expected: &[i32] = if is_formatted { &[1, 2, 3] } else { &[] };
+            assert_eq!(red_rows(&model), expected, "{formula}, {value:?}");
+
+            model.evaluate_indexed();
+            assert_eq!(red_rows(&model), expected, "{formula}, {value:?}, whole");
+        }
+    }
+}
+
+#[test]
+fn a_one_cell_reference_of_a_formula_moves_with_each_row() {
+    let mut model = model_with_formula_rule("=OFFSET($A1,0,2)");
+    model.set_user_input(0, 1, 3, "1".to_string()).unwrap();
+    model.set_user_input(0, 3, 3, "TRUE".to_string()).unwrap();
+    model.evaluate();
+    assert_eq!(red_rows(&model), [1, 3]);
 }
